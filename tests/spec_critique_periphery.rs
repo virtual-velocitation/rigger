@@ -9,7 +9,9 @@
 //! to add. The call prints each turn, then where the meeting stands; where the room is quiet with
 //! words left open it says what waits for the author and waits, and takes a text the author edits with
 //! the author's next decision; on a text that is settled or closed
-//! by its author it starts nothing. A session silent past its bound is stopped, since this
+//! by its author it starts nothing. A seat whose session is lost in mid turn is started again, a call
+//! ended from outside holds nobody, and a second call on an open meeting is refused. A session silent
+//! past its bound is stopped, since this
 //! verb's host is the one wired with no beat source (spec 105 LIVENESS), and a session ending
 //! API-side closes `fault` whatever its class, since it is the one wired with no hold sink (spec 105
 //! HELD).

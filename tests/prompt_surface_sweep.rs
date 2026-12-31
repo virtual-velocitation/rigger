@@ -369,6 +369,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "a close counts only once every seat has had a turn on this t",
             "--eventstore or --conn chose the record read here: give {COM",
             "it is outside the repository {} - move the spec into it",
+            "{COMMAND}: refusing to critique {spec}: another call holds i",
             "{COMMAND}: {seat:?}, a seat the workflow names, has no defin",
             "{}the author's decision comes with this text, which every se",
             "{}the spec's file was saved after the author's decision, so ",

@@ -6,9 +6,11 @@
 //! stream `rigger run`'s conductor folds - printed, and given to the others in their open sessions once
 //! their own turn under way has ended. Who is asked next, and whether the text is settled or closed by
 //! its author, is read from the record alone ([`MeetingRecord::asks`], [`review::meeting`]), as a new
-//! run's refusal reads it, so a call that died holds nobody and the next goes on from the record. The
-//! author is in the room too: what waits for them is printed, their decisions are given to the seats,
-//! and a text they change is taken with the next of those ([`OnTable`]) and settled in the same call.
+//! run's refusal reads it, so a call that died holds nobody and the next goes on from the record. While
+//! a call lives, no other in its clone holds the same spec's meeting ([`hold_meeting`]), and nothing
+//! reaps what its sessions use ([`LiveCritiques`]); a seat whose session is lost in mid turn is started
+//! again ([`SeatHost::hear`]). The author is in the room too: what waits for them is printed, their
+//! decisions are given to the seats, and a text they change is taken with the next of those ([`OnTable`]) and settled in the same call.
 
 use super::*;
 
@@ -45,16 +47,18 @@ pub(crate) fn critique_store<'a>(backend: &'a dyn EventStore, identity: &str) ->
 }
 
 /// Which critique runs (`critique-<hash>`, [`review::is_critique_run`]) hold live scratch: the
-/// one rule every reaper of the agent areas spares a critique's entries by. A critique run is live
+/// one rule every reaper of the agent areas spares a critique's entries by. While a call of this
+/// clone holds a spec's meeting open ([`meeting_is_open`]), every critique run is live: a session of
+/// that call may be idle between two turns, and is filed under the text it was started on, whichever text
+/// the meeting is on now. Else a critique run is live
 /// while [`liveness::live_spawns`] names one of its seats' spawns on the critique's own stream
 /// ([`critique_store`]): a spawn with no result whose marker is inside its own bound. A call reaps
-/// its sessions' entries itself when its meeting ends ([`reap_spawn`]), so an entry with no live
-/// spawn is an ended or crashed critique's, which nothing else reaps, or that of a session idle
-/// between two turns of an open meeting, which this rule does not tell from them. A stream that
-/// could not be read ([`Self::Unread`]) names no critique dead, so every critique entry is spared.
+/// its sessions' entries itself when its meeting ends ([`reap_spawn`]), so any other entry is an
+/// ended or crashed critique's, which nothing else reaps. A stream that
+/// could not be read names no critique dead, so every critique entry is spared.
 pub(super) enum LiveCritiques {
-    /// The critique stream was not read: every critique run counts live.
-    Unread,
+    /// A meeting is open, or the critique stream was not read: every critique run counts live.
+    Every,
     /// The critique runs with a live spawn, by run id.
     Named(HashSet<String>),
 }
@@ -62,10 +66,10 @@ pub(super) enum LiveCritiques {
 impl LiveCritiques {
     /// The critique runs [`live_spawns`](liveness::live_spawns) names live at `now` in the
     /// critique stream's `events`, each spawn's marker read under the root its request recorded,
-    /// else under `scratch_root`. A stream it cannot fold is [`Self::Unread`].
+    /// else under `scratch_root`. A stream it cannot fold is [`Self::Every`].
     pub(super) fn of(events: &[Event], scratch_root: &str, now: std::time::SystemTime) -> Self {
         let Ok(requested) = rigger::spawn::recorded(events) else {
-            return Self::Unread;
+            return Self::Every;
         };
         let runs: std::collections::BTreeSet<&str> = requested
             .values()
@@ -79,27 +83,31 @@ impl LiveCritiques {
                 Ok(_) => {
                     live.insert(run.to_string());
                 }
-                Err(_) => return Self::Unread,
+                Err(_) => return Self::Every,
             }
         }
         Self::Named(live)
     }
 
     /// The critique runs live in the project store `loc` at `now`, its critique stream read
-    /// through `selection` and its markers under `scratch_root`. A store with no log yet holds
-    /// no critique; one that cannot be opened or read is [`Self::Unread`].
+    /// through `selection` and its markers under `scratch_root`. An open meeting is asked after
+    /// first, since its call may record elsewhere than `selection`. A store with no log yet holds
+    /// no critique; one that cannot be opened or read is [`Self::Every`].
     pub(super) fn in_store(
         loc: &StoreLocation,
         selection: &StoreSelection,
         scratch_root: &str,
         now: std::time::SystemTime,
     ) -> Self {
+        if meeting_is_open(&loc.dir, None) {
+            return Self::Every;
+        }
         if selection.log_absent(&loc.record()) {
             return Self::Named(HashSet::new());
         }
         let (Ok(backend), Ok(identity)) = (resolve_store(selection, &loc.record()), loc.identity())
         else {
-            return Self::Unread;
+            return Self::Every;
         };
         Self::on(
             &critique_store(backend.as_ref(), &identity),
@@ -109,11 +117,11 @@ impl LiveCritiques {
     }
 
     /// The critique runs live at `now` on the critique stream `critiques` ([`critique_store`]),
-    /// their markers under `scratch_root`. A stream that cannot be read is [`Self::Unread`].
+    /// their markers under `scratch_root`. A stream that cannot be read is [`Self::Every`].
     fn on(critiques: &dyn EventStore, scratch_root: &str, now: std::time::SystemTime) -> Self {
         match critiques.read_stream(conductor::STREAM, 0, Direction::Forward) {
             Ok(events) => Self::of(&events, scratch_root, now),
-            Err(_) => Self::Unread,
+            Err(_) => Self::Every,
         }
     }
 
@@ -121,10 +129,60 @@ impl LiveCritiques {
     pub(super) fn spares(&self, name: &str) -> bool {
         review::is_critique_run(name)
             && match self {
-                Self::Unread => true,
+                Self::Every => true,
                 Self::Named(live) => live.contains(name),
             }
     }
+}
+
+/// What the name of each lock file of [`meeting_lock`] opens with.
+const MEETING_LOCK: &str = "critique-";
+
+/// The lock file under `rigger_dir`, a clone's `.rigger` directory, that the call holding the meeting
+/// of `spec`, a path in the project, holds for its whole life: one a spec, so two specs are met at once.
+fn meeting_lock(rigger_dir: &Path, spec: &str) -> PathBuf {
+    rigger_dir.join(format!(
+        "{MEETING_LOCK}{}.lock",
+        review::critique_hash(spec)
+    ))
+}
+
+/// Hold the meeting of `spec` for this call (spec 232), refusing where another call of the clone whose
+/// `.rigger` directory is `rigger_dir` holds it. The OS frees the lock when its holder's process ends,
+/// however it ends, so a call that died holds nobody. The file stays: removing it would let two calls
+/// lock two files of the one name.
+fn hold_meeting(rigger_dir: &Path, spec: &str) -> Result<HeldLock, Box<dyn std::error::Error>> {
+    let path = meeting_lock(rigger_dir, spec);
+    HeldLock::try_take(&path)?.ok_or_else(|| {
+        format!(
+            "{COMMAND}: refusing to critique {spec}: another call holds its meeting open in this \
+             clone (lock {}), so this one started nothing. Answer the seats there, by a decision \
+             that governs the spec, or run this again once that call has ended: it goes on from the \
+             record",
+            path.display()
+        )
+        .into()
+    })
+}
+
+/// Whether a call of the clone whose `.rigger` directory is `rigger_dir` holds a spec's meeting open,
+/// the meeting whose lock is `but` aside: the asker's own. A lock that cannot be read counts as held.
+///
+/// shortcut: asking takes each free lock for a moment, so a call that starts in it is refused and has to
+/// be run again; ask the OS who holds a lock if that is ever met.
+fn meeting_is_open(rigger_dir: &Path, but: Option<&Path>) -> bool {
+    let entries = std::fs::read_dir(rigger_dir)
+        .into_iter()
+        .flatten()
+        .flatten();
+    let locks = entries.filter(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.starts_with(MEETING_LOCK) && name.ends_with(".lock")
+    });
+    let mut others = locks
+        .map(|entry| entry.path())
+        .filter(|path| Some(&**path) != but);
+    others.any(|path| !matches!(HeldLock::try_take(&path), Ok(Some(_))))
 }
 
 /// `rigger critique`'s arguments: the spec path, and the `--eventstore` / `--conn` flags `rigger
@@ -159,16 +217,17 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// Its refusals run in one order and only the first one reached is printed: a linked worktree,
 /// a workflow with no critic (whatever was said on the text before), a root mismatch,
 /// a spec outside the repository, a spec with no Done-when criteria, a scratch root another clone
-/// works under ([`claim_scratch_root`]); then it selects, migrates
-/// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
+/// works under ([`claim_scratch_root`]), and, once the store is selected, a meeting of the spec another
+/// call of the clone holds open ([`hold_meeting`]), which this call then holds until it ends; then it
+/// migrates and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
 /// `rigger setup`). It says in one line on stderr where no request is on record
 /// ([`MeetingRecord::standing_requests`]), which stops nothing. Then it holds the meeting
 /// ([`SeatHost::meet`]) until the text is settled or closed, or the wait for its author ends. A call
 /// on a text already settled or closed starts no seat, and clears what ended critiques left under the
 /// scratch root ([`remove_critique_scratch`]). It ends by saying where the meeting stands
 /// ([`standing`]) on the text it was last held on, and what else the spec's file holds by then
-/// ([`SeatHost::file_holds_another`]), and exits 0 whichever that is; a seat that took no turn ends it
-/// there with an error.
+/// ([`SeatHost::file_holds_another`]), and exits 0 whichever that is; a seat whose session is lost in
+/// mid turn twice running ends it there with an error.
 pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let parsed = parse_critique_args(args)?;
     let site = Site::here();
@@ -209,6 +268,7 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     // ([`store_to_write_with`]): the root check above keeps the critique at the root.
     let (loc, selection) =
         store_to_write_with(&site, parsed.store, parsed.conn.as_deref(), IfMoved::Refuse)?;
+    let _meeting = hold_meeting(&loc.dir, &spec)?;
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
@@ -243,7 +303,10 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     }
     let by_option = parsed.store.is_some() || parsed.conn.is_some();
     if !matches!(record.stands(&seats, &hash), Meeting::Owing { .. }) {
-        remove_critique_scratch(&critiques, &scratch_root);
+        let own = meeting_lock(&loc.dir, &spec);
+        if !meeting_is_open(&loc.dir, Some(&own)) {
+            remove_critique_scratch(&critiques, &scratch_root);
+        }
     }
     let progress_backend = open_progress_backend(&loc)?;
     let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp));
@@ -734,6 +797,8 @@ impl SeatHost<'_> {
         let wait = critic.and_then(|critic| critic.max_wall_clock);
         let wait = wait.filter(|secs| *secs != 0).map(Duration::from_secs);
         let mut waiting: Option<Instant> = None;
+        // The seats whose last turn under way was lost, with none recorded since.
+        let mut lost = HashSet::new();
         loop {
             // A close names the text it closes, so one made after an edit ends the call on this one.
             let mut stands = record.stands(self.seats, &table.hash);
@@ -808,7 +873,7 @@ impl SeatHost<'_> {
             heard.extend(room.hearing.try_iter());
             record = self.record()?;
             for heard in heard {
-                self.hear(heard, &record, seated)?;
+                self.hear(heard, &record, seated, &mut lost)?;
             }
         }
     }
@@ -854,7 +919,7 @@ impl SeatHost<'_> {
     /// which answers there, or to a new session started on it, a thread of its own holding the
     /// conversation with the host ([`AgentDriver::converse`]). A session of the seat's that is still open
     /// then is the critic's on an earlier text, and is ended: a cold read takes one that was given
-    /// nothing. A seat whose earlier session of this call has ended by itself is started again so,
+    /// nothing. A seat whose earlier session of this call has ended or was lost is started again so,
     /// handed the record, and the call says so.
     fn give<'scope>(
         &'scope self,
@@ -913,13 +978,16 @@ impl SeatHost<'_> {
     /// printed: the words the record holds for it, never the session's own output. A session that is
     /// over with a turn under way took that turn if the record holds its words; it had ended before it
     /// was asked if it ended in no error on a later turn of its own, whose request is then left as an
-    /// ended call leaves one and whose seat is asked anew; and otherwise the seat took no turn, which
-    /// is the call's error, saying why.
+    /// ended call leaves one and whose seat is asked anew; and otherwise the turn is lost, and the call
+    /// says why. A session that lost its turn is over, one that ended it wordless too, so its seat, asked
+    /// anew while it owes a turn, is started again. `lost` holds the seats whose last turn was lost: a
+    /// second loss of a seat's with no turn between is the call's error.
     fn hear(
         &self,
         heard: Heard,
         record: &MeetingRecord,
         seated: &mut [Session],
+        lost: &mut HashSet<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (spawn, over) = match heard {
             Heard::Turn(spawn) => (spawn, None),
@@ -938,6 +1006,7 @@ impl SeatHost<'_> {
         let why = match (record.spoken(&turn), over) {
             (Ok(words), _) => {
                 println!("{seat}: {}", words.trim());
+                lost.remove(seat);
                 return Ok(());
             }
             (Err(None), Some(Ok(()))) if turn != session.spawn => {
@@ -948,7 +1017,14 @@ impl SeatHost<'_> {
             (Err(None), Some(Err(why))) => why,
             (Err(None), _) => "its session recorded no result".to_string(),
         };
-        Err(format!("{head}no turn of {seat} was recorded - {why}").into())
+        let said = format!("{head}no turn of {seat} was recorded - {why}");
+        if !lost.insert(seat.clone()) {
+            return Err(said.into());
+        }
+        eprintln!("{said}");
+        session.open = false;
+        session.desk.with(|state| state.over = true);
+        Ok(())
     }
 
     /// Say what waits for the author on the text of `hash` (spec 232), as the call begins to wait: the
@@ -1024,8 +1100,8 @@ fn reap_spawn(scratch_root: &str, run_id: &str, spawn_id: &str) {
 /// Remove the liveness, transcript and spawn-scratch directories of every critique run
 /// (`critique-<hash>`, any hash) under the scratch root that no live seat holds
 /// ([`LiveCritiques`], read on the critique stream `critiques`), on a call that finds its text
-/// settled or closed, so whatever an ended or crashed critique left goes with it; the log holds the
-/// words. A call that holds a meeting never runs it: it reaps only the sessions it started
+/// settled or closed and no other meeting open ([`meeting_is_open`]), so whatever an ended or crashed
+/// critique left goes with it; the log holds the words. A call that holds a meeting never runs it: it reaps only the sessions it started
 /// ([`reap_spawn`]). A loop run's
 /// directories are never touched. Each goes through the same entry-by-entry removal as a done
 /// run's teardown ([`remove_agent_area_entries`]). Best-effort: a directory that cannot be read or

@@ -675,10 +675,10 @@ impl Driver<'_> {
     /// closes a spawn's, and the bound counts from it as it does from that `result`. A session that
     /// ends while idle has ended after its turn was recorded: its launch closes `completed` then, as
     /// it does after the room's end, and no sooner. So has one whose stream ends before it printed a
-    /// line in answer to a message: the launch's result is the turn before, and the message's turn
-    /// has none. One that ends with a turn under way, a line of
-    /// it printed, ends as a launch with no result does, and one that prints that turn's `result`
-    /// as it ends has that turn, read after it is seen gone as above and given no further message.
+    /// line in answer to a message, its main exiting in success: the launch's result is the turn
+    /// before, and the message's turn has none. One that ends with a turn under way, a line of
+    /// it printed or its main ended in failure, ends as a launch with no result does, and one that
+    /// prints that turn's `result` as it ends has that turn, read after it is seen gone as above and given no further message.
     /// An `is_error` `result` closes the input whatever the room. While a turn is under way the
     /// room is asked too, each [`ROOM_POLL`], and given nothing: only its end is acted on, which
     /// stops the session at once with that turn left without a result
@@ -1150,7 +1150,10 @@ impl Driver<'_> {
         if !ended_via_break {
             // Its input closes first, so a session still reading it sees the end and exits.
             pipes.close_input();
-            let _ = reaper.wait();
+            // One that ended in failure on a message it answered with nothing died in that turn.
+            if reaper.wait().is_ok_and(|status| !status.success()) {
+                unheard = None;
+            }
         }
 
         // Finish with the tree through the ONE canonical mechanism, on every exit path alike,
@@ -4763,9 +4766,8 @@ mod tests {
     /// THE ROOM (spec 232): a session its room keeps open takes each message on the one input and
     /// answers it there, each result recorded as the spawn its turn names; it ends when the room
     /// ends it, its input closed, or when it ends by itself, and its launch closes once, then. One
-    /// that ends on a message without a line in answer to it had ended after the turn before, unless it
-    /// ended in failure, which left that message's turn with no result; one
-    /// that answers a message as it ends has that turn, though it is seen gone before its answer is
+    /// that ends on a message without a line in answer to it had ended after the turn before, unless
+    /// it ended in failure, which leaves that message's turn with no result; one that answers a message as it ends has that turn, though it is seen gone before its answer is
     /// read; and one its room ends with a turn under way is stopped at once, that turn left with no
     /// result. An idle session is not a silent one: the bound counts from the message it was last
     /// given, so one idle past its bound answers the next message, and is ended as any other where

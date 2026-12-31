@@ -1159,7 +1159,11 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   that turn with no result. The headless host writes each message on the session's one input, counts
   the session's silence from the message last given, and closes its launch once, when the session
   ends. A host that keeps no session open inherits the default, one `spawn` a turn, and the meeting
-  starts a new session, handed the record, for every turn.
+  starts a new session, handed the record, for every turn. A seat whose session is lost in mid turn is
+  started again so; lost twice with no turn between, it ends the call with that error. A call holds one
+  lock file a spec, `critique-<hash of the spec's path>.lock` in the clone's `.rigger/`, for its life:
+  a second call on that spec there is refused, a call that died holds nobody, and while any such lock
+  is held `rigger reset` leaves every critique's scratch, since an idle seat's session still uses its own.
 - **Two decorators stand between the conductor and that host.** `HeldDriver`
   (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
   session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
@@ -1306,6 +1310,7 @@ structurally.
 | `store.conn` names a local record by a relative path, in a directory that is not there, or by another file name | Every command refuses, naming the line and what is wrong with it; no store is made |
 | A move of the record onto a server stops partway | The clone still records on its local file, or, once the whole record is there, is refused saying it moved; `rigger reset --onto` run again finishes it, copying what the server lacks and no record twice |
 | Two clones would work under one scratch root | The second `rigger run` or `rigger critique` refuses, naming both clones, before it writes anything |
+| A second `rigger critique` starts on a spec whose meeting is open in that clone | It refuses, naming the lock, and starts no session; the first goes on |
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |
 | Gate command itself errors (not just fails) | Gate engine wraps the run; a throwing command -> `{pass:false, evidence:"gate errored: ..."}`; never crashes the loop |

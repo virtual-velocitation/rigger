@@ -46,8 +46,8 @@ of its own with the seat's persona and model and the critic's read-only tools: i
 and record nothing. A session stays open until the meeting ends. What a seat says is recorded as its
 turn, printed, and given to every other seat in its open session once that seat's own turn under way
 has ended, and it answers there. Your decisions reach the seats the same way. A seat whose session
-has ended is started again in a new one, handed the record, and the call says so; under a host that
-keeps no session open every turn is held so.
+has ended, or was lost in mid turn, is started again in a new one, handed the record, and the call says
+so; under a host that keeps no session open every turn is held so.
 
 A seat is started with the text, the requests that stand, set apart from the rest, the seats' names,
 every turn of this spec's meeting so far with who made it and on which text, every other decision
@@ -93,11 +93,13 @@ The call ends by saying where the meeting stands:
 It exits 0 whichever it says, and every session is ended then: a seat still speaking has no turn
 recorded. Where the spec's file holds another text by then, one more line says so, and whether no seat
 has spoken on it: that text needs a meeting of its own before a run. On a settled or closed text the
-call starts no seat. A seat whose session ends in an error or
-with no words has no turn recorded: the call stops with that error. A call that ended, however it
+call starts no seat. A seat whose session dies in mid turn, goes silent past its bound, or ends its turn
+with no words has no turn recorded: the call says why and starts that seat again. Where the seat is lost
+so once more, with no turn between, the call stops with that error. A call that ended, however it
 ended, holds nobody: the next goes on from what is recorded and asks only the seats that owe a turn.
-Hold one call on a spec at a time: a second starts sessions of its own, and a seat then speaks
-twice.
+While a call holds a spec's meeting, a second on that spec in the same clone is refused and starts
+nothing: answer in the first, or end it. Two clones that share a record may each hold the meeting, and a
+seat may then speak twice.
 
 ## Answer
 
