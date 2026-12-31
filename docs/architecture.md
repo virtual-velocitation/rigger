@@ -394,7 +394,12 @@ prompt gives it what the run set out to do and every piece with its account, rec
 and `changed`, what was dropped included. Only that run's check-in may record it, it owes one even
 where it had nothing to change, and a hand-back without one is refused as a piece's is. The stage's own
 review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
-is who checked or refused it: no second record says so. `run::accounts::closing` is the one read of it,
+is who checked or refused it: no second record says so. This project's check-in, and the one
+`rigger setup` writes, declares a review of one, the adjudicator alone, told that no other reviewer
+went before it; a check-in that declares none is reviewed by `defaults.review`. A refusal of the
+account holds in every round: every item of a check-in's reject holds it back, outside the delta a
+later round reviewed and marked no correctness defect too, and none goes to the operator.
+`run::accounts::closing` is the one read of it,
 and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
 workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
 ended without one reads "no closing account was written", and one from before accounts "not recorded".

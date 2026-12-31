@@ -478,6 +478,7 @@ impl RunCtx<'_> {
                 delta,
                 required: prior_required.to_vec(),
                 audit: audit_id(&st.name, attempt),
+                check_in: self.owes_account(st) == Some(AccountOf::Run),
             });
         // AN UNCHANGED TREE KEEPS ITS APPROVE: a later round judging the tree the round it
         // reviews from approved reuses that approve and spawns no reviewer
@@ -728,7 +729,8 @@ impl RunCtx<'_> {
     /// evidence is [`CONVERGED`] above the verdict text, so the notes that round upheld are
     /// read from it like an approve's. Returns the verdict, its reason, the REQUIRED list the
     /// next round holds the unit to, and the choice the reject states, none when it converges. A
-    /// first round's reject keeps every item, and so does a reject blaming infrastructure.
+    /// first round's reject keeps every item, and so do the check-in's and a reject blaming
+    /// infrastructure.
     /// `ordinal` is the stage run's infra retry ordinal, so an infra rerun's review records its
     /// own lessons.
     pub(super) fn split_reject(
@@ -1842,6 +1844,9 @@ impl RunCtx<'_> {
         packet: &str,
         told: Option<ChoiceTold<'_>>,
     ) -> Result<(bool, String, String), Error> {
+        // A check-in's adjudicator is told after its contract what holds the check-in back, and,
+        // with an empty `roster`, that it is its round's one reviewer ([`check_in_contract`]).
+        //
         // Unlike the other tiers the adjudicator's result IS the verdict, so it is read
         // here (not discarded). `run_reviewer` guarantees it is non-degenerate before it
         // is judged (Gap 18): an empty/whitespace-only verdict is an infrastructure fault
@@ -1855,10 +1860,13 @@ impl RunCtx<'_> {
         // driven) - so it carries the SAME reviewer discipline those two tiers get via
         // `review_protocol` (spec 103, criterion 6), appended directly here, its build cache
         // sentence included exactly when its spawn at `dir` carries a build cache.
+        let check_in = (self.owes_account(st) == Some(AccountOf::Run))
+            .then(|| check_in_contract(roster.is_empty()));
         let prompt = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             self.review_base_prompt(st, dir, attempt, packet)?,
             adjudicator_contract(self.reviewer_has_build_cache(dir)?, told),
+            check_in.unwrap_or_default(),
             round.map(ReviewRound::block).unwrap_or_default()
         );
         let resume = round

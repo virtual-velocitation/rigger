@@ -18545,6 +18545,7 @@ fn a_later_round_counts_as_finders_the_members_any_earlier_round_upheld() {
             pattern: String::new(),
         }],
         audit: String::new(),
+        check_in: false,
     };
     let finders = |members: &[&String]| {
         Some(
@@ -18703,6 +18704,7 @@ fn a_round_blocks_on_an_item_whose_path_names_its_delta_in_any_spelling() {
         delta: vec!["src/fix.rs".to_string(), accented.to_string()],
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     let item = |path: &str, correctness: bool| RequiredItem {
         path: path.to_string(),
@@ -26646,6 +26648,7 @@ fn an_infra_rerun_records_its_own_operator_lessons() {
         delta: vec!["fix1.rs".into()],
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     for (ordinal, finding) in [(0, "reword the doc comment"), (1, "rename the helper")] {
         let reject = format!(
@@ -26700,6 +26703,7 @@ fn a_conductor_lesson_that_names_no_file_names_the_runs_spec() {
             delta: vec!["fix1.rs".into()],
             required: Vec::new(),
             audit: String::new(),
+            check_in: false,
         };
         let reject = r#"{"verdict":"reject","required":[{"finding":"reword the doc comment","path":"","correctness":false}]}"#;
         ctx.split_reject("implement", 1, 0, Some(&round), reject.to_string())
@@ -49889,6 +49893,7 @@ fn a_review_packet_names_a_range_it_cannot_read() {
         delta: Vec::new(),
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     let store_over = |base_tip: &str| {
         let st = Store::open(":memory:").unwrap();
@@ -55684,6 +55689,19 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             ),
         ),
         (
+            "a check-in's adjudicator that reviews after others",
+            check_in_contract(false),
+            picks.rendered("conductor::check_in_contract", &["CHECK_IN_ACCOUNT"]),
+        ),
+        (
+            "a check-in's adjudicator that no other reviewer went before",
+            check_in_contract(true),
+            picks.rendered(
+                "conductor::check_in_contract",
+                &["CHECK_IN_ACCOUNT", "CHECK_IN_ALONE"],
+            ),
+        ),
+        (
             "the finding protocol of a spawn carrying a build cache",
             review_protocol("{actor}", true),
             review(&[
@@ -55998,6 +56016,7 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
             delta: strings(delta),
             required,
             audit: "{audit}".to_string(),
+            check_in: false,
         }
         .block()
     };
@@ -56155,6 +56174,25 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
                 ),
                 fill(&round(&["PATTERN_LABEL"]), &[("shape", "s\\nt")]),
                 round(&["ROUND_PATTERN", "ROUND_OUTSIDE_DELTA"])
+            ),
+        ),
+        (
+            "a check-in's review round, which every item holds back",
+            ReviewRound {
+                base: "{base}".to_string(),
+                delta: Vec::new(),
+                required: Vec::new(),
+                audit: "{audit}".to_string(),
+                check_in: true,
+            }
+            .block(),
+            format!(
+                "{}{}",
+                fill(
+                    &round(&["ROUND_LEAD_IN"]),
+                    &[("delta", &round(&["DELTA_NONE"]))]
+                ),
+                round(&["ROUND_REQUIRED_NONE", "ROUND_CHECK_IN"])
             ),
         ),
         (
@@ -57401,7 +57439,7 @@ const REFUSED_ACCOUNT: &str = r#"{"verdict":"reject","required":[{"finding":"the
 
 /// A driven run of one piece and its check-in of two attempts, which `judge` reviews `alone` or,
 /// else, after the default panel's `lens`, its adjudicator answering `verdicts` in attempt order.
-/// The check-in's first writer changes `sweep.rs` and its second changes nothing, each recording a
+/// The run's start records its base and its workflow. The check-in's first writer changes `sweep.rs` and its second changes nothing, each recording a
 /// closing account of its own. Returns the run's state, the driver and the run's records.
 fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>) {
     let asked = vec![SWEEP_CRITERIA[0].to_string()];
@@ -57414,8 +57452,17 @@ fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>
             ..Default::default()
         };
     }
+    let repo = temp_git_project_with_commit();
     let st = Store::open(":memory:").unwrap();
-    let run_id = crate::run_store::ensure_started(&st, &asked).unwrap();
+    let base = git_head(repo.path().to_str().unwrap());
+    let recorded = crate::run::Definition {
+        hash: "",
+        workflow: &recorded_workflow(&cfg.workflow),
+    };
+    let started =
+        crate::run_store::ensure_started_pinned(&st, &asked, recorded, false, "", &base, "")
+            .unwrap();
+    let run_id = started.run().to_string();
     let unit = sweep_unit(1);
     let mut driver = approving_panel_stub(&["lens"]);
     for (n, verdict) in (0..).zip(verdicts) {
@@ -57437,7 +57484,6 @@ fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>
         let changes = changes.into_iter().map(str::to_string).collect();
         driver.write_files_by_spawn_id.insert(id, changes);
     }
-    let repo = temp_git_project_with_commit();
     let deps = Deps {
         run_branch: branch_of(repo.path().to_str().unwrap()),
         repo: repo.path().to_str().unwrap().to_string(),
@@ -57450,7 +57496,8 @@ fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>
 
 /// A REFUSAL OF THE ACCOUNT HOLDS IN EVERY ROUND (spec 310): a later round's reject of a
 /// check-in's account over an unchanged tree stays a reject, whatever mark its item carries, and
-/// nothing goes to the operator. The record says who checked the account either way.
+/// nothing goes to the operator. The record says who approved the account; the stub records no
+/// spawn request, by which the record knows whose refusal it was.
 #[test]
 fn a_refusal_of_a_check_ins_account_holds_it_back_in_every_round() {
     let judge = || "judge".to_string();
@@ -57459,7 +57506,7 @@ fn a_refusal_of_a_check_ins_account_holds_it_back_in_every_round() {
             "refused twice",
             REFUSED_ACCOUNT,
             ledger::Status::Escalated,
-            accounts::Checked::RefusedBy(judge()),
+            accounts::Checked::Nobody,
         ),
         (
             "refused, then approved",

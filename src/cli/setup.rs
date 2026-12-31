@@ -2105,6 +2105,7 @@ const SCAFFOLD_WORKFLOW: &str =
     "# Scaffolded by `rigger init`. A worked plan -> implement pipeline where the\n\
 # review is PER UNIT: each unit implements, three-tier-reviews ITSELF (lenses ->\n\
 # adversary -> adjudicator via defaults.review), and integrates in one lifecycle.\n\
+# The check-in that closes the run is reviewed by the adjudicator alone.\n\
 # Its gates come from the gate template set matching this project's language, in\n\
 # the template root `rigger init --template <dir>` names; with none, it declares\n\
 # no gates.\n\
@@ -2186,6 +2187,10 @@ checkin:\n    \
 needs: [implement]\n    \
 agent: @IMPLEMENTER@\n    \
 max_retries: 2          # attempt bound: the gates, one remediation round, the gates again\n    \
+# One reviewer checks in, over the whole run and its closing account: each piece\n    \
+# was already reviewed by defaults.review.\n    \
+review:\n      \
+adjudicator: adjudicator\n    \
 gates: @CHECKIN_GATES@\n    \
 on_pass: merge\n    \
 coverage: \"the whole spec diff passes every gate on the merged tree\"\n";
@@ -2633,8 +2638,10 @@ isolation: none\n\
 recurse: true\n\
 advisor: false\n\
 ---\n\
-You are the adjudicator (tier 3), the neutral final judge. Weigh the expert lenses\n\
-against the adversary and decide who wins. Be neutral in tone, and weigh every\n\
+You are the adjudicator (tier 3), the neutral final judge. Where expert lenses and\n\
+an adversary reviewed before you, weigh them against each other and decide who wins;\n\
+where your prompt says no other reviewer went before you, you are the one reviewer:\n\
+check what it asks you to check. Be neutral in tone, and weigh every\n\
 finding you uphold against the review rule of the working discipline, no matter\n\
 which side flagged it: one in a blocking class is a reject, any other a note that\n\
 never blocks. When you reject, say exactly what must change and its class.\n\
