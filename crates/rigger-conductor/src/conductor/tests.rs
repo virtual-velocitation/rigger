@@ -19231,6 +19231,7 @@ fn a_later_round_counts_as_finders_the_members_any_earlier_round_upheld() {
             pattern: String::new(),
         }],
         audit: String::new(),
+        check_in: false,
     };
     let finders = |members: &[&String]| {
         Some(
@@ -19389,6 +19390,7 @@ fn a_round_blocks_on_an_item_whose_path_names_its_delta_in_any_spelling() {
         delta: vec!["src/fix.rs".to_string(), accented.to_string()],
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     let item = |path: &str, correctness: bool| RequiredItem {
         path: path.to_string(),
@@ -27332,6 +27334,7 @@ fn an_infra_rerun_records_its_own_operator_lessons() {
         delta: vec!["fix1.rs".into()],
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     for (ordinal, finding) in [(0, "reword the doc comment"), (1, "rename the helper")] {
         let reject = format!(
@@ -27386,6 +27389,7 @@ fn a_conductor_lesson_that_names_no_file_names_the_runs_spec() {
             delta: vec!["fix1.rs".into()],
             required: Vec::new(),
             audit: String::new(),
+            check_in: false,
         };
         let reject = r#"{"verdict":"reject","required":[{"finding":"reword the doc comment","path":"","correctness":false}]}"#;
         ctx.split_reject("implement", 1, 0, Some(&round), reject.to_string())
@@ -50588,6 +50592,7 @@ fn a_review_packet_names_a_range_it_cannot_read() {
         delta: Vec::new(),
         required: Vec::new(),
         audit: String::new(),
+        check_in: false,
     };
     let store_over = |base_tip: &str| {
         let st = Store::open(":memory:").unwrap();
@@ -56387,6 +56392,19 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             ),
         ),
         (
+            "a check-in's adjudicator that reviews after others",
+            check_in_contract(false),
+            picks.rendered("conductor::check_in_contract", &["CHECK_IN_ACCOUNT"]),
+        ),
+        (
+            "a check-in's adjudicator that no other reviewer went before",
+            check_in_contract(true),
+            picks.rendered(
+                "conductor::check_in_contract",
+                &["CHECK_IN_ACCOUNT", "CHECK_IN_ALONE"],
+            ),
+        ),
+        (
             "the finding protocol of a spawn carrying a build cache",
             review_protocol("{actor}", true),
             review(&[
@@ -56730,6 +56748,7 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
             delta: strings(delta),
             required,
             audit: "{audit}".to_string(),
+            check_in: false,
         }
         .block()
     };
@@ -56887,6 +56906,25 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
                 ),
                 fill(&round(&["PATTERN_LABEL"]), &[("shape", "s\\nt")]),
                 round(&["ROUND_PATTERN", "ROUND_OUTSIDE_DELTA"])
+            ),
+        ),
+        (
+            "a check-in's review round, which every item holds back",
+            ReviewRound {
+                base: "{base}".to_string(),
+                delta: Vec::new(),
+                required: Vec::new(),
+                audit: "{audit}".to_string(),
+                check_in: true,
+            }
+            .block(),
+            format!(
+                "{}{}",
+                fill(
+                    &round(&["ROUND_LEAD_IN"]),
+                    &[("delta", &round(&["DELTA_NONE"]))]
+                ),
+                round(&["ROUND_REQUIRED_NONE", "ROUND_CHECK_IN"])
             ),
         ),
         (
@@ -58125,4 +58163,180 @@ fn a_finding_line_escapes_what_its_reviewer_wrote() {
         section.contains(&format!("- {{by}} (f-one): {escaped}\n")),
         "the findings section escapes a summary's newline: {section}"
     );
+}
+
+/// A reject whose one item refuses the closing account, marked no correctness defect and about no
+/// file.
+const REFUSED_ACCOUNT: &str = r#"{"verdict":"reject","required":[{"finding":"the account says the docs changed","path":"","correctness":false}]}"#;
+
+/// A driven run of one piece and its check-in of two attempts, which `judge` reviews `alone` or,
+/// else, after the default panel's `lens`, its adjudicator answering `verdicts` in attempt order.
+/// The run's start records its base and its workflow. The check-in's first writer changes `sweep.rs` and its second changes nothing, each recording a
+/// closing account of its own. Returns the run's state, the driver and the run's records.
+fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>) {
+    let asked = vec![SWEEP_CRITERIA[0].to_string()];
+    let mut cfg = reviewed_checkin_cfg();
+    let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
+    checkin.max_retries = 2;
+    if alone {
+        checkin.review = config::ReviewPanel {
+            adjudicator: "judge".into(),
+            ..Default::default()
+        };
+    }
+    let repo = temp_git_project_with_commit();
+    let st = Store::open(":memory:").unwrap();
+    let base = git_head(repo.path().to_str().unwrap());
+    let recorded = crate::run::Definition {
+        hash: "",
+        workflow: &recorded_workflow(&cfg.workflow),
+    };
+    let started =
+        crate::run_store::ensure_started_pinned(&st, &asked, recorded, false, "", &base, "")
+            .unwrap();
+    let run_id = started.run().to_string();
+    let unit = sweep_unit(1);
+    let mut driver = approving_panel_stub(&["lens"]);
+    for (n, verdict) in (0..).zip(verdicts) {
+        let judge = spawn_id("checkin", ROLE_ADJUDICATOR, n);
+        (driver.output_by_spawn_id).insert(judge, verdict.to_string());
+    }
+    let mut told = vec![(
+        spawn_id(&unit, ROLE_IMPLEMENTER, 0),
+        piece_account(&unit, "It reads faster.", ""),
+        Some("slice.rs"),
+    )];
+    for (n, changes) in [(0, Some("sweep.rs")), (1, None)] {
+        let account = closing_body(&run_id, &format!("Try {n}."));
+        told.push((spawn_id("checkin", ROLE_IMPLEMENTER, n), account, changes));
+    }
+    for (id, account, changes) in told {
+        let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
+        driver.emits_by_spawn_id.insert(id.clone(), emits);
+        let changes = changes.into_iter().map(str::to_string).collect();
+        driver.write_files_by_spawn_id.insert(id, changes);
+    }
+    let deps = Deps {
+        run_branch: branch_of(repo.path().to_str().unwrap()),
+        repo: repo.path().to_str().unwrap().to_string(),
+        ..stub_deps(&st, &driver, asked)
+    };
+    let rs = run(&cfg, &deps).unwrap();
+    let events = run_log(&st);
+    (rs, driver, events)
+}
+
+/// A REFUSAL OF THE ACCOUNT HOLDS IN EVERY ROUND (spec 310): a later round's reject of a
+/// check-in's account over an unchanged tree stays a reject, whatever mark its item carries, and
+/// nothing goes to the operator. The record says who approved the account; the stub records no
+/// spawn request, by which the record knows whose refusal it was.
+#[test]
+fn a_refusal_of_a_check_ins_account_holds_it_back_in_every_round() {
+    let judge = || "judge".to_string();
+    let rows = [
+        (
+            "refused twice",
+            REFUSED_ACCOUNT,
+            ledger::Status::Escalated,
+            accounts::Checked::Nobody,
+        ),
+        (
+            "refused, then approved",
+            r#"{"verdict":"approve"}"#,
+            ledger::Status::Integrated,
+            accounts::Checked::By(judge()),
+        ),
+    ];
+    for alone in [true, false] {
+        for (case, second, status, checked) in rows.clone() {
+            let case = format!("{case}, alone: {alone}");
+            let (rs, _, events) = run_checked_in(alone, &[REFUSED_ACCOUNT, second]);
+            assert_eq!(rs.units["checkin"].status, status, "{case}");
+            assert_eq!(
+                lessons_about(&events, ""),
+                Vec::<Value>::new(),
+                "{case}: nothing goes to the operator"
+            );
+            let account = a_closing_account_of(&rs.run_id, "Try 1.");
+            assert_eq!(
+                accounts::closing(&events),
+                accounts::Closing::Written(account, checked),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A check-in's adjudicator is told that a wrong account blocks, and, where no other reviewer went
+/// before it, that and what it checks; a later round of a check-in is told that every item holds
+/// it back. A piece's reviewers are told none of it. The first round reads the whole run and its
+/// closing account, and a later round what a later round reads of any piece.
+#[test]
+fn a_check_ins_reviewers_are_told_what_holds_it_back_and_a_lone_one_that_none_went_before() {
+    let lens = lens_role("lens");
+    for alone in [true, false] {
+        let case = format!("alone: {alone}");
+        let approve = r#"{"verdict":"approve"}"#;
+        let (rs, driver, _) = run_checked_in(alone, &[REFUSED_ACCOUNT, approve]);
+        assert_eq!(
+            rs.units["checkin"].status,
+            ledger::Status::Integrated,
+            "{case}"
+        );
+        let mut reviewers = driver.spawn_ids();
+        reviewers.retain(|id| spawn::unit_of(id) == Some("checkin"));
+        reviewers.retain(|id| [ROLE_ADJUDICATOR, lens.as_str()].contains(&spawn::spawn_role(id)));
+        let ran = |n: u32| {
+            let judge = spawn_id("checkin", ROLE_ADJUDICATOR, n);
+            let before = (!alone).then(|| spawn_id("checkin", &lens, n));
+            before.into_iter().chain([judge])
+        };
+        assert_eq!(
+            reviewers,
+            ran(0).chain(ran(1)).collect::<Vec<_>>(),
+            "{case}"
+        );
+        // The piece's review comes first, then the check-in's two rounds.
+        let judged = driver.prompts_for("judge");
+        let told: Vec<(bool, bool)> = (judged.iter())
+            .map(|p| (p.contains(CHECK_IN_ACCOUNT), p.contains(CHECK_IN_ALONE)))
+            .collect();
+        assert_eq!(
+            told,
+            [(false, false), (true, alone), (true, alone)],
+            "{case}"
+        );
+        for prompt in driver.prompts_for("lens") {
+            assert!(
+                !prompt.contains(CHECK_IN_ACCOUNT) && !prompt.contains(CHECK_IN_ALONE),
+                "{case}: {prompt}"
+            );
+        }
+        for (n, prompt) in (0..).zip(&judged[1..]) {
+            let id = spawn_id("checkin", ROLE_ADJUDICATOR, n);
+            let (from, task) = driver.resume_of(&id).expect("the adjudicator ran");
+            let task = if from.is_empty() {
+                prompt.clone()
+            } else {
+                task
+            };
+            let account = a_closing_account_of(&rs.run_id, &format!("Try {n}."));
+            assert!(
+                task.contains(&closing_block(&account)),
+                "{case} {n}: {task}"
+            );
+            let later = n == 1;
+            assert_eq!(
+                (
+                    task.contains("LATER REVIEW ROUND"),
+                    task.contains(ROUND_CHECK_IN),
+                    task.contains(ROUND_OUTSIDE_DELTA),
+                ),
+                (later, later, false),
+                "{case} {n}: {task}"
+            );
+        }
+        let whole = ["slice.rs", "sweep.rs"].map(|file| judged[1].contains(file));
+        assert_eq!(whole, [true, true], "{case}: {}", judged[1]);
+    }
 }

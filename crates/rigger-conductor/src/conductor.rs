@@ -9537,6 +9537,14 @@ fn adjudicator_contract(carries_cache: bool, told: Option<ChoiceTold<'_>>) -> St
     )
 }
 
+/// What a check-in's adjudicator is told after its [`adjudicator_contract`]: that a wrong closing
+/// account blocks and, where it is `alone`, no other reviewer having gone before it in its round,
+/// what it checks by itself.
+fn check_in_contract(alone: bool) -> String {
+    let lone = if alone { CHECK_IN_ALONE } else { "" };
+    format!("{CHECK_IN_ACCOUNT}{lone}")
+}
+
 /// The block the check-in stage's first prompt carries when the run's review upheld any
 /// finding (`notes`, from [`run_notes`]): each note once, with its locations and text, each
 /// escaped ([`debug_escaped`]) as a reviewer wrote it, and what the stage does with them. Empty
@@ -9602,14 +9610,18 @@ struct ReviewRound {
     /// The DecisionMade id ([`audit_id`]) each REQUIRED pattern item's line names as this
     /// attempt's implementer's audit record.
     audit: String,
+    /// Whether the unit is the run's check-in, which every item of a reject holds back, so a
+    /// refusal of the closing account holds in every round.
+    check_in: bool,
 }
 
 impl ReviewRound {
-    /// Whether `item` holds the unit back on this round: a correctness defect anywhere, or any
-    /// finding whose path names a file of the delta this round reviewed ([`required_names`]).
-    /// Every other item is the operator's.
+    /// Whether `item` holds the unit back on this round: any item of the run's check-in, else a
+    /// correctness defect anywhere, or any finding whose path names a file of the delta this round
+    /// reviewed ([`required_names`]). Every other item is the operator's.
     fn blocks(&self, item: &RequiredItem) -> bool {
-        item.correctness
+        self.check_in
+            || item.correctness
             || self
                 .delta
                 .iter()
@@ -9617,8 +9629,8 @@ impl ReviewRound {
     }
 
     /// The block every review tier's prompt ends with on this round: what it reviews (the
-    /// delta, each path escaped ([`debug_escaped`]), and the REQUIRED list) and the rule that
-    /// splits what it finds outside the delta.
+    /// delta, each path escaped ([`debug_escaped`]), and the REQUIRED list) and the rule for
+    /// what it finds outside the delta, which the check-in's holds back too.
     fn block(&self) -> String {
         let delta = if self.delta.is_empty() {
             DELTA_NONE.to_string()
@@ -9636,8 +9648,13 @@ impl ReviewRound {
                 )
             )
         };
+        let outside = if self.check_in {
+            ROUND_CHECK_IN
+        } else {
+            ROUND_OUTSIDE_DELTA
+        };
         format!(
-            "{}{required}{ROUND_OUTSIDE_DELTA}",
+            "{}{required}{outside}",
             fill(ROUND_LEAD_IN, &[("base", &self.base), ("delta", &delta)])
         )
     }
