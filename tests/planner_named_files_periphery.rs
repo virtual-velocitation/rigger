@@ -58,7 +58,7 @@ const UNITS: [(&str, &str); 2] = [
 
 /// A FILE NOT YET WRITTEN IS THE UNIT'S (spec 312): given a plan of two units, each naming after its
 /// criterion a file no tree holds, when `rigger run` drives it, then each unit's recorded radius is
-/// that file. Where both name the same file the plan review is told that they share it, the second
+/// that file, recorded as named by its planner and not as seeded in its prompt. Where both name the same file the plan review is told that they share it, the second
 /// starts only once the first has landed, and the first is reviewed in full, since the run branch
 /// holds none of its files, and the second by the light panel, since the first landed the file by
 /// then, which the checkout the run was started from does not hold. Where they name
@@ -161,11 +161,14 @@ fn units_naming_a_file_not_yet_written_share_it_run_apart_and_are_reviewed_by_wh
             payloads
         };
         for (at, (unit, _)) in UNITS.into_iter().enumerate() {
+            // What its prompt was seeded on, which no file that stands nowhere is, the files its
+            // planner named for it, by which two clones are told that their pieces meet, and its radius.
             let radii: Vec<Value> = of_unit(unit, "BlastRadiusComputed")
                 .into_iter()
-                .map(|radius| radius["safe"].clone())
+                .map(|radius| json!([radius["precise"], radius["named"], radius["safe"]]))
                 .collect();
-            assert_eq!(radii, [json!([files[at]])], "{files:?}: {unit}'s radius");
+            let recorded = json!([[], [files[at]], [files[at]]]);
+            assert_eq!(radii, [recorded], "{files:?}: {unit}'s radius");
 
             let routed: Vec<Value> = of_unit(unit, "UnitStatus")
                 .into_iter()
