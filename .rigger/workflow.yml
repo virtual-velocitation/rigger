@@ -128,15 +128,15 @@ build:
   env: {CARGO_BUILD_JOBS: "{jobs}", CARGO_TARGET_DIR: "{build_cache}", CARGO_PROFILE_DEV_DEBUG: "line-tables-only"}
 
 gates:                      # the project's verification library, referenced by name
-  # fmt, clippy and build cover every workspace crate, never the root package alone: a bare
-  # `cargo clippy` or `cargo build` here reaches only the root package, so no crate's own code
-  # would be linted or built under any unit. `fmt` checks every tracked Rust file by its own
+  # fmt and clippy cover every workspace crate, never the root package alone: a bare
+  # `cargo clippy` here reaches only the root package, so no crate's own code would be linted
+  # under any unit. No gate only builds: clippy checks every target, and the test and boundary
+  # gates build what they run. `fmt` checks every tracked Rust file by its own
   # crate's edition, never only the files cargo fmt's module walk reaches: some rustfmt releases
   # do not walk into a module declared inside `std::cfg_select!`, as the per-OS adapters are
   # (.rigger/gates/fmt.sh says how).
   fmt:    { run: "sh .rigger/gates/fmt.sh",                              kind: core }
   clippy: { run: "cargo clippy --workspace --all-targets -- -D warnings", kind: core }
-  build:  { run: "cargo build --workspace",                              kind: core }
   # The test gate runs the tests of what a change touched, side by side under nextest, then the
   # doc tests of the libraries it touched, with the container runtime snippet
   # (.rigger/gates/container-env.sh) sourced first so the container-backed tests run instead of
@@ -246,7 +246,7 @@ stages:
   #    pair of this repo's unit radii overlaps, so `partition: by-blast-radius` would run
   #    every unit alone. Each unit's complete lifecycle runs inside this one stage:
   #    red -> green is enforced around the change, the full gate set
-  #    (fmt + clippy + build + test + style) must pass, THEN
+  #    (fmt + clippy + test + style) must pass, THEN
   #    the unit reviews ITSELF through `defaults.review`'s three tiers, and only on adjudicator-approve + green gates
   #    does it integrate (on_pass: merge). A reject or a gate failure feeds back into
   #    this same unit's remediation loop (re-ground, re-implement with the feedback)
@@ -256,7 +256,7 @@ stages:
     needs: [plan-critique]
     agent: rust-engineer
     strategy: fan-out
-    gates: [fmt, clippy, build, test, style, no-os-kill,
+    gates: [fmt, clippy, test, style, no-os-kill,
             no-new-event-type, boundary, red-before-green]
     on_pass: merge
     coverage: "each unit is implemented, three-tier-reviews itself, and integrates on a green workspace"
@@ -274,7 +274,7 @@ stages:
     agent: rust-engineer
     max_retries: 2          # an ATTEMPT bound like defaults.max_retries: the gates, one remediation round, the gates again
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
-    gates: [fmt, clippy, build, test-spec, style-spec, no-os-kill-spec,
+    gates: [fmt, clippy, test-spec, style-spec, no-os-kill-spec,
             no-new-event-type-spec, boundary]
     on_pass: merge
     coverage: "the whole spec diff passes every gate on the merged tree"
