@@ -951,6 +951,75 @@ stages:
         );
     }
 
+    /// THE SEATS of a spec's meeting (spec 229): the critic, the fan-out stage's agent, the
+    /// declared test author, then each lens of `defaults.review`, each persona once. A workflow
+    /// with no critic has none, whatever else it names.
+    #[test]
+    fn the_seats_are_the_critic_the_implementer_the_test_author_then_each_lens() {
+        // A stage that fans out nothing and sorts ahead of the template, the template itself,
+        // and a plan critique whose adversary is the critic and whose adjudicator has no seat.
+        let stages = |implementer: &str| {
+            format!(
+                "stages:\n{PLAN}  checkin:\n    agent: closer\n    needs: [implement]\n  \
+                 implement:\n    agent: {implementer}\n    strategy: fan-out\n    needs: [plan]\n  \
+                 plan-critique:\n    needs: [plan]\n    adversary: critic\n    adjudicator: judge\n"
+            )
+        };
+        let full = "defaults:\n  test_author: author\n  review:\n    lenses: [a, b]\n    \
+                    adversary: other\n    adjudicator: chair\n";
+        // (the case, the workflow, its seats)
+        let rows: [(&str, String, &[&str]); 7] = [
+            (
+                "a persona in every place, in order",
+                format!("{full}{}", stages("worker")),
+                &["critic", "worker", "author", "a", "b"],
+            ),
+            (
+                "the lenses of a panel declared as steps, step by step",
+                format!(
+                    "defaults:\n  review:\n    steps: [{{ lenses: [b] }}, {{ adversary: other }}, \
+                     {{ lenses: [a, b] }}, {{ adjudicator: chair }}]\n{}",
+                    stages("worker")
+                ),
+                &["critic", "worker", "b", "a"],
+            ),
+            (
+                "the implementer is the critic and the test author is a lens",
+                format!(
+                    "defaults:\n  test_author: a\n  review:\n    lenses: [critic, a]\n{}",
+                    stages("critic")
+                ),
+                &["critic", "a"],
+            ),
+            (
+                "a critic read from defaults.review, with no gate",
+                format!(
+                    "defaults:\n  review:\n    lenses: [a]\n    adversary: critic\nstages:\n  \
+                     implement:\n    agent: worker\n    strategy: fan-out\n"
+                ),
+                &["critic", "worker", "a"],
+            ),
+            (
+                "a critic and none of the others, a stage that does not fan out included",
+                "defaults:\n  review:\n    adversary: critic\nstages:\n  a:\n    agent: worker\n"
+                    .to_string(),
+                &["critic"],
+            ),
+            (
+                "no critic, with every other place filled",
+                "defaults:\n  test_author: author\n  review:\n    lenses: [a]\n    \
+                 adjudicator: chair\nstages:\n  implement:\n    agent: worker\n    \
+                 strategy: fan-out\n"
+                    .to_string(),
+                &[],
+            ),
+            ("nothing at all", "stages: {}\n".to_string(), &[]),
+        ];
+        for (case, yaml, seats) in rows {
+            assert_eq!(meeting_seats(&workflow(&yaml)), seats, "{case}");
+        }
+    }
+
     /// Under no gate adversary of its own, the critic is the first adversary step of
     /// `defaults.review`: the list form's rows, each over a workflow with no gate and one whose
     /// gate names no adversary. A key beside the list is not read, as `steps` does not read it.
