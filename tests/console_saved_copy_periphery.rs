@@ -334,8 +334,8 @@ fn a_saved_run_opens_with_nothing_to_ask() {
     }
 }
 
-/// WHERE AN ADDRESS INSIDE A COPY LEADS, opened at or followed in the open file: the saved run's
-/// address, one of the Briefing alone, none at all and one of a view the page does not have show the
+/// WHERE AN ADDRESS INSIDE A COPY LEADS, opened at or followed in the file, open or still opening: the
+/// saved run's address, one of the Briefing alone, none at all and one of a view the page does not have show the
 /// run; every other view says that it needs the dashboard; and what an address names that the copy
 /// does not hold, another run, a part of the code, a record, the memory or a moment, is named as not
 /// in it. No request is made, no list is drawn and nothing is said not to have been read.
@@ -428,16 +428,20 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
             ("opened at", address, "brief"),
             ("sent to", "#/theater", "theater"),
             ("sent to, from what is lacking,", "#/brief/r8?at=1", "brief"),
+            ("sent to, while it still opens,", "#/theater", "brief"),
         ] {
-            let follow = if how == "opened at" {
-                String::new()
-            } else {
-                format!("location.hash = {};", json!(address))
+            let sent = format!("location.hash = {};", json!(address));
+            let follow = match how {
+                "opened at" => String::new(),
+                "sent to, while it still opens," => {
+                    format!(r#"same(shownViews(), [], "it still opens"); {sent}"#)
+                }
+                _ => format!("await settle(); {sent}"),
             };
             let view = view.unwrap_or(standing);
             let drive = format!(
                 r##"
-                await settle(); {follow} await settle();
+                {follow} await settle();
                 same(shownViews(), [{view:?}], "the view");
                 same(saidBy(["addressView", "addressHeld", "addressMoment"]), {said}, "what is said");
                 const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", map: "Knowledge", plan: "Plan" }};

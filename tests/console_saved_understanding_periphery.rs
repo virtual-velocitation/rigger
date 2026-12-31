@@ -858,8 +858,8 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
     }
 }
 
-/// WHERE AN ADDRESS INSIDE THE FILE LEADS, opened at or followed in the open file: the map's, the
-/// memory's, that of the memory with its historical records, a listed record's and the Briefing's open
+/// WHERE AN ADDRESS INSIDE THE FILE LEADS, opened at or followed in the file, open or still opening: the
+/// map's, the memory's, that of the memory with its historical records, a listed record's and the Briefing's open
 /// there as on the page, with nothing said to be missing; and a run, a part of the code, a record no
 /// memory holds and a moment are each named as not in this copy, once, with the way back and nothing
 /// else in the place of what is missing.
@@ -912,10 +912,18 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
         ),
     ];
     for (address, view, stands, said, of_moment) in cases {
-        for (how, opened) in [("opened at", address), ("sent to", "#/plan")] {
+        for (how, opened, first) in [
+            ("opened at", address, "await settle();"),
+            ("sent to", "#/plan", "await settle();"),
+            (
+                "sent to, while it still opens,",
+                "#/plan",
+                r#"same(shownViews(), [], "it still opens");"#,
+            ),
+        ] {
             let drive = format!(
                 r##"
-                await settle(); location.hash = {address:?}; await settle();
+                {first} location.hash = {address:?}; await settle();
                 const PLACES = {{ map: ["groups", "part", "memory", "record"], brief: ["lists", "open"] }};
                 const by = function(id){{ return document.getElementById(id); }};
                 same([shownViews(), PLACES[{view:?}].filter(function(id){{ return !by(id).hidden; }})], [[{view:?}], [{stands:?}]], "what shows");
