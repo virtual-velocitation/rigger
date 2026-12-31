@@ -744,7 +744,7 @@ fn release_ready_lines(
         .unwrap_or_default()
 }
 
-/// `rigger watch [--interval <s>] [--once]` (spec 69, criterion 2): the
+/// `rigger watch [--interval <s>] [--once] [--notices]` (spec 69, criterion 2): the
 /// driver-independent watchdog. Gathers the store, process-table, and status truth
 /// [`watch::detect`] needs and prints one line per anomaly - naming signal, subject,
 /// and response - so an orchestrator armed on this command sees exactly what a
@@ -761,7 +761,8 @@ fn release_ready_lines(
 /// It is also the bell for what the orchestrators of the project's other clones say (spec 216): each
 /// message sent to this clone is printed as it arrives, by a [`Bell`] on a thread of its own, so neither
 /// `--interval` nor a slow poll holds one back, and those no session of the clone was given yet are
-/// printed first.
+/// printed first. With `--notices` (spec 226) a [`messages::notice`](rigger::messages::notice) of each is
+/// printed in place of its words, and everything else as without it.
 ///
 /// `--once` prints those messages and the CURRENT standing anomalies and exits (the cron/CI shape): a
 /// failure to read either here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
@@ -786,15 +787,20 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
     let WatchArgs {
         once,
         interval_secs,
+        notices,
     } = parse_watch_args(args)?;
 
+    let told = match notices {
+        true => rigger::messages::notice,
+        false => rigger::messages::line,
+    };
     let mut bell = Bell::default();
     if once {
         for message in bell.look()? {
-            println!("{}", rigger::messages::line(&message));
+            println!("{}", told(&message));
         }
     } else {
-        std::thread::spawn(move || bell.ring());
+        std::thread::spawn(move || bell.ring("watch", Bell::look, told));
     }
     let mut store = KeptStore::default();
     let mut dedup = watch::Dedup::new();

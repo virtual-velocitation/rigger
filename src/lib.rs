@@ -52,6 +52,9 @@ pub use rigger_driver::claude_auth;
 /// The one reader of the models the session host offers, which `rigger run` reads as it starts.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::claude_models;
+/// How the session host takes a push, by which `rigger mcp` wakes an idle session.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_driver::claude_push;
 /// The one reader of the lines a person typed in a session, which `rigger say --owner` passes on.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::claude_typed;

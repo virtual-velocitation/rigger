@@ -1,4 +1,5 @@
 use super::*;
+use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
 use rigger_domain::code_view::AdvanceCodeStore;
@@ -393,7 +394,8 @@ fn print_scaffold_pointer() {
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
 /// `127.0.0.1:<dash::DEFAULT_PORT>` - the port is single-sourced from the constant so this line
-/// and the fixture that asserts it cannot drift). Output text only; the dashboard's runtime
+/// and the fixture that asserts it cannot drift), and last how a session is started so that it takes
+/// the pushes of `rigger mcp` ([`claude_push::start_command`]). Output text only; the dashboard's runtime
 /// behavior is spec 19b's.
 fn print_orientation() {
     println!("to drive a run:");
@@ -410,6 +412,14 @@ fn print_orientation() {
     println!(
         "  rigger dash                     a read-only live dashboard at http://127.0.0.1:{}",
         dash::DEFAULT_PORT
+    );
+    println!(
+        "to have a Claude Code session here woken, while it is idle, by what another clone says:"
+    );
+    println!("  {}", claude_push::start_command());
+    println!(
+        "  start it so each time; any other session, a headless one too, is given a message at its \
+         next tool call"
     );
 }
 

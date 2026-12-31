@@ -3,8 +3,11 @@
 //! and messages, by which orchestrators of a project's clones talk) and a
 //! launched agent's own spawn-bound surface (`rigger mcp --spawn <id>`: emit, peers,
 //! ground, graph, progress, scratch, and say and messages, by which it posts what it has to say and is
-//! given what it was not told yet). A plain newline-delimited stdio loop - no async runtime needed.
+//! given what it was not told yet). A plain newline-delimited stdio loop - no async runtime needed. It sends
+//! nothing unasked itself: where the operator's session is of a host that takes a push, it declares that one
+//! comes and has what it was wired with begin ([`Server::with_push`]).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,7 +28,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
-use rigger_domain::messages::{Act, ClockTime, Saying, Talk};
+use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -108,6 +111,11 @@ pub struct Server<'a> {
     /// [`with_talk`](Server::with_talk). `None` when none is wired: each then reports that as its own
     /// tool-call error.
     talk: Option<&'a dyn Talk>,
+    /// How a host takes a push, and what begins the pushing, wired via [`with_push`](Server::with_push).
+    /// `None` where this server pushes nothing.
+    push: Option<(&'a dyn HostPush, &'a dyn Fn())>,
+    /// Whether a push was declared to a client that has not said yet that it is ready.
+    offered: Cell<bool>,
     /// The SEPARATE progress store (spec 14) `rigger_progress` records the bound spawn's
     /// activity lines to. `None` on a server started without one - `rigger_progress` then
     /// reports that as its own tool-call error.
@@ -159,6 +167,8 @@ impl<'a> Server<'a> {
             grounder_unavailable: None,
             lookup: None,
             talk: None,
+            push: None,
+            offered: Cell::new(false),
             progress: None,
             scratch_root: String::new(),
             spawn: None,
@@ -234,6 +244,15 @@ impl<'a> Server<'a> {
         self
     }
 
+    /// Wire the push by which an idle session is woken (spec 226): `host` says whether the client takes one
+    /// and what is declared to it then, and `begin` is called once such a client says it is ready, after
+    /// which pushes may be sent on the output beside the responses. Any other client is answered as by a
+    /// server with none wired.
+    pub fn with_push(mut self, host: &'a dyn HostPush, begin: &'a dyn Fn()) -> Self {
+        self.push = Some((host, begin));
+        self
+    }
+
     /// Bind this `Server` to one spawn (spec 104, `rigger mcp --spawn <id>`): the launched
     /// agent's own MCP server, so [`tool_list`](Server::tool_list)/
     /// [`call_tool`](Server::call_tool) switch to the spawn-bound surface's eight tools (see
@@ -245,7 +264,9 @@ impl<'a> Server<'a> {
         self
     }
 
-    /// Serve MCP over the given streams until the input closes (the client's stdin).
+    /// Serve MCP over the given streams until the input closes (the client's stdin). Each response is one
+    /// formatted write to `output`, so on a [`Stdout`](std::io::Stdout) that nobody holds locked it and a push
+    /// ([`with_push`](Server::with_push)) each go out whole.
     pub fn run(&self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         for line in input.lines() {
             let line = line?;
@@ -286,15 +307,25 @@ impl<'a> Server<'a> {
         };
         match method {
             "initialize" => id.map(|id| {
+                let mut capabilities = json!({"tools": {}});
+                if let Some(push) = self.offer_a_push(&msg["params"]["clientInfo"]["name"]) {
+                    capabilities["experimental"] = push;
+                }
                 ok(
                     id,
                     json!({
                         "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
+                        "capabilities": capabilities,
                         "serverInfo": {"name": "rigger", "version": "0.1.0"},
                     }),
                 )
             }),
+            "notifications/initialized" if id.is_none() => {
+                if let Some((_, begin)) = self.push.filter(|_| self.offered.take()) {
+                    begin();
+                }
+                None
+            }
             "tools/list" => id.map(|id| ok(id, json!({"tools": self.tool_list()}))),
             "tools/call" => {
                 // tools/call is a request, so it must carry an id; without one it
@@ -325,9 +356,18 @@ impl<'a> Server<'a> {
                 Some(self.call_tool(id, name, &args))
             }
             // Other methods with an id are unknown requests (-32601); methods
-            // without an id are notifications (initialized, etc.) and stay silent.
+            // without an id are notifications and stay silent.
             _ => id.map(|id| err(id, -32601, &format!("method not found: {method}"))),
         }
+    }
+
+    /// What is declared to the client that names itself `client` so as to push to it, `None` where nothing
+    /// is.
+    fn offer_a_push(&self, client: &Value) -> Option<Value> {
+        let (host, _) = self.push?;
+        let offered = host.offered(client.as_str()?);
+        self.offered.set(offered.is_some());
+        offered
     }
 
     /// The ONE authority for which [`Surface`] this instance answers as - see
@@ -2447,6 +2487,54 @@ mod tests {
         server.run(Cursor::new(input), &mut output).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("rigger_peers") && text.contains("rigger_ground"));
+    }
+
+    /// A PUSH IS DECLARED AND BEGUN FOR A HOST THAT TAKES ONE ALONE (spec 226): what is wired begins once, as
+    /// a client the push was declared to says it is ready, and any other client is answered as by a server
+    /// with none wired.
+    #[test]
+    fn a_push_begins_once_as_a_client_it_was_declared_to_is_ready() {
+        struct Waking;
+        impl HostPush for Waking {
+            fn offered(&self, client: &str) -> Option<Value> {
+                (client == "waking").then(|| json!({"wakes": {}}))
+            }
+            fn pushed(&self, _: &str) -> Value {
+                unreachable!("the server pushes nothing itself")
+            }
+        }
+        let named = |client: Value| json!({"id": 1, "method": "initialize", "params": {"clientInfo": client}});
+        let waking = || named(json!({"name": "waking"}));
+        let ready = || json!({"method": "notifications/initialized"});
+        let tools = json!({"tools": {}});
+        let wakes = json!({"tools": {}, "experimental": {"wakes": {}}});
+        for (sent, declared, begun) in [
+            (vec![waking()], &wakes, 0),
+            (vec![waking(), ready()], &wakes, 1),
+            (vec![waking(), ready(), ready()], &wakes, 1),
+            (vec![named(json!({"name": "other"})), ready()], &tools, 0),
+            (vec![named(json!({})), ready()], &tools, 0),
+            (
+                vec![json!({"id": 1, "method": "initialize"}), ready()],
+                &tools,
+                0,
+            ),
+            (vec![ready(), waking()], &wakes, 0),
+        ] {
+            let store = Store::open(":memory:").unwrap();
+            let begins = Cell::new(0);
+            let begin = || begins.set(begins.get() + 1);
+            let input: String = sent.iter().map(|sent| format!("{sent}\n")).collect();
+            let answer = |server: Server| {
+                let mut output = Vec::new();
+                server.run(Cursor::new(&input), &mut output).unwrap();
+                serde_json::from_slice::<Value>(&output).unwrap()["result"]["capabilities"].take()
+            };
+            let server = || Server::new(&store, "run");
+            let answered = answer(server().with_push(&Waking, &begin));
+            assert_eq!((&answered, begins.get()), (declared, begun), "{sent:?}");
+            assert_eq!(answer(server()), tools, "none wired: {sent:?}");
+        }
     }
 
     crate::test_cases! {

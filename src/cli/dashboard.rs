@@ -1,5 +1,7 @@
 use super::*;
+use rigger::claude_push::ClaudePush;
 use rigger::eventstore::{connected_at_once, redact_conn};
+use rigger::messages::{notice, HostPush};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
@@ -1295,6 +1297,11 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 /// attributed to `id` BY CONSTRUCTION, over the
 /// SAME progress-store + scratch-root resolution `cmd_progress` already uses, never a second
 /// parallel one.
+///
+/// The operator's surface also wakes an idle session (spec 226): where the session's host takes a push
+/// ([`ClaudePush`]), a [`Bell`] on a thread of its own pushes a [`notice`] of each message no session of the
+/// clone was given, those that wait as the session is ready first. A server bound to a spawn, and one inside a
+/// run, push nothing.
 pub(crate) fn cmd_mcp(args: &[String]) -> Res {
     let spawn = parse_mcp_spawn_flag(args)?;
     over_the_run_store(|loc, selection, store| {
@@ -1350,10 +1357,17 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         if let Some(ps) = &prog_store {
             server = server.with_progress(ps, &scratch_root);
         }
-        if let Some(id) = spawn {
-            server = server.with_spawn(id).with_run(run.as_deref());
+        let begin = || {
+            let push = |message: &_| ClaudePush.pushed(&notice(message)).to_string();
+            std::thread::spawn(move || Bell::default().ring("mcp", Bell::look_ungiven, push));
+        };
+        match spawn {
+            Some(id) => server = server.with_spawn(id).with_run(run.as_deref()),
+            None if relaunch::inside_a_run() => {}
+            None => server = server.with_push(&ClaudePush, &begin),
         }
-        server.run(std::io::stdin().lock(), std::io::stdout().lock())?;
+        // Not locked here, or a push would wait for the server's end.
+        server.run(std::io::stdin().lock(), std::io::stdout())?;
         Ok(())
     })
 }

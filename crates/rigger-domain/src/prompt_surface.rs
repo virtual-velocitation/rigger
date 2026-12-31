@@ -671,7 +671,7 @@ pub const OWNERS_WORDS: &str = "From rigger: the owner of this project, your ope
 pub const OWNERS_WORD_ROW: &str = "\n- message {id} | {word}";
 
 /// FRAMING: one message on one line (spec 216), as a session is given any but the owner's word and `rigger
-/// watch` prints each, and as an agent at work is told it (spec 225), its words whole with their line breaks:
+/// watch` not asked for notices prints each, and as an agent at work is told it (spec 225), its words whole with their line breaks:
 /// its id in `{id}`, the orchestrator that sent it, [`MESSAGE_FROM_AGENT`] or [`MESSAGE_FROM_RIGGER`], in
 /// `{sender}`, that one's clone, or that of the run whose driver sent it, in `{clone}` and its machine in `{host}`, when it
 /// was recorded in UTC in `{at}` and in `{text}` its words, after its [`MESSAGE_ASKS`] or
@@ -680,7 +680,7 @@ pub const OWNERS_WORD_ROW: &str = "\n- message {id} | {word}";
 pub const MESSAGE_LINE: &str = "message {id} | from {sender} ({clone} on {host}), {at} | {text}";
 
 /// FRAMING: what a message with labels is about (spec 223), the labels in `{labels}`, ahead of its words
-/// wherever it is shown.
+/// wherever they are shown, and in a [`MESSAGE_NOTICE`].
 pub const MESSAGE_ABOUT: &str = "about {labels} | ";
 
 /// FRAMING: the mark of an ask (spec 222) ahead of its words where a session or a watch is told it, its
@@ -692,13 +692,19 @@ pub const MESSAGE_ASKS: &str = "asks, answer with `{closes}` | ";
 pub const MESSAGE_ASKS_OTHERS: &str = "asks the orchestrators, not you | ";
 
 /// FRAMING: the mark of an answer (spec 222), the id of the ask it answers in `{ask}`, ahead of its words
-/// wherever it is shown.
+/// wherever they are shown.
 pub const MESSAGE_ANSWERS: &str = "answers {ask} | ";
 
 /// FRAMING: the mark of the owner's word (spec 227), a line he typed that a seat passes on, ahead of his
-/// words wherever it is shown: when he typed it, in UTC, in `{typed}`, and the clone in whose session, in
+/// words wherever they are shown: when he typed it, in UTC, in `{typed}`, and the clone in whose session, in
 /// `{clone}`, and its machine in `{host}`.
 pub const MESSAGE_OWNERS: &str = "the owner's word, typed {typed} in {clone} on {host} | ";
+
+/// FRAMING: what `rigger watch --notices` prints of a message in place of its words, and what `rigger mcp`
+/// pushes into a session whose host takes a push (spec 226): its id in
+/// `{id}`, its [`MESSAGE_ABOUT`] in `{about}`, nothing for one with no labels, and who sent it, as in
+/// [`MESSAGE_LINE`], in `{sender}`.
+pub const MESSAGE_NOTICE: &str = "message {id} | {about}from {sender}";
 
 /// FRAMING: who sent a message no orchestrator did (spec 222), spelled as no orchestrator is named: one with
 /// no name of its own goes by its clone's directory, which may be `rigger`.
@@ -934,6 +940,13 @@ pub fn prompt_groups() -> &'static [Group] {
             MESSAGE_AGENTS_PIECE,
             OWNERS_WORDS,
             OWNERS_WORD_ROW,
+        ],
+        "messages::notice" => [
+            MESSAGE_NOTICE,
+            MESSAGE_ABOUT,
+            MESSAGE_FROM_RIGGER,
+            MESSAGE_FROM_AGENT,
+            MESSAGE_AGENTS_PIECE,
         ],
         "messages::Saying::of" => [MESSAGE_MEETS],
         "messages::sent" => [MESSAGE_AGENTS, ASK_OWNER, ASK_REASON, ASK_CLOSES],

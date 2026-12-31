@@ -4096,20 +4096,27 @@ struct WatchArgs {
     once: bool,
     /// `--interval <s>`: the streaming poll period, in seconds.
     interval_secs: u64,
+    /// `--notices`: print a notice of each message in place of its words.
+    notices: bool,
 }
 
-/// Parse `rigger watch`'s two flags, extracted from [`cmd_watch`] so the loop and every
+/// Parse `rigger watch`'s flags, extracted from [`cmd_watch`] so the loop and every
 /// arm is directly testable with plain string-slice inputs - no store, no cwd, no clock.
-/// `--once` is a bare flag; `--interval <s>` takes the next argument, parsed as an
+/// `--once` and `--notices` are bare flags; `--interval <s>` takes the next argument, parsed as an
 /// integer number of seconds; an unrecognized argument refuses naming the usage.
 fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Error>> {
     let mut once = false;
+    let mut notices = false;
     let mut interval_secs = watch::DEFAULT_INTERVAL_SECS;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--once" => {
                 once = true;
+                i += 1;
+            }
+            "--notices" => {
+                notices = true;
                 i += 1;
             }
             "--interval" => {
@@ -4122,7 +4129,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
             other => {
                 return Err(format!(
                     "watch: unknown argument {other:?} (usage: rigger watch [--interval <s>] \
-                     [--once])"
+                     [--once] [--notices])"
                 )
                 .into())
             }
@@ -4131,6 +4138,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
     Ok(WatchArgs {
         once,
         interval_secs,
+        notices,
     })
 }
 
@@ -6754,6 +6762,7 @@ fn docs_context() -> rigger::docs::DocsContext {
         // command) denies with - never a hand-copy that could drift from what the hook
         // actually enforces.
         grep_guard_message: GREP_GUARD_MESSAGE.to_string(),
+        push_start_command: rigger::claude_push::start_command(),
         // Spec 121, criterion 13: no shared project constraints, so the committed
         // `planning-a-spec` names none; a project's own list arrives through its
         // [`DocsOverlay`] at install.
@@ -7988,6 +7997,7 @@ mod tests {
         // Spec 92, criterion 4: the discipline docs' lookup-hook message is read from the
         // SAME const `rigger grep-guard` decides against, not a hand copy.
         assert_eq!(ctx.grep_guard_message, GREP_GUARD_MESSAGE);
+        assert_eq!(ctx.push_start_command, rigger::claude_push::start_command());
         // The message names the graph call that answers the search before the guard's rule and
         // its escape hatch, word for word.
         assert_eq!(
@@ -15270,6 +15280,7 @@ mod tests {
     fn parse_watch_args_defaults_to_streaming_with_the_default_interval() {
         let a = parse_watch_args(&[]).unwrap();
         assert!(!a.once);
+        assert!(!a.notices);
         assert_eq!(a.interval_secs, watch::DEFAULT_INTERVAL_SECS);
     }
 
@@ -15299,6 +15310,12 @@ mod tests {
         ])
         .unwrap();
         assert!(a.once, "--once then --interval must still set once");
+        assert_eq!(a.interval_secs, 7);
+        assert!(!a.notices);
+
+        let args = ["--notices", "--once", "--interval", "7"].map(String::from);
+        let a = parse_watch_args(&args).unwrap();
+        assert!(a.notices && a.once, "--notices takes no value");
         assert_eq!(a.interval_secs, 7);
     }
 

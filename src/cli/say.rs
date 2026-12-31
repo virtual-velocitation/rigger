@@ -6,8 +6,9 @@
 //! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
 //! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
-//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's
-//! through its [`Bell`].
+//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's,
+//! or a notice of each, and `rigger mcp` pushes a notice of each to a session whose host takes one, both
+//! through a [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
@@ -18,7 +19,7 @@ use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLi
 use rigger_domain::reply::one_line;
 use rigger_domain::telling;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
 
@@ -336,12 +337,12 @@ fn record_name(loc: &StoreLocation, selection: &StoreSelection) -> String {
     set_to.unwrap_or_else(|| EVENT_LOG.to_string())
 }
 
-/// How long a running watch waits between two looks for messages, so one is printed well within the
+/// How long a [`Bell`] waits between two looks for messages, so one is printed well within the
 /// five seconds of its being recorded that spec 216 allows.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// THE BELL of one `rigger watch`: which messages it printed. It begins at what no session of the clone
-/// was given and marks nothing, so a session is given each all the same.
+/// THE BELL of one `rigger watch`, or of one `rigger mcp` that pushes: which messages it told of. It begins at
+/// what no session of the clone was given and marks nothing, so a session is given each all the same.
 #[derive(Default)]
 pub(super) struct Bell {
     /// The record it reads, by [`record_name`]; `None` before the first look.
@@ -352,10 +353,13 @@ pub(super) struct Bell {
     pub(super) store: KeptStore,
 }
 
+/// The messages one look of a [`Bell`] finds, or why it failed.
+type Looked = Result<Vec<Message>, Box<dyn std::error::Error>>;
+
 impl Bell {
-    /// The messages for this clone it has not printed. The clone's record is found anew each time, and
-    /// on another record it goes on from what the clone was given and what it printed itself.
-    pub(super) fn look(&mut self) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+    /// The messages for this clone it has not told of. The clone's record is found anew each time, and
+    /// on another record it goes on from what the clone was given and what it told of itself.
+    pub(super) fn look(&mut self) -> Looked {
         let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
             return Ok(Vec::new());
         };
@@ -380,15 +384,42 @@ impl Bell {
         })
     }
 
-    /// Print each message as it arrives, until the process ends. A look that fails is said on stderr,
-    /// once for each reason in turn, and made again.
-    pub(super) fn ring(mut self) {
+    /// [`look`](Self::look), without what a session of the clone was given since it landed. What was given is
+    /// read only where a message arrived.
+    pub(super) fn look_ungiven(&mut self) -> Looked {
+        let mut arrived = self.look()?;
+        if !arrived.is_empty() {
+            // Where it cannot be read each counts as not given: this look is not made again, and a notice too
+            // many loses nothing.
+            let given = self.given().unwrap_or_default();
+            arrived.retain(|message| !given.contains(&message.id));
+        }
+        Ok(arrived)
+    }
+
+    /// The ids of the messages the clone was given by now.
+    fn given(&self) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
+        let record = self.record.as_deref().unwrap_or_default();
+        Ok(match store_to_report(IfMoved::Leave)? {
+            Some((loc, _)) => given_here(&loc, record)?.given,
+            None => HashSet::new(),
+        })
+    }
+
+    /// Print each message `look` finds as it arrives, as `told` tells it, until the process ends. A look that
+    /// fails is said on stderr as `rigger <by>`'s, once for each reason in turn, and made again.
+    pub(super) fn ring(
+        mut self,
+        by: &str,
+        look: fn(&mut Self) -> Looked,
+        told: fn(&Message) -> String,
+    ) {
         let mut unread = String::new();
         loop {
-            let why = match self.look() {
+            let why = match look(&mut self) {
                 Ok(arrived) => {
                     for message in &arrived {
-                        println!("{}", messages::line(message));
+                        println!("{}", told(message));
                     }
                     String::new()
                 }
@@ -396,7 +427,7 @@ impl Bell {
             };
             if !why.is_empty() && why != unread {
                 rigger::whole_line::say(format_args!(
-                    "rigger: watch: messages not read, will retry: {why}"
+                    "rigger: {by}: messages not read, will retry: {why}"
                 ));
             }
             unread = why;
