@@ -53785,10 +53785,11 @@ fn the_gate_critiques_only_not_yet_run_units_and_approves() {
     );
 }
 
-/// Run `critique_cfg`, its fan-out template's `partition` set to `partition`, over proposed
-/// `units`, each `(id, file, criterion)` grounding to its `file`; returns the driver, which
-/// recorded the planner's and the adjudicator's prompts.
-fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDriver {
+/// Run `critique_cfg`, its fan-out template's `partition` set to `partition` and with a
+/// `checkin` stage after the template when `check_in`, over proposed `units`, each
+/// `(id, file, criterion)` grounding to its `file`; returns the driver, which recorded the
+/// planner's and the adjudicator's prompts.
+fn critique_over(units: &[(&str, &str, &str)], partition: &str, check_in: bool) -> CritiqueDriver {
     let dir = tempfile::tempdir().unwrap();
     for (_, file, criterion) in units {
         let path = dir.path().join(file);
@@ -53797,6 +53798,16 @@ fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDrive
     }
     let mut cfg = critique_cfg();
     cfg.workflow.stages.get_mut("implement").unwrap().partition = partition.into();
+    if check_in {
+        let stage = Stage {
+            name: "checkin".into(),
+            agent: "worker".into(),
+            needs: vec!["implement".into()],
+            gates: vec!["ok".into()],
+            ..Stage::default()
+        };
+        cfg.workflow.stages.insert(stage.name.clone(), stage);
+    }
     let st = Store::open(":memory:").unwrap();
     let driver = CritiqueDriver::new(
         units
@@ -53826,7 +53837,7 @@ fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDrive
 
 /// Run `critique_cfg` over one proposed unit serving one criterion; returns the driver, which recorded the planner's and the adjudicator's prompts.
 fn one_unit_critique() -> CritiqueDriver {
-    critique_over(&[("u-a", "feature.rs", WIDGET_CRITERION)], "")
+    critique_over(&[("u-a", "feature.rs", WIDGET_CRITERION)], "", false)
 }
 
 /// The critique method is the persona's: over a disjoint DAG and an overlapping one, the DAG
@@ -53835,7 +53846,9 @@ fn one_unit_critique() -> CritiqueDriver {
 /// unit's blast radius and each pair's shared files stand as a counted file list. The overlap
 /// header says the overlapping units are serialized only when their fan-out template puts
 /// `partition: by-blast-radius` in force for them, and otherwise that they run side by side
-/// unless one `needs` the other, directly or through other units.
+/// unless one `needs` the other, directly or through other units. A declared check-in keeps its
+/// own row, and though no file is grounded for it, the overlap text does not name it: it is no
+/// proposed unit.
 #[test]
 fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
     const WIDGET: &str = "the widget renderer is implemented";
@@ -53845,6 +53858,7 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
             [("u-a", "a.rs", WIDGET), ("u-b", "b.rs", GADGET)],
             "",
             DAG_DISJOINT_OVERLAP,
+            false,
         ),
         (
             [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
@@ -53853,6 +53867,7 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
              force for these units, so units sharing a file run side by side unless one \
              `needs` the other, directly or through other units; only the pairs that run \
              side by side are listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            false,
         ),
         (
             [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
@@ -53860,17 +53875,38 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
             "\nBlast-radius overlap (informational - the partitioner serializes these into \
              sequential batches; a pair ordered by `needs`, directly or through other units, \
              is not listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            false,
+        ),
+        (
+            [("u-a", "a.rs", WIDGET), ("u-b", "b.rs", GADGET)],
+            "",
+            DAG_DISJOINT_OVERLAP,
+            true,
+        ),
+        (
+            [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
+            "by-blast-radius",
+            "\nBlast-radius overlap (informational - the partitioner serializes these into \
+             sequential batches; a pair ordered by `needs`, directly or through other units, \
+             is not listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            true,
         ),
     ];
-    for (units, partition, overlap) in table {
-        let driver = critique_over(&units, partition);
+    for (units, partition, overlap, check_in) in table {
+        let driver = critique_over(&units, partition, check_in);
         let prompt = driver.adj_prompts.lock().unwrap()[0].clone();
         let radius = units.map(|(_, file, _)| format!("1 file(s): {file}"));
-        let rows: Vec<[&str; 4]> = units
+        let mut rows: Vec<[&str; 4]> = units
             .iter()
             .zip(&radius)
             .map(|((id, _, criterion), radius)| [*id, *criterion, "plan-critique", radius])
             .collect();
+        if check_in {
+            rows.insert(
+                0,
+                ["checkin", "(no criterion)", "implement", "(none grounded)"],
+            );
+        }
         assert_eq!(prompt, dag_critique_prompt(&rows, overlap));
     }
 }

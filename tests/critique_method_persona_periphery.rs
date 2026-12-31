@@ -240,7 +240,7 @@ fn critique_prompt_stating(root: &Path, choices: &str) -> String {
                 choices,
             ],
         ],
-        &dag_unknown_overlap(&format!("`checkin`, `{WIDGET_UNIT}`")),
+        &dag_unknown_overlap(&format!("`{WIDGET_UNIT}`")),
     )
 }
 
