@@ -1668,9 +1668,12 @@ fn the_test_script_names_every_failed_test_before_anything_else() {
             .map(|(name, value)| format!("{name}='{}' ", value.to_str().unwrap()))
             .collect();
         let script = repo_root().join(".rigger/gates/test.sh");
+        // The gate's shell inherits this process's environment, where a run's own gate has set the
+        // run's branch, which names no commit of this fixture.
+        let unset = rigger::spawn::RUN_BRANCH_ENV;
         let gate = Gate {
             id: "test".into(),
-            run: format!("{set}sh '{}'", script.display()),
+            run: format!("unset {unset}; {set}sh '{}'", script.display()),
             kind: Kind::Core,
             autonomy: Autonomy::Silent,
             history: Vec::new(),
