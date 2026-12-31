@@ -22,13 +22,13 @@ use crate::config::{
 use crate::contextgraph::object_of;
 use crate::eventstore::Event;
 use crate::ledger::{
-    RunState, Status, CAUSE_REJECT, STATUS_REVIEW_TIER, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS,
+    RunState, Status, Unit, CAUSE_REJECT, STATUS_REVIEW_TIER, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
     debug_escaped, fill, ACCOUNT_REFUSED_CLOSER, ACCOUNT_REFUSED_CLOSING_SHAPE,
     ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_WRITER,
 };
-use crate::questions::{carried, payload, said_of, stamp};
+use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
@@ -428,7 +428,7 @@ pub fn closing(run: &[Event]) -> Closing {
     if let Some(Told { by, at, account }) = newest_closing(run, &closers) {
         return Closing::Written(account, checked(by, at));
     }
-    if !has_ended(&state) {
+    if !has_ended(run, &state) {
         return Closing::NotYet;
     }
     let declares_none = closers
@@ -507,18 +507,27 @@ fn adjudicator(unit: &str, state: &RunState, stages: Option<&BTreeMap<String, St
         .to_string()
 }
 
-/// Whether the run that folds to `state` has ended: it has units, each has landed or can go no
-/// further, handed back, done with its work unmerged or never started for want of one of these, and
-/// no hold, which an answer or a release ends, stands.
-fn has_ended(state: &RunState) -> bool {
+/// Whether `unit`, of the run whose records are `run`, is done with its work unmerged: a drive's mark
+/// says so ([`Unit::ended_unmerged`]) and nothing set it going since ([`last_left`]), whatever status
+/// it last recorded, which for a stage that only reviews is neither `verified` nor `reviewed`. A mark
+/// left on an attempt that failed is not that: the unit's next attempt waits for the next start.
+fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
+    let marks_its_attempt = |left: &Event| {
+        let attempt = |mark: Value| mark["attempt"].as_u64().unwrap_or_default();
+        left.type_ == TYPE_UNIT_STATUS
+            && left.decode().map(attempt) >= Some(u64::from(unit.at_attempt))
+    };
+    unit.ended_unmerged && last_left(run, &unit.id).is_some_and(marks_its_attempt)
+}
+
+/// Whether the run whose records are `run`, which fold to `state`, has ended: it has units, each has
+/// landed or can go no further, handed back, done with its work unmerged ([`is_done_unmerged`]) or
+/// never started for want of one of these, and no hold, which an answer or a release ends, stands.
+fn has_ended(run: &[Event], state: &RunState) -> bool {
     let units = state.unit_ids();
     let over = |unit: &&&str| {
-        (state.units.get(**unit)).is_some_and(|unit| match unit.status {
-            Status::Escalated => true,
-            // One set going again since is past neither yet.
-            Status::Verified | Status::Reviewed => unit.ended_unmerged,
-            _ => false,
-        })
+        (state.units.get(**unit))
+            .is_some_and(|unit| unit.status == Status::Escalated || is_done_unmerged(run, unit))
     };
     let mut stuck: BTreeSet<&str> = units.iter().filter(over).copied().collect();
     loop {
