@@ -1677,6 +1677,20 @@ pub fn spawn_streaming_watch(root: &Path) -> Child {
         .expect("failed to spawn `rigger watch`")
 }
 
+/// The lines `printed` holds, each as it comes.
+pub fn lines_of(printed: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    use std::io::BufRead;
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let printed = std::io::BufReader::new(printed).lines();
+        // Read to its end whether or not anyone listens, so the process is never blocked on it.
+        printed.map_while(Result::ok).for_each(|line| {
+            let _ = tx.send(line);
+        })
+    });
+    lines
+}
+
 /// The variable an orchestrator names itself with.
 pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
 
