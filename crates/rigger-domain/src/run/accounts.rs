@@ -1132,9 +1132,13 @@ mod tests {
     }
 
     /// The plan `DagRecorded` holds of `units`, those `planning` its own steps, each unit of `needs`
-    /// needing the one beside it.
+    /// needing each one beside it.
     fn dag(units: &[&str], planning: &[&str], needs: &[(&str, &str)]) -> Event {
-        let needs: BTreeMap<&str, [&str; 1]> = needs.iter().map(|(of, on)| (*of, [*on])).collect();
+        let mut each: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (of, on) in needs {
+            each.entry(of).or_default().push(on);
+        }
+        let needs = each;
         let body = json!({"units": units, "planning": planning, "needs": needs});
         ev_value(TYPE_DAG_RECORDED, body)
     }
@@ -1536,5 +1540,125 @@ mod tests {
             piece("c", "", None),
         ];
         assert_eq!(plan(&run), expected);
+    }
+
+    /// EVERY PIECE IS SETTLED once each the run owes or started has landed, has ended unmerged and is
+    /// not handed back, or never started and waits behind one that ended unmerged. One at work, sent
+    /// back, handed back or resumed is not, nor one still to start with all it needs landed, and none
+    /// beside it makes the run settled.
+    #[test]
+    fn a_run_is_settled_once_each_piece_landed_ended_unmerged_or_waits_behind_one_that_did() {
+        let begun = |unit: &str| ev_value(TYPE_UNIT_STARTED, json!({"id": unit}));
+        let ended = |unit: &str, attempt: u32| {
+            let key = format!("{unit}/ended-unmerged#{attempt}");
+            status(unit, "ended-unmerged").with_meta(META_REPLAY_KEY, key)
+        };
+        let resumed = json!({"unit": "a", "attempts_granted": 1});
+        let resumed = ev_value(TYPE_UNIT_RESUMED, resumed);
+        let sent_back = json!({"id": "a", "attempts": 1, "attempt": 0, "cause": "gate:ok"});
+        let sent_back = ev_value(TYPE_UNIT_FAILED, sent_back);
+        let answered = json!({"id": "a", "status": "answered", "attempt": 1});
+        let answered = ev_value(TYPE_UNIT_STATUS, answered);
+        let two = |needs: &[(&str, &str)]| dag(&["a", "b"], &[], needs);
+        let behind = || two(&[("b", "a")]);
+        let chain = || dag(&["a", "b", "c"], &[], &[("b", "a"), ("c", "b")]);
+        let both = || dag(&["a", "b", "c"], &[], &[("c", "a"), ("c", "b")]);
+        // (the case, the run's records, whether every piece is settled)
+        let cases = [
+            ("all landed", vec![two(&[]), landed("a"), landed("b")], true),
+            (
+                "one landed, one still to start",
+                vec![two(&[]), landed("a")],
+                false,
+            ),
+            (
+                "one still to start, what it needs landed",
+                vec![behind(), landed("a")],
+                false,
+            ),
+            (
+                "one at work",
+                vec![two(&[]), landed("a"), begun("b")],
+                false,
+            ),
+            (
+                "one at work the plan no longer names",
+                vec![dag(&["a"], &[], &[]), landed("a"), begun("b")],
+                false,
+            ),
+            (
+                "one ended unmerged",
+                vec![two(&[]), begun("a"), ended("a", 0), landed("b")],
+                true,
+            ),
+            (
+                "one ended unmerged, an agent at work on it since",
+                vec![
+                    two(&[]),
+                    ended("a", 0),
+                    requested("a/implementer#1"),
+                    landed("b"),
+                ],
+                false,
+            ),
+            (
+                "one ended unmerged, set going by an answer",
+                vec![two(&[]), ended("a", 0), answered, landed("b")],
+                false,
+            ),
+            (
+                "one sent back, its next attempt waiting for the next start",
+                vec![two(&[]), sent_back, ended("a", 0), landed("b")],
+                false,
+            ),
+            (
+                "one handed back",
+                vec![two(&[]), escalated("a"), landed("b")],
+                false,
+            ),
+            (
+                "one handed back once it had ended unmerged",
+                vec![two(&[]), ended("a", 0), escalated("a"), landed("b")],
+                false,
+            ),
+            (
+                "one handed back and resumed",
+                vec![two(&[]), escalated("a"), resumed, landed("b")],
+                false,
+            ),
+            (
+                "one behind one that ended unmerged",
+                vec![behind(), ended("a", 0)],
+                true,
+            ),
+            (
+                "one behind one that waits behind one that ended unmerged",
+                vec![chain(), ended("a", 0)],
+                true,
+            ),
+            (
+                "one behind one that landed and one that ended unmerged",
+                vec![both(), landed("a"), ended("b", 0)],
+                true,
+            ),
+            (
+                "one behind one handed back",
+                vec![behind(), escalated("a")],
+                false,
+            ),
+            (
+                "one behind one handed back and one that ended unmerged",
+                vec![both(), escalated("a"), ended("b", 0)],
+                false,
+            ),
+            (
+                "one behind one at work and one that ended unmerged",
+                vec![both(), begun("a"), ended("b", 0)],
+                false,
+            ),
+        ];
+        for (case, run, settled) in cases {
+            assert_eq!(is_settled(&run), settled, "{case}");
+        }
     }
 }
