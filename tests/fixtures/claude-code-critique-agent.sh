@@ -6,7 +6,9 @@
 #
 # It is a session that stays open, as the real one does under stream-json input: each line of its
 # input is a message that begins a turn, which it answers, and it ends when its input closes. While
-# a `critique-ends-after-a-turn` file stands beside it, it ends by itself after each turn instead.
+# a `critique-ends-after-a-turn` file stands beside it, it ends by itself after each turn instead;
+# where that file is not empty it ends as it answers, and its answer reaches its output a moment
+# later, from a writer it left behind: the lines of a session seen gone before they are read.
 # Its seat is the one its spawn names (`RIGGER_SPAWN`, `<run>/seat:<seat>#<attempt>`). A turn
 # replays the transcript the writer left for that seat's turn, counted from 0 over every session
 # of the seat: `says/<seat>/<n>.jsonl`, else `says/<seat>/last.jsonl`, and `says/any/` in the place
@@ -80,6 +82,10 @@ while IFS= read -r line; do
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
     echo "$turn" >> "$here/turns/$seat"
+    if [ -s "$here/critique-ends-after-a-turn" ]; then
+        (sleep 0.3; as_launched "$sid" <"$transcript") &
+        exit 0
+    fi
     as_launched "$sid" <"$transcript"
     [ ! -e "$here/critique-ends-after-a-turn" ] || exit 0
 done

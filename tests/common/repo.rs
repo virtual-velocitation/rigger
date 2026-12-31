@@ -222,10 +222,23 @@ fn write_critique_turns(work: &Path, seat: &str, says: &[&str], rigger_server: &
     }
 }
 
+/// When a session of the critique stub that ends by itself does so.
+#[derive(Clone, Copy)]
+pub enum StubEnds {
+    /// Once its answer is on its output.
+    Answered,
+    /// As it answers: its process is gone a moment before its answer can be read.
+    Answering,
+}
+
 /// Have every session of the critique stub in `work` end by itself after each turn, as a host that
-/// keeps no session open leaves one.
-pub fn end_critique_stub_after_each_turn(work: &Path) {
-    std::fs::write(work.join("bin").join(CRITIQUE_ENDS_AFTER_A_TURN), "").unwrap();
+/// keeps no session open leaves one, at the moment `ends` names.
+pub fn end_critique_stub_after_each_turn(work: &Path, ends: StubEnds) {
+    let mark = match ends {
+        StubEnds::Answered => "",
+        StubEnds::Answering => "answering",
+    };
+    std::fs::write(work.join("bin").join(CRITIQUE_ENDS_AFTER_A_TURN), mark).unwrap();
 }
 
 /// How many sessions of the critique stub under `work` were started.

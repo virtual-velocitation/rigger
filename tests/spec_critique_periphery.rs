@@ -47,7 +47,8 @@ use common::repo::{
     critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
     end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
     hold_critique_stub, hold_critique_turns, hook_words, stub_path, write_critique_stub,
-    write_critique_stub_reporting, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
+    write_critique_stub_reporting, StubEnds, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
+    SILENT_PAST_THE_POLL,
 };
 use common::workflow_probe::{rigger_dir, write_workflow};
 use rigger::driver::claude_code::{framed, AGENT_STREAM_SUBDIR};
@@ -487,7 +488,8 @@ fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
 /// text is settled. Where the sessions stay open no seat's session is started twice: each later turn
 /// is given to the session of the seat's first, on the model that session was started on. Where every
 /// session ends after its turn, the same conversation is held in that one call, each turn in a new
-/// session handed the record, on the model of its own attempt, and the call says so each time.
+/// session handed the record, on the model of its own attempt, and the call says so each time; and no
+/// answer is lost where a session's process is gone before its answer can be read.
 #[test]
 fn one_seat_asks_another_by_name_and_the_text_is_settled_in_that_one_call() {
     let (asked, answer) = ("critic, what is hidden?", "builder, the frame is.");
@@ -495,7 +497,8 @@ fn one_seat_asks_another_by_name_and_the_text_is_settled_in_that_one_call() {
     let nothing: &[&str] = &[];
     struct Row<'a> {
         name: &'a str,
-        stays_open: bool,
+        /// When each session ends by itself; `None` where it stays open.
+        ends: Option<StubEnds>,
         /// The seat of each session started, sorted.
         sessions: &'a [&'a str],
         /// How many times the call says a new session is handed the record.
@@ -505,10 +508,19 @@ fn one_seat_asks_another_by_name_and_the_text_is_settled_in_that_one_call() {
         /// The model each turn of the critic's was requested on.
         models: [&'a str; 3],
     }
+    // What sessions that end by themselves come to, whenever they do.
+    let ending = Row {
+        name: "",
+        ends: None,
+        sessions: &["builder", "builder", "critic", "critic", "critic"],
+        said_so: 3,
+        given: [nothing, &known[..1], &known, nothing, &known],
+        models: ["sonnet", "opus", "opus"],
+    };
     let rows = [
         Row {
             name: "sessions that stay open",
-            stays_open: true,
+            ends: None,
             sessions: &["builder", "critic"],
             said_so: 0,
             given: [nothing, &known[..1], nothing, nothing, &known[1..]],
@@ -516,11 +528,13 @@ fn one_seat_asks_another_by_name_and_the_text_is_settled_in_that_one_call() {
         },
         Row {
             name: "sessions that end after every turn",
-            stays_open: false,
-            sessions: &["builder", "builder", "critic", "critic", "critic"],
-            said_so: 3,
-            given: [nothing, &known[..1], &known, nothing, &known],
-            models: ["sonnet", "opus", "opus"],
+            ends: Some(StubEnds::Answered),
+            ..ending
+        },
+        Row {
+            name: "sessions that end as they answer",
+            ends: Some(StubEnds::Answering),
+            ..ending
         },
     ];
     for row in rows {
@@ -532,8 +546,8 @@ fn one_seat_asks_another_by_name_and_the_text_is_settled_in_that_one_call() {
             ("critic", &[NOTHING, answer, NOTHING]),
             ("builder", &[asked, NOTHING]),
         ]);
-        if !row.stays_open {
-            end_critique_stub_after_each_turn(work.path());
+        if let Some(ends) = row.ends {
+            end_critique_stub_after_each_turn(work.path(), ends);
         }
         let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
 
