@@ -954,8 +954,9 @@ const DOCS_USAGE_EXIT_CODE: i32 = 2;
 ///
 /// `rigger docs --check` renders the same outputs in memory and writes nothing: it prints
 /// `fresh <path>` or `drifted <path>` for each output on disk ([`docs_freshness`]) and exits
-/// 1 when any drifted - the check the docs pre-commit hook runs. Any other argument is
-/// refused with [`DOCS_USAGE_EXIT_CODE`] before anything is rendered.
+/// 1 when any drifted. A pre-commit hook an earlier setup wrote, where one still stands, asks for
+/// this check. Any other argument is refused with [`DOCS_USAGE_EXIT_CODE`] before anything is
+/// rendered.
 ///
 /// Both answer for the project governing the caller in its own worktree ([`project_in_tree`]), so
 /// from a subdirectory they render and check that project's outputs as at its root, and each

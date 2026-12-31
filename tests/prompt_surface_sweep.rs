@@ -565,7 +565,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "{}: specs_location {declared:?} names no directory inside th",
             "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >",
             "# <<< END rigger docs pre-commit (managed) <<<",
-            "__BEGIN__\n# Check rigger's code-derived docs before THIS com",
             "next: `rigger validate {spec_path}` checks the spec's shape",
         ],
     ),

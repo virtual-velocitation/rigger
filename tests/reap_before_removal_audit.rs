@@ -82,7 +82,7 @@
 //! is a different problem this spec does not own.
 //!
 //! Within `src/`, anything textually inside a `#[cfg(test)]`-attributed item (a `mod { ... }`
-//! block, OR a single standalone item like `main.rs`'s `#[cfg(test)] fn compose_precommit`, OR
+//! block, OR a single standalone item like `conductor.rs`'s `#[cfg(test)] fn is_gate_verdict_row`, OR
 //! `lib.rs`'s semicolon-terminated `#[cfg(test)] mod blast_radius_eval;`) is excluded for the
 //! SAME reason - it is `#[cfg(test)]` code precisely because it only ever runs inside the
 //! pid-namespaced test runner, never on an operator's real run.

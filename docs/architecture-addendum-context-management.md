@@ -480,7 +480,7 @@ dependency order:
    unified KG (§6); read-only, self-contained, project/run-scoped.
 
 Each spec ends with both feature lanes green. The docs self-document via the mechanism spec 20
-lands (the drift check + commit-time regen), so this addendum's own facts stay in sync.
+lands (the drift check), so this addendum's own facts stay in sync.
 
 ## 9. Acceptance (measured targets)
 

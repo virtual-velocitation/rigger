@@ -810,12 +810,12 @@ impl Worktree {
     /// half-merge guard like [`Self::commit`] but bypasses the repository's git hooks
     /// (`--no-verify`): a hook enforces content policy on a commit an agent or a person
     /// MEANS to make, and every one of these is machine bookkeeping of a tree mid-work - a
-    /// hook refusing one (the docs-drift hook did, when a unit's rendered docs were ahead of
-    /// the binary on PATH) turned "never lose a tree" (and, for the merge/revert sites,
-    /// "integration always lands") into a dead step (spec 92 escalation ruling
-    /// d-checkin-rigger-own-commits-bypass-hooks). The policy still holds where it belongs:
-    /// the agent's own commits run the hooks, and the gates and `rigger validate` check the
-    /// drift the hook checks.
+    /// hook refusing one (the docs-drift hook an earlier `rigger setup` wrote did, when a
+    /// unit's rendered docs were ahead of the binary on PATH) turned "never lose a tree"
+    /// (and, for the merge/revert sites, "integration always lands") into a dead step (spec 92
+    /// escalation ruling d-checkin-rigger-own-commits-bypass-hooks). The policy still holds
+    /// where it belongs: the agent's own commits run the hooks, and the gates and `rigger
+    /// validate` check what they enforce.
     pub fn commit_checkpoint(&self, message: &str) -> Result<String, StepError> {
         self.commit_with(message, true)
     }
