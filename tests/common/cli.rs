@@ -1625,6 +1625,18 @@ pub fn progress_events(root: &Path) -> Vec<Event> {
     .unwrap()
 }
 
+/// A streaming `rigger watch --interval 1` in `root`, its stdout and stderr piped.
+pub fn spawn_streaming_watch(root: &Path) -> Child {
+    super::rigger_courier()
+        .args(["watch", "--interval", "1"])
+        .current_dir(root)
+        .env("RIGGER_NO_DASH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn `rigger watch`")
+}
+
 /// The variable an orchestrator names itself with.
 pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
 

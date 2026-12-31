@@ -21881,7 +21881,8 @@ fn told_it_waited(events: &[Event], approved: bool) -> String {
 }
 
 /// The last commit a run put on its branch is its newest integrate's: its own commit, or behind the
-/// no-artifact marker the one it landed from; an integrate that put none there is passed over.
+/// no-artifact marker the one it landed from; an integrate that put none there is passed over. Every
+/// commit it put there is read the same way, the newest first.
 #[test]
 fn the_last_landed_commit_is_the_newest_integrate_that_put_one_on_the_branch() {
     let landed = |body: Value| {
@@ -21899,24 +21900,34 @@ fn the_last_landed_commit_is_the_newest_integrate_that_put_one_on_the_branch() {
         ledger::TYPE_UNIT_FAILED,
         br#"{"id":"u","commit":"f"}"#.to_vec(),
     );
-    let rows: [(&str, Vec<Event>, Option<&str>); 6] = [
-        ("no event", vec![], None),
-        ("two landings", vec![own("a"), own("b"), failed], Some("b")),
+    let rows: [(&str, Vec<Event>, &[&str]); 6] = [
+        ("no event", vec![], &[]),
+        (
+            "two landings",
+            vec![own("a"), own("b"), failed],
+            &["b", "a"],
+        ),
         (
             "a review after a landing",
             vec![own("a"), own(REVIEW_ONLY_NO_ARTIFACT)],
-            Some("a"),
+            &["a"],
         ),
-        ("a review alone", vec![own(REVIEW_ONLY_NO_ARTIFACT)], None),
-        ("an empty commit", vec![own("a"), own("")], Some("a")),
+        ("a review alone", vec![own(REVIEW_ONLY_NO_ARTIFACT)], &[]),
+        ("an empty commit", vec![own("a"), own("")], &["a"]),
         (
             "an earlier run's landing",
             vec![own("a"), from("b")],
-            Some("b"),
+            &["b", "a"],
         ),
     ];
-    for (row, events, commit) in rows {
-        assert_eq!(last_landed_commit(&events).as_deref(), commit, "{row}");
+    for (row, events, commits) in rows {
+        let last = last_landed_commit(&events);
+        assert_eq!(last.as_deref(), commits.first().copied(), "{row}");
+        assert_eq!(
+            landed_commits(&events).collect::<Vec<_>>(),
+            commits,
+            "{row}"
+        );
     }
 }
 

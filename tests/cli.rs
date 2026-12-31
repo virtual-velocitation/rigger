@@ -35014,7 +35014,9 @@ fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value)
 /// answers for its own project and for another attached as an instance, each judged in its own
 /// repository. Given a finished run, each offers it while its item is not merged into its base,
 /// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
-/// named; and none does once the item is merged: by a merge commit, a fast-forward or a squash,
+/// named; and while git cannot tell (spec 218), the base having changed the run's lines otherwise,
+/// by itself or in a squash that also carried a merge of it. None does once the item is merged: by
+/// a merge commit, a fast-forward or a squash, one of an item that took the base in included,
 /// whatever the base did to the merged lines since, and with the item deleted since.
 #[test]
 fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
@@ -35025,11 +35027,12 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
     const SQUASH: &[&str] = &["merge", "-q", "--squash", ITEM];
     const COMMIT: &[&str] = &["commit", "-q", "-m", "land"];
     const REWRITE: &[&str] = &["checkout", "-q", "later", "--", "work.txt"];
+    const CARRY: &[&str] = &["checkout", "-q", "carried", "--", "work.txt"];
     const DELETE: &[&str] = &["branch", "-q", "-D", ITEM];
     // (the case, whether the run committed anything to its item, what git then did with the base
     // checked out, the branch the run is offered from, or `None` where it is not offered)
     type Case<'a> = (&'a str, bool, &'a [&'a [&'a str]], Option<&'a str>);
-    let cases: [Case; 9] = [
+    let cases: [Case; 13] = [
         ("not merged", true, &[MOVED], Some(ITEM)),
         ("merged by a merge commit", true, &[MOVED, MERGE], None),
         (
@@ -35064,6 +35067,42 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             &[MOVED, MERGE, DELETE],
             None,
         ),
+        (
+            "not merged, the base having changed its lines otherwise",
+            true,
+            &[REWRITE, COMMIT],
+            Some(ITEM),
+        ),
+        (
+            "squashed with a merge of the base that changed its lines",
+            true,
+            &[REWRITE, COMMIT, CARRY, COMMIT],
+            Some(ITEM),
+        ),
+        (
+            "squashed with a merge of the base and rewritten since",
+            true,
+            &[REWRITE, COMMIT, CARRY, COMMIT, REWRITE, COMMIT],
+            Some(ITEM),
+        ),
+        (
+            "squashed once its item took in the base that changed its lines, and rewritten since",
+            true,
+            &[
+                REWRITE,
+                COMMIT,
+                &["checkout", "-q", ITEM],
+                &["merge", "-q", "--no-commit", "-s", "ours", "main"],
+                CARRY,
+                COMMIT,
+                &["checkout", "-q", "main"],
+                SQUASH,
+                COMMIT,
+                REWRITE,
+                COMMIT,
+            ],
+            None,
+        ),
     ];
     let projects = cases.map(|(_, commits, since, _)| {
         let dir = temp_git_project_with_commit();
@@ -35078,6 +35117,8 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
         let start = git_out(root, &["rev-parse", "HEAD"]);
         git(&["checkout", "-q", "-b", "later"]);
         commit_work("later\n");
+        git(&["checkout", "-q", "-b", "carried"]);
+        commit_work("later\nwork\n");
         git(&["checkout", "-q", "-b", ITEM, "main"]);
         if commits {
             commit_work("work\n");

@@ -1,10 +1,12 @@
 use super::*;
+use rigger::eventstore::utc;
 use rigger::labels::Label;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
 use rigger_domain::run::accounts::{self, Checked, Closing};
+use rigger_domain::run::landing::{self, Landing, Shown};
 use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
@@ -437,13 +439,29 @@ fn status_over(
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
     let root = loc.repo_root();
+    let landings = Landings::default();
     let release_lines = release_ready_lines(
         run_events,
         &run_branch_at(Some(&root), run_events),
         &release_base,
-        || Landings::default().merged(&root, run_events, &release_base),
+        || landings.merged(&root, run_events, &release_base),
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
+
+    // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
+    // it from git, which this only asks: `rigger watch` is what records one.
+    let landing = landing::of(
+        run_events,
+        || {
+            over_the_run_store_at(loc, selection, |store| {
+                Ok(runscope::read_decisions(store, conductor::STREAM)?)
+            })
+        },
+        || {
+            let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
+            landings.shown(&root, run_events, as_of)
+        },
+    )?;
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -533,6 +551,9 @@ fn status_over(
     for line in closing_account_lines(run_events) {
         println!("{line}");
     }
+    if let Some(line) = landing_line(run_events, &landing) {
+        println!("{line}");
+    }
     let alive = |run: &runscope::LiveElsewhere| {
         let store = Path::new(&run.clone).join(RIGGER_DIR);
         is_this_machine(&run.host).then(|| relaunch::driver_at_work(&store))
@@ -592,6 +613,40 @@ fn closing_account_lines(events: &[Event]) -> Vec<String> {
         format!("      delivered: {}", normalize_ws(&account.delivered)),
         format!("      changed: {}", normalize_ws(&account.changed)),
     ]
+}
+
+/// What `rigger status` says of where the work of the run of `events` landed (spec 218), and nothing
+/// while the run is not done.
+fn landing_line(events: &[Event], landing: &Landing) -> Option<String> {
+    let base = runscope::current_run_base(events).unwrap_or_else(|| "its base".to_string());
+    let as_of = |at: &Option<SystemTime>| match at {
+        Some(at) => format!("{base} was last brought up to date here at {}", utc(*at)),
+        None => format!("when {base} was last brought up to date here is not known"),
+    };
+    let said = match landing {
+        Landing::NotDone => return None,
+        Landing::NotRecorded => "not recorded".to_string(),
+        Landing::Found(found) => {
+            let by = found.by.as_ref();
+            let how = by.map_or("found".to_string(), |by| {
+                format!("recorded by hand by {by}")
+            });
+            let landing::Landed { base, commit, .. } = &found.landed;
+            format!(
+                "{how} at {}, on {base} at its commit {commit}",
+                utc(found.at)
+            )
+        }
+        Landing::Shown(Shown::There(_)) => {
+            format!("on {base} now, and not on record yet: `rigger watch` records it")
+        }
+        Landing::Shown(Shown::Nothing) => "there was nothing to land".to_string(),
+        Landing::Shown(Shown::NotThere(at)) => {
+            format!("not found on the main line; {}", as_of(at))
+        }
+        Landing::Shown(Shown::CannotTell(at)) => format!("cannot tell yet; {}", as_of(at)),
+    };
+    Some(format!("landing: {}", normalize_ws(&said)))
 }
 
 /// What `rigger status` says, ahead of a done run's hand-over, of the runs other clones have live on the
@@ -685,6 +740,11 @@ fn release_ready_lines(
 /// poll read; when `gh` cannot read it, why is printed on stderr once per distinct reason
 /// ([`unread_ci_note`]), never as an anomaly.
 ///
+/// Each poll also looks for the work of every done run not yet found on its base, whichever clone's, and
+/// records the landing of each whose whole work is there (spec 218, [`Landings::record_found`]). That is
+/// all it writes to the project's record, once for a run, and it prints nothing of it: `rigger status`
+/// tells it. A look that fails is said on stderr, `--once` or not, and made again at the next poll.
+///
 /// It is also the bell for what the orchestrators of the project's other clones say (spec 216): each
 /// message sent to this clone is printed as it arrives, by a [`Bell`] on a thread of its own, so neither
 /// `--interval` nor a slow poll holds one back, and those no session of the clone was given yet are
@@ -726,6 +786,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
     let mut moved: Option<String> = None;
+    let landings = Landings::default();
     loop {
         // A project set up before its first run has nothing to watch yet: `--once` says so, and
         // the watch polls on until the first run writes the log ([`store_to_report`]).
@@ -742,14 +803,22 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 rigger::whole_line::say(format_args!("note: {note}"));
             }
             moved = now;
-            watch_poll(&loc, &selection, |run_events| {
+            let polled = watch_poll(&loc, &selection, |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
                 if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
                     eprintln!("{note}");
                 }
                 ci
-            })
+            });
+            // A record that moved takes nothing more, one the poll could not read is not read again,
+            // and a look that fails costs no anomaly.
+            if polled.is_ok() && moved.is_none() {
+                if let Err(e) = landings.record_found(&loc, &selection) {
+                    eprintln!("rigger: watch: landings not looked for: {e}");
+                }
+            }
+            polled
         });
         let anomalies = match poll {
             Ok(anomalies) => anomalies,

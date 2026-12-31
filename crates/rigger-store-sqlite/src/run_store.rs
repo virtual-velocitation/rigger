@@ -21,6 +21,7 @@ use rigger_domain::agent::{
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
 use rigger_domain::progress::AtWork;
+use rigger_domain::run::landing::{self, Landed};
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::{made_by_rigger, marked_as};
 use rigger_domain::telling::{self, Due};
@@ -733,6 +734,17 @@ pub fn tell(
     Ok(due)
 }
 
+/// RECORD THAT RIGGER FOUND `landed` ([`landing::entry`]), of the run `start` starts, unless one is on
+/// record of that run already: of two clones that find it at once, one records it.
+pub fn record_landing(store: &dyn EventStore, start: &Event, landed: &Landed) -> Result<(), Error> {
+    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
+    append_at_head(store, decisions, "a run's landing", |read| {
+        let on_record = landing::recorded(read, &landed.run).is_some();
+        Ok((!on_record).then(|| landing::entry(start, landed)))
+    })
+    .map(drop)
+}
+
 /// The current run's hold as one read of [`append_on_hold`] folds it.
 struct HoldRead {
     /// The current run's start, `None` when no run has started.
@@ -1433,6 +1445,63 @@ mod tests {
             record_hold_sighting(&store, &sighting("authentication_failed")).unwrap();
             let causes: Vec<String> = holds(&inner).into_iter().map(|h| h.cause).collect();
             assert_eq!(causes, expected, "{name}");
+        }
+    }
+
+    /// OF TWO CLONES THAT FIND A LANDING AT ONCE ONE RECORDS IT (spec 218): one on record of the run, by
+    /// rigger or by hand, leaves nothing to record, whether it stood there or lands between the read
+    /// and the append; another record, another run's landing among them, costs a retry alone.
+    #[test]
+    fn a_landing_is_recorded_once_though_two_clones_find_it_at_once() {
+        let landed = |run: &str| Landed {
+            run: run.to_string(),
+            base: "main".to_string(),
+            commit: "c".to_string(),
+        };
+        let start = run_started("r", &[]);
+        let found = |run: &str| landing::entry(&run_started(run, &[]), &landed(run));
+        let by_hand = || decision(serde_json::json!({"id": "d", "landed": landed("r")}));
+        // (the case, what is on record, what lands behind the read, the ids then on record)
+        let rows = [
+            ("none", vec![], vec![], vec!["landing-r"]),
+            ("its own", vec![found("r")], vec![], vec!["landing-r"]),
+            ("one by hand", vec![by_hand()], vec![], vec!["d"]),
+            (
+                "its own behind",
+                vec![],
+                vec![found("r")],
+                vec!["landing-r"],
+            ),
+            ("one by hand behind", vec![], vec![by_hand()], vec!["d"]),
+            (
+                "another run's behind",
+                vec![],
+                vec![found("r-2")],
+                vec!["landing-r-2", "landing-r"],
+            ),
+            (
+                "a note behind",
+                vec![],
+                vec![ev("RunNote", "{}")],
+                vec!["landing-r"],
+            ),
+        ];
+        for (name, on_record, behind, ids) in rows {
+            let inner = Store::open(":memory:").unwrap();
+            let log = [vec![start.clone()], on_record].concat();
+            inner.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+            // The read of a started run is three calls, so what lands past the second is behind it.
+            let store = ReadCountingStore::new(&inner);
+            let store = match behind.is_empty() {
+                true => store,
+                false => store.interleaving(2, STREAM, behind),
+            };
+            record_landing(&store, &start, &landed("r")).unwrap();
+            let decisions = crate::run::read_decisions(&inner, STREAM).unwrap();
+            let recorded: Vec<String> = (decisions.iter())
+                .filter_map(crate::run::graph_node_id)
+                .collect();
+            assert_eq!(recorded, ids, "{name}");
         }
     }
 

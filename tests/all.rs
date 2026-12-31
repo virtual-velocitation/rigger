@@ -286,6 +286,7 @@ mod rigger_run_base_gate_env_periphery;
 mod run_boundary_lookup_periphery;
 mod run_branch_move_repin_periphery;
 mod run_hold_periphery;
+mod run_landing_periphery;
 mod run_root_resolution_periphery;
 mod run_scoping_survives_periphery;
 // Unix only: its fake agent's arms are shell.

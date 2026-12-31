@@ -176,6 +176,29 @@ pub const ACCOUNT_REFUSED_CLOSER: &str =
      of the run \"{run}\", and a run's closing account is recorded within that run by the session \
      that writes its check-in alone";
 
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
+/// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const LANDING_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `landed` is \
+     not a landing, an object whose run is the run's whole id, whose base is the branch its work is \
+     on and whose commit is that branch's commit then: {why}";
+
+/// FRAMING: the emit guard's refusal of a landing a run's agent made (spec 218), its slot as
+/// [`ACCOUNT_REFUSED_SHAPE`]'s id.
+pub const LANDING_REFUSED_AGENT: &str = "refusing to emit DecisionMade \"{id}\": a run's agent made \
+     it, and it carries `landed`, which says where a run's work landed: rigger records that, or the \
+     orchestrator by hand";
+
+/// FRAMING: the emit guard's refusal of a landing of a run whose landing is never read (spec 218), the
+/// decision's id in `{id}` and the run it names in `{run}`, each as its `Debug` form prints it between
+/// its quotes, and [`LANDING_NEAR_RUNS`] or nothing in `{near}`.
+pub const LANDING_REFUSED_RUN: &str = "refusing to emit DecisionMade \"{id}\": its `landed` names \
+     the run \"{run}\", and no run on record that keeps its landing has that whole id{near}; a run \
+     from before landings were recorded reads \"not recorded\" for good";
+
+/// FRAMING: what [`LANDING_REFUSED_RUN`] adds where the id given is how the ids of runs begin, their
+/// whole ids in `{runs}`.
+pub const LANDING_NEAR_RUNS: &str = " (did you mean {runs}?)";
+
 /// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
 /// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
 /// what closes it in `{owner}`, `{summary}`, `{reason}` and `{closes}`.
@@ -693,7 +716,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
-/// run, then an open obligation's line and its overdue mark, then the watch's overdue-obligation signal
+/// run, then its three refusals of a landing with the runs one of those offers, then an open
+/// obligation's line and its overdue mark, then the watch's overdue-obligation signal
 /// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
@@ -722,6 +746,12 @@ pub fn prompt_groups() -> &'static [Group] {
             ACCOUNT_REFUSED_WRITER,
             ACCOUNT_REFUSED_CLOSING_SHAPE,
             ACCOUNT_REFUSED_CLOSER,
+        ],
+        "run::landing::refuse_emit" => [
+            LANDING_REFUSED_SHAPE,
+            LANDING_REFUSED_AGENT,
+            LANDING_REFUSED_RUN,
+            LANDING_NEAR_RUNS,
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
         "watch::detect" => [
@@ -923,6 +953,10 @@ mod tests {
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
         ("CRITIQUE_SPEC_TAIL", "FRAMING"),
         ("INSTRUCTIONS_HEADING", "FRAMING"),
+        ("LANDING_NEAR_RUNS", "FRAMING"),
+        ("LANDING_REFUSED_AGENT", "FRAMING"),
+        ("LANDING_REFUSED_RUN", "FRAMING"),
+        ("LANDING_REFUSED_SHAPE", "FRAMING"),
         ("LISTENING_REFUSED_EMIT", "FRAMING"),
         ("MESSAGES", "FRAMING"),
         ("MESSAGE_ABOUT", "FRAMING"),
