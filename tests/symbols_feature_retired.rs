@@ -221,6 +221,8 @@ const PARSERLESS_BUILD_PHRASINGS: &[&str] = &[
     "build with no code store",
     "config / feature",
     "whichever extractors it links",
+    "where the build keeps a code store",
+    "every lane's build carries",
 ];
 
 /// `text` on one line, lowercase, each line without its leading comment marker, so a wording a
