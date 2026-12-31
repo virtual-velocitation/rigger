@@ -692,15 +692,15 @@ fn tracks_a_rendered_doc(top: &Path) -> Result<bool, rigger::worktree::Error> {
         .any(|path| docs.iter().any(|(rel, _)| rel == path)))
 }
 
-/// Take the block an earlier setup wrote back out of the `pre-commit` hook in `hooks_dir`, every
-/// byte outside it as it was, and delete a file left with at most a shebang line. A hook with no
-/// block is left alone, and so is one that lies outside `repo`, itself or by its directory, as a
+/// Take the block an earlier setup wrote back out of `hook_path`, the `pre-commit` hook in
+/// `hooks_dir`, every byte outside it as it was, and delete a file left with at most a shebang line,
+/// and with it the link to it where the hook is one. A hook with no block is left alone, and so is one that lies outside `repo`, itself or by its directory, as a
 /// `core.hooksPath` or a symlink can name: it may serve other projects.
 fn take_back_precommit_hook(
     repo: &Repository,
     hooks_dir: &Path,
+    hook_path: &Path,
 ) -> std::io::Result<InstallOutcome> {
-    let hook_path = hooks_dir.join("pre-commit");
     if !hook_path.exists() {
         return Ok(InstallOutcome::AlreadyCurrent);
     }
@@ -709,20 +709,23 @@ fn take_back_precommit_hook(
         repo.toplevel.clone(),
         repo.main_root(),
     ];
-    for path in [hooks_dir, &hook_path] {
+    for path in [hooks_dir, hook_path] {
         let physical = path.canonicalize()?;
         if !homes.iter().any(|home| physical.starts_with(home)) {
             return Ok(InstallOutcome::AlreadyCurrent);
         }
     }
-    let Some(left) = without_precommit_block(&std::fs::read(&hook_path)?) else {
+    let Some(left) = without_precommit_block(&std::fs::read(hook_path)?) else {
         return Ok(InstallOutcome::AlreadyCurrent);
     };
     let first_line = left.split_inclusive(|byte| *byte == b'\n').next();
     if left.is_empty() || (left.starts_with(b"#!") && first_line == Some(left.as_slice())) {
-        std::fs::remove_file(&hook_path)?;
+        std::fs::remove_file(hook_path.canonicalize()?)?;
+        if hook_path.is_symlink() {
+            std::fs::remove_file(hook_path)?;
+        }
     } else {
-        std::fs::write(&hook_path, &left)?;
+        std::fs::write(hook_path, &left)?;
     }
     Ok(InstallOutcome::Removed)
 }
@@ -750,11 +753,13 @@ fn install_precommit_hook(
     };
     let tracked = tracks_a_rendered_doc(&repo.toplevel)?;
     let hooks_dir = git_hooks_dir(&repo.toplevel)?;
+    let hook_path = hooks_dir.join("pre-commit");
     if !tracked {
-        return Ok(Some(take_back_precommit_hook(repo, &hooks_dir)?));
+        return Ok(Some(take_back_precommit_hook(
+            repo, &hooks_dir, &hook_path,
+        )?));
     }
     std::fs::create_dir_all(&hooks_dir)?;
-    let hook_path = hooks_dir.join("pre-commit");
     let existed = hook_path.exists();
     // Read the current hook as BYTES so a non-UTF-8 or otherwise unreadable existing hook is
     // preserved and chained rather than clobbered by a fresh script (the compose is byte-level;
@@ -1177,14 +1182,14 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         InstallOutcome::Installed => {
             println!("installed the graph-first lookup hook - {LOOKUP_HOOK_BOUNCES}")
         }
-        InstallOutcome::Refreshed if grep_guard => println!(
+        InstallOutcome::Refreshed => println!(
             "installed the graph-first lookup hook into the existing settings.json - \
              {LOOKUP_HOOK_BOUNCES}"
         ),
-        InstallOutcome::Refreshed => {
+        InstallOutcome::Removed => {
             println!("removed the graph-first lookup hook: `defaults.grep_guard` is not declared")
         }
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
     if tell_hook.is_change() {
         println!(
@@ -1722,24 +1727,23 @@ fn rebuild_progress_line(
 /// install: idempotent, and every other PreToolUse hook (for a different matcher, a different
 /// tool, something a person or another tool installed) is preserved untouched.
 ///
-/// The same three-state contract every other `rigger setup` install artifact has:
-/// absent settings.json -> `Installed` (a fresh file, our block its first content),
-/// an existing settings.json the install or the removal changes -> `Refreshed` (the FILE
-/// existed, mirroring [`install_operator_mcp`]'s `existed` distinction: the install added or
-/// re-matched our entry, or the removal stripped it), a file the edit leaves as it is, or no
-/// file with the guard undeclared -> `AlreadyCurrent` (a silent no-op).
+/// Absent settings.json -> `Installed` (a fresh file, our block its first content), an existing
+/// settings.json the install changes -> `Refreshed` (the FILE existed, mirroring
+/// [`install_operator_mcp`]'s `existed` distinction: the install added or re-matched our entry),
+/// one the removal strips our entry from -> `Removed`, a file the edit leaves as it is, or no file
+/// with the guard undeclared -> `AlreadyCurrent` (a silent no-op).
 fn install_lookup_hook(
     root: &Path,
     grep_guard: bool,
 ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
-    install_into_claude_settings(
-        root,
-        if grep_guard {
-            hooks::install_grep_guard
-        } else {
-            hooks::remove_grep_guard
-        },
-    )
+    if grep_guard {
+        return install_into_claude_settings(root, hooks::install_grep_guard);
+    }
+    let removal = install_into_claude_settings(root, hooks::remove_grep_guard)?;
+    Ok(match removal {
+        InstallOutcome::Refreshed => InstallOutcome::Removed,
+        unchanged => unchanged,
+    })
 }
 
 /// Merge an entry into the project's `.claude/settings.json` - see [`install_into`], which
