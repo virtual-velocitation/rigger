@@ -518,7 +518,9 @@ an agents/ folder) and install the Claude Code\n                              \
 SessionStart hook (it runs `rigger prime`). The\n                              \
 workflow's gates come from the gate template set in\n                              \
 <dir>/scaffold/ whose marker sits at the project root;\n                              \
-with no --template it declares no gates\n  \
+with no --template it declares no gates: write each\n                              \
+as <id>: { run: \"<command>\" } under gates:, and list\n                              \
+its id in the implement and checkin stages\n  \
 rigger setup [--template <dir>] [--agents <dir>]\n                              \
 full setup: everything `init` does, PLUS install the\n                              \
 registry skills, the MCP server entry and the session\n                              \

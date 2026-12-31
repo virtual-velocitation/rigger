@@ -255,7 +255,10 @@ where
 
 /// Gate is a verification command plus how much it is trusted.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a gate, written { run: \"<command>\" }"
+)]
 pub struct Gate {
     #[serde(default)]
     pub run: String,
