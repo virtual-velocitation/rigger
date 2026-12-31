@@ -274,6 +274,13 @@ The embedded sqlite store's archive is the `episodes.db` beside the log (spec 14
 unless the clone names a record elsewhere (spec 215): with no driver alive,
 `rigger reset --runs` moves the episodic rows of the runs that ended there, every run but the
 newest of each clone that still stands, in two ordered commits, and the log keeps every other row.
+That archive is valid only beside the log that wrote it, and neither file records which log that is,
+so the pair is judged by the two whole files (spec 315, `is_the_logs_archive`): the archive is not the
+log's where it holds a row past the last position the log has handed out, or where the two hold events
+of different ids at one position. Beside such an archive, or one that cannot be opened,
+`rigger reset --runs` moves nothing, says so, runs its prune and every other mode given, and then ends
+as a failure, and a read joins none of its rows: `rigger stats --all` and `rigger replay` fail with the
+reason, a run's start and `rigger watch` say it and go on, and the console's list says it once.
 
 Why whole segments: rewriting one immutable file into another and swapping the manifest
 is crash-safe by construction (either manifest names the old files or the new), and it

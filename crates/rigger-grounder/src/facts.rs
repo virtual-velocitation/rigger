@@ -910,7 +910,9 @@ pub(crate) mod tests {
     use crate::extractor_stub::{
         answer_defining, declared_identity, request_for, root_dir_of, StubExtractor,
     };
-    use crate::extractors_fixtures::{workflow_declaring_extractors, EXTRACTOR_REFUSALS};
+    use crate::extractors_fixtures::{
+        workflow_declaring_extractors, EXTRACTOR_REFUSALS, ROOT_KEYS_LISTED,
+    };
     use crate::go_definition_sources::GO_DEFINITIONS_SOURCE;
     use crate::grounder::symbols::content_hash;
     use crate::grounder::symbols::extract::tests::compiled;
@@ -2368,13 +2370,19 @@ pub(crate) mod tests {
             ),
             (
                 Some("nonsense: 1\n".to_string()),
-                Err("parse workflow: nonsense: unknown key".to_string()),
+                Err(format!(
+                    "parse workflow: nonsense: unknown key{ROOT_KEYS_LISTED}"
+                )),
             ),
             (
                 Some(workflow_declaring_extractors(
                     "{ zig: { extensions: [zig], run: zig-tags, args: [] } }",
                 )),
-                Err("parse workflow: extractors.zig.args: unknown key".to_string()),
+                Err(
+                    "parse workflow: extractors.zig.args: unknown key, expected `extensions` \
+                     or `run` at line 1 column 56"
+                        .to_string(),
+                ),
             ),
         ];
         for (workflow, read) in rows.into_iter().chain(refused) {

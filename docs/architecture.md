@@ -378,7 +378,7 @@ lenses, adversary and adjudicator, resume the session their role last ran as on 
 the same worktree (`claude -p --resume`),
 sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
 the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
-session transcript is gone, starts fresh on the full prompt.
+session transcript is gone, starts fresh on the full prompt, which holds the operator's decisions on that spec too.
 
 **A piece leaves an account as part of its work.** Before it hands its work over, a piece's writer
 records what its change does to the system and why, in words a person who does not read code can
@@ -699,7 +699,8 @@ clone still on that file copies nothing and sets it to the server; no other serv
 server must hold nothing of the project, or the start of
 that record: a rerun compares what is there record by record and appends the rest, each append pinned
 to the revision its stream ends at. It refuses, changing nothing, where the two part, while a driver
-is alive on the record, and in a project whose record is not yet filed under a `.rigger/project.id`.
+is alive on the record, in a project whose record is not yet filed under a `.rigger/project.id`, and
+beside an episode archive that is not the log's (spec 315).
 No event of the local file or its archive is ever written, changed or removed.
 
 **Projections stay local and rebuildable regardless of backend.** The knowledge graph and
@@ -1000,7 +1001,9 @@ decision channel*. The two are orthogonal - the insight that makes live awarenes
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
 recorded since it began, once (`telling::due`), and records on the log which session was told which
-(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
+(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing. The
+governing decisions that stood as a session was launched are in the prompt it began with
+(`telling::at_launch`), so each reaches a session once, from one or the other.
 
 What others say about its piece's files comes the same way. The agent told is a `telling::Hearer`: its
 session at work, its run and what it listens to, which `run::live::heard_by` reads off its run's records as
@@ -1067,7 +1070,9 @@ rigger itself sends one kind of message, a record marked its own: that a started
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
 finds each such pair, over the files the pieces name (`metrics::named_files`) and never the wider set
 `BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
-with both runs and each shared file and given to the clone whose driver sent it too. A driver looks
+with both runs and each shared file and given to the clone whose driver sent it too. A file that a
+glob under `list_files` in the sending driver's workflow matches is no shared file: the message names
+the others, and a pair that shares no other is neither sent nor recorded as told. A driver looks
 when it takes the run up and after each start and each radius of a piece it records. The message names
 the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
 lands, so two drivers that find a pair at once send one. The look decides nothing, and no piece is
@@ -1141,6 +1146,16 @@ pub trait AgentDriver: Send + Sync {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, serde_json::Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error>;
+
+    /// Hold one session open and converse with it: the host asks `room` what the session is
+    /// given next, a turn at a time. The default holds one turn through `spawn`.
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> { /* one `spawn` */ }
 }
 pub struct SpawnOpts {
     pub dir: String,               // the spawn's unit tree (an isolated worktree), or "" for none
@@ -1163,12 +1178,31 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   `emit`: it records through its spawn-bound `rigger mcp --spawn <id>` server, whose tools each
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
   subprocess host, stays as the host `rigger canary` probes with.
+- **A session kept open (`converse`).** A spec's meeting (`rigger critique`) holds each seat's
+  session open until the meeting ends, so a seat answers the others where it stands, and answers for a
+  text the author changes in the meeting too; the critic alone reads a changed text in a new session,
+  cold. A changed text is taken with the author's next decision, and only where the file was saved
+  before that decision was made. The host asks
+  the meeting's `Room` what the session is given: while the session is idle, the next message,
+  which begins a turn recorded under that turn's own spawn id, or that the meeting is over; while
+  a turn is under way, only whether the meeting is over, which stops the session at once and leaves
+  that turn with no result. The headless host writes each message on the session's one input, counts
+  the session's silence from the message last given, and closes its launch once, when the session
+  ends. A host that keeps no session open inherits the default, one `spawn` a turn, and the meeting
+  starts a new session, handed the record, for every turn. A seat whose session is lost in mid turn is
+  started again so; lost twice with no turn between, it ends the call with that error. A call holds one
+  lock file a spec, `critique-<hash of the spec's path>.lock` in the clone's `.rigger/`, for its life:
+  a second call on that spec there is refused, a call that died holds nobody, and while any such lock
+  is held `rigger reset` leaves every critique's scratch, since an idle seat's session still uses its own.
 - **Two decorators stand between the conductor and that host.** `HeldDriver`
   (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
   session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
   of them, with the answer that stands for each to work and judge by, so what an agent is told is
-  as old as its launch and never as old as its prompt. `rigger critique` hands each seat of a
+  as old as its launch and never as old as its prompt. From the same read it puts each decision made at
+  a terminal that governs the spec into the full prompt alone, as recorded and in order, so a new
+  session is sent them, the one started where a session to continue is gone included, and a continued
+  session none. `rigger critique` hands each seat of a
   spec's meeting the same questions and answers, in the same rows, among what else is on the
   meeting's record (`review::MeetingRecord`, `crates/rigger-domain/src/review.rs`).
 
@@ -1240,11 +1274,12 @@ private view, not the machine singleton.
 
 The page the dashboard serves, at `/`, `/index.html` and `/console` alike, is the console (the
 Mission Control addendum). It took the place of an older page, and shows none of these that the
-older page showed: the release-ready line with its pull request command, the pending and ready
+older page showed: the release-ready line with the commands that land the run, the pending and ready
 frontier, a halt, uncovered criteria, review outcomes, the gate heatmap, the tree of units and
-the drawn map of the graph. `rigger status` prints the release-ready line with its commands, the
-current blockers and what needs a person. The routes the older page read (`/api/state`,
-`/api/events`, `/api/graph` and `/api/instances`) still answer.
+the drawn map of the graph. `rigger status` prints the release-ready line with those commands (a
+push and a pull request, or a switch and a merge where the repository has no remote), the current
+blockers and what needs a person. The routes the older page read (`/api/state`, `/api/events`,
+`/api/graph` and `/api/instances`) still answer.
 
 The dashboard reads the SAME projection the agent tools read (section 5.7).
 
@@ -1309,6 +1344,7 @@ structurally.
 | `store.conn` names a local record by a relative path, in a directory that is not there, or by another file name | Every command refuses, naming the line and what is wrong with it; no store is made |
 | A move of the record onto a server stops partway | The clone still records on its local file, or, once the whole record is there, is refused saying it moved; `rigger reset --onto` run again finishes it, copying what the server lacks and no record twice |
 | Two clones would work under one scratch root | The second `rigger run` or `rigger critique` refuses, naming both clones, before it writes anything |
+| A second `rigger critique` starts on a spec whose meeting is open in that clone | It refuses, naming the lock, and starts no session; the first goes on |
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |
 | Gate command itself errors (not just fails) | Gate engine wraps the run; a throwing command -> `{pass:false, evidence:"gate errored: ..."}`; never crashes the loop |

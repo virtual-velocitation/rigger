@@ -42,7 +42,8 @@ fn status_line_prints_exactly_the_consoles_own_statusline_and_nothing_else() {
     assert!(ok, "rigger status --line must succeed: {err}");
 
     let events = read_run_events(root);
-    let want = rigger::console::fold(&events, 3).expect("console::fold over the real read-back");
+    let want =
+        rigger::console::fold(&events, 3, root).expect("console::fold over the real read-back");
 
     assert_eq!(
         out.trim_end_matches('\n'),

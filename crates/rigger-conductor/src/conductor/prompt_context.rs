@@ -338,14 +338,14 @@ impl RunCtx<'_> {
     }
 
     /// The [`QUESTION_ASK`] of this run's spawns (spec 201): how to raise a question about the
-    /// spec the run was started from, by its name ([`rigger_domain::review::spec_name`]). It names the spec and
+    /// spec the run was started from, by its name ([`rigger_domain::spec_path::spec_name`]). It names the spec and
     /// opens no file, so unlike [`Self::spec_line`] it reads the same in every tree. Empty in a
     /// run started with no spec.
     pub(super) fn question_ask(&self) -> String {
         let Some(spec) = &self.deps.spawn_host.spec else {
             return String::new();
         };
-        let name = rigger_domain::review::spec_name(&spec.root, &spec.recorded);
+        let name = rigger_domain::spec_path::spec_name(&spec.root, &spec.recorded);
         fill(QUESTION_ASK, &[("spec", &Value::from(name).to_string())])
     }
 
@@ -582,9 +582,9 @@ impl RunCtx<'_> {
 /// there, whatever its text, since the tree is where an amendment to a live run's spec is
 /// committed; else the absolute path of the file the run was last started from. A recorded path
 /// typed absolute is looked up, and named, by its place in the project
-/// ([`rigger_domain::review::normalize_spec_path`]); one outside the project is in no tree.
+/// ([`rigger_domain::spec_path::normalize_spec_path`]); one outside the project is in no tree.
 fn spec_path(spec: &RunSpec, tree: &Path) -> String {
-    rigger_domain::review::normalize_spec_path(&spec.root, &spec.recorded)
+    rigger_domain::spec_path::normalize_spec_path(&spec.root, &spec.recorded)
         .map(|within| {
             if Path::new(&spec.recorded).is_absolute() {
                 within

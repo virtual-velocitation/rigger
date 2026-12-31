@@ -2,7 +2,8 @@
 //! about the run's spec and a decision that governs it (spec 211), and each message about a file the
 //! criteria of its piece name and each decision about one by an agent that does not work on that piece (spec
 //! 225), recorded after the agent's session began, each given
-//! to that session once. This module holds the one fold of what a session is still to be told
+//! to that session once; and what a new session is sent of the decisions that governed the spec as it was
+//! launched (spec 314, [`at_launch`]). This module holds the one fold of what a session is still to be told
 //! ([`due`], for a [`Hearer`]), the words it is told ([`words`]) and the same for a program ([`view`]), the
 //! entry on the run's log that says it was told
 //! ([`entry`]), the one test of whether a record is such an entry ([`is_a_telling`]) and the one rule of
@@ -25,10 +26,11 @@ use crate::messages::{self, message, Message};
 use crate::obligations::is_obligation;
 use crate::progress::AtWork;
 use crate::prompt_surface::{
-    fill, TELLING, TELLING_AGENTS_DECISION, TELLING_DECISION, TELLING_MESSAGES, TOLD_ROW,
+    fill, DECIDED_BEFORE, TELLING, TELLING_AGENTS_DECISION, TELLING_DECISION, TELLING_MESSAGES,
+    TOLD_ROW,
 };
 use crate::questions::{asked, concerns_a_question, is_about, settles, stamp, told_words};
-use crate::review::{governs_spec, string_entries};
+use crate::review::{string_entries, terminal_ruling};
 use crate::run::accounts::is_an_account;
 use crate::run::graph_node_id;
 use crate::run::landing::is_a_landing;
@@ -206,8 +208,9 @@ fn is_untold(event: &Event, since: Revision, told: &HashSet<Position>) -> bool {
 
 /// WHAT `hearer` IS STILL TO BE TOLD, in the order recorded:
 ///
-/// - each decision the operator recorded that governs its run's spec ([`governs_spec`]), past the point
-///   the first session it continues began, since no launch tells of those;
+/// - each decision the operator recorded that governs its run's spec ([`terminal_ruling`]), past the point
+///   the first session it continues began, since the launch that began it sent it those before
+///   ([`at_launch`]) and one that continues it sends none;
 /// - the answer that stands for each question about that spec
 ///   ([`crate::questions::Asked::standing`]), recorded past the point its own launch was told the
 ///   questions, so an "I don't know" and an answer already replaced are never told;
@@ -249,22 +252,12 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
         return Vec::new();
     }
     let ruling = |event: &Event| {
-        let operators = event.type_ == TYPE_DECISION_MADE && stamp(event).is_none();
-        let governs = operators
-            && is_untold(event, at.began_at, told)
-            && governs_spec(&event.decode()?, spec, root);
-        governs.then(|| {
-            let id = graph_node_id(event).unwrap_or_default();
-            let slots = [
-                ("id", &*id),
-                ("at", &utc(event.recorded_at)),
-                ("record", &String::from_utf8_lossy(&event.data)),
-            ];
-            Due {
-                position: event.position,
-                what: What::Ruling(fill(TELLING_DECISION, &slots)),
-                id,
-            }
+        let governs =
+            is_untold(event, at.began_at, told) && terminal_ruling(event, spec, root).is_some();
+        governs.then(|| Due {
+            id: graph_node_id(event).unwrap_or_default(),
+            position: event.position,
+            what: What::Ruling(ruling_words(event)),
         })
     };
     let mut due: Vec<Due> = events.iter().filter_map(ruling).collect();
@@ -282,6 +275,32 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
         }));
     }
     due
+}
+
+/// The [`TELLING_DECISION`] of `event`, a decision of the operator's, as the log holds it.
+fn ruling_words(event: &Event) -> String {
+    let slots = [
+        ("id", &*graph_node_id(event).unwrap_or_default()),
+        ("at", &utc(event.recorded_at)),
+        ("record", &String::from_utf8_lossy(&event.data)),
+    ];
+    fill(TELLING_DECISION, &slots)
+}
+
+/// WHAT A NEW SESSION IS SENT of the operator's decisions that govern the spec at `spec` ([`terminal_ruling`],
+/// spec 314): each of `events`, the log as its launch read it, through [`DECIDED_BEFORE`], on a row of its own
+/// and in order, one another supersedes among them. Empty for none.
+pub fn at_launch(events: &[Event], spec: &str, root: &Path) -> String {
+    let rulings = events
+        .iter()
+        .filter(|event| terminal_ruling(event, spec, root).is_some());
+    let rows: String = rulings
+        .map(|event| fill(TOLD_ROW, &[("told", &ruling_words(event))]))
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    DECIDED_BEFORE.to_string() + &rows
 }
 
 /// What an agent at work is told of `due`: what the operator recorded, through [`TELLING`], each whole, on a

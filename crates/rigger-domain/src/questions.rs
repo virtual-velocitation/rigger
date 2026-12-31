@@ -24,12 +24,11 @@
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
 //! with ([`went_on_with`]), and an adjudicator of the claims its verdict decides ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
-//! lane but for those that read a store or a spec's path, as [`crate::review`] does.
+//! lane but for those that read a store.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(any(feature = "store", not(feature = "core")))]
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -68,8 +67,6 @@ use crate::prompt_surface::{
     WAITING_QUESTION,
 };
 use crate::reply::unbroken;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use crate::review::is_one_spec;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
@@ -79,6 +76,7 @@ use crate::spawn::{
     resolves_conflict, respawns, spawn_role, unit_of, SpawnEvent, SpawnResult, META_SPAWN,
     TYPE_SPAWN_RESULT,
 };
+use crate::spec_path::is_one_spec;
 
 /// The key a `DecisionMade` carries its question under, the one it carries its answer under and the
 /// one it carries its claim under.
@@ -935,7 +933,6 @@ pub fn asked_before(run: &[Event]) -> Vec<Event> {
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
 /// however each is written ([`is_one_spec`]).
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
     is_one_spec(&asked.question.spec, spec, root)
 }
@@ -943,7 +940,6 @@ pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
 /// asked them: `read` holds every run's questions, as [`crate::run::read::read_run_with_questions`]'s
 /// does. `None` for a run started with no spec, and with no run started, of which nothing is said.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
     let spec = crate::run::current_run_spec_path(read);
     if spec.is_empty() {
@@ -966,7 +962,6 @@ pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Stor
 }
 
 /// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
     questions.retain(|asked| is_about(asked, spec, root));
     questions
@@ -1823,7 +1818,7 @@ fn parse(question: &Value) -> Result<Question, String> {
 }
 
 /// The text `object` holds under `key`, as given; `None` when it holds none, or only blanks.
-fn said(object: &Value, key: &str) -> Option<String> {
+pub(crate) fn said(object: &Value, key: &str) -> Option<String> {
     words(object.get(key)?.as_str()?)
 }
 
@@ -2752,7 +2747,6 @@ mod tests {
     /// ONE TEST OF WHAT A QUESTION IS ABOUT: a question is about a spec when both paths name one
     /// file of the project, however each is written; two paths outside the project are one
     /// spec only when they read the same.
-    #[cfg(any(feature = "store", not(feature = "core")))]
     #[test]
     fn a_question_is_about_the_spec_its_path_names_however_either_is_written() {
         // (the path the question gives, the spec, whether it is about it)
@@ -2784,7 +2778,6 @@ mod tests {
     /// THE OPEN QUESTIONS ABOUT A RUN'S SPEC are those of every run, in the order they were asked,
     /// two on the same words apart: none for a run whose spec no question is about, and no answer
     /// at all for a run started with no spec or with no run started.
-    #[cfg(any(feature = "store", not(feature = "core")))]
     #[test]
     fn the_open_questions_about_a_run_are_those_about_its_spec_from_any_run() {
         let ask = |id: &str, spec: &str, secs| recorded(asking_about(id, spec), secs, None);

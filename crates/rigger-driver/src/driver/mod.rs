@@ -250,7 +250,9 @@ impl LaunchSession {
 
     /// What the launch sends of the spawn's task: the full `prompt` when it starts fresh; when it
     /// continues a session, which already holds the rest, [`SpawnOpts::resume_task`] if the session
-    /// carried it, then the [`SpawnOpts::questions`]. A relaunch puts its interruption note and
+    /// carried it, then the [`SpawnOpts::questions`]. The operator's decisions on the run's spec are in
+    /// `prompt` alone (spec 314), so a continued session is sent none of them: `rigger hook tell` gives it
+    /// those recorded since its first session began. A relaunch puts its interruption note and
     /// the [`SpawnOpts::relaunch_task`] this task does not already hold in front of it.
     pub fn task(&self, prompt: &str, opts: &SpawnOpts) -> String {
         if !self.resumed() {

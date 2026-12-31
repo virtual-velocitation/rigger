@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
+use crate::glob::any_glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger::{RunState, TYPE_DAG_RECORDED, TYPE_UNIT_STARTED};
 use crate::metrics::{named_files, TYPE_BLAST_RADIUS_COMPUTED};
@@ -189,23 +190,25 @@ pub struct Piece {
     pub orchestrator: String,
 }
 
-/// Two started pieces of two live runs whose criteria name the same files.
+/// Two started pieces of two live runs whose criteria name the same files, listed ones aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
     /// In the order of their runs' ids, so the two runs name one pair alike.
     pub pieces: [Piece; 2],
-    /// Those both name, in path order.
+    /// Those both name and no glob lists, in path order.
     pub files: BTreeSet<String>,
 }
 
 /// WHERE A RUN MEETS THE OTHERS (spec 222), by `events`, which hold every live run's records: each pair of
 /// a started piece of the own run ([`own_run`]) of whoever `whose` names and one of another live run
 /// ([`live_runs`], a clone `gone` asked by its path and host) whose criteria name the same file
-/// ([`named_by_criteria`]), whether or not either has landed. A run whose start names no clone
-/// is every clone's own, so it meets none.
+/// ([`named_by_criteria`]), whether or not either has landed. A file a glob of `list_files`
+/// matches is none of them (spec 314). A run whose start names no clone is every clone's own, so
+/// it meets none.
 pub fn meetings(
     events: &[Event],
     whose: &Stamp,
+    list_files: &[String],
     gone: impl Fn(&str, &str) -> bool,
 ) -> Vec<Meeting> {
     let mut live = live_runs(events, gone);
@@ -218,7 +221,9 @@ pub fn meetings(
     let theirs = live.into_iter().flat_map(|start| pieces_of(start, events));
     let meets = |(theirs, named): (Piece, Vec<String>)| {
         let of_each = ours.iter().filter_map(move |(ours, files)| {
-            let shared = files.iter().filter(|file| named.contains(file));
+            let shared = files
+                .iter()
+                .filter(|file| named.contains(file) && !any_glob_matches(list_files, file));
             let files: BTreeSet<String> = shared.cloned().collect();
             let mut pieces = [ours.clone(), theirs.clone()];
             pieces.sort();
@@ -767,6 +772,8 @@ mod tests {
     /// then each pair of their pieces, started and landed or not, whose criteria name one file by the latest
     /// recorded is a meeting, with the files both name; one that shares files of the wider sets alone, names
     /// none, was started for no criterion or is planned in is in none; and either clone finds the same.
+    /// A file a glob of the reader's list matches is none of a meeting's, and a pair left with none is
+    /// no meeting (spec 314).
     #[test]
     fn pieces_of_two_live_runs_meet_in_the_files_both_their_criteria_name() {
         let run = |clone: &str| if clone == A { "a-1" } else { "b-1" };
@@ -918,19 +925,70 @@ mod tests {
             let log = [vec![start("a-1", A), start("b-1", B)], records].concat();
             for clone in [A, B] {
                 let whose = at(clone).of_run(run(clone), &[]);
-                assert_eq!(met_by(&log, &whose, |_, _| false), met, "{case}: {clone}");
+                assert_eq!(
+                    met_by(&log, &whose, &[], |_, _| false),
+                    met,
+                    "{case}: {clone}"
+                );
             }
+        }
+
+        // A file a glob of the reader's list matches is no file of a meeting (spec 314).
+        // (the case, the list, the files each piece names, those of the meeting, if any)
+        type Listed<'a> = (&'a str, &'a [&'a str], &'a [&'a str], Option<&'a str>);
+        let rows: [Listed; 5] = [
+            ("no list", &[], &["a.rs", "b.rs"], Some("a.rs b.rs")),
+            (
+                "one listed beside another",
+                &["a.rs"],
+                &["a.rs", "b.rs"],
+                Some("b.rs"),
+            ),
+            (
+                "listed files alone",
+                &["a.rs", "b.rs"],
+                &["a.rs", "b.rs"],
+                None,
+            ),
+            (
+                "a glob across directories",
+                &["**/docs.rs"],
+                &["crates/x/src/docs.rs", "src/cli.rs"],
+                Some("src/cli.rs"),
+            ),
+            (
+                "a glob of one part matches no nested file",
+                &["*.rs"],
+                &["src/a.rs"],
+                Some("src/a.rs"),
+            ),
+        ];
+        for (case, list, files, met) in rows {
+            let log = [vec![start("a-1", A), start("b-1", B)], both(files, files)].concat();
+            let list: Vec<String> = list.iter().map(|glob| glob.to_string()).collect();
+            let whose = at(A).of_run(run(A), &[]);
+            let met: Vec<String> = met
+                .map(|files| format!("a-1/u1 b-1/u1: {files}"))
+                .into_iter()
+                .collect();
+            assert_eq!(met_by(&log, &whose, &list, |_, _| false), met, "{case}");
         }
     }
 
     /// Each meeting `whose` has by `log`, as `run/unit run/unit: file file`, in order.
-    fn met_by(log: &[Event], whose: &Stamp, gone: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    fn met_by(
+        log: &[Event],
+        whose: &Stamp,
+        list_files: &[String],
+        gone: impl Fn(&str, &str) -> bool,
+    ) -> Vec<String> {
         let told = |Meeting { pieces, files }: Meeting| {
             let [one, other] = pieces.map(|piece| format!("{}/{}", piece.run, piece.unit));
             let files: Vec<String> = files.into_iter().collect();
             format!("{one} {other}: {}", files.join(" "))
         };
-        let mut met: Vec<String> = meetings(log, whose, gone).into_iter().map(told).collect();
+        let met = meetings(log, whose, list_files, gone).into_iter();
+        let mut met: Vec<String> = met.map(told).collect();
         met.sort();
         met
     }
@@ -1005,7 +1063,8 @@ mod tests {
             ),
         ];
         for (case, log, whose, gone, met) in rows {
-            assert_eq!(met_by(&log, whose, |clone, _| clone == gone), met, "{case}");
+            let met_so = met_by(&log, whose, &[], |clone, _| clone == gone);
+            assert_eq!(met_so, met, "{case}");
         }
 
         let named = |run: &str, clone: &str, name: &str| {
@@ -1022,7 +1081,7 @@ mod tests {
             pieces: [piece("a-1", "engine"), piece("b-1", "docs")],
             files: ["a.rs".to_string()].into(),
         };
-        assert_eq!(meetings(&log, &b, |_, _| false), [meeting]);
+        assert_eq!(meetings(&log, &b, &[], |_, _| false), [meeting]);
     }
 
     /// WHAT A RUN MAKES ITS CLONE LISTEN TO (spec 223): the run, its spec by its number and the files the

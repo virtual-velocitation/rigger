@@ -1381,7 +1381,7 @@ fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     assert_eq!(printed_of_questions(&status), Some(Some(asked)), "{status}");
     let named = "  console: specs/y.md (run run-b in /work/b on host-b)";
     let at = |said: &str| status.lines().position(|line| line.starts_with(said));
-    let (named, handed_over) = (at(named).unwrap(), at("  gh pr create ").unwrap());
+    let (named, handed_over) = (at(named).unwrap(), at("release-ready: ").unwrap());
     assert!(named < handed_over, "{status}");
 }
 

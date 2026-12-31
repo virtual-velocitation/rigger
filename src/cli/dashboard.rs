@@ -289,26 +289,34 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // Whether a done run's work has landed (specs 206 and 311), judged in the selected instance's own
-    // repository and record, never the dash's; asked only of a run ready to merge.
-    let landed_provider = {
+    // How a done run's work is landed (spec 231), or none once it has (specs 206 and 311), judged in
+    // the selected instance's own repository and record, never the dash's; asked only of a run ready
+    // to merge.
+    let to_land_provider = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
         let registry_dir = registry_dir.clone();
         let root = loc.repo_root();
         let landings = Landings::default();
-        move |instance: Option<&str>, events: &[Event], base: &str| -> bool {
+        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             let decisions = decisions_since_the_start(events);
-            match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => landings.landed(&root, events, base, || {
-                    on_record(events, || {
-                        dash_read_decisions(&events_db, &identity, &decisions)
-                    })
-                }),
-                DashAttach::Instance(inst) => landings.landed(&inst.root, events, base, || {
-                    on_record(events, || dash_attach_read(&inst, &decisions))
-                }),
-                DashAttach::Empty => false,
-            }
+            let (root, landed) = match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => {
+                    let landed = landings.landed(&root, events, base, || {
+                        on_record(events, || {
+                            dash_read_decisions(&events_db, &identity, &decisions)
+                        })
+                    });
+                    (root.clone(), landed)
+                }
+                DashAttach::Instance(inst) => {
+                    let landed = landings.landed(&inst.root, events, base, || {
+                        on_record(events, || dash_attach_read(&inst, &decisions))
+                    });
+                    (inst.root, landed)
+                }
+                DashAttach::Empty => return Some(HandOver::PullRequest),
+            };
+            (!landed).then(|| hand_over(&root, base))
         }
     };
 
@@ -489,7 +497,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 listener,
                 provider,
                 state_graph_provider,
-                landed_provider,
+                to_land_provider,
                 graph_provider,
                 calls_provider,
                 instances_provider,
@@ -719,8 +727,9 @@ fn dash_read_decisions(
 
 /// Every run of this project, whichever clone's, for the console's list (spec 212): the records the list folds, by
 /// type, from the log at `events_db` under `identity` and from the episode archive beside it, whose
-/// state the list says. An archive that cannot be read leaves the list what the log holds. An
-/// absent log is no runs, and no file is created ([`with_project_store`]).
+/// state the list says. An archive that cannot be read, or is not that log's, leaves the list what the
+/// log holds. An absent log is no runs, whatever archive stands there, and no file is created
+/// ([`with_project_store`]).
 fn dash_read_runs(
     events_db: &str,
     identity: &str,
@@ -904,7 +913,7 @@ fn dash_read_part(graph_db: &str, identity: &str, id: &str) -> Result<Found, Str
 
 /// Where each of `ids`, places a record names, stands in the code the graph at `graph_db` describes, or
 /// why that cannot be told ([`standings`]). `root` is the project's folder; a place outside it is never
-/// looked for on disk ([`rigger::review::normalize_spec_path`]).
+/// looked for on disk ([`rigger::spec_path::normalize_spec_path`]).
 fn dash_read_places(
     graph_db: &str,
     identity: &str,
@@ -912,7 +921,7 @@ fn dash_read_places(
     ids: &[String],
 ) -> Result<Vec<Standing>, String> {
     let in_project = |place: &str| {
-        rigger::review::normalize_spec_path(root, place)
+        rigger::spec_path::normalize_spec_path(root, place)
             .is_some_and(|place| root.join(place).exists())
     };
     let tests = Tests::Include;

@@ -1427,3 +1427,57 @@ mod alias_history_tests {
         );
     }
 }
+
+/// What a caller that reads a log again only once it has grown has seen: the newest event of one type
+/// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
+#[derive(Default)]
+pub struct Watch {
+    seen: Option<Revision>,
+}
+
+impl Watch {
+    /// Whether `stream` of `store` holds an event of `event_type` recorded since the last look.
+    pub fn moved(
+        &mut self,
+        store: &dyn EventStore,
+        stream: &str,
+        event_type: &str,
+    ) -> Result<bool, Error> {
+        let latest = store.last_position(stream, event_type)?;
+        Ok(std::mem::replace(&mut self.seen, latest) != latest)
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use crate::event_fixtures::{ev_value, HandBuiltLog};
+
+    /// A LOOK SAYS WHETHER ITS TYPE HAS GROWN on the stream since the last: a first look at a stream that
+    /// holds one says so, one at a stream that holds none does not, and an event of another type moves
+    /// nothing.
+    #[test]
+    fn a_watch_moves_with_each_new_event_of_its_type_alone() {
+        let log = |types: &[&str]| {
+            let events = types
+                .iter()
+                .map(|type_| ev_value(type_, serde_json::json!({})));
+            HandBuiltLog::new("run", events.collect())
+        };
+        let mut watch = Watch::default();
+        let looks = [
+            (&[][..], false),
+            (&["Other"], false),
+            (&["Other", "Mine"], true),
+            (&["Other", "Mine"], false),
+            (&["Other", "Mine", "Other"], false),
+            (&["Other", "Mine", "Other", "Mine"], true),
+        ];
+        for (types, moved) in looks {
+            let seen = watch.moved(&log(types), "run", "Mine").unwrap();
+            assert_eq!(seen, moved, "{types:?}");
+        }
+        let first = Watch::default().moved(&log(&["Mine"]), "run", "Mine");
+        assert!(first.unwrap(), "a first look at a stream that holds one");
+    }
+}

@@ -4,11 +4,13 @@
 //! share; the text a run's task shows the way to raise a question with, which the conductor's tests
 //! and the plan critics' periphery share; and the text telling an agent of the questions already
 //! asked about its spec and of the answer that stands for each, which the domain's tests, the
-//! conductor's and the binary's share; and the claims that a question holds a piece (spec 202), each
+//! conductor's and the binary's share; and the text handing a new session the operator's decisions on
+//! its spec (spec 314), which the conductor's tests and the binary's periphery share; and the claims that a question holds a piece (spec 202), each
 //! ground with what a line shows of it or says it lacks, which the domain's tests and the binary's
 //! periphery share; and the hold a run left with nothing but waiting takes, which the domain's
 //! tests, the conductor's and the binary's share.
 
+use rigger_domain::eventstore::{utc, Event};
 use rigger_domain::prompt_surface::{
     fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
     ANSWER_REFUSED_RULES, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
@@ -175,7 +177,12 @@ pub fn already_asked(lines: &[String]) -> String {
 
 /// The questions `task` tells its agent were already asked, one list per time it tells of them.
 pub fn shown_as_asked(task: &str) -> Vec<Vec<String>> {
-    let told = task.split(ALREADY_ASKED).skip(1);
+    rows_after(task, ALREADY_ASKED)
+}
+
+/// The rows `task` lists after each `lead_in` it holds, one list each.
+fn rows_after(task: &str, lead_in: &str) -> Vec<Vec<String>> {
+    let told = task.split(lead_in).skip(1);
     told.map(|after| {
         let rows = after
             .lines()
@@ -184,6 +191,43 @@ pub fn shown_as_asked(task: &str) -> Vec<Vec<String>> {
         rows.map(str::to_string).collect()
     })
     .collect()
+}
+
+/// What a new session of a run started from a spec is sent ahead of the operator's decisions that govern
+/// that spec (spec 314), spelled whole, as [`question_ask_about`] is.
+const ALREADY_DECIDED: &str =
+    "The operator of this run recorded what follows before you were started: each decision that \
+     governs the spec you are working on, as it was recorded, in the order recorded. Work and judge \
+     by them, each in place of anything earlier it contradicts.";
+
+/// How an agent is told the operator's decision `id`, recorded at `at` as `record`, wherever it is.
+pub fn decision_line(id: &str, at: &str, record: &str) -> String {
+    format!(
+        "The operator's decision {id}, which governs this run's spec, as recorded at {at}: {record}"
+    )
+}
+
+/// The [`decision_line`] of each of `decisions`, records of the log.
+pub fn decision_lines<'a>(decisions: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
+    let line = |event: &Event| {
+        let data: Value = event.decode().expect("a decision's data is JSON");
+        let id = data["id"].as_str().expect("the decision has an id");
+        let record = String::from_utf8_lossy(&event.data);
+        decision_line(id, &utc(event.recorded_at), &record)
+    };
+    decisions.into_iter().map(line).collect()
+}
+
+/// The whole text handing a new session the operator's decisions on its spec, `lines` each of them
+/// through [`decision_line`], in the order recorded.
+pub fn already_decided(lines: &[String]) -> String {
+    let rows = lines.iter().map(|line| format!("\n- {line}"));
+    ALREADY_DECIDED.to_string() + &rows.collect::<String>()
+}
+
+/// The operator's decisions `task` hands its agent, one list per time it hands them.
+pub fn shown_as_decided(task: &str) -> Vec<Vec<String>> {
+    rows_after(task, ALREADY_DECIDED)
 }
 
 /// `value` with the value at the JSON pointer `at` replaced by `with`.

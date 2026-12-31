@@ -43,6 +43,7 @@ mod config_fixtures;
 #[path = "../../../tests/common/fixtures/extraction_tree.rs"]
 mod extraction_tree;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code)]
 #[path = "../../../tests/common/fixtures/extractors.rs"]
 mod extractors_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]

@@ -30,6 +30,7 @@ pub mod failure;
 pub mod gate;
 /// The gate request interface: how `rigger gate` asks the run's driver to gate a unit's commit.
 pub mod gate_channel;
+pub mod glob;
 /// The grounding interface: the `Grounder` trait and the plain values it returns.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod grounder;
@@ -86,6 +87,7 @@ pub mod sleep_hold;
 pub mod spawn;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spec;
+pub mod spec_path;
 /// What an agent at work is told of what the operator records (spec 211) and of what others say and
 /// decide about its piece's files (spec 225).
 #[cfg(any(feature = "store", not(feature = "core")))]

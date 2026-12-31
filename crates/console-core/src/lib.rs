@@ -23,11 +23,12 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::path::Path;
 
 use rigger_console::console;
 use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
-use rigger_domain::contextgraph::Graph;
+use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
@@ -91,7 +92,7 @@ impl ConsoleSession {
             asked_before: Vec::new(),
             unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
-            current: console::fold(&[], 0).unwrap_or_default(),
+            current: fold_beside(&[], &[], 0).unwrap_or_default(),
             graph: None,
             map: None,
             map_viewport: (0.0, 0.0),
@@ -110,13 +111,18 @@ impl ConsoleSession {
     }
 }
 
-/// `console::fold` of `events` read beside `asked_before` ([`read_beside`]).
+/// `console::fold` of `events` read beside `asked_before` ([`read_beside`]), with no project's folder:
+/// the page is sent each spec's path by its place in it.
 fn fold_beside(
     asked_before: &[Event],
     events: &[Event],
     max_retries: u32,
 ) -> Result<console::ConsoleState, serde_json::Error> {
-    console::fold(&read_beside(asked_before, events), max_retries)
+    console::fold(
+        &read_beside(asked_before, events),
+        max_retries,
+        Path::new(""),
+    )
 }
 
 /// `events` and `asked_before`, the records of questions of other runs, each once and in its place
@@ -141,8 +147,9 @@ thread_local! {
 /// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
 /// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
-/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215), and
-/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) - never
+/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
+/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
+/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -183,6 +190,9 @@ struct WireEvent {
     // The key an end-of-run gate's verdict is known by, absent on every other record.
     #[serde(default)]
     replay_key: Option<String>,
+    // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
+    #[serde(default)]
+    actor: Option<String>,
 }
 
 impl WireEvent {
@@ -203,6 +213,7 @@ impl WireEvent {
             (META_CLONE, self.clone),
             (META_HOST, self.host),
             (META_REPLAY_KEY, self.replay_key),
+            (META_ACTOR, self.actor),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
@@ -2414,7 +2425,7 @@ mod dispatch_tests {
                 with_positions.iter().filter(|e| e.position <= n).collect();
             let want_events: Vec<rigger_domain::eventstore::Event> =
                 want_events.into_iter().cloned().collect();
-            let want = console::fold(&want_events, 0).unwrap();
+            let want = console::fold(&want_events, 0, Path::new("")).unwrap();
             let got = call(&mut s, "fold_at", &format!(r#"{{"position":{n}}}"#));
             assert_eq!(
                 got["units"],

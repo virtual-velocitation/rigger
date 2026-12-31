@@ -6,15 +6,15 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: those a seat of a spec's meeting is started with, the composed system prompt's heading, the
+//! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
-//! the questions already asked about its spec, what an agent at work is told of what the operator
-//! records after its session began, what a session is told of the messages other orchestrators sent and
+//! the questions already asked about its spec, what a new session is sent of the operator's decisions
+//! on it, what an agent at work is told of what the operator records after its session began, what a session is told of the messages other orchestrators sent and
 //! the emit guard's refusal of one, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
@@ -86,13 +86,16 @@ pub const SEAT_FRAMING: &str = "You hold the seat of `{seat}` in a meeting about
      agents who will build, test and review the work talk its text through here, before any run \
      builds it, until no seat has anything to add. ";
 
-/// FRAMING: the seats of the meeting, in order, in `{seats}`; a cold read is not told them.
-pub const SEAT_ROSTER: &str = "The seats, in the order they speak: {seats}. ";
+/// FRAMING: the seats of the meeting, the critic first, in `{seats}`; a cold read is told them once
+/// its turn has ended.
+pub const SEAT_ROSTER: &str = "The seats of the meeting: {seats}. ";
 
-/// CONTRACT: how a seat takes its turn and which of its persona's duties do not apply. The binary
-/// records its final message as its turn, and reads one that is exactly `{nothing}` as nothing to add
-/// and any other as a remark.
-pub const SEAT_CONTRACT: &str = "Speak from your seat only. Say what you need that the text does \
+/// CONTRACT: how a seat takes its turn, whether the text delivers what was asked for ahead of what the
+/// seat needs from it (spec 232), and which of its persona's duties do not apply. The binary
+/// records its final message as its turn; [`SEAT_FORMS`] follows it.
+pub const SEAT_CONTRACT: &str = "Speak from your seat only. Your first duty is to say whether the \
+     text, as it is written, delivers what was asked for, and to name anything asked for that it \
+     leaves out or lists under Out. Only then say what you need that the text does \
      not give you, or what you would get wrong from it. Answer the other seats by name, and ask \
      them by name. When a fact about today's code matters, read the code and say that you did. No \
      pedantry: before you raise a point, ask yourself whether it is a real flaw that prevents the \
@@ -100,25 +103,80 @@ pub const SEAT_CONTRACT: &str = "Speak from your seat only. Say what you need th
      it is pedantic. Give no verdict, no severity and no rewrite of the text: its author writes \
      the sentences.\n\nIn this meeting your persona's other duties do not apply, whatever your \
      persona says: build nothing, write no tests, run no gates, edit nothing, record nothing, and \
-     write no finding lines and no verdict line.\n\nYour final message is your turn: it is kept \
-     as you write it, and every seat and the author read it. When you have nothing to add, it is \
-     exactly this and nothing more: {nothing}\n\n";
+     write no finding lines and no verdict line.\n\nYour session stays open for the whole \
+     meeting: what the other seats and the author say reaches you here once your turn has ended, \
+     and you answer it here. Your final message of each turn is that turn: it is kept as you \
+     write it, and every seat and the author read it. ";
+
+/// CONTRACT: the three things a turn says, which every message that asks a seat for a turn ends with
+/// (spec 232). The binary reads a turn that is exactly `{nothing}` as nothing of its seat's being
+/// open, one that begins `{author}` as held open for the author and waking no seat, and any other
+/// as a remark, given to every other seat.
+pub const SEAT_FORMS: &str = "A turn is one of three things, told apart by its words alone. \
+     Exactly `{nothing}` and nothing more: the text delivers what was asked for and nothing of \
+     yours is open, which also lets go of anything you had open before. One that begins \
+     `{author}`: what follows waits for the author, holds the text open and wakes no seat. \
+     Anything else is a remark: it holds the text open and every other seat is given it.\n\n";
+
+/// FRAMING: what opens the lines an open session is given once its turn has ended (spec 232): a
+/// [`SEAT_TURN`], a [`SEAT_REQUEST`], a [`SEAT_DECISION`] or a [`QUESTIONS_ASKED_ROW`] in a
+/// [`TOLD_ROW`] each after it.
+pub const SEAT_GIVEN: &str =
+    "What you were not given when you were last asked, in the order it was \
+     recorded:";
+
+/// FRAMING: what asks an open session for its next turn on the text of `{hash}` (spec 232).
+pub const SEAT_NEXT: &str = "Take your next turn on the text {hash}: answer what you were given. ";
+
+/// CONTRACT: what asks an open session for its first turn on a text the author changed the spec's to
+/// (spec 232), its hash in `{hash}`: [`SEAT_FORMS`] and then [`SEAT_SPEC`] follow it.
+pub const SEAT_CHANGED: &str = "The author has changed the spec's text. The new one, {hash}, stands \
+     whole at the end of this message, and you owe a turn on it: say first whether it delivers what \
+     was asked for, then what you still need from it. Nothing you said on an earlier text holds this \
+     one open, so say again whatever of it still stands. ";
+
+/// CONTRACT: the quiet room's question (spec 232), put to a seat whose last word is a remark once no
+/// seat is speaking and none has anything left to be given: it answers `{nothing}`, or `{author}`
+/// with the question said again.
+pub const SEAT_QUIET: &str =
+    "The room is quiet: no seat is speaking, and no seat has anything left to \
+     be given. Your last turn was a remark, and it holds the text open. Does anything in it still \
+     wait for the author? If nothing does, answer exactly `{nothing}`; if something does, answer \
+     `{author}` and say the question again, whole, so the author can answer it from that turn \
+     alone.\n\n";
+
+/// FRAMING: what opens the requests a spec answers that stand (spec 232), a [`SEAT_REQUEST`] for each
+/// after it.
+pub const SEAT_REQUESTS: &str = "What was asked for, which the text must deliver: each request that \
+     stands, in the order it was recorded, the words of who asked in its `request`. The Goal is only \
+     the author's reading of it. A request that a later one replaced stands among the author's \
+     decisions and asks for nothing now.";
+
+/// FRAMING: one request after [`SEAT_REQUESTS`], the data of the decision that records it on one line in
+/// `{ruling}`.
+pub const SEAT_REQUEST: &str = "\n- The request, as it was recorded: {ruling}";
+
+/// FRAMING: what stands in the place of [`SEAT_REQUESTS`] where no request is on record (spec 232).
+pub const SEAT_NO_REQUEST: &str = "What was asked for is not on record. The Goal is the author's own \
+     reading of it, and nobody has tested that reading: judge what the text delivers by its Goal, and \
+     say where the Goal itself leaves you in doubt of what was asked for.\n\n";
 
 /// FRAMING: what opens the list of what is recorded about the spec, a [`SEAT_TURN`], a
 /// [`SEAT_DECISION`] or a [`QUESTIONS_ASKED_ROW`] in a [`TOLD_ROW`] each after it.
-pub const SEAT_RECORD: &str = "What is recorded about this spec so far, in the order it was \
+pub const SEAT_RECORD: &str = "What else is recorded about this spec so far, in the order it was \
      recorded:";
 
 /// FRAMING: one turn of the meeting: the seat in `{seat}`, the hash of the text it was made on in
 /// `{hash}` and its words in `{words}`, each line of them after the first indented.
 pub const SEAT_TURN: &str = "\n- {seat}, on the text {hash}: {words}";
 
-/// FRAMING: one decision of the author's that governs the spec, its data as it was recorded, on one
-/// line, in `{ruling}`.
+/// FRAMING: one decision of the author's that governs the spec and is no request that stands, its data
+/// as it was recorded, on one line, in `{ruling}`.
 pub const SEAT_DECISION: &str = "\n- The author's decision, as it was recorded: {ruling}";
 
-/// FRAMING: what ends a seat's prompt: the spec's path in `{spec_path}`, the hash of its text in
-/// `{hash}` and the text verbatim in `{spec_text}`.
+/// FRAMING: what ends a seat's prompt, and the message that gives an open session a changed text: the
+/// spec's path in `{spec_path}`, the hash of its text in `{hash}` and the text verbatim in
+/// `{spec_text}`.
 pub const SEAT_SPEC: &str =
     "The spec on the table, `{spec_path}`, its text {hash}, verbatim:\n\n{spec_text}";
 
@@ -620,7 +678,14 @@ pub const TELLING: &str = "From rigger: the operator of this run has recorded wh
      your session began. It is on the run's log and is told to you once. Work and judge by it from \
      here on, in place of anything earlier it contradicts.";
 
-/// FRAMING: one decision the operator recorded that governs the run's spec, in a [`TOLD_ROW`] after [`TELLING`]: its id
+/// FRAMING: the lead-in to the operator's decisions that govern a run's spec and stood as a session of it was
+/// launched (spec 314), a [`TELLING_DECISION`] each after it. What is recorded later comes under [`TELLING`].
+pub const DECIDED_BEFORE: &str = "The operator of this run recorded what follows before you were \
+     started: each decision that governs the spec you are working on, as it was recorded, in the order \
+     recorded. Work and judge by them, each in place of anything earlier it contradicts.";
+
+/// FRAMING: one decision the operator recorded that governs the run's spec, in a [`TOLD_ROW`] after [`DECIDED_BEFORE`]
+/// or [`TELLING`]: its id
 /// in `{id}`, when it was recorded in UTC in `{at}` and its data as the log holds it in `{record}`.
 pub const TELLING_DECISION: &str = "The operator's decision {id}, which governs this run's \
      spec, as recorded at {at}: {record}";
@@ -729,7 +794,7 @@ pub const MESSAGE_AGENTS: &str = "from {agent} ({clone} on {host}) | ";
 
 /// FRAMING: what rigger itself says where pieces of two live runs name the same files (spec 222): each
 /// piece in `{piece}` and `{other_piece}`, its run in `{run}` and `{other_run}`, that run's orchestrator in
-/// `{orchestrator}` and `{other_orchestrator}`, and the files both name in `{files}`.
+/// `{orchestrator}` and `{other_orchestrator}`, and the files both name, listed ones aside, in `{files}`.
 pub const MESSAGE_MEETS: &str = "two live runs meet: the criteria of piece {piece} of run {run} \
      ({orchestrator}) and of piece {other_piece} of run {other_run} ({other_orchestrator}) both name \
      {files}";
@@ -791,7 +856,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
 /// question's line where what is owed is listed, then what an agent is told of the questions
 /// already asked about its spec, then what an adjudicator is told of the claims its verdict decides,
-/// then what an agent at work is told of what the operator records, then what a session is told of
+/// then what a new session is sent of the operator's decisions on its spec, then what an agent at work is
+/// told of what the operator records, then what a session is told of
 /// other orchestrators' messages, agents' and rigger's own, what rigger says where two runs meet, what an ask says
 /// it owes and the emit guard's refusal of a message.
 pub fn prompt_groups() -> &'static [Group] {
@@ -801,13 +867,21 @@ pub fn prompt_groups() -> &'static [Group] {
             SEAT_FRAMING,
             SEAT_ROSTER,
             SEAT_CONTRACT,
+            SEAT_FORMS,
+            SEAT_REQUESTS,
+            SEAT_REQUEST,
+            SEAT_NO_REQUEST,
             SEAT_RECORD,
+            SEAT_GIVEN,
             SEAT_TURN,
             SEAT_DECISION,
             TOLD_ROW,
             QUESTIONS_ASKED_ROW,
             QUESTIONS_ASKED_STANDS,
             QUESTIONS_ASKED_OPEN,
+            SEAT_NEXT,
+            SEAT_CHANGED,
+            SEAT_QUIET,
             SEAT_SPEC,
         ],
         "obligations::refuse_emit" => [
@@ -923,6 +997,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTIONS_ASKED_OPEN,
         ],
         "questions::to_decide" => [CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW],
+        "telling::at_launch" => [DECIDED_BEFORE, TOLD_ROW, TELLING_DECISION],
         "telling::words" => [
             TELLING,
             TOLD_ROW,

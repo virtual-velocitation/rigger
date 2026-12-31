@@ -135,16 +135,18 @@ pub const FORKS_AT_STOP_AGENT: &str = "claude-code-forks-at-stop-agent.sh";
 const CRITIQUE_STUB: &str = "claude-code-critique-agent.sh";
 
 /// The files the critique stub reads and writes beside its PATH symlink (`<work>/bin`): the
-/// transcript its spawn of an ordinal replays ([`critique_transcript`]) and the one every spawn past
-/// those replays, its spawn count, its first spawn's stdin line, argv, the system prompt its
+/// directory of the transcripts its seats' turns replay ([`CRITIQUE_SAYS`]), its count of the
+/// sessions started, its first session's first stdin line, argv, the system prompt its
 /// `--system-prompt-file` named and the `KURRENTDB_CONN` it was started with, the record of every
-/// spawn's launch, and the tree its first spawn copies into its working directory.
-const CRITIQUE_TRANSCRIPT: &str = "critique-transcript.jsonl";
+/// session's launch, the tree its first session copies into its working directory, and the mark
+/// that has every session end by itself after each turn.
+const CRITIQUE_SAYS: &str = "says";
 const CRITIQUE_SPAWNS: &str = "critique-spawns";
 const CRITIQUE_TASK: &str = "critique-task.jsonl";
 const CRITIQUE_ARGV: &str = "critique-argv";
 const CRITIQUE_LAUNCHES: &str = "critique-launches";
 const CRITIQUE_WRITES: &str = "critique-writes";
+const CRITIQUE_ENDS_AFTER_A_TURN: &str = "critique-ends-after-a-turn";
 /// The critique stub's record of the system prompt it was started with: the content of the file
 /// its `--system-prompt-file` named, copied at spawn time (the host removes that file once the
 /// spawn ends). Read with [`critique_stub_record`].
@@ -153,18 +155,17 @@ pub const CRITIQUE_SYSTEM_PROMPT: &str = "critique-system-prompt";
 /// environment carried none. Read with [`critique_stub_record`].
 pub const CRITIQUE_CONN: &str = "critique-conn";
 
-/// The transcript the critique stub replays on its spawn `spawn`, counted from 0.
-fn critique_transcript(spawn: usize) -> String {
-    format!("critique-transcript-{spawn}.jsonl")
-}
+/// The seat directory of [`CRITIQUE_SAYS`] the critique stub reads for a seat with none of its own.
+const ANY_SEAT: &str = "any";
 
 /// A PATH that runs the checked-in critique stub as `claude`, ahead of the ambient PATH, set on
-/// the one `rigger critique` command that should reach it. Its n-th spawn replays a stream-json
-/// session whose `result` is `says[n]`: an init that reports the spawn's `rigger` server
-/// connected, then the result line, the words JSON-encoded so their line breaks survive. Every
-/// spawn past the last of `says` says that one again. Only data is written here, beside the stub's
-/// symlink in `<work>/bin`; the executable is the checked-in fixture. Each call takes a fresh
-/// `work` directory.
+/// the one `rigger critique` command that should reach it. Its sessions stay open, and each seat's
+/// n-th turn, counted over every session of that seat, replays a stream-json turn whose `result`
+/// is `says[n]`: an init that reports the spawn's `rigger` server connected, then the result line,
+/// the words JSON-encoded so their line breaks survive. Every turn of a seat past the last of
+/// `says` says that one again; [`critique_stub_seat`] gives one seat words of its own. Only data
+/// is written here, beside the stub's symlink in `<work>/bin`; the executable is the checked-in
+/// fixture. Each call takes a fresh `work` directory.
 pub fn write_critique_stub(work: &Path, says: &[&str]) -> String {
     write_critique_stub_reporting(work, says, "connected")
 }
@@ -174,6 +175,19 @@ pub fn write_critique_stub(work: &Path, says: &[&str]) -> String {
 /// connect (any status but `connected`).
 pub fn write_critique_stub_reporting(work: &Path, says: &[&str], rigger_server: &str) -> String {
     let path = stub_path(work, "claude", Some(CRITIQUE_STUB));
+    write_critique_turns(work, ANY_SEAT, says, rigger_server);
+    path
+}
+
+/// Give `seat` words of its own under the critique stub in `work` ([`write_critique_stub`]): its
+/// n-th turn says `says[n]`, and each past the last that one again, whatever the other seats say.
+pub fn critique_stub_seat(work: &Path, seat: &str, says: &[&str]) {
+    write_critique_turns(work, seat, says, "connected");
+}
+
+/// Write the transcripts the critique stub in `work` replays for the turns of `seat`, the n-th
+/// saying `says[n]` and each past the last that one again, its init reporting `rigger_server`.
+fn write_critique_turns(work: &Path, seat: &str, says: &[&str], rigger_server: &str) {
     let session = "77777777-7777-4777-8777-777777777777";
     let init = serde_json::json!({
         "type": "system",
@@ -198,49 +212,139 @@ pub fn write_critique_stub_reporting(work: &Path, says: &[&str], rigger_server: 
             "permission_denials": [],
         })
     };
+    let dir = work.join("bin").join(CRITIQUE_SAYS).join(seat);
+    std::fs::create_dir_all(&dir).unwrap();
     let last = says.last().expect("the stub says something");
     let nth = says.iter().enumerate();
-    let transcripts = nth.map(|(spawn, words)| (critique_transcript(spawn), words));
-    for (transcript, words) in transcripts.chain([(CRITIQUE_TRANSCRIPT.to_string(), last)]) {
-        std::fs::write(
-            work.join("bin").join(transcript),
-            format!("{init}\n{}\n", result(words)),
-        )
-        .unwrap();
+    let transcripts = nth.map(|(turn, words)| (format!("{turn}.jsonl"), words));
+    for (transcript, words) in transcripts.chain([("last.jsonl".to_string(), last)]) {
+        std::fs::write(dir.join(transcript), format!("{init}\n{}\n", result(words))).unwrap();
     }
-    path
 }
 
-/// How many times the critique stub under `work` was spawned.
+/// When a session of the critique stub that ends by itself does so.
+#[derive(Clone, Copy)]
+pub enum StubEnds {
+    /// Once its answer is on its output.
+    Answered,
+    /// As it answers: its process is gone a moment before its answer can be read.
+    Answering,
+}
+
+/// Have every session of the critique stub in `work` end by itself after each turn, as a host that
+/// keeps no session open leaves one, at the moment `ends` names.
+pub fn end_critique_stub_after_each_turn(work: &Path, ends: StubEnds) {
+    let mark = match ends {
+        StubEnds::Answered => "",
+        StubEnds::Answering => "answering",
+    };
+    std::fs::write(work.join("bin").join(CRITIQUE_ENDS_AFTER_A_TURN), mark).unwrap();
+}
+
+/// Have a session of `seat` under the critique stub in `work` die in mid turn, in failure and with
+/// nothing said, at each of `turns` in order: the seat's turns counted from 0 over every session, a turn
+/// a session died in being asked again under the same number, so one named twice running is lost twice.
+pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
+    let lines: String = turns.iter().map(|turn| format!("{turn}\n")).collect();
+    std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
+}
+
+/// How many sessions of the critique stub under `work` were started.
 pub fn critique_stub_spawns(work: &Path) -> usize {
     std::fs::read_to_string(work.join("bin").join(CRITIQUE_SPAWNS))
         .map_or(0, |count| count.lines().count())
 }
 
-/// The critique stub's hold, which stops each spawn before it replays while it stands, and the
-/// record a spawn writes once it is held.
+/// The spawn each session of the critique stub under `work` was started as, sorted.
+pub fn critique_stub_sessions(work: &Path) -> Vec<String> {
+    let launches = work.join("bin").join(CRITIQUE_LAUNCHES);
+    let launches = super::fixtures::stand_in_launches(&launches);
+    let mut spawns: Vec<String> = launches.into_iter().map(|launch| launch.spawn).collect();
+    spawns.sort();
+    spawns
+}
+
+/// The message the critique stub under `work` was given for the turn `turn` of `seat`, counted from
+/// 0 over every session of the seat: the content of the stream-json user message.
+pub fn critique_stub_given(work: &Path, seat: &str, turn: usize) -> String {
+    let given = work.join("bin").join("given").join(seat);
+    let line = std::fs::read_to_string(given.join(turn.to_string()))
+        .unwrap_or_else(|e| panic!("{seat} was given a message for its turn {turn}: {e}"));
+    let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+    message["message"]["content"].as_str().unwrap().to_string()
+}
+
+/// The critique stub's hold, which stops each turn before it replays while it stands, and the
+/// record a session writes once it is held.
 const CRITIQUE_HOLD: &str = "critique-hold";
 const CRITIQUE_HELD: &str = "critique-held";
 
-/// Hold the critique stub under `work`, then on a thread run `act` once a spawn is held and
-/// release it: `act` runs while that turn is in flight. Join the handle after the command ends.
+/// A hold on turns of the critique stub: a turn it stops leaves its mark and waits until the hold is
+/// released.
+pub struct StubHold {
+    hold: PathBuf,
+    held: PathBuf,
+}
+
+impl StubHold {
+    /// Wait until a turn is held.
+    pub fn await_held(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !self.held.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no critique turn was held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Release the hold: a turn it holds goes on, and no later one is stopped.
+    pub fn release(&self) {
+        std::fs::remove_file(&self.hold).unwrap();
+    }
+}
+
+/// Hold the turns of the critique stub under `work`: those of `seat` alone, every other seat's
+/// going on, or every seat's when `seat` is `None`.
+pub fn hold_critique_turns(work: &Path, seat: Option<&str>) -> StubHold {
+    let bin = work.join("bin");
+    let (hold, held) = match seat {
+        Some(seat) => (format!("hold-{seat}"), format!("held-{seat}")),
+        None => (CRITIQUE_HOLD.to_string(), CRITIQUE_HELD.to_string()),
+    };
+    let hold = StubHold {
+        hold: bin.join(hold),
+        held: bin.join(held),
+    };
+    std::fs::write(&hold.hold, "").unwrap();
+    hold
+}
+
+/// Hold the critique stub under `work`, then on a thread run `act` once a turn is held and
+/// release it: `act` runs while that turn is under way. Join the handle after the command ends.
 pub fn hold_critique_stub(
     work: &Path,
     act: impl FnOnce() + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
-    let bin = work.join("bin");
-    std::fs::write(bin.join(CRITIQUE_HOLD), "").unwrap();
+    hold_then(hold_critique_turns(work, None), act)
+}
+
+/// [`hold_critique_stub`] for the turns of `seat` alone: every other seat's turns go on.
+pub fn hold_critique_seat(
+    work: &Path,
+    seat: &str,
+    act: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    hold_then(hold_critique_turns(work, Some(seat)), act)
+}
+
+/// On a thread, run `act` once a turn is held by `hold`, then release it.
+fn hold_then(hold: StubHold, act: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !bin.join(CRITIQUE_HELD).exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no critique spawn was held"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        hold.await_held();
         act();
-        std::fs::remove_file(bin.join(CRITIQUE_HOLD)).unwrap();
+        hold.release();
     })
 }
 

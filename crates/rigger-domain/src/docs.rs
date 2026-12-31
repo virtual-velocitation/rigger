@@ -77,6 +77,9 @@ pub struct DocsContext {
     /// The reject-recurrence diagnose threshold `rigger-diagnose-churn` pins its own
     /// procedure text against (`crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD`).
     pub reject_recurrence_diagnose_threshold: u32,
+    /// How many turns a seat of a spec's meeting is asked for between two decisions of the author's
+    /// (`crate::review::ASKS_BETWEEN_DECISIONS`).
+    pub asks_between_decisions: usize,
     /// The graph-first lookup hook's stated bounce message (spec 92, criterion 4: IN
     /// EVERY SESSION'S HAND), read from the SAME constant `rigger grep-guard` denies
     /// with, so the skill's lookup section can never describe a different rule than the
@@ -320,9 +323,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
         "One observable behavior per criterion, or two where one cannot be built or proven alone \
          and the criterion says so; the atomic unit is one checkbox; put type \
          shapes and structural detail in a non-criteria Notes section. The loop's spec-shape \
-         lint flags these shapes because a planner paraphrases or truncates them when told to \
-         copy a criterion verbatim, which then fails the baseline match the conductor \
-         reconciles proposals against: {rules}. Recommendation: {rec}.\n",
+         lint flags these shapes because a unit is given its criterion's exact text as its whole \
+         contract, and one that holds several behaviors is easily built in part and hard to \
+         judge as one: {rules}. Recommendation: {rec}.\n",
         rules = ctx.spec_shape_rules.join(", "),
         rec = ctx.spec_shape_recommendation
     );
@@ -334,7 +337,10 @@ fn discipline_body(ctx: &DocsContext) -> String {
          branch once it exists. Anchor on the ref you actually want the work to land on, not \
          a stale default: the anchor is what every unit worktree branches from and every \
          approved unit merges back into, so an anchor on the wrong ref lands the run in the \
-         wrong place.\n",
+         wrong place. Started with no `--base` where {base} does not resolve, a run is cut from \
+         the commit checked out and its base is the branch checked out there. A finished run \
+         hands over the commands that land it: a push and a pull request or, in a repository \
+         with no remote, `git switch` to its base and `git merge` of its branch.\n",
         base = ctx.base_ref
     );
 
@@ -453,7 +459,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          own there, so only that hand-over, or `owner` true with `--json`, proves a word his. \
          One from `rigger itself` says that a piece of your live run and one of another \
          clone's name the same files, and holds neither: settle with that orchestrator who changes \
-         what. An agent of a run posts by `rigger say` or `rigger_say` too, with labels or without: its \
+         what. It never names a file the sending run's workflow lists under `list_files`, the \
+         globs of the files nearly every piece adds a line to. An agent of a run posts by `rigger say` or `rigger_say` too, with labels or without: its \
          message says its run, its role and the piece it works on, and goes to your clone as to any \
          other, its own run's included. It asks and answers nothing by one, since an agent raises a \
          question, and passes on no word of the owner's. One at work is given, at its next tool call, \
@@ -470,7 +477,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
     let _ = writeln!(
         s,
         "An approved unit integrates itself onto the run branch. A human reviews the whole \
-         run by opening a pull request FROM the run branch, never by cherry-picking approved \
+         run by opening a pull request FROM the run branch, or by reading that branch before \
+         merging it where the repository has no remote, never by cherry-picking approved \
          units by hand - cherry-picking drops the run's accumulated context and its ordering. \
          A failing unit is retried under a bounded budget (its stage's or fan-out template's \
          own `max_retries`, else `defaults.max_retries`, {max} attempts when neither is set) \
@@ -588,7 +596,7 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
 
 **5. Write criteria to the criterion contract.** Each checkbox is:
 - ONE observable behavior, self-contained in one-to-two sentences, copyable verbatim as a
-  unit's whole contract (the planner copies it; the conductor baseline-matches the copy);
+  unit's whole contract (each unit is given its criterion's exact text);
 - named verification ("a test proves X ... pinned at the Y seam"), not just a state. A criterion
   that changes only config or wording names no test: it is made and read by the reviewer;
 - ownership INSIDE the checkbox ("This criterion OWNS the selection surface") with exclusions
@@ -620,7 +628,8 @@ demand evidence on.
 
 /// The `planning-a-spec` skill from step 7 to its end, the text [`render_planning_a_spec_skill`]
 /// sets after the project's constraint list.
-const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, record the request
+the spec answers in the requester's own words (the `spec-meeting` skill says how), hold the spec's
 meeting with `rigger critique <spec>` (the `spec-meeting` skill) until its text is settled or you
 close it, then finish `spec-preflight`: under a workflow with a critic `rigger run` begins a new run
 on no other text.
@@ -646,7 +655,7 @@ graph immediately. Still escalates? Restart fresh: durable branches carry the wo
 | Panel rejects every mechanism variant; `cause: spec-ambiguity` | F3 contradiction | Constraints walk (esp. revert) |
 | Implementer and reviewer disagree on a reading | F4 disposition | Decide it in Design |
 | Guard/dedup rejected as process-local | F5 state placement | Name where state lives + the banned stand-in |
-| Plan baseline-match fails, paraphrased units | F6 copyability | One-sentence criteria, detail to Notes |
+| A unit builds part of its criterion, or is judged by another part | F6 copyability | One-sentence criteria, detail to Notes |
 | First run after a while churns everywhere | F7 environment | validate preflight + canary on drift |
 | High attempt counts, findings about worktrees/caches/quota | F8 infra noise | Audit findings; fix infra separately |
 | A ratified unit rejected again each round for a new prose claim | F9 claim surface | Bound the claim surface in the criterion; delete an unowed claim rather than qualify it |
@@ -683,9 +692,9 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
 ## When
 
 - Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
-  skill), and again over what an answer to the meeting changes, before the next round. A "no" found
-  once the meeting has begun is put to the seats by a decision that governs the spec, not fixed
-  alone.
+  skill), and again over what an answer to the meeting changes, before the meeting on the changed
+  text. A "no" found once the meeting has begun is put to the seats by a decision that governs the
+  spec, not fixed alone.
 - Steps 3 and 4 after them, before launch.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
@@ -749,8 +758,9 @@ Worked example (an identity claim over a compacted log):
 
 ## Step 3: the meeting
 
-Hold it with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says, until a
-round says the text is settled or you close it. Never edit a criterion once a run has built code;
+Record the request the spec answers first, so the seats can say whether the text delivers it. Then
+hold the meeting with `rigger critique <spec>`, as the `spec-meeting` skill says: one call holds it
+whole, and ends once the text is settled or you close it. Never edit a criterion once a run has built code;
 before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
 over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
 for no meeting, so skip this step.
@@ -775,9 +785,17 @@ When a review or plan-critique reject names a defect in the spec itself:
 4. Run Steps 1-3 on the amended spec before the next step spawns.
 "#;
 
-/// The `spec-meeting` skill's body (spec 229): the meeting `rigger critique` holds on a spec, what
-/// a round prints, how its author answers and closes, and when a text is settled. It carries no
-/// code-derived facts, so it is a plain constant its registry entry holds as a [`DocBody::Static`].
+/// Where [`SPEC_MEETING_BODY`] holds [`DocsContext::asks_between_decisions`].
+const ASKS_SLOT: &str = "{asks_between_decisions}";
+
+/// Render the `spec-meeting` skill: [`SPEC_MEETING_BODY`] with the one fact it takes from `ctx`.
+fn render_spec_meeting_skill(ctx: &DocsContext) -> String {
+    SPEC_MEETING_BODY.replace(ASKS_SLOT, &ctx.asks_between_decisions.to_string())
+}
+
+/// The `spec-meeting` skill's body (specs 229 and 232): the meeting one call of `rigger critique`
+/// holds on a spec, what it prints, how its author answers and closes, and when a text is settled, with
+/// [`ASKS_SLOT`] where [`render_spec_meeting_skill`] says how often a seat is asked.
 const SPEC_MEETING_BODY: &str = r#"---
 name: spec-meeting
 description: Use when a spec draft exists and its landing order and corners are walked, and whenever `rigger run` refuses a spec's text or a plan-critique stop or a review raises a point about a spec's words - hold the spec's meeting with `rigger critique`, in which the agents who will build, test and review the work talk its text through until no seat has anything to add, instead of answering the points yourself. No pedantry.
@@ -799,7 +817,20 @@ others need and says where two of them would do different things.
 - When a run stops on a defect in the spec.
 - Never for reviewing code.
 
-## Hold a round
+## Record the request
+
+The meeting asks first whether the text delivers what was asked for, so put the request on record
+before the meeting, at a terminal, as a decision that governs the spec and holds it in `request`:
+
+    rigger emit DecisionMade '{"id":"<short-id>","summary":"The request","governs":["<spec>"],"request":"<the words of who asked>"}'
+
+Give the requester's own words where they are on the record, with the id of that record, else the
+request as it was given to you; never your retelling, which is the Goal. Every request stands beside
+the others until a later request names it in `supersedes`; an answer never replaces one. With none on
+record the call says so in one line, tells the seats that the Goal is your reading and untested, and
+holds the meeting.
+
+## Hold the meeting
 
     rigger critique <spec>
 
@@ -808,54 +839,99 @@ step in `defaults.review`), the agent of the fan-out stage, `defaults.test_autho
 `defaults.review`, each persona once. Under a workflow with no critic `rigger critique` refuses and
 `rigger run` asks for no meeting.
 
-One call is one round. It walks the seats once in order and starts each one that owes a turn when
-its place comes, so a remark by one seat makes a later seat in the same call speak, and no seat
-speaks twice. Each turn is a new session with the seat's own persona and model and the critic's
-read-only tools: it can build, edit and record nothing. A seat is handed the text, the seats' names,
-every turn of this spec's meeting so far with who made it and on which text, every decision recorded
-at a terminal that governs the spec, and the questions asked about it with the answers that stand.
-The critic's first turn on each text is a cold read: it is handed the text, those decisions and the
-questions and answers, and nothing a seat said.
+One call holds the whole meeting. The seats that owe a turn are started together, each in a session
+of its own with the seat's persona and model and the critic's read-only tools: it can build, edit
+and record nothing. A session stays open until the meeting ends. What a seat says is recorded as its
+turn, printed, and given to every other seat in its open session once that seat's own turn under way
+has ended, and it answers there. Your decisions reach the seats the same way. A seat whose session
+has ended, or was lost in mid turn, is started again in a new one, handed the record, and the call says
+so; under a host that keeps no session open every turn is held so.
 
-A turn is a seat's words, not a verdict: no severity, no finding line, no approval. Words that are
-exactly `Nothing to add.`, blank space around them aside, are that. Anything else is a remark.
+A seat is started with the text, the requests that stand, set apart from the rest, the seats' names,
+every turn of this spec's meeting so far with who made it and on which text, every other decision
+recorded at a terminal that governs the spec, and the questions asked about it with the answers that
+stand. The critic's first turn on each text is a cold read: it is handed the text, the requests,
+those decisions and the questions and answers, and nothing a seat said. The others do not wait for
+it, and what they said is given to it right after.
 
-## What a round prints
+A seat says first whether the text, as written, delivers the request, and names anything asked for
+that it leaves out or lists under Out; then what it needs to build, test or review the work.
 
-Each turn as it is recorded, `<seat>: <its words>`, then where the meeting stands:
+A turn is a seat's words, not a verdict: no severity, no finding line, no approval. It is one of
+three things, told apart by its words alone:
+
+- Exactly `Nothing to add.`, blank space around it aside: the text delivers the request and nothing
+  of that seat's is open, whatever it had open before.
+- Words that begin `For the author:`: what follows waits for you. It holds the text open and wakes
+  no seat.
+- Anything else is a remark: it holds the text open and is given to every other seat.
+
+A seat is asked when there is something it was not given. When the room is quiet, no seat speaking
+and none with anything left to be given, each seat whose last word is a remark is asked whether
+anything in it still waits for you, and answers `Nothing to add.` or `For the author:` with the
+question said again. A seat is asked at most {asks_between_decisions} times between two of your decisions; past that
+its last word waits for you.
+
+## What the call prints
+
+Each turn as it is recorded, `<seat>: <its words>`. When the room is quiet and no seat is left to
+ask, it prints what waits for you: the last word of each seat the text waits on, how you answer,
+and, once every seat has had a turn on the text, the `rigger emit DecisionMade` line that closes the
+meeting on it. Where a close was recorded too early to count, it also names the seats that had not
+spoken by then. Then it waits for you, in the same call.
+
+The call ends by saying where the meeting stands:
 
 - `settled, no seat has anything to add`: the text may run.
 - `closed by its author, while these seats still owed a turn: <seats>`: the text may run.
-- `these seats owe a turn on its text: <seats>`, then how to answer and, once every seat has had a
-  turn on the text, the `rigger emit DecisionMade` line that closes the meeting on it. Where a
-  close was recorded too early to count, it also names the seats that had not spoken by then.
+- `these seats owe a turn on its text: <seats>`: the wait for you ended with no word of yours. It
+  ends after the critic's `max_wall_clock`; where that is unbounded, only when you act or end the
+  call.
 
-It exits 0 whichever it says. On a settled or closed text it starts no seat. A seat whose session
-ends in an error or with no words has no turn recorded: the call stops with that error, and the next
-call starts that seat again.
+It exits 0 whichever it says, and every session is ended then: a seat still speaking has no turn
+recorded. Where the spec's file holds another text by then, one more line says so, and whether no seat
+has spoken on it: that text needs a meeting of its own before a run. On a settled or closed text the
+call starts no seat. A seat whose session dies in mid turn, goes silent past its bound, or ends its turn
+with no words has no turn recorded: the call says why and starts that seat again. Where the seat is lost
+so once more, with no turn between, the call stops with that error. A call that ended, however it
+ended, holds nobody: the next goes on from what is recorded and asks only the seats that owe a turn.
+While a call holds a spec's meeting, a second on that spec in the same clone is refused and starts
+nothing: answer in the first, or end it. Two clones that share a record may each hold the meeting, and a
+seat may then speak twice.
 
 ## Answer
 
-Read the round before you call again. You answer in two ways: by changing the text, or by a decision
-that governs the spec, recorded at a terminal:
+Read what waits for you where the call printed it. You answer by a decision that governs the spec,
+recorded at another terminal while the call waits:
 
     rigger emit DecisionMade '{"id":"<short-id>","summary":"<the answer>","governs":["<spec>"]}'
 
-Then run `rigger critique <spec>` again. Each decision is handed to the seats as it was recorded;
-the meeting does not read whether one supersedes another. A changed text is a new one to settle, and
-the turns made on the earlier text are still handed to the seats. A spec moved to a new path starts
-a meeting with nothing said.
+Every seat is given it in its open session and asked again, in that call. Each decision is given to
+the seats as it was recorded; but for a request, the meeting does not read whether one supersedes
+another.
+
+Where the answer changes the text, edit the file first and record the decision once the edit is
+finished: the waiting call reads the file when you next record a decision that governs the spec, and
+never on the edit alone. A text saved after your last decision waits for the next one: the call says so
+and goes on on the text it has. A changed text is a new one to settle, and the same call settles it. Every
+seat is given the new text whole in its open session and owes a turn on it, but for the critic, which
+reads it cold in a new session. A seat still at work finishes its turn on the text it was asked on and
+is given the new one after. The turns made on the earlier text stay on the record, and a question held
+open on it is asked again only if its seat asks it of the new one. A text with no Done-when criteria is
+not taken: the call says why and goes on on the one it has, until you mend the file and record a
+decision again. A spec moved to a new path starts a meeting with nothing said.
 
 Write into the text only what answers something a seat said, and change nothing for a pedantic
-remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the next
-round.
+remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before you record
+the decision that brings it into the meeting.
 
 ## When a text is settled
 
-A seat owes a turn on a text when it has none, when its last one was a remark, or when something
-that changes what it is handed was recorded after that turn started: another seat's remark on the
-text, a decision governing the spec, a question asked about the spec or stated again, or an answer
-that stands. An "I don't know" changes nothing. The critic's cold read was handed no remark, so any
+A seat owes a turn on a text when it has none, when its last one holds the text open (a remark, or
+words for the author), or when something it was not given was recorded after that turn was asked
+for: another seat's remark on the text, a decision governing the spec, a question asked about the
+spec or stated again, or an answer that stands. An "I don't know" changes nothing, and another
+seat's words for the author put no seat in debt. The critic's cold read was handed no remark, so any
 remark on the text calls the critic back.
 
 A text is settled at the first moment no seat owes a turn on it, and stays settled whatever is
@@ -865,10 +941,12 @@ neither, and a seat removed is not waited for.
 
 ## Close
 
-You may close the meeting over the seats that still have something: run the close line a round
+You may close the meeting over the seats that still have something: run the close line the call
 printed, a decision that governs the spec and names the text's critique, `critique-<hash>`, in
-`resolves`. It counts only when every seat had had a turn on that text as it was recorded; one
-recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
+`resolves`. It closes the text it names and no other. A close of the text the call holds the meeting on
+ends the call, an edit you have made since included, and the call then says that the file holds another
+text. It counts only when every seat had had
+a turn on that text as it was recorded; one recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
 never as settled, and stays closed whatever is recorded afterwards, a decision that supersedes the
 close included: changing the text is the only way back.
 
@@ -876,7 +954,7 @@ close included: changing the text is the only way back.
 
 `rigger run` begins a new run only on a text that is settled or closed. Its refusal names the seats
 that owe a turn and `rigger critique <spec>`, and once every seat has had a turn it prints the close
-line too; it names the seats a close was recorded too early for, as a round does. A run already
+line too; it names the seats a close was recorded too early for, as the call does. A run already
 begun is resumed with no such check.
 
 ## Anti-move
@@ -982,12 +1060,13 @@ budgets must say WHERE the authoritative state lives (the log, a file, a lock) a
 reject in-memory stand-ins by name, or an implementer will reach for the easy one and a reviewer
 will (correctly) reject it late.
 
-### F6 - Criteria that cannot survive verbatim copying
+### F6 - Criteria that do not copy as one contract
 
-The planner copies criteria into units verbatim and the conductor reconciles proposals against a
-baseline match. Over-long criteria, sub-bullets-as-units, and multi-sentence checkboxes get
-paraphrased or truncated in that copy, and the mismatch fails the reconcile. The spec-shape lint
-flags these; heed it before launch rather than after the plan escalates.
+A unit is given its criterion's exact text as its whole contract, and the conductor pairs a
+proposed unit with its criterion by id, so a planner that rewords the text does no harm. The shape
+of the text does: a criterion spread over sub-bullets or many sentences holds several behaviors,
+so a unit easily builds only part of it and reviewers judge it by different parts. The spec-shape
+lint flags these; heed it before launch rather than after the plan escalates.
 
 **Countermeasure:** a criterion is ONE self-contained sentence-or-two, copyable as a unit's
 whole contract. Type shapes, tables, and long detail go in a non-criteria Notes section.
@@ -1097,7 +1176,7 @@ this guide as a procedure.
 pub enum DocBody {
     /// Rendered from the docs context.
     Rendered(fn(&DocsContext) -> String),
-    /// Committed as-is (`spec-preflight`, `spec-meeting`, the planning field guide).
+    /// Committed as-is (`spec-preflight`, the planning field guide).
     Static(&'static str),
 }
 
@@ -1225,7 +1304,14 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              it is deleted they read `events.db` alone. It is valid only \
              beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
              whoever restores `events.db` from a backup first moves `episodes.db`, \
-             `episodes.db-wal` and `episodes.db-shm` aside.",
+             `episodes.db-wal` and `episodes.db-shm` aside. rigger names an archive that is not the \
+             log's where the two files show it: the archive holds a row past the last position the \
+             log has handed out, as beside a new log or one put back from an older copy, or the two \
+             hold different events at one position, as once such a log has grown. It changes \
+             nothing in that archive. The rule for a restored log stays all the same, since the \
+             files do not always show it. A quiet `rigger stats` proves nothing: it reads the \
+             archive on some runs only. `rigger reset --runs` is the command that always answers \
+             where a log stands.",
             "- `graph.db` - the context graph. A REBUILDABLE projection of the event log and \
              the tree: rigger-build-graph regenerates it from `events.db` and the project's \
              files, so losing it loses time, never truth.",
@@ -1253,7 +1339,11 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              list` names, where a hand landing merges the unit without squashing (`git -C <item \
              tree> merge rigger/u/<unit-id>`). \
              {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
-             reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
+             reset moves none and says why. On every run of it on that store, a row to move or none \
+             and a run live or not, it checks that `episodes.db` is the log's: beside one that is \
+             not, or that cannot be opened, it moves none, names the file and says to move it aside \
+             with its `-wal` and `-shm`, prunes and runs every other mode given, and then ends as a \
+             failure. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
              writes to the log are appends; a live run is left untouched, so stop its driver first: \
              {stop} A \
              spawn answered only by its liveness \
@@ -1297,7 +1387,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              moves: a command that would record on it, from any clone, is refused, saying the \
              record has moved and where, and one that reads it answers from it and says the same \
              on stderr, `rigger mcp` and `rigger dash` once, as they start. It refuses, \
-             changing nothing, while a driver is alive on the record, and where the server holds \
+             changing nothing, while a driver is alive on the record, beside an `episodes.db` that is \
+             not the log's, and where the server holds \
              records of this project that are not the start of this one. Stopped partway, run it \
              again: it copies only what is missing. Then run `rigger setup`, which rebuilds \
              `graph.db` from the server. Every other clone is set to the server by the connection \
@@ -1811,7 +1902,7 @@ fn render_diagnose_churn_skill(ctx: &DocsContext) -> String {
              `planning-a-spec`'s own \"Quick reference: churn signature -> planning defect\" \
              table - it maps what a rejection loop looks like (twinned units, a bundled \
              checkbox, an unresolved either/or, findings blaming process-local state, a \
-             paraphrased criterion) to the specific catalog class and its fix at spec time, so \
+             criterion built in part) to the specific catalog class and its fix at spec time, so \
              the diagnosis names the actual defect class rather than just \"it keeps failing\".\n",
         ],
         "Never blame the model or the panel without having run the finding audit first - a \
@@ -1915,7 +2006,7 @@ pub fn skill_registry() -> Vec<SkillEntry> {
         },
         SkillEntry {
             name: "spec-meeting",
-            body: DocBody::Static(SPEC_MEETING_BODY),
+            body: DocBody::Rendered(render_spec_meeting_skill),
         },
     ]
 }
@@ -1968,6 +2059,7 @@ mod tests {
             },
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
+            asks_between_decisions: 717_171,
             grep_guard_message: "sentinel grep-guard message".to_string(),
             push_start_command: "sentinel push-start command".to_string(),
             // Empty, as the shared render leaves it: `planning-a-spec` renders its step 6
@@ -2004,6 +2096,13 @@ mod tests {
         );
         handbook_render_is_parameterized_by_every_fact:
             assert_renders_every_fact(render_handbook_discipline, &[]);
+    }
+
+    #[test]
+    fn the_spec_meeting_skill_takes_how_often_a_seat_is_asked_from_the_context() {
+        let out = render_spec_meeting_skill(&sentinel_ctx());
+        assert_eq!(out.matches("717171").count(), 1);
+        assert!(!out.contains(ASKS_SLOT));
     }
 
     #[test]

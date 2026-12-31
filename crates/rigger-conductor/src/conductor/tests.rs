@@ -70,6 +70,7 @@ use crate::test_support::{
 };
 use crate::test_support::{host_model, host_models};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
+use rigger_domain::glob::glob_matches;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
@@ -49538,7 +49539,12 @@ fn a_run_records_the_gate_it_defers_before_its_unit_starts() {
     assert_eq!(deferred_in_each_record(&events), [json!(["deferred"])]);
     let first = |type_: &str| events.iter().position(|e| e.type_ == type_).unwrap();
     assert!(first(ledger::TYPE_DAG_RECORDED) < first(ledger::TYPE_UNIT_STARTED));
-    let ready = rs.release_ready("rigger-run", "origin/main", || None);
+    let ready = rs.release_ready(
+        "rigger-run",
+        "origin/main",
+        || Some(ledger::HandOver::PullRequest),
+        || None,
+    );
     assert_eq!(ready.map(|ready| ready.integrated_units), Some(1));
 }
 
@@ -57432,7 +57438,7 @@ fn a_plan_critique_spawn_the_api_refuses_holds_the_run_for_the_orchestrator() {
         fault.starts_with("the API refused spawn plan-critique/")
             && fault.contains(" of unit plan-critique\na prompt of ")
             && fault.ends_with(&format!(
-                " characters, less the questions its launch was told: {REFUSED_PROMPT}"
+                " characters, less the decisions and questions its launch was told: {REFUSED_PROMPT}"
             )),
         "the fault names the spawn, its unit and its prompt's size: {fault}"
     );
