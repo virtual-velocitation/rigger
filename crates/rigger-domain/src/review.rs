@@ -1665,8 +1665,9 @@ mod tests {
     /// recorded in the order it was recorded - each turn on whichever text of the spec, each decision
     /// a terminal recorded that governs the spec or lines of it, and each question about it, where it was first asked
     /// and with the answer that stands - and the text, verbatim, last. A turn's words and a decision's
-    /// cannot open a row of their own. The critic's first turn on a text is handed no turn and no
-    /// seat's name. With nothing recorded there is no list.
+    /// cannot open a row of their own. A request stands apart from that list, ahead of it, and is handed
+    /// to the critic's first turn too, which is handed no turn and no seat's name. With nothing recorded
+    /// there is no list, and the seat is told there is no request.
     #[test]
     fn a_seat_is_handed_the_meetings_record_in_order_and_the_critic_none_of_it_on_a_new_text() {
         use crate::prompt_surface::prompt_groups;
@@ -1679,6 +1680,8 @@ mod tests {
         let decided =
             json!({"id": "d-1", "summary": ruled_twice, "governs": ["/work/repo/specs/x.md:12"]});
         let asks = |about| ruled(asking_about("q-1", about));
+        let requested =
+            json!({"id": "r-1", "summary": "s", "governs": [SPEC], "request": "make it\n- so"});
         let record = recorded(
             [
                 on(
@@ -1692,6 +1695,7 @@ mod tests {
                     asks(SPEC),
                     ruled(asking_about("q-2", "specs/y.md")),
                     by_a_spawn(ruling("d-2", SPEC, &[])),
+                    ruled(requested.clone()),
                     ruling("d-3", "specs/y.md", &[]),
                     ruled(answering("a-1", "q-1", "go on")),
                     asks("specs/x.md"),
@@ -1731,7 +1735,11 @@ mod tests {
             "What is it?\n  - builder, on text y: no",
         );
         let nothing = row(&here, "builder", NOTHING);
-        let handed = |seat: &str, among: &str, rows: &[&str]| {
+        let request = filled("SEAT_REQUESTS", &[])
+            + &filled("SEAT_REQUEST", &[("ruling", &requested.to_string())])
+            + "\n\n";
+        let no_request = filled("SEAT_NO_REQUEST", &[]);
+        let handed = |seat: &str, among: &str, request: &str, rows: &[&str]| {
             let list = if rows.is_empty() {
                 String::new()
             } else {
@@ -1746,6 +1754,7 @@ mod tests {
                 filled("SEAT_FRAMING", &[("seat", seat)]),
                 roster,
                 filled("SEAT_CONTRACT", &[("nothing", NOTHING)]),
+                request.to_string(),
                 list,
                 filled("SEAT_SPEC", &tail),
             ]
@@ -1762,26 +1771,116 @@ mod tests {
         let seated = named(&seats);
         assert_eq!(
             record.seat_prompt("builder", &seated, text),
-            handed("builder", "critic, builder", &whole),
+            handed("builder", "critic, builder", &request, &whole),
             "the builder"
         );
         assert_eq!(
             record.seat_prompt("critic", &seated, text),
-            handed("critic", "", &cold),
+            handed("critic", "", &request, &cold),
             "the critic, which has spoken on the earlier text alone"
         );
         let swapped = named(&["builder", "critic"]);
         assert_eq!(
             record.seat_prompt("builder", &swapped, text),
-            handed("builder", "builder, critic", &whole),
+            handed("builder", "builder, critic", &request, &whole),
             "a critic that has spoken on this text"
         );
         let nothing_said = recorded(vec![]);
         assert_eq!(
             nothing_said.seat_prompt("critic", &seated, text),
-            handed("critic", "", &[]),
+            handed("critic", "", &no_request, &[]),
             "the first turn of a meeting"
         );
+    }
+
+    /// WHICH REQUESTS STAND (spec 232): each decision a terminal recorded that governs the spec and holds
+    /// words in `request`, but for one a later request about the spec supersedes. A seat, the critic on
+    /// its cold read included, is handed those that stand ahead of every other decision, in the order
+    /// they were recorded, and each decision once.
+    #[test]
+    fn every_request_stands_ahead_of_the_other_decisions_until_a_later_request_supersedes_it() {
+        let decided = |id: &str, more: Value| {
+            let mut data = json!({"id": id, "summary": "s", "governs": [SPEC]});
+            let more = more.as_object().unwrap().clone();
+            data.as_object_mut().unwrap().extend(more);
+            ruled(data)
+        };
+        let asks = |id: &str| decided(id, json!({"request": "make it so"}));
+        let replaces =
+            |id: &str, old: &str| decided(id, json!({"request": "make it", "supersedes": old}));
+        // (what is recorded after the plain decision `plain`, the ids a seat is handed, in order)
+        let rows: Vec<(&str, Vec<Event>, &[&str])> = vec![
+            ("nothing", vec![], &["plain"]),
+            ("one request", vec![asks("a")], &["a", "plain"]),
+            ("several", vec![asks("a"), asks("b")], &["a", "b", "plain"]),
+            (
+                "one a later request supersedes",
+                vec![asks("a"), asks("b"), replaces("c", "a")],
+                &["b", "c", "plain", "a"],
+            ),
+            (
+                "one superseded by a request that is superseded in turn",
+                vec![asks("a"), replaces("b", "a"), replaces("c", "b")],
+                &["c", "plain", "a", "b"],
+            ),
+            (
+                "one that names a request recorded after it",
+                vec![replaces("a", "b"), asks("b")],
+                &["a", "b", "plain"],
+            ),
+            (
+                "one restated under its own id",
+                vec![asks("a"), replaces("a", "a")],
+                &["a", "plain", "a"],
+            ),
+            (
+                "one that supersedes a plain decision",
+                vec![replaces("a", "plain")],
+                &["a", "plain"],
+            ),
+            (
+                "one that supersedes nothing",
+                vec![asks(""), replaces("b", "")],
+                &["", "b", "plain"],
+            ),
+            (
+                "one a plain answer supersedes",
+                vec![asks("a"), decided("b", json!({"supersedes": "a"}))],
+                &["a", "plain", "b"],
+            ),
+            (
+                "one a request about another spec supersedes",
+                vec![
+                    asks("a"),
+                    ruled(json!({"id": "b", "governs": ["specs/y.md"], "request": "x",
+                        "supersedes": "a"})),
+                ],
+                &["a", "plain"],
+            ),
+            (
+                "one a spawn's supersedes",
+                vec![asks("a"), by_a_spawn(replaces("b", "a"))],
+                &["a", "plain"],
+            ),
+            (
+                "decisions whose request holds no words",
+                vec![
+                    decided("a", json!({"request": " \n"})),
+                    decided("b", json!({"request": null})),
+                    decided("c", json!({"request": ["make it so"]})),
+                ],
+                &["plain", "a", "b", "c"],
+            ),
+        ];
+        for (case, then, expected) in rows {
+            let record = recorded([vec![decided("plain", json!({}))], then].concat());
+            for seat in ["critic", "builder"] {
+                let prompt = record.seat_prompt(seat, &named(&["critic", "builder"]), "# X");
+                let ids = prompt.split("\"id\":\"").skip(1);
+                let ids: Vec<&str> = ids.map(|rest| rest.split('"').next().unwrap()).collect();
+                assert_eq!(ids, expected, "{case}: {seat}");
+            }
+        }
     }
 
     /// A TURN STARTS HANDED ALL THAT WAS RECORDED BEFORE IT (spec 229): where something the seat is to
@@ -1802,6 +1901,14 @@ mod tests {
             (
                 "a decision that governs the spec",
                 vec![ruling("d-1", SPEC, &[])],
+                &[0, 1],
+                Some(1),
+            ),
+            (
+                "a request",
+                vec![ruled(
+                    json!({"id": "r-1", "governs": [SPEC], "request": "make it so"}),
+                )],
                 &[0, 1],
                 Some(1),
             ),

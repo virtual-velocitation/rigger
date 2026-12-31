@@ -631,6 +631,51 @@ fn an_edited_text_is_read_cold_by_the_critic_and_with_the_whole_meeting_by_every
     );
 }
 
+/// THE REQUEST IS IN THE ROOM (spec 232): given an author who records an answer and then the request a
+/// spec is written for, when `rigger critique` is called, then every seat's first turn, the critic's
+/// cold read included, is handed the requester's words ahead of the answer recorded before them; and
+/// given no request on record, the same meeting is held and the call says so in one line more.
+#[test]
+fn every_seat_has_the_request_apart_from_the_other_decisions_and_a_call_with_none_says_so() {
+    let (answer, request) = ("the frame stays", "hide the widget on Sundays");
+    // The lines a call on a project whose author recorded `decisions` says of the spec beside the
+    // turns, and which of the author's words each seat was handed.
+    let held = |decisions: &[Value]| -> (usize, Vec<Vec<&str>>) {
+        let dir = temp_project();
+        let root = dir.path();
+        scaffold(root, SEATS_WORKFLOW);
+        init_event_log(root);
+        for decision in decisions {
+            emit_decision(root, decision);
+        }
+        let (_work, path) = stub(&[NOTHING]);
+        let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+        assert!(ok, "the meeting is held; stderr:\n{err}");
+        let turns = SEATS.map(|seat| (seat, NOTHING));
+        assert_eq!(after_turns(&out, SPEC_HASH, &turns), Standing::settled());
+        let requests = requests(root);
+        let prompts = requests.iter().map(|r| r["prompt"].as_str().unwrap());
+        let handed = prompts.map(|prompt| handed(prompt, SPEC, &[answer, request]));
+        let said = err.lines().filter(|l| l.starts_with(&verb_head(SPEC_HASH)));
+        (said.count(), handed.collect())
+    };
+    let answered = json!({"id": "d-1", "summary": answer, "governs": [SPEC_REL]});
+    let asked = json!({"id": "r-1", "summary": "the request", "governs": [SPEC_REL],
+        "request": request});
+
+    let one_a_seat = SEATS.len();
+    assert_eq!(
+        held(&[answered.clone(), asked]),
+        (one_a_seat, vec![vec![request, answer]; one_a_seat]),
+        "with a request on record"
+    );
+    assert_eq!(
+        held(&[answered]),
+        (one_a_seat + 1, vec![vec![answer]; one_a_seat]),
+        "with none"
+    );
+}
+
 /// CLOSED BY THE AUTHOR (spec 229): given a text every seat has had a turn on, when its author runs
 /// the close command as the call printed it while the next round's first seat is speaking, then that
 /// seat's turn is recorded and no further seat is started, though one still owed a turn; the call says
