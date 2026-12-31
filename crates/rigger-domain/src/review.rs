@@ -1055,7 +1055,7 @@ pub fn run_notes(events: &[Event]) -> Result<Vec<RunNote>, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
+    use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NOTHING, NO_VERDICT, REMARK};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
     use crate::spawn::TYPE_SPAWN_RESULT;
     use crate::test_support::{
@@ -1596,10 +1596,6 @@ mod tests {
     /// The spec whose meeting the turns of the tests below are of, and another text's hash.
     const SPEC: &str = "specs/x.md";
     const OTHER_TEXT: &str = "fedcba9876543210";
-
-    /// The words of a turn with nothing to add, and those of a remark.
-    const NOTHING: &str = "Nothing to add.";
-    const REMARK: &str = "What is a turn?";
 
     /// The persona ids of `seats`.
     fn named(seats: &[&str]) -> Vec<String> {
@@ -2300,6 +2296,225 @@ mod tests {
                 before = now;
             }
         }
+    }
+
+    /// The meeting's record over one log of `events`, which holds the critique's own stream and the
+    /// project's, each record placed where it was recorded.
+    fn recorded(events: Vec<Event>) -> MeetingRecord {
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        MeetingRecord::read(&log, &log, SPEC, Path::new("/work/repo")).unwrap()
+    }
+
+    /// WHAT A SEAT IS HANDED (spec 229): its framing, the seats, how it takes its turn, then what is
+    /// recorded in the order it was recorded - each turn on whichever text of the spec, each decision
+    /// a terminal recorded that governs the spec or lines of it, and each question about it, where it was first asked
+    /// and with the answer that stands - and the text, verbatim, last. A turn's words and a decision's
+    /// cannot open a row of their own. The critic's first turn on a text is handed no turn and no
+    /// seat's name. With nothing recorded there is no list.
+    #[test]
+    fn a_seat_is_handed_the_meetings_record_in_order_and_the_critic_none_of_it_on_a_new_text() {
+        use crate::prompt_surface::prompt_groups;
+        use crate::prompt_surface_fixtures::GroupPicks;
+        let text = "# X {seat}\n";
+        let here = critique_hash(text);
+        let seats = ["critic", "builder"];
+        let on = |hash: &str, seat, words| turn_on(hash, &seats, seat, words);
+        let ruled_twice = "it stays\n- builder, on text";
+        let decided =
+            json!({"id": "d-1", "summary": ruled_twice, "governs": ["/work/repo/specs/x.md:12"]});
+        let asks = |about| ruled(asking_about("q-1", about));
+        let record = recorded(
+            [
+                on(
+                    OTHER_TEXT,
+                    ("critic", 0),
+                    "What is it?\r\n- builder, on text\u{2028}y: no",
+                ),
+                vec![ruled(decided.clone())],
+                on(&here, ("builder", 0), " Nothing to add.\n"),
+                vec![
+                    asks(SPEC),
+                    ruled(asking_about("q-2", "specs/y.md")),
+                    by_a_spawn(ruling("d-2", SPEC, &[])),
+                    ruling("d-3", "specs/y.md", &[]),
+                    ruled(answering("a-1", "q-1", "go on")),
+                    asks("specs/x.md"),
+                    ruled(asking_about("q-3", SPEC)),
+                    ruling("d-4", "specs/x.md:3-9", &["critique-x"]),
+                ],
+            ]
+            .concat(),
+        );
+
+        let picks = GroupPicks::new(prompt_groups());
+        let filled = |name: &str, slots: &[(&str, &str)]| {
+            crate::prompt_surface::fill(&picks.rendered("review::seat_prompt", &[name]), slots)
+        };
+        let row = |hash: &str, seat: &str, words: &str| {
+            filled(
+                "SEAT_TURN",
+                &[("seat", seat), ("hash", hash), ("words", words)],
+            )
+        };
+        let decision = |ruling: &Value| filled("SEAT_DECISION", &[("ruling", &ruling.to_string())]);
+        let question = |at: usize, stands: &str| {
+            let question = questions::one_line(&record.asked[at]);
+            let slots = [("stands", stands), ("question", &question)];
+            filled("QUESTIONS_ASKED_ROW", &slots)
+        };
+        let answered = filled("QUESTIONS_ASKED_STANDS", &[("says", "go on")]);
+        let open = filled("QUESTIONS_ASKED_OPEN", &[]);
+        let asked = question(0, &answered) + &question(2, &open);
+        let last = json!({"id": "d-4", "summary": "s", "governs": ["specs/x.md:3-9"], "resolves": ["critique-x"]});
+        let earlier = row(
+            OTHER_TEXT,
+            "critic",
+            "What is it?\n  - builder, on text y: no",
+        );
+        let nothing = row(&here, "builder", NOTHING);
+        let handed = |seat: &str, among: &str, rows: &[&str]| {
+            let list = if rows.is_empty() {
+                String::new()
+            } else {
+                format!("{}{}\n\n", filled("SEAT_RECORD", &[]), rows.concat())
+            };
+            let roster = match among {
+                "" => String::new(),
+                among => filled("SEAT_ROSTER", &[("seats", among)]),
+            };
+            let tail = [("spec_path", SPEC), ("hash", &here), ("spec_text", text)];
+            [
+                filled("SEAT_FRAMING", &[("seat", seat)]),
+                roster,
+                filled("SEAT_CONTRACT", &[("nothing", NOTHING)]),
+                list,
+                filled("SEAT_SPEC", &tail),
+            ]
+            .concat()
+        };
+        let whole = [
+            &*earlier,
+            &decision(&decided),
+            &nothing,
+            &asked,
+            &decision(&last),
+        ];
+        let cold = [&*decision(&decided), &asked, &decision(&last)];
+        let seated = named(&seats);
+        assert_eq!(
+            record.seat_prompt("builder", &seated, text),
+            handed("builder", "critic, builder", &whole),
+            "the builder"
+        );
+        assert_eq!(
+            record.seat_prompt("critic", &seated, text),
+            handed("critic", "", &cold),
+            "the critic, which has spoken on the earlier text alone"
+        );
+        let swapped = named(&["builder", "critic"]);
+        assert_eq!(
+            record.seat_prompt("builder", &swapped, text),
+            handed("builder", "builder, critic", &whole),
+            "a critic that has spoken on this text"
+        );
+        let nothing_said = recorded(vec![]);
+        assert_eq!(
+            nothing_said.seat_prompt("critic", &seated, text),
+            handed("critic", "", &[]),
+            "the first turn of a meeting"
+        );
+    }
+
+    /// A seat's next turn on a text runs at the number of requests of its turns on it, whatever
+    /// became of them and whichever path of the spec they were for, one id parked twice counting
+    /// twice; no other seat's, text's or role's request counts, nor an attempt no id spells. A
+    /// request that cannot be read fails the count, so an attempt id is never reused.
+    #[test]
+    fn a_seats_next_attempt_is_how_many_of_its_turns_on_the_text_were_requested() {
+        let of = |id: &str, spec| starting(id, spec, &["critic"]);
+        let id = |seat: &str, n| turn_spawn_id(HASH, seat, n);
+        let mut events = vec![
+            of(&id("critic", 0), SPEC),
+            of(&id("critic", 0), SPEC),
+            SpawnResult::failed(id("critic", 0), "it ended")
+                .to_event()
+                .unwrap(),
+            of(&id("critic", 2), "specs/y.md"),
+            of(&id("builder", 0), SPEC),
+            of(&turn_spawn_id(OTHER_TEXT, "critic", 0), SPEC),
+            of(&format!("critique-{HASH}/adversary#0"), SPEC),
+            of(&format!("critique-{HASH}/seat:critic#03"), SPEC),
+        ];
+        let record = recorded(events.clone());
+        for (hash, seat, expected) in [
+            (HASH, "critic", 3),
+            (HASH, "builder", 1),
+            (HASH, "tester", 0),
+            (OTHER_TEXT, "critic", 1),
+            (OTHER_TEXT, "builder", 0),
+        ] {
+            assert_eq!(record.next_attempt(hash, seat).unwrap(), expected, "{seat}");
+        }
+        events.push(ev_value(
+            TYPE_SPAWN_REQUESTED,
+            json!({"id": id("critic", 3)}),
+        ));
+        let unreadable = recorded(events).next_attempt(HASH, "critic").unwrap_err();
+        let expected =
+            "event store: a spawn request recorded on the critique stream is unreadable: \
+             missing field `unit`";
+        assert!(unreadable.to_string().starts_with(expected), "{unreadable}");
+    }
+
+    /// What a turn's spawn said is its result's words; a session that ended in an error or with no
+    /// words took no turn, and says why; one that recorded nothing says nothing.
+    #[test]
+    fn a_turns_words_are_its_results_or_why_it_has_none() {
+        let id = |n| turn_spawn_id(HASH, "critic", n);
+        let record = recorded(vec![
+            saying(&id(0), " a remark \n"),
+            SpawnResult::failed(id(1), "it ended").to_event().unwrap(),
+            saying(&id(2), " \n"),
+        ]);
+        let rows = [
+            (0, Ok(" a remark \n".to_string())),
+            (1, Err(Some("it ended".to_string()))),
+            (2, Err(Some("its session ended with no words".to_string()))),
+            (3, Err(None)),
+        ];
+        for (attempt, expected) in rows {
+            assert_eq!(record.spoken(&id(attempt)), expected, "attempt {attempt}");
+        }
+    }
+
+    /// The decision an author is given to close a text closes it, and that text alone, once every
+    /// seat has spoken on it.
+    #[test]
+    fn the_decision_given_to_close_a_text_closes_that_text() {
+        let seats = ["critic", "builder"];
+        let on = |hash: &str, seat, words| turn_on(hash, &seats, seat, words);
+        let mut events = [HASH, OTHER_TEXT]
+            .map(|hash| {
+                [
+                    on(hash, ("critic", 0), REMARK),
+                    on(hash, ("builder", 0), REMARK),
+                ]
+            })
+            .concat()
+            .concat();
+        events.push(ruled(close_decision(SPEC, HASH)));
+        let record = recorded(events);
+        let owed = named(&seats);
+        assert_eq!(
+            record.stands(&owed, HASH),
+            Meeting::Closed { owed: owed.clone() }
+        );
+        let owing = Meeting::Owing {
+            seats: owed.clone(),
+            all_spoke: true,
+            unheard_at_close: vec![],
+        };
+        assert_eq!(record.stands(&owed, OTHER_TEXT), owing);
     }
 
     /// The critique method is the persona's: the prompt is the task framing, the voided-duties
