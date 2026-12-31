@@ -58,9 +58,10 @@ env:
   GIT_TERMINAL_PROMPT: "0"
 
 jobs:
-  # What runs when. A pull request runs `lint`, `kurrentdb` and `cross-os-check`.
-  # The weekly run, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
-  # side: they are the regression check, which no single change waits for.
+  # What runs when. A pull request runs `lint`. The weekly run, or a manual run, also runs the
+  # full Linux suites `test` and `lanes`, the KurrentDB adapter's suite `kurrentdb` and the
+  # other operating systems' `cross-os-check`, side by side: they are the regression check,
+  # which no single change waits for.
 
   # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
   # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
@@ -187,6 +188,7 @@ jobs:
   # KurrentDB via testcontainers (the runner's Docker, found at its default socket) and
   # runs the same suite the SQLite store passes (proxy fidelity).
   kurrentdb:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -219,6 +221,7 @@ jobs:
   # wrapper, and an empty environment value overrides it. The build script's version derivation
   # degrades to `+unversioned` without go-gitsemver, so the job installs nothing else.
   cross-os-check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       # A red leg never cancels another, so each OS reports its own errors in the one run.
       fail-fast: false
