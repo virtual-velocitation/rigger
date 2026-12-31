@@ -92,6 +92,24 @@ pub fn missing_target_message(target: &str) -> String {
     )
 }
 
+/// The nested build's target directory: one beside the outer build's `build` directory, which
+/// every variant of this build script shares (clippy's, a test build's, each feature set's), so
+/// one target directory builds the module once. Runs that meet there wait on the nested cargo's
+/// own lock.
+pub fn nested_target_dir(out_dir: &Path) -> PathBuf {
+    // Cargo names a build script no shared directory, so this walks up from OUT_DIR
+    // (`build/<package>-<hash>/out` or `build/<package>/<hash>/out`), and stays in it when no
+    // `build` is there.
+    out_dir
+        .ancestors()
+        .skip(2)
+        .take(2)
+        .find(|dir| dir.ends_with("build"))
+        .and_then(Path::parent)
+        .unwrap_or(out_dir)
+        .join("console-core-wasm-target")
+}
+
 /// Cross-compile `crates/console-core` for `target` in release mode, `--locked`, into its
 /// own `target_dir` (never the caller's shared build cache/lock), with the caller's own
 /// `RUSTFLAGS` (plain and encoded) and rustc wrapper cleared so neither can leak into the

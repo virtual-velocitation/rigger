@@ -145,6 +145,32 @@ fn core_module_paths_reads_the_real_committed_audit_record() {
 }
 
 // ---------------------------------------------------------------------------
+// nested_target_dir: cheap, always-on.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nested_target_dir_is_one_per_outer_profile_directory_and_falls_back_to_out_dir() {
+    for (out_dir, parent) in [
+        ("t/debug/build/rigger-dash-0a/out", "t/debug"),
+        ("t/debug/build/rigger-dash-1b/out", "t/debug"),
+        ("t/debug/build/rigger-dash/0a/out", "t/debug"),
+        // No `build` where cargo puts one: OUT_DIR itself, never a `build` further up.
+        ("t/other/rigger-dash-0a/out", "t/other/rigger-dash-0a/out"),
+        (
+            "build/t/debug/other/rigger-dash-0a/out",
+            "build/t/debug/other/rigger-dash-0a/out",
+        ),
+        ("out", "out"),
+    ] {
+        assert_eq!(
+            console_wasm::nested_target_dir(std::path::Path::new(out_dir)),
+            std::path::Path::new(parent).join("console-core-wasm-target"),
+            "{out_dir}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // build_wasm_artifact: the one nested-cargo-invocation seam, exercised for real against a
 // recording fixture standing in for `cargo` - never a real cross-compile - so this runs on
 // every `cargo test`, always. Every test here mutates real process env (the exact leak
