@@ -39571,7 +39571,8 @@ fn setup_edits_only_its_own_lookup_hook_whether_the_grep_guard_is_declared_or_no
     let reinstalled = "installed the graph-first lookup hook into the existing settings.json - \
                        a Grep tool call, or a `grep` command or `sed` or `awk` pattern search, \
                        anywhere, now bounces toward the combined lookup, rigger_graph `lookup` \
-                       (end the command with a `# --literal` comment to proceed anyway)";
+                       (end the command with a `# --literal` comment to proceed anyway), and a \
+                       command whose `cat` names no file and is given no input is refused";
     let removal = "removed the graph-first lookup hook: `defaults.grep_guard` is not declared";
     // (whether the workflow keeps `defaults.grep_guard`, the one lookup-hook line setup reports)
     for (declared, report) in [(true, reinstalled), (false, removal)] {
@@ -40205,6 +40206,34 @@ fn grep_guard_bounces_every_bash_grep_target_and_passes_literal() {
         serde_json::json!({}),
         "a non-grep command must never be touched; got:\n{unrelated}"
     );
+}
+
+/// `rigger grep-guard` answers a `Bash` call whose `cat` has nothing to read with the denial its
+/// host reads, the reason its own, and lets the same command through once the `cat` is given a file
+/// or left out - end to end through the compiled binary reading real PreToolUse JSON from stdin.
+#[test]
+fn grep_guard_refuses_a_cat_with_nothing_to_read_end_to_end() {
+    let denied = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "The `cat` in this command names no file and is given no \
+                input, so it would read the session's own input, which can stay open until the \
+                tool's time limit. Write the command again without that `cat`, or name the file it \
+                is to read.",
+        }
+    });
+    let rows = [
+        ("cat > /dev/null; python3 - <<'E'\nprint(1)\nE", denied),
+        (
+            "cat notes > /dev/null; python3 - <<'E'\nprint(1)\nE",
+            serde_json::json!({}),
+        ),
+        ("python3 - <<'E'\nprint(1)\nE", serde_json::json!({})),
+    ];
+    for (command, expected) in rows {
+        assert_eq!(grep_guard_bash(command), expected, "{command:?}");
+    }
 }
 
 // ===========================================================================================

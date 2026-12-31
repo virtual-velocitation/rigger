@@ -816,10 +816,11 @@ fn remove_retired_driver_files(root: &Path) -> Result<Vec<String>, Box<dyn std::
 }
 
 /// What setup's report of an installed lookup hook says the hook does: the searches it bounces
-/// and the combined lookup it bounces them toward, then its escape hatch.
+/// and the combined lookup it bounces them toward, their escape hatch, then the `cat` it refuses.
 const LOOKUP_HOOK_BOUNCES: &str = "a Grep tool call, or a `grep` command or `sed` or `awk` \
      pattern search, anywhere, now bounces toward the combined lookup, rigger_graph `lookup` \
-     (end the command with a `# --literal` comment to proceed anyway)";
+     (end the command with a `# --literal` comment to proceed anyway), and a command whose `cat` \
+     names no file and is given no input is refused";
 
 /// The code store of the project `site` lies in, rooted where the stamp rule puts it: at the
 /// root every worktree of its repository shares, read from the main checkout's HEAD whichever
@@ -987,8 +988,8 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
     // THIS session - and, when the workflow
     // declares `defaults.grep_guard`, the PreToolUse hook that bounces a bare source grep
-    // toward those tools (removed when it does not). Both drift-aware like every install
-    // above.
+    // toward those tools and refuses a `cat` with nothing to read (removed when it does not).
+    // Both drift-aware like every install above.
     let mcp_registered = install_operator_mcp(root)?;
     let lookup_hook = install_lookup_hook(root, grep_guard)?;
     // The hook that gives a session here what the project's other orchestrators say (spec 216),
@@ -2132,8 +2133,9 @@ max_retries: 3\n  \
 # recorded as an infrastructure fault, charging no attempt. 0 = unbounded.\n  \
 max_wall_clock: 3600\n  \
 # The graph-first lookup guard: a PreToolUse hook in every agent session and in\n  \
-# this checkout that denies a `grep` not marked literal. Absent or false leaves it\n  \
-# out of every spawn, and `rigger setup` removes it from .claude/settings.json.\n  \
+# this checkout that denies a `grep` not marked literal, and a `cat` that names no\n  \
+# file and is given no input. Absent or false leaves it out of every spawn, and\n  \
+# `rigger setup` removes it from .claude/settings.json.\n  \
 grep_guard: true\n  \
 # The agent that writes each unit's periphery tests after its own tests pass.\n  \
 test_author: sdet-author\n  \
