@@ -792,6 +792,15 @@ mod tests {
             let mut session = Session::start(run, kept.path()).expect("start the session");
             if ended {
                 session.child.wait().expect("wait for the extractor");
+                // A child another test is starting holds a copy of the pipe's reading end until it
+                // runs its program, so the extractor's end is closed only once a write is refused.
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while session.requests.write_all(b"\n").is_ok() {
+                    assert!(
+                        std::time::Instant::now() < by,
+                        "{run}: its input stays open"
+                    );
+                }
             }
             assert_eq!(session.ask("ping"), answer.map(str::to_string), "{run}");
             let (closed, close) = std::sync::mpsc::channel();

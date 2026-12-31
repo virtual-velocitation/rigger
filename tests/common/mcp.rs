@@ -208,6 +208,16 @@ pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
     )
 }
 
+/// The whole result of `rigger_messages`, which is text alone.
+pub fn messages_given(session: &mut McpSession) -> serde_json::Value {
+    session.tool_call("rigger_messages", serde_json::json!({}))["result"].clone()
+}
+
+/// The result of a tool whose answer is `text` alone.
+pub fn as_text(text: &str) -> serde_json::Value {
+    serde_json::json!({"content": [{"type": "text", "text": text}]})
+}
+
 /// Both peer surfaces over `root`, scoped to `files` (empty = all): the stdout of `rigger peers`,
 /// and the structured content of one `rigger_peers` call in a live [`McpSession`] that then exits
 /// cleanly, read first.

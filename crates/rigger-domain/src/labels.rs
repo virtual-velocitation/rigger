@@ -81,6 +81,13 @@ impl Label {
         is_spec.then(|| Label::of_spec(path)).flatten()
     }
 
+    /// The label of the file each of `places` is, as a record names what it is about.
+    pub fn of_files<'a>(
+        places: impl Iterator<Item = &'a str> + 'a,
+    ) -> impl Iterator<Item = Self> + 'a {
+        places.map(|place| Label::new(Kind::File, place))
+    }
+
     /// What `args`, the arguments of a peers read, ask for: each the label it spells, else the file it
     /// names. One that opens with a label's kind and is no label is refused with why, since it would
     /// read as a file nothing names.
@@ -104,6 +111,13 @@ impl Label {
     }
 }
 
+/// Whether what is about the labels `about` is for who listens to `listening`: one of the first meets one of
+/// the second ([`Label::meets`]).
+pub fn any_meets(about: &BTreeSet<Label>, listening: &BTreeSet<Label>) -> bool {
+    let is_heard = |label: &Label| listening.iter().any(|heard| label.meets(heard));
+    about.iter().any(is_heard)
+}
+
 /// Whether `path` lies under `dir` by whole parts, each written without a closing `/`; no path lies under
 /// itself.
 pub(crate) fn lies_under(path: &str, dir: &str) -> bool {
@@ -123,6 +137,11 @@ impl Listens {
     pub fn covering<'a>(&'a self, label: &'a Label) -> impl Iterator<Item = &'a Label> {
         let all = self.chosen.iter().chain(&self.given);
         all.filter(|listening| label.meets(listening))
+    }
+
+    /// Whether a message about `about` is one for the clone ([`any_meets`]).
+    pub fn hears(&self, about: &BTreeSet<Label>) -> bool {
+        any_meets(about, &self.chosen) || any_meets(about, &self.given)
     }
 
     /// Whether any file of the clone's live run is known, so that its work gives it one to listen to;

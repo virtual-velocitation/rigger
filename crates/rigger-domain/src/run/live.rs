@@ -1,7 +1,7 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
-//! to (spec 223), where one meets another in a file (spec 222) and the runs that ended, each a
-//! pure fold of the run stream and each answered here alone.
+//! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on and what it
+//! listens to there (spec 225), and the runs that ended, each a pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
@@ -14,8 +14,9 @@ use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
 use crate::labels::{Kind, Label};
-use crate::ledger::RunState;
-use crate::metrics::named_files;
+use crate::ledger::{RunState, TYPE_DAG_RECORDED, TYPE_UNIT_STARTED};
+use crate::metrics::{named_files, TYPE_BLAST_RADIUS_COMPUTED};
+use crate::spawn::unit_of;
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
 /// names its clone and no run, which is the project's; and for a record that says neither, from
@@ -124,17 +125,60 @@ pub fn files_at_work(records: &[Event]) -> Vec<String> {
 }
 
 /// The run `records`, its own, fold to, and the files each piece it started names, landed or not, by the
-/// latest radius recorded of it ([`named_files`]). A unit the run plans in is no piece of its work.
+/// latest radius recorded of it ([`named_files`]).
 fn named_by_piece(records: &[Event]) -> (RunState, BTreeMap<String, Vec<String>>) {
+    let state = folded(records);
+    let mut named: BTreeMap<_, _> = records.iter().filter_map(named_files).collect();
+    named.retain(|unit, _| is_piece(&state, unit));
+    (state, named)
+}
+
+/// The files each piece `records`, one run's own, started for a criterion names ([`named_by_piece`]). A piece
+/// started for none names no file, whatever is recorded of it, since that was read off its stage's name.
+fn named_by_criteria(records: &[Event]) -> BTreeMap<String, Vec<String>> {
+    let (state, mut named) = named_by_piece(records);
+    named.retain(|unit, _| !state.units[unit].spec_criterion.is_empty());
+    named
+}
+
+/// The types of a run's records [`heard_by`] reads, with that of its start, which a read of the run is
+/// told by.
+pub const PIECE_TYPES: [&str; 4] = [
+    TYPE_RUN_STARTED,
+    TYPE_DAG_RECORDED,
+    TYPE_UNIT_STARTED,
+    TYPE_BLAST_RADIUS_COMPUTED,
+];
+
+/// WHAT AN AGENT AT WORK LISTENS TO (spec 225), by `records`, its run's own ([`records_of`]): each file the
+/// criteria of the piece the spawn `spawn` works on name ([`named_by_criteria`]), landed or not, and nothing
+/// for one that works on no piece.
+pub fn heard_by(records: &[Event], spawn: &str) -> BTreeSet<Label> {
+    let named = unit_of(spawn).and_then(|unit| named_by_criteria(records).remove(unit));
+    let files = named.unwrap_or_default().into_iter();
+    files.map(|file| Label::new(Kind::File, &file)).collect()
+}
+
+/// What `records`, one run's own, fold to.
+fn folded(records: &[Event]) -> RunState {
     let mut state = RunState::new();
-    let mut named = BTreeMap::new();
     for record in records {
         // A record no fold applies says nothing of the other pieces.
         let _ = state.apply(record);
-        named.extend(named_files(record));
     }
-    named.retain(|unit, _| state.units.contains_key(unit) && !state.planning.contains(unit));
-    (state, named)
+    state
+}
+
+/// Whether `unit` is a piece of the work of the run `state` is of: one it started and does not plan in.
+fn is_piece(state: &RunState, unit: &str) -> bool {
+    state.units.contains_key(unit) && !state.planning.contains(unit)
+}
+
+/// THE PIECE AN AGENT WORKS ON (spec 225): the unit the spawn `spawn` was started for, by `records`, its
+/// run's own ([`records_of`]), `None` where that is no piece of the run's work, as a planner's is not.
+pub fn piece_of<'s>(records: &[Event], spawn: &'s str) -> Option<&'s str> {
+    let state = folded(records);
+    unit_of(spawn).filter(|unit| is_piece(&state, unit))
 }
 
 /// A piece of a live run, beside the orchestrator its run's start names.
@@ -157,8 +201,7 @@ pub struct Meeting {
 /// WHERE A RUN MEETS THE OTHERS (spec 222), by `events`, which hold every live run's records: each pair of
 /// a started piece of the own run ([`own_run`]) of whoever `whose` names and one of another live run
 /// ([`live_runs`], a clone `gone` asked by its path and host) whose criteria name the same file
-/// ([`named_by_piece`]), whether or not either has landed. A piece started for no criterion names no file,
-/// whatever is recorded of it, since that was read off its stage's name. A run whose start names no clone
+/// ([`named_by_criteria`]), whether or not either has landed. A run whose start names no clone
 /// is every clone's own, so it meets none.
 pub fn meetings(
     events: &[Event],
@@ -191,14 +234,12 @@ fn pieces_of(start: &Event, events: &[Event]) -> Vec<(Piece, Vec<String>)> {
     let Some(run) = started_run(start) else {
         return Vec::new();
     };
-    let (state, mut named) = named_by_piece(&records_of(events, &run));
-    named.retain(|unit, _| !state.units[unit].spec_criterion.is_empty());
     let piece = |unit| Piece {
         run: run.clone(),
         unit,
         orchestrator: orchestrator_of(start),
     };
-    let named = named.into_iter();
+    let named = named_by_criteria(&records_of(events, &run)).into_iter();
     named.map(|(unit, files)| (piece(unit), files)).collect()
 }
 
@@ -635,6 +676,90 @@ mod tests {
         ];
         for (case, records, files) in rows {
             assert_eq!(files_at_work(&records), files, "{case}");
+        }
+    }
+
+    /// THE PIECE AN AGENT WORKS ON (spec 225): the unit its spawn was started for, once the run started it,
+    /// landed or not, whoever works there; none for a unit the run plans in, one it has not started and a
+    /// spawn of no unit; and a record no fold reads hides nothing.
+    #[test]
+    fn an_agent_works_on_the_unit_it_was_started_for_unless_the_run_plans_in_it() {
+        let did = |type_: &str, unit: &str| ev(type_, &format!(r#"{{"id":"{unit}"}}"#));
+        let records = [
+            ev("UnitStarted", "not a unit"),
+            ev(
+                "DagRecorded",
+                r#"{"units":["plan","u1","u2","u3"],"planning":["plan"]}"#,
+            ),
+            did("UnitStarted", "plan"),
+            did("UnitStarted", "u1"),
+            did("UnitStarted", "u2"),
+            did("UnitIntegrated", "u2"),
+        ];
+        for (spawn, piece) in [
+            ("u1/implementer#0", Some("u1")),
+            ("u1/lens:sdet#1~retry2", Some("u1")),
+            ("u2/implementer#0", Some("u2")),
+            ("plan/planner#0", None),
+            ("u3/implementer#0", None),
+            ("u1", None),
+        ] {
+            assert_eq!(piece_of(&records, spawn), piece, "{spawn}");
+        }
+        assert_eq!(piece_of(&[], "u1/implementer#0"), None, "nothing recorded");
+    }
+
+    /// WHAT AN AGENT LISTENS TO (spec 225): the files its own piece's criteria name by the latest recorded,
+    /// landed or not, whoever works there; nothing where that piece was started for no criterion, is not
+    /// started, is planned in or has none recorded, nor for a spawn of no unit; and the records of the types it
+    /// reads say the same as all of the run's.
+    #[test]
+    fn an_agent_listens_to_the_files_its_own_piece_names_and_to_nothing_else() {
+        let starts = |unit: &str, criterion: &str| {
+            let data = serde_json::json!({"id": unit, "spec_criterion": criterion});
+            ev("UnitStarted", &data.to_string())
+        };
+        let names = |unit: &str, named: &[&str]| {
+            let radius = serde_json::json!({"id": unit, "precise": named, "safe": ["wide.rs"]});
+            ev("BlastRadiusComputed", &radius.to_string())
+        };
+        let records = [
+            run_started("r", &[]),
+            ev(
+                "DagRecorded",
+                r#"{"units":["plan","u1","u2","u3","free","bare"],"planning":["plan"]}"#,
+            ),
+            starts("plan", "it works"),
+            names("plan", &["a.rs"]),
+            starts("u1", "it works"),
+            names("u1", &["old.rs"]),
+            names("u1", &["b.rs", "a.rs"]),
+            starts("u2", "it works"),
+            names("u2", &["c.rs"]),
+            ev("UnitIntegrated", r#"{"id":"u2"}"#),
+            names("u3", &["a.rs"]),
+            starts("free", ""),
+            names("free", &["a.rs"]),
+            starts("bare", "it works"),
+        ];
+        let read: Vec<Event> = (records.iter())
+            .filter(|record| PIECE_TYPES.contains(&record.type_.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(read.len(), records.len() - 1, "all but the landing");
+        for (spawn, files) in [
+            ("u1/implementer#0", &["file:a.rs", "file:b.rs"][..]),
+            ("u1/lens:sdet#1~retry2", &["file:a.rs", "file:b.rs"]),
+            ("u2/implementer#0", &["file:c.rs"]),
+            ("plan/planner#0", &[]),
+            ("u3/implementer#0", &[]),
+            ("free/implementer#0", &[]),
+            ("bare/implementer#0", &[]),
+            ("u1", &[]),
+        ] {
+            let files: BTreeSet<Label> = files.iter().map(|file| file.parse().unwrap()).collect();
+            assert_eq!(heard_by(&records, spawn), files, "{spawn}");
+            assert_eq!(heard_by(&read, spawn), files, "{spawn}, by its types");
         }
     }
 

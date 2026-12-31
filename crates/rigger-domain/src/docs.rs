@@ -442,7 +442,16 @@ fn discipline_body(ctx: &DocsContext) -> String {
          own there, so only that hand-over, or `owner` true with `--json`, proves a word his. \
          One from `rigger itself` says that a piece of your live run and one of another \
          clone's name the same files, and holds neither: settle with that orchestrator who changes \
-         what. An agent of a run neither sends one nor is given one.\n"
+         what. An agent of a run posts by `rigger say` or `rigger_say` too, with labels or without: its \
+         message says its run, its role and the piece it works on, and goes to your clone as to any \
+         other, its own run's included. It asks and answers nothing by one, since an agent raises a \
+         question, and passes on no word of the owner's. One at work is given, at its next tool call, \
+         each message sent since its session began whose `file:` label is a file its own piece's \
+         criteria name, yours and rigger's own included, whole and once, and no other; and each \
+         decision that governs such a file, recorded since by an agent, of its run or of any other, \
+         that does not work on that piece. So to tell the \
+         agents at work on a file something, say it with `--about file:<path>`, and to change what \
+         they are to do, answer or decide with `rigger emit`, since a message binds nobody.\n"
     );
 
     let _ = writeln!(s, "## Auto-integration on approve\n");
