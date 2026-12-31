@@ -3,7 +3,8 @@
 //! answers, from one read of each, it is refused where a part cannot be read, and no other request
 //! waits while it is made. The file's own script is run under node, over the stand-in browser of
 //! `console_page` with nothing there to answer it, for what a person who opens it reads, where an
-//! address inside it leads and what it says needs the dashboard.
+//! address inside it leads and what it says needs the dashboard. How large the file is over a large
+//! memory is held here too (spec 309).
 
 use crate::common;
 use crate::console_page::{
@@ -769,6 +770,72 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
             assert!(!file.contains(elsewhere.to_str().unwrap()), "{case}");
         }
     }
+}
+
+/// The words of the record `n`: 1,000 characters of common English words in sentences, drawn by a
+/// pseudo-random walk of its own (xorshift), so that no two records say the same.
+fn prose(n: u64) -> String {
+    const WORDS: &str = "a about after again against all also an and another any are around as \
+        ask at back be because been before being below best better between both build but by call \
+        came can case change check close code come could count day did different do does done down \
+        each early end enough even every fact far few file find first follow for form found from \
+        full gave get give go good great had hand has have he held help here high him his hold how \
+        however if in into is it its just keep kind know large last later leave left less let life \
+        like line list little long look made make man many may mean might more most move much must \
+        name near need never new next no not nothing now number of off often old on once one only \
+        open or order other our out over own page part pass people place plan point put question \
+        rather read reason record right run said same say second see seem sent set shall she short \
+        should show side since small so some something state still such sure take tell test than \
+        that the their them then there these they thing think this those though three through time \
+        to together told too took turn two under until up upon us use very want was way we well \
+        went were what when where whether which while who whole why will with within without word \
+        work would write year yet you your";
+    let words: Vec<&str> = WORDS.split_whitespace().collect();
+    let mut state = (n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut said = String::new();
+    while said.len() < 1000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        said.push_str(words[state as usize % words.len()]);
+        said.push_str(if (state >> 32).is_multiple_of(12) {
+            ". "
+        } else {
+            " "
+        });
+    }
+    said.truncate(1000);
+    said
+}
+
+/// GIVEN a memory of 2,000 records of 1,000 characters of ordinary prose each, WHEN the dash is asked
+/// for the project's understanding, THEN the file, which holds the words of every one of them, is
+/// smaller than the one the same project makes with an empty memory plus the bytes of those words.
+#[test]
+fn the_file_of_a_large_memory_grows_by_less_than_the_words_it_holds() {
+    let words: Vec<String> = (0..2000).map(prose).collect();
+    let records = (words.iter().enumerate())
+        .map(|(n, said)| decision(json!({"id": format!("d-{n}"), "summary": said})))
+        .collect();
+    let [empty, full] = [Vec::new(), records]
+        .map(|records| file_in(&raw_answer(serving_memory(whole(), records).0, FILE)).to_string());
+
+    let copy = copy_in(&full);
+    let held: Vec<&str> = (copy["answers"][RECORD.trim_end_matches("?id=")].as_array())
+        .expect("the file holds the records")
+        .iter()
+        .map(|record| record["row"]["summary"].as_str().unwrap())
+        .collect();
+    let newest_first: Vec<&str> = words.iter().rev().map(String::as_str).collect();
+    assert_eq!(held, newest_first, "every word of every record");
+    let of_words: usize = words.iter().map(String::len).sum();
+    assert_eq!(of_words, 2_000_000);
+    assert!(
+        full.len() < empty.len() + of_words,
+        "{} bytes, {} with an empty memory",
+        full.len(),
+        empty.len()
+    );
 }
 
 /// OPENED WITH NOTHING THERE TO ANSWER IT, whatever zone it is read in and however much later, the file
