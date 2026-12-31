@@ -17,7 +17,7 @@ use crate::contextgraph::{
     answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
     Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
 };
-use crate::eventstore::{Event, EventStore, ExpectedRevision};
+use crate::eventstore::{from_rfc3339, Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
 use crate::prompt_surface;
 use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
@@ -25,7 +25,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
-use rigger_domain::messages::{Act, Saying, Talk};
+use rigger_domain::messages::{Act, ClockTime, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -558,13 +558,28 @@ impl<'a> Server<'a> {
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
 
-    /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`].
+    /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`], and with
+    /// `owner` what `rigger say --json --owner` does (spec 227).
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let said: SayArgs = arguments("rigger_say", args)?;
-        let act = Act::of(said.ask.unwrap_or_default(), said.answers)
-            .map_err(|why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}")))?;
+        let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}"));
+        let asks = said.ask.unwrap_or_default();
+        let owners = match said.owner {
+            None | Some(Owner::Newest(false)) => None,
+            Some(Owner::Newest(true)) => Some(None),
+            Some(Owner::At(time)) => Some(Some(time.parse::<ClockTime>().map_err(refused)?)),
+        };
+        if let Some(at) = owners {
+            let labelled = said.about.is_some_and(|about| !about.is_empty());
+            if said.text.is_some() || labelled || asks || said.answers.is_some() {
+                return Err(refused(OWNER_BESIDE_ANOTHER.to_string()));
+            }
+            return Ok(self.talk("rigger_say")?.pass_on(at.as_ref())?);
+        }
+        let act = Act::of(asks, said.answers).map_err(refused)?;
+        let text = said.text.ok_or("missing field `text`".to_string());
         let saying = Saying {
-            text: said.text,
+            text: text.map_err(refused)?,
             about: said.about.unwrap_or_default(),
             act,
         };
@@ -831,7 +846,7 @@ impl<'a> Server<'a> {
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
-                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}}, "required": ["text"], "additionalProperties": false}},
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
                 {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
                 {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
@@ -840,15 +855,30 @@ impl<'a> Server<'a> {
 }
 
 /// What `rigger_say` takes. An argument it does not know is refused: a label under another name would
-/// be lost, and the message sent to every clone. A `null` is an argument left out.
+/// be lost, and the message sent to every clone. A `null` is an argument left out. It takes `text`, or
+/// `owner` and nothing beside it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SayArgs {
-    text: String,
+    text: Option<String>,
     about: Option<BTreeSet<About>>,
     ask: Option<bool>,
     answers: Option<String>,
+    owner: Option<Owner>,
 }
+
+/// Which line of the owner's `rigger_say` passes on (spec 227): the newest where `true`, none where `false`,
+/// or the one typed at a time of day.
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "`owner` is true, or a time of day in a string")]
+enum Owner {
+    Newest(bool),
+    At(String),
+}
+
+/// Why `rigger_say` refuses `owner` beside another argument.
+const OWNER_BESIDE_ANOTHER: &str =
+    "`owner` stands beside no other argument: its words are the line a person typed";
 
 /// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with
 /// `stop`, to end that. A `null` is an argument left out.
@@ -1161,7 +1191,8 @@ fn parse_valid_from(v: &Value) -> Result<SystemTime, String> {
         if let Ok(nanos) = s.parse::<i64>() {
             return nanos_to_time(nanos);
         }
-        return rfc3339_to_time(s);
+        let bad = || format!("rigger_emit: invalid RFC3339 valid_from {s:?}");
+        return from_rfc3339(s).ok_or_else(bad);
     }
     Err("rigger_emit: valid_from must be unix-nanos (integer) or an RFC3339 string".into())
 }
@@ -1174,85 +1205,6 @@ fn nanos_to_time(nanos: i64) -> Result<SystemTime, String> {
     } else {
         Ok(UNIX_EPOCH - Duration::from_nanos((-nanos) as u64))
     }
-}
-
-/// A dependency-free RFC3339 parser for the common forms: a `YYYY-MM-DD` date, a
-/// `T`/space separator, an `HH:MM:SS` time, optional fractional seconds, and a
-/// `Z` or `±HH:MM` offset.
-fn rfc3339_to_time(s: &str) -> Result<SystemTime, String> {
-    let bad = || format!("rigger_emit: invalid RFC3339 valid_from {s:?}");
-    let bytes = s.as_bytes();
-    if bytes.len() < 19 {
-        return Err(bad());
-    }
-    let num = |a: usize, b: usize| -> Result<i64, String> {
-        s.get(a..b)
-            .and_then(|p| p.parse::<i64>().ok())
-            .ok_or_else(bad)
-    };
-    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    let (hour, min, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return Err(bad());
-    }
-
-    let rest = &s[19..];
-    // Optional fractional seconds.
-    let mut idx = 0;
-    let rest_bytes = rest.as_bytes();
-    let mut nanos_frac: u64 = 0;
-    if rest_bytes.first() == Some(&b'.') {
-        idx = 1;
-        let frac_start = idx;
-        while idx < rest_bytes.len() && rest_bytes[idx].is_ascii_digit() {
-            idx += 1;
-        }
-        let mut frac = rest[frac_start..idx].to_string();
-        if frac.is_empty() {
-            return Err(bad());
-        }
-        frac.truncate(9);
-        while frac.len() < 9 {
-            frac.push('0');
-        }
-        nanos_frac = frac.parse::<u64>().map_err(|_| bad())?;
-    }
-
-    // Timezone offset: Z, +HH:MM, or -HH:MM.
-    let tz = &rest[idx..];
-    let offset_secs: i64 = match tz {
-        "Z" | "z" => 0,
-        _ => {
-            let sign = match tz.as_bytes().first() {
-                Some(b'+') => 1,
-                Some(b'-') => -1,
-                _ => return Err(bad()),
-            };
-            if tz.len() < 6 {
-                return Err(bad());
-            }
-            let oh: i64 = tz.get(1..3).and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-            let om: i64 = tz.get(4..6).and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-            sign * (oh * 3600 + om * 60)
-        }
-    };
-
-    let days = days_from_civil(year, month as u32, day as u32);
-    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs;
-    let total_nanos = secs * 1_000_000_000 + nanos_frac as i64;
-    nanos_to_time(total_nanos)
-}
-
-/// Days since the unix epoch (1970-01-01) for a civil (proleptic Gregorian) date,
-/// per Howard Hinnant's `days_from_civil` algorithm. Works for dates before the
-/// epoch (negative result).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400; // [0, 399]
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as i64 + 2) / 5 + d as i64 - 1; // [0, 365]
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
-    era * 146_097 + doe - 719_468
 }
 
 /// The byte bound on one tool reply's JSON-RPC frame: half the 16 MiB a host reads from an MCP
@@ -2231,19 +2183,6 @@ mod tests {
         let z = parse_valid_from(&json!("2021-01-01T00:00:00Z")).unwrap();
         let off = parse_valid_from(&json!("2021-01-01T01:00:00+01:00")).unwrap();
         assert_eq!(z, off, "the offset is applied back to UTC");
-    }
-
-    /// The calendar the reader of a time parses with is the one the domain writes one with: each
-    /// first of a month from 1970 to 2101 reads back as the time it was written from.
-    #[test]
-    fn a_time_the_domain_writes_parses_back_to_itself() {
-        use crate::eventstore::utc;
-        for year in 1970..=2101 {
-            for month in 1..=12 {
-                let text = format!("{year}-{month:02}-01T07:08:09Z");
-                assert_eq!(utc(parse_valid_from(&json!(text)).unwrap()), text);
-            }
-        }
     }
 
     /// Seed the two `type_` events `seeded` (one about a.rs, one about b.rs) on the run

@@ -1,15 +1,19 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
 //! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
-//! answers what one asked (spec 222), and reads what they told it. What is here is a clone's side of it: which record it reads
-//! and which progress store keeps what it was given. A session of a host that runs `rigger hook tell`
-//! is given the messages by it ([`untold_messages_in_time`]), one of any other host by `rigger say
-//! --read` or the `rigger_messages` tool ([`read`]), and all take them through [`untold_messages`]; a
-//! running `rigger watch` prints them through its [`Bell`].
+//! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
+//! 227, [`pass_on`]), and reads what they told it. What is here is a clone's side of it: which record
+//! it reads and which progress store keeps what it was given. A session of a host that runs `rigger
+//! hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
+//! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
+//! [`untold_messages`]; a running `rigger watch` prints them through its [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
-use rigger::message_store::{self, Heard};
-use rigger::messages::{self, Act, Message, Saying};
+use rigger::claude_typed::TypedInSession;
+use rigger::eventstore::utc;
+use rigger::message_store::{self, Heard, Said};
+use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
+use rigger_domain::reply::one_line;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
@@ -17,18 +21,20 @@ use std::time::Duration;
 
 /// How `rigger say` is given.
 const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
-                         \"<text>\" | rigger say --read [--json]";
+                         \"<text>\" | rigger say [--json] --owner [<time>] | rigger say --read [--json]";
 
 /// What `rigger say` is asked to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
     Send { saying: Saying, json: bool },
+    PassOn { at: Option<ClockTime>, json: bool },
     Read { json: bool },
 }
 
 /// What `args` ask, or why they ask nothing.
 fn asked(args: &[String]) -> Result<Asked, String> {
     let asked = match args {
+        args if args.iter().any(|arg| arg == OWNER) => to_pass_on(args),
         [read, rest @ ..] if read == "--read" => match rest.iter().find(|arg| *arg != "--json") {
             None => Ok(Asked::Read {
                 json: !rest.is_empty(),
@@ -38,6 +44,31 @@ fn asked(args: &[String]) -> Result<Asked, String> {
         args => to_send(args),
     };
     asked.map_err(|refused| format!("say: {refused}: {SAY_USAGE}"))
+}
+
+/// The flag that passes on the owner's word.
+const OWNER: &str = "--owner";
+
+/// The line of the owner's `args`, which hold [`OWNER`], ask to pass on: a time of day beside it names the
+/// line, and anything else would be words of the caller's, or about them.
+fn to_pass_on(args: &[String]) -> Result<Asked, String> {
+    let mut at = None;
+    let mut json = false;
+    let own = args.iter().position(|arg| arg == OWNER);
+    let beside = args.iter().enumerate().filter(|(i, _)| Some(*i) != own);
+    for (_, arg) in beside {
+        match arg.parse() {
+            _ if arg == "--json" => json = true,
+            Ok(time) if at.is_none() => at = Some(time),
+            _ => {
+                return Err(format!(
+                    "{OWNER} takes a time of day, HH:MM or HH:MM:SS, or nothing, and no words: its \
+                     words are the line a person typed, not {arg:?}"
+                ))
+            }
+        }
+    }
+    Ok(Asked::PassOn { at, json })
 }
 
 /// Why `arg` is refused.
@@ -101,12 +132,15 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// `rigger say <text>` records `<text>` for the orchestrators of the project's other clones, with
 /// `--about` for those alone whose clone listens to one of its labels, and prints the message's id
 /// ([`send`]); with `--ask` it asks them, which `rigger owed` lists until one of them answers it with
-/// `--answers <id>` or this one withdraws it so; `rigger say --read` prints what they said to this clone that no session of it was given, as
+/// `--answers <id>` or this one withdraws it so; `rigger say --owner` passes on the newest line a person
+/// typed in the session it is run in, or the one typed at the time given, as the owner's word ([`pass_on`]);
+/// `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
 /// ([`read`]).
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
         Asked::Send { saying, json } => (send(&saying)?, json),
+        Asked::PassOn { at, json } => (pass_on(at.as_ref(), TypedInSession::of_a_command)?, json),
         Asked::Read { json } => (read(IfMoved::Say)?, json),
     };
     did.print(json);
@@ -118,13 +152,50 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
 pub(super) fn send(saying: &Saying) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
     refuse_in_a_run()?;
+    let id = said(saying)?;
+    Ok(Done {
+        words: format!("said {id}"),
+        view: json!({ "id": id }),
+    })
+}
+
+/// Pass on the newest line a person typed in the session `typed_here` reads, or the one typed at `at`, as the
+/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused as
+/// [`refuse_in_a_run`] says, before the host's record is looked for, where [`messages::chosen`] chooses no
+/// line, and where the line is passed on already.
+pub(super) fn pass_on<L: TypedLines>(
+    at: Option<&ClockTime>,
+    typed_here: impl FnOnce() -> L,
+) -> Did {
+    refuse_in_a_run()?;
+    let line = typed_here().typed();
+    let line = line.and_then(|lines| messages::chosen(lines, at));
+    let line = line.map_err(|why| format!("say: {why}"))?;
+    let id = said(&Saying::passing_on(line.clone()))?;
+    let TypedLine {
+        text, at, clock, ..
+    } = line;
+    Ok(Done {
+        words: format!(
+            "said {id}, the line a person typed at {clock}: {}",
+            one_line(&text)
+        ),
+        view: json!({ "id": id, "typed": utc(at), "text": text }),
+    })
+}
+
+/// `saying` said on the project's record: its message's id, or why it is not sent.
+fn said(saying: &Saying) -> Result<String, Box<dyn std::error::Error>> {
     on_the_run(|_, store| {
-        let id = message_store::say(store, saying)?;
-        let id = id.ok_or_else(|| no_ask(saying.act.answers().unwrap_or_default()))?;
-        Ok(Done {
-            words: format!("said {id}"),
-            view: json!({ "id": id }),
-        })
+        match message_store::say(store, saying)? {
+        Said::Sent(id) => Ok(id),
+        Said::NoAsk => Err(no_ask(saying.act.answers().unwrap_or_default()).into()),
+        Said::Already(first) => Err(format!(
+            "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph \
+             --show {first}` reads it"
+        )
+        .into()),
+    }
     })
 }
 

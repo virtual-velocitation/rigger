@@ -4,7 +4,8 @@ use rigger::prompt_surface::{
     GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE, GUARD_WRITE_ROOT_EMPTY,
     GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE, GUARD_WRITE_STDERR_PREFIX,
     GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_OPERATOR,
-    TELL_HOOK_ORCHESTRATORS, TELL_HOOK_REFUSAL, TELL_HOOK_REFUSED,
+    TELL_HOOK_ORCHESTRATORS, TELL_HOOK_OWNER, TELL_HOOK_OWNER_AND_ORCHESTRATORS, TELL_HOOK_REFUSAL,
+    TELL_HOOK_REFUSED,
 };
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::telling;
@@ -707,8 +708,9 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
 /// `rigger hook tell`: a session's `PreToolUse` hook for every tool, which gives the session, before the
 /// call runs and so by its result, what it is to be told ([`what_is_due`]): an agent of a run what the
 /// operator recorded since its session began (spec 211), an orchestrator what those of the project's
-/// other clones said (spec 216), in the output [`tell_output`] composes. It tells, and never judges the
-/// call: whatever it cannot read is said on stderr, and the call goes ahead with exit 0.
+/// other clones said (spec 216) and what the owner typed in one of them (spec 227), in the output
+/// [`tell_output`] composes. It tells, and never judges the call: whatever it cannot read is said on
+/// stderr, and the call goes ahead with exit 0.
 fn cmd_hook_tell() -> Res {
     let due = what_is_due().unwrap_or_else(|e| {
         eprintln!("rigger hook tell: {e}; the call goes ahead");
@@ -754,10 +756,15 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
         return Ok(None);
     }
     let untold = untold_messages_in_time()?;
+    let owners = untold.iter().filter(|m| m.is_the_owners()).count();
     Ok((!untold.is_empty()).then(|| Telling {
         words: rigger::messages::words(&untold),
+        said: match owners {
+            0 => TELL_HOOK_ORCHESTRATORS,
+            all if all == untold.len() => TELL_HOOK_OWNER,
+            _ => TELL_HOOK_OWNER_AND_ORCHESTRATORS,
+        },
         ids: untold.into_iter().map(|message| message.id).collect(),
-        said: TELL_HOOK_ORCHESTRATORS,
     }))
 }
 

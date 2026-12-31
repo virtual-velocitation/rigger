@@ -256,6 +256,55 @@ pub fn utc(t: SystemTime) -> String {
     )
 }
 
+/// The time `text` names in RFC3339, as [`utc`] writes one: a `YYYY-MM-DD` date, a separator, an `HH:MM:SS`
+/// time, a fraction of a second where there is one, read to the nanosecond, and a `Z` or `±HH:MM` offset.
+/// `None` for any other text.
+pub fn from_rfc3339(text: &str) -> Option<SystemTime> {
+    let num = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, min, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let in_range = (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..=23).contains(&hour)
+        && (0..=59).contains(&min)
+        && (0..=60).contains(&sec);
+    if !in_range {
+        return None;
+    }
+    let mut zone = text.get(19..)?;
+    let mut nanos = 0;
+    if let Some(rest) = zone.strip_prefix('.') {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        nanos = format!("{:0<9}", &rest[..digits.min(9)]).parse().ok()?;
+        zone = rest.get(digits..).filter(|_| digits > 0)?;
+    }
+    let offset = match (zone, zone.as_bytes()) {
+        ("Z" | "z", _) => 0,
+        (_, [sign @ (b'+' | b'-'), _, _, b':', _, _]) => {
+            let ahead = zone.get(1..3)?.parse::<i64>().ok()? * 3_600
+                + zone.get(4..6)?.parse::<i64>().ok()? * 60;
+            if *sign == b'+' {
+                ahead
+            } else {
+                -ahead
+            }
+        }
+        _ => return None,
+    };
+    // Howard Hinnant's `days_from_civil`, the opposite of the `civil_from_days` of [`utc`].
+    let year = year - i64::from(month <= 2);
+    let (era, of_era) = (year.div_euclid(400), year.rem_euclid(400));
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec - offset;
+    let whole = Duration::from_secs(secs.unsigned_abs());
+    let at = match secs < 0 {
+        true => SystemTime::UNIX_EPOCH.checked_sub(whole),
+        false => SystemTime::UNIX_EPOCH.checked_add(whole),
+    };
+    at?.checked_add(Duration::from_nanos(nanos))
+}
+
 /// What an [`EventStore::append`] actually wrote: ONE entry per event the store was
 /// handed, in the order it was handed them. `Some(position)` is the global
 /// [`Position`] the store ISSUED for that event; `None` is an event the store
@@ -1031,7 +1080,7 @@ pub fn record_read_by_types(
 
 #[cfg(test)]
 mod utc_tests {
-    use super::{utc, Duration, SystemTime};
+    use super::{from_rfc3339, utc, Duration, SystemTime};
 
     /// Each side of a day, a month, a leap day, a century that is no leap year and the end of the
     /// calendar's 400-year cycle reads as its own date, and a time before the epoch as the epoch.
@@ -1066,6 +1115,66 @@ mod utc_tests {
         assert_eq!(utc(fraction), "1970-01-01T00:00:01Z");
         let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(utc(before), "1970-01-01T00:00:00Z");
+    }
+
+    /// The calendar a time is read with is the one it is written with: each first of a month from 1970 to
+    /// 2101 reads back as the time it was written from.
+    #[test]
+    fn a_time_written_reads_back_as_itself() {
+        for year in 1970..=2101 {
+            for month in 1..=12 {
+                let text = format!("{year}-{month:02}-01T07:08:09Z");
+                assert_eq!(utc(from_rfc3339(&text).unwrap()), text);
+            }
+        }
+    }
+
+    /// A TIME IS READ to the nanosecond and with its offset taken off, one before the epoch too; a text that
+    /// is no time is none.
+    #[test]
+    fn a_time_is_read_from_its_text_and_any_other_text_is_none() {
+        // (the text, nanoseconds since the epoch)
+        for (text, nanos) in [
+            ("1970-01-01T00:00:02Z", 2_000_000_000),
+            ("1970-01-01 00:00:02z", 2_000_000_000),
+            ("1970-01-01T00:00:01.250Z", 1_250_000_000),
+            ("1970-01-01T00:00:00.123456789Z", 123_456_789),
+            ("1970-01-01T00:00:00.1234567899Z", 123_456_789),
+            ("1970-01-01T02:31:00+01:30", 3_660_000_000_000),
+            ("1970-01-01T00:00:00.5-01:30", 5_400_500_000_000),
+            ("1970-01-01T23:59:60Z", 86_400_000_000_000),
+            ("1969-12-31T23:59:58.250Z", -1_750_000_000),
+            ("1970-01-31T00:00:00Z", 2_592_000_000_000_000),
+        ] {
+            let away = Duration::from_nanos(i64::unsigned_abs(nanos));
+            let at = match nanos < 0 {
+                true => SystemTime::UNIX_EPOCH - away,
+                false => SystemTime::UNIX_EPOCH + away,
+            };
+            assert_eq!(from_rfc3339(text), Some(at), "{text}");
+        }
+        for text in [
+            "",
+            "soon",
+            "1970-01-01T00:00:02",
+            "1970-01-01T00:00:0",
+            "1970-00-01T00:00:00Z",
+            "1970-13-01T00:00:00Z",
+            "1970-01-00T00:00:00Z",
+            "1970-01-32T00:00:00Z",
+            "1970-01-01T24:00:00Z",
+            "1970-01-01T00:60:00Z",
+            "1970-01-01T00:00:61Z",
+            "1970-01-01T00:00:00.Z",
+            "1970-01-01T00:00:00.5",
+            "1970-01-01T00:00:00+0100",
+            "1970-01-01T00:00:00+01:0",
+            "1970-01-01T00:00:00+01:000",
+            "1970-01-01T00:00:00*01:00",
+            "1970-01-01T00:00:00é1:00",
+        ] {
+            assert_eq!(from_rfc3339(text), None, "{text:?}");
+        }
     }
 }
 

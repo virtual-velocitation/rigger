@@ -12452,6 +12452,7 @@ rigger::test_cases! {
                     prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS,
                 ),
                 ("RIGGER_SAY_ASK", prompt_surface::LOOKUP_RIGGER_SAY_ASK),
+                ("RIGGER_SAY_OWNER", prompt_surface::LOOKUP_RIGGER_SAY_OWNER),
                 ("RIGGER_SAY_TEXT", prompt_surface::LOOKUP_RIGGER_SAY_TEXT),
                 ("RIGGER_LISTEN", prompt_surface::LOOKUP_RIGGER_LISTEN),
                 (

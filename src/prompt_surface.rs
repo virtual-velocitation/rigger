@@ -96,7 +96,8 @@ pub const TELL_HOOK_REFUSAL: &str = "This call was not run, only because the wor
 
 /// FRAMING: what `rigger hook tell` adds beside a [`TELL_HOOK_REFUSAL`], since the session is shown one
 /// refusal of a call and another hook's may be it: whose words they are in `{said}`
-/// ([`TELL_HOOK_OPERATOR`] or [`TELL_HOOK_ORCHESTRATORS`]), the ids of the records it tells in `{ids}`
+/// ([`TELL_HOOK_OPERATOR`], [`TELL_HOOK_ORCHESTRATORS`], [`TELL_HOOK_OWNER`] or
+/// [`TELL_HOOK_OWNER_AND_ORCHESTRATORS`]), the ids of the records it tells in `{ids}`
 /// and how to read each.
 pub const TELL_HOOK_REFUSED: &str = "rigger refused this call to give you what {said}: {ids}. If the refusal you see does not hold it, read each \
      id with the rigger_graph tool's `show`. Then make the call again.";
@@ -104,8 +105,16 @@ pub const TELL_HOOK_REFUSED: &str = "rigger refused this call to give you what {
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session.
 pub const TELL_HOOK_OPERATOR: &str = "the operator has recorded since your session began";
 
-/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in an orchestrator's own session (spec 216).
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in an orchestrator's own session (spec 216), where none
+/// of the messages is the owner's word.
 pub const TELL_HOOK_ORCHESTRATORS: &str = "other orchestrators have said";
+
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] where each message is the owner's word (spec 227).
+pub const TELL_HOOK_OWNER: &str = "the owner himself has said";
+
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] where only some of the messages are the owner's word.
+pub const TELL_HOOK_OWNER_AND_ORCHESTRATORS: &str =
+    "the owner himself and other orchestrators have said";
 
 /// FRAMING: the instructions-in-force line after the domain's `INSTRUCTIONS_HEADING`: the
 /// built-ins in force in `{builtin}`, and in `{extra}` the operator file count
@@ -195,6 +204,8 @@ pub fn prompt_groups() -> &'static [Group] {
             TELL_HOOK_REFUSED,
             TELL_HOOK_OPERATOR,
             TELL_HOOK_ORCHESTRATORS,
+            TELL_HOOK_OWNER,
+            TELL_HOOK_OWNER_AND_ORCHESTRATORS,
         ],
         "prime::cmd_prime" => [
             PRIME_OBLIGATIONS,
