@@ -39,8 +39,9 @@ use common::cli::{
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
     item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
-    registry_entries, seed_registry, stamped, temp_git_project_with_commit, unnamed_dir_kept_line,
-    unnamed_dir_removed_line, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
+    registry_entries, review_tree_named, seed_registry, stamped, temp_git_project_with_commit,
+    unnamed_dir_kept_line, unnamed_dir_removed_line, waiting_shell, OwnedChild, GIT_LISTS_A_TREE,
+    HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -1044,6 +1045,89 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             Vec::<&str>::new(),
             "{row}: the close records nothing"
         );
+    }
+}
+
+/// A RESET SHEDS LEFTOVER REVIEW TREES (spec 312): given a review tree under the scratch root whose
+/// branch carries a commit, when `rigger reset --runs` runs, then the tree goes with its branch,
+/// named in one line with the files that differ in it, also where the store lies below the
+/// repository's top and no item is judged; it stays with its branch, said with the reason, where git
+/// marks it locked, a process works in it or a run is live, and the process works on.
+#[cfg(unix)]
+#[test]
+fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stays() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tree {
+        Free,
+        Locked,
+        Held,
+    }
+    let rows = [
+        ("no driver", StoreAt::Top, Tree::Free, false),
+        (
+            "a store in a subdirectory",
+            StoreAt::Subdirectory,
+            Tree::Free,
+            false,
+        ),
+        ("a locked tree", StoreAt::Top, Tree::Locked, false),
+        ("a tree a process works in", StoreAt::Top, Tree::Held, false),
+        ("the step lock held", StoreAt::Top, Tree::Free, true),
+    ];
+    let branch = "rigger/review/plan-0";
+    for (row, at, tree, step_lock) in rows {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        let store = match at {
+            StoreAt::Subdirectory => repo.join("sub"),
+            _ => repo.to_path_buf(),
+        };
+        init_event_log(&store);
+        let scratch = tempfile::tempdir().unwrap();
+        let review = format!("{}/rigger-review-plan-0", physical(scratch.path()));
+        git_ok(repo, &["worktree", "add", "-q", "-b", branch, &review]);
+        std::fs::write(format!("{review}/plan.md"), "a plan\n").unwrap();
+        git_ok(Path::new(&review), &["add", "plan.md"]);
+        git_ok_with_identity(Path::new(&review), &["commit", "-q", "-m", "a plan"]);
+        let tip = git_out(repo, &["rev-parse", branch]);
+        if tree == Tree::Locked {
+            git_ok(repo, &["worktree", "lock", &review]);
+        }
+        let mut child = (tree == Tree::Held)
+            .then(|| OwnedChild::new(waiting_shell("true", Path::new(&review))));
+
+        let (_, _, out) = reset_runs_over(
+            &store,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                step_lock,
+                ..QUIET
+            },
+        );
+
+        let named = review_tree_named(&review, branch, &tip);
+        let line = match (tree, step_lock) {
+            (_, true) => format!("removed no review tree, since a run is live: {STEP_LOCK_REASON}"),
+            (Tree::Free, _) => format!("removed {named}; files that differ in it: plan.md"),
+            (Tree::Locked, _) => format!("kept {named}: git marks it `locked`"),
+            (Tree::Held, _) => {
+                let pid = child.as_ref().unwrap().id();
+                let command = rigger::os_process::command(pid);
+                format!("kept {named}: it is held by process {pid} ({command})")
+            }
+        };
+        let stays = step_lock || tree != Tree::Free;
+        let there = git_answer(repo, &["rev-parse", "--verify", "-q", branch]);
+        assert_eq!(
+            (reap_lines(&out), Path::new(&review).exists(), there),
+            (vec![line], stays, stays.then_some(tip)),
+            "{row}: (the lines, the tree there, its branch's tip); stdout:\n{out}"
+        );
+        if let Some(child) = &mut child {
+            let running = child.child().try_wait().unwrap().is_none();
+            assert!(running, "{row}: the process works on");
+        }
     }
 }
 

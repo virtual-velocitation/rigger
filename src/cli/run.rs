@@ -3443,6 +3443,71 @@ mod tests {
         );
     }
 
+    /// A LEFTOVER REVIEW TREE GOES AT THE START though the record cannot be read (spec 312): no
+    /// review is in flight then, whatever the record holds, so its tree, whose branch carries a
+    /// commit, goes with that branch, and the process working in it ends; a unit's merged tree waits
+    /// for a start that can read which units are live.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_removes_a_review_tree_and_its_branch_though_the_record_cannot_be_read() {
+        use crate::test_support::{
+            git_answer, git_ok, git_ok_with_identity, init_repo, sleeper_in, wait_until,
+            OwnedChild, ReadsFailWhenArmed,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        init_repo(&root);
+        git_ok(&root, &["checkout", "-q", "-b", RUN_BRANCH]);
+        let repo = root.to_str().unwrap();
+        let tree = |name: &str, branch: &str| {
+            let dir = root.join(name);
+            rigger::worktree::Worktree::create(repo, dir.to_str().unwrap(), branch, "").unwrap();
+            dir
+        };
+        let review = tree("rigger-review-plan-0", "rigger/review/plan-0");
+        let commit = [
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a re-planner's commit",
+        ];
+        git_ok_with_identity(&review, &commit);
+        let unit = tree("rigger-wt-merged", "rigger/u/merged");
+        let mut child = OwnedChild::new(sleeper_in(&review));
+        assert!(
+            wait_until(|| rigger::holders::processes_holding(&review).contains(&child.id())),
+            "the child works in the review tree"
+        );
+        let store = Store::open(":memory:").unwrap();
+        let armed = std::sync::atomic::AtomicBool::new(true);
+        let unreadable = ReadsFailWhenArmed {
+            inner: &store,
+            armed: &armed,
+        };
+        let workflow = config::Workflow::default();
+        let clone = Stamp::of_clone(repo, "host", None);
+
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &unreadable, &clone);
+
+        let branch = [
+            "rev-parse",
+            "--verify",
+            "-q",
+            "refs/heads/rigger/review/plan-0",
+        ];
+        assert_eq!(
+            (
+                review.exists(),
+                git_answer(&root, &branch),
+                wait_until(|| child.child().try_wait().unwrap().is_some()),
+                unit.exists(),
+            ),
+            (false, None, true, true),
+            "(the review tree, its branch, its process ended, the unit's tree)"
+        );
+    }
+
     /// THE RUN-START SWEEPS SPARE THIS CLONE'S LIVE UNITS, whatever another clone has started since on
     /// the record they share: the merged, clean tree of a unit at work in this clone's own run stays
     /// and one whose name only the other clone's run has at work goes, while on a record from before

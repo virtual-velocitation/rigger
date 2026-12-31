@@ -1,7 +1,7 @@
 //! Item fixtures (specs 163, 164 and 169): the directory an item's tree lies in, the run `rigger
 //! reset --runs` judges an item by, the line its close gives for a unit landed on one, the lines
-//! it gives when it deletes one and when it keeps one, and the lines it gives for a `rigger-item-`
-//! directory no item names.
+//! it gives when it deletes one and when it keeps one, the lines it gives for a `rigger-item-`
+//! directory no item names, and what it and a run's start call a leftover review tree (spec 312).
 
 use std::path::{Path, PathBuf};
 
@@ -119,4 +119,10 @@ pub fn unnamed_dir_removed_line(dir: &str) -> String {
         "{dir}: no item names it; {GIT_LISTS_NO_TREE} and it held no .git and no file; it is \
          removed"
     )
+}
+
+/// What `rigger reset --runs` and the start of `rigger run` call the leftover review tree `dir`
+/// whose branch `branch` is at `tip`, in each line they say of it.
+pub fn review_tree_named(dir: &str, branch: &str, tip: &str) -> String {
+    format!("the review tree {dir} and its branch {branch} at {tip}")
 }
