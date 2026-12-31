@@ -733,7 +733,7 @@ struct Telling {
 /// What the session whose tool call the payload on stdin describes is to be told, recorded as told;
 /// `None` when nothing is. Nothing for a call a helper of the session makes (`agent_id`), whose words
 /// would reach the helper alone. The session is an agent's where its environment names a spawn
-/// ([`rigger::driver::SPAWN_ENV`]), which is told of [`due_at_work`], and otherwise the
+/// ([`session_spawn`]), which is told of [`due_at_work`], and otherwise the
 /// orchestrator's own, which is given each message this clone was not given
 /// ([`untold_messages_in_time`]), unless it runs inside a run all the same
 /// ([`relaunch::inside_a_run`]).
@@ -744,8 +744,7 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
     if !payload["agent_id"].is_null() {
         return Ok(None);
     }
-    let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
-    if !spawn.is_empty() {
+    if let Some(spawn) = session_spawn(None) {
         let due = due_at_work(&spawn)?.unwrap_or_default();
         let of_others = due.iter().filter(|due| due.is_of_others()).count();
         let said = [

@@ -278,10 +278,8 @@ const NOT_AT_WORK: &str =
 /// terminal. Refused, as to one who would send, for a gate, for a session a run started for no agent, and for
 /// an agent handed no run.
 fn whose_session(bound: Option<&str>) -> Result<Option<String>, &'static str> {
-    let started_for = || std::env::var(rigger::driver::SPAWN_ENV).ok();
-    let spawn = bound.map(String::from).or_else(started_for);
     let is_a_gate = std::env::var_os(rigger::gate::STORE_FENCE_ENV).is_some();
-    match spawn.filter(|spawn| !spawn.is_empty() && !is_a_gate) {
+    match session_spawn(bound).filter(|_| !is_a_gate) {
         Some(_) if handed_stamp().is_some_and(|handed| handed.run().is_none()) => Err(OF_NO_RUN),
         None if relaunch::inside_a_run() => Err(SENT_FROM_NOWHERE),
         spawn => Ok(spawn),

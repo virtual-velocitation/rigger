@@ -403,11 +403,10 @@ fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
     if let Some(message) = messages::message(e) {
         return message.about.into_iter().collect();
     }
-    let new = |kind, value: &String| labels::Label::new(kind, value);
     let run = e.meta.get(META_RUN_ID);
-    let files = refs.iter().map(|f| new(labels::Kind::File, f));
+    let files = labels::Label::of_files(refs.iter().map(String::as_str));
     let specs = refs.iter().filter_map(|f| labels::Label::of_named_spec(f));
-    let run = run.map(|run| new(labels::Kind::Run, run));
+    let run = run.map(|run| labels::Label::new(labels::Kind::Run, run));
     files.chain(specs).chain(run).collect()
 }
 

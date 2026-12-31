@@ -934,7 +934,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // stamp their emits, so the recording the conductor later reads already names its emitting
     // spawn and is correlated by identity, never a shared-stream position.
     // Without the flag, or with an empty one, the spawn id the host exported to its worker
-    // ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)) stamps the emit, so an agent session's emit is
+    // ([`session_spawn`]) stamps the emit, so an agent session's emit is
     // attributed whatever it passes; the operator's own shell exports none, and an empty one
     // attributes nothing.
     let mut spawn: Option<String> = None;
@@ -951,9 +951,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             positional.push(a);
         }
     }
-    let spawn = spawn
-        .filter(|spawn| !spawn.is_empty())
-        .or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
+    let spawn = session_spawn(spawn.as_deref());
     let typ = positional
         .first()
         .ok_or("emit: expected a type: rigger emit [--spawn <id>] <type> '<json-object>'")?;
@@ -991,7 +989,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         // exported one) rides in `meta.spawn`, the same key the spawn-bound MCP server
         // writes.
         let mut tool_args = serde_json::json!({ "type": typ, "data": data });
-        if let Some(spawn) = spawn.filter(|s| !s.is_empty()) {
+        if let Some(spawn) = spawn {
             let mut meta = serde_json::Map::new();
             meta.insert(
                 conductor::META_SPAWN.to_string(),

@@ -19,20 +19,20 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event, Position, Revision};
-use crate::labels::{Kind, Label};
+use crate::labels::{any_meets, Label};
 use crate::listening::is_a_listening;
 use crate::messages::{self, message, Message};
 use crate::obligations::is_obligation;
 use crate::progress::AtWork;
 use crate::prompt_surface::{
-    fill, MESSAGE_ROW, TELLING, TELLING_AGENTS_DECISION, TELLING_DECISION, TELLING_MESSAGES,
+    fill, TELLING, TELLING_AGENTS_DECISION, TELLING_DECISION, TELLING_MESSAGES, TOLD_ROW,
 };
-use crate::questions::{asked, concerns_a_question, is_about, settles, stamp, told_row};
+use crate::questions::{asked, concerns_a_question, is_about, settles, stamp, told_words};
 use crate::review::{governs_spec, string_entries};
 use crate::run::graph_node_id;
 use crate::run::live::said_run;
 use crate::run::stamp::clone_of;
-use crate::spawn::{unit_of, META_SPAWN};
+use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
 /// The key a [`TYPE_DECISION_MADE`] carries what a session was told under.
 const TOLD_KEY: &str = "told";
@@ -72,12 +72,7 @@ impl Hearer<'_> {
     fn hears(&self, message: &Message) -> bool {
         let is_its_own = (message.agent.as_ref())
             .is_some_and(|by| by.run == self.run && self.at.spawns.contains(&by.spawn));
-        !is_its_own && self.listens_to(message.about.iter().cloned())
-    }
-
-    /// Whether one of `about` is something it listens to.
-    fn listens_to(&self, mut about: impl Iterator<Item = Label>) -> bool {
-        about.any(|label| self.listens.iter().any(|heard| label.meets(heard)))
+        !is_its_own && any_meets(&message.about, &self.listens)
     }
 
     /// The decision `event` is, where it is one to tell it (spec 225): a record listed as a decision
@@ -91,8 +86,8 @@ impl Hearer<'_> {
         let (run, spawn) = (said_run(event)??, stamp(event)?);
         let is_its_pieces = run == self.run && unit_of(spawn) == unit_of(self.spawn);
         let data: Value = event.decode()?;
-        let files = string_entries(&data["governs"]).map(|file| Label::new(Kind::File, file));
-        if is_its_pieces || !self.listens_to(files) || !is_listed(event) {
+        let files = Label::of_files(string_entries(&data["governs"])).collect();
+        if is_its_pieces || !any_meets(&files, &self.listens) || !is_listed(event) {
             return None;
         }
         let (clone, host) = clone_of(event)?;
@@ -129,7 +124,7 @@ pub struct Due {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
-    /// A record of the operator's, by the row that tells it.
+    /// A record of the operator's, by the words that tell it.
     Ruling(String),
     Message(Box<Message>),
     /// A decision of an agent that does not work on its piece.
@@ -277,7 +272,7 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
             tell.then(|| Due {
                 id: answer.id.clone(),
                 position: answer.position,
-                what: What::Ruling(told_row(question)),
+                what: What::Ruling(told_words(question)),
             })
         }));
     }
@@ -293,9 +288,9 @@ pub fn words(due: &[Due]) -> String {
     let (mut rulings, mut said) = (String::new(), String::new());
     for due in due {
         match &due.what {
-            What::Ruling(row) => rulings += row,
+            What::Ruling(words) => rulings += &fill(TOLD_ROW, &[("told", words)]),
             What::Message(message) => {
-                said += &fill(MESSAGE_ROW, &[("message", &messages::whole(message))]);
+                said += &fill(TOLD_ROW, &[("told", &messages::whole(message))]);
             }
             What::Decision(by) => {
                 let slots = [
@@ -314,12 +309,7 @@ pub fn words(due: &[Due]) -> String {
             }
         }
     }
-    let parts = [(TELLING, rulings), (TELLING_MESSAGES, said)].into_iter();
-    let parts = parts.filter(|(_, rows)| !rows.is_empty());
-    let parts: Vec<String> = parts
-        .map(|(lead_in, rows)| lead_in.to_string() + &rows)
-        .collect();
-    parts.join("\n\n")
+    messages::in_parts([(TELLING, rulings), (TELLING_MESSAGES, said)])
 }
 
 /// `due` as a program reads it: a message as [`messages::view`] shows it, another agent's decision by its data
@@ -327,11 +317,11 @@ pub fn words(due: &[Due]) -> String {
 /// it in `ruling`.
 pub fn view(due: &Due) -> Value {
     match &due.what {
-        What::Ruling(row) => json!({"id": due.id, "ruling": row.trim_start_matches("\n- ")}),
+        What::Ruling(words) => json!({"id": due.id, "ruling": words}),
         What::Message(message) => messages::view(message),
         What::Decision(by) => json!({
             "id": due.id,
-            "agent": {"run": by.run, "spawn": by.spawn},
+            "agent": {"run": by.run, "role": spawn_role(&by.spawn), "spawn": by.spawn},
             "clone": by.clone,
             "host": by.host,
             "at": by.at,

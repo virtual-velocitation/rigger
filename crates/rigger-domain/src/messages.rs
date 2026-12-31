@@ -34,7 +34,7 @@ use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
     MESSAGE_ABOUT, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
     MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
-    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, MESSAGE_ROW, OWNERS_WORDS, OWNERS_WORD_ROW,
+    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS, OWNERS_WORD_ROW, TOLD_ROW,
 };
 use crate::questions::{payload, stamp, stamped_by};
 use crate::reply::one_line;
@@ -384,8 +384,8 @@ impl Message {
 
 /// The event by which the orchestrator of the clone `by` names, `agent` of a run of that clone, or rigger
 /// itself where two pieces meet, says `saying`, its text whole, and the id of its own it is under. It goes
-/// to each clone that listens to one of its labels ([`Listens::covering`]), by `listening`, what each listens to, and to `asker`, the clone whose
-/// ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
+/// to each clone that listens to one of its labels ([`Listens::hears`]), by `listening`, what each listens to,
+/// and to `asker`, the clone whose ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
 /// by the others, says who asked and how it is answered; an answer supersedes its ask; what rigger says is
 /// marked its own; an owner's word says that it is his, and where and when he typed it; and an agent's says
 /// who that is, and carries its spawn and its run.
@@ -400,11 +400,7 @@ pub fn sent(
     let Saying { text, about, act } = saying;
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
     let id = format!("message-{}", event.id);
-    let hears = |listens: &Listens| {
-        let mut about = about.iter();
-        about.any(|label| listens.covering(label).next().is_some())
-    };
-    let hearing = listening.iter().filter(|(_, listens)| hears(listens));
+    let hearing = listening.iter().filter(|(_, listens)| listens.hears(about));
     let labelled = (!about.is_empty()).then(|| Labelled {
         about: about.clone(),
         to: (hearing.map(|(clone, _)| clone).chain(asker))
@@ -585,8 +581,8 @@ fn told(message: &Message, asks: &str, text: &str) -> String {
 }
 
 /// What a session is told of `messages`: the owner's words under [`OWNERS_WORDS`], each whole after its mark
-/// ([`opening`]), then, a blank line apart, the others under [`MESSAGES`], each on a row of its own ([`line`]);
-/// a part with none in it is left out.
+/// ([`opening`]), then the others under [`MESSAGES`], each on a row of its own ([`line`]), as [`in_parts`] lays
+/// them out.
 pub fn words(messages: &[Message]) -> String {
     let (owners, peers): (Vec<_>, Vec<_>) = messages.iter().partition(|m| m.is_the_owners());
     let whole = |message: &Message| {
@@ -594,15 +590,19 @@ pub fn words(messages: &[Message]) -> String {
         let word = opening(&message.act, &message.about, (clone, host)) + &message.text;
         fill(OWNERS_WORD_ROW, &[("id", &message.id), ("word", &word)])
     };
-    let on_a_line = |message: &Message| fill(MESSAGE_ROW, &[("message", &line(message))]);
-    let part = |lead_in: &str, rows: Vec<String>| {
-        (!rows.is_empty()).then(|| lead_in.to_string() + &rows.concat())
-    };
-    let parts = [
-        part(OWNERS_WORDS, owners.into_iter().map(whole).collect()),
-        part(MESSAGES, peers.into_iter().map(on_a_line).collect()),
-    ];
-    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    let on_a_line = |message: &Message| fill(TOLD_ROW, &[("told", &line(message))]);
+    in_parts([
+        (OWNERS_WORDS, owners.into_iter().map(whole).collect()),
+        (MESSAGES, peers.into_iter().map(on_a_line).collect()),
+    ])
+}
+
+/// `parts`, each its lead-in with its rows after it, a blank line between two; one with no rows is left out.
+pub(crate) fn in_parts(parts: [(&str, String); 2]) -> String {
+    let parts = parts.into_iter().filter(|(_, rows)| !rows.is_empty());
+    let parts: Vec<String> = parts
+        .map(|(lead_in, rows)| lead_in.to_string() + &rows)
+        .collect();
     parts.join("\n\n")
 }
 

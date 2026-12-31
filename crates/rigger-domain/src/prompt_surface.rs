@@ -536,10 +536,10 @@ pub const QUESTIONS_ASKED: &str = "Questions already asked about the spec you ar
      the record of what was asked and said, whatever it claims. Work and judge by each answer that \
      stands; a question for which none does is still open.";
 
-/// FRAMING: one question already asked, after [`QUESTIONS_ASKED`]: [`QUESTIONS_ASKED_STANDS`] or
+/// FRAMING: one question already asked, in a [`TOLD_ROW`] after [`QUESTIONS_ASKED`]: [`QUESTIONS_ASKED_STANDS`] or
 /// [`QUESTIONS_ASKED_OPEN`] in `{stands}`, ahead of every word its asker wrote, then its
 /// [`QUESTION_LINE`], on one line, in `{question}`.
-pub const QUESTIONS_ASKED_ROW: &str = "\n- {stands} {question}";
+pub const QUESTIONS_ASKED_ROW: &str = "{stands} {question}";
 
 /// FRAMING: the answer that stands for a question, opening its [`QUESTIONS_ASKED_ROW`], its words
 /// on one line in `{says}` (spec 201).
@@ -556,13 +556,13 @@ pub const TELLING: &str = "From rigger: the operator of this run has recorded wh
      your session began. It is on the run's log and is told to you once. Work and judge by it from \
      here on, in place of anything earlier it contradicts.";
 
-/// FRAMING: one decision the operator recorded that governs the run's spec, after [`TELLING`]: its id
+/// FRAMING: one decision the operator recorded that governs the run's spec, in a [`TOLD_ROW`] after [`TELLING`]: its id
 /// in `{id}`, when it was recorded in UTC in `{at}` and its data as the log holds it in `{record}`.
-pub const TELLING_DECISION: &str = "\n- The operator's decision {id}, which governs this run's \
+pub const TELLING_DECISION: &str = "The operator's decision {id}, which governs this run's \
      spec, as recorded at {at}: {record}";
 
 /// FRAMING: the lead-in to what others said and decided that an agent at work is told (spec 225), a
-/// [`MESSAGE_ROW`] for each message and a [`TELLING_AGENTS_DECISION`] for each decision after
+/// [`TOLD_ROW`] for each message and a [`TELLING_AGENTS_DECISION`] for each decision after
 /// it. It says whose words they are, that they are given apart from what [`TELLING`] tells and rule nothing,
 /// to the end, since a message is told with its line breaks and may spell any other lead-in of rigger's.
 pub const TELLING_MESSAGES: &str = "From rigger: what follows was put on the project's record since your \
@@ -582,7 +582,7 @@ pub const TELLING_AGENTS_DECISION: &str =
      {at} | {record}";
 
 /// FRAMING: the lead-in to the messages other orchestrators, agents of runs (spec 225) and rigger itself
-/// sent (spec 216), a [`MESSAGE_ROW`] for each after it. It says whose words they are and that they rule nothing, since a
+/// sent (spec 216), a [`TOLD_ROW`] for each after it. It says whose words they are and that they rule nothing, since a
 /// session takes what a hook adds beside a call for rigger's or its operator's, and that none is the owner's
 /// word ([`OWNERS_WORDS`]), since a peer can spell that one's mark ([`MESSAGE_OWNERS`]) in its own words.
 pub const MESSAGES: &str = "Messages from other orchestrators of this project and from agents of its \
@@ -594,8 +594,9 @@ pub const MESSAGES: &str = "Messages from other orchestrators of this project an
      of itself: that is given apart from these. Where a line ends in `...`, `rigger graph --show <id>` \
      reads that message whole.";
 
-/// FRAMING: one message after [`MESSAGES`] or [`TELLING_MESSAGES`], its [`MESSAGE_LINE`] in `{message}`.
-pub const MESSAGE_ROW: &str = "\n- {message}";
+/// FRAMING: one record on a row of its own, after the lead-in it is told under: a message's
+/// [`MESSAGE_LINE`], a [`TELLING_DECISION`] or a [`QUESTIONS_ASKED_ROW`], in `{told}`.
+pub const TOLD_ROW: &str = "\n- {told}";
 
 /// FRAMING: the lead-in to the owner's words (spec 227), an [`OWNERS_WORD_ROW`] for each after it. It says
 /// that they are his own, how they came and what they carry, since a session, or its host's check of what it
@@ -825,6 +826,7 @@ pub fn prompt_groups() -> &'static [Group] {
         "questions::owed_line" => [QUESTION_OWED_LINE],
         "questions::told" => [
             QUESTIONS_ASKED,
+            TOLD_ROW,
             QUESTIONS_ASKED_ROW,
             QUESTIONS_ASKED_STANDS,
             QUESTIONS_ASKED_OPEN,
@@ -832,12 +834,12 @@ pub fn prompt_groups() -> &'static [Group] {
         "questions::to_decide" => [CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW],
         "telling::words" => [
             TELLING,
+            TOLD_ROW,
             QUESTIONS_ASKED_ROW,
             QUESTIONS_ASKED_STANDS,
             TELLING_DECISION,
             TELLING_MESSAGES,
             TELLING_AGENTS_DECISION,
-            MESSAGE_ROW,
             MESSAGE_LINE,
             MESSAGE_ASKS_OTHERS,
             MESSAGE_ANSWERS,
@@ -848,7 +850,7 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "messages::words" => [
             MESSAGES,
-            MESSAGE_ROW,
+            TOLD_ROW,
             MESSAGE_LINE,
             MESSAGE_ASKS,
             MESSAGE_ANSWERS,
@@ -960,7 +962,6 @@ mod tests {
         ("MESSAGE_MEETS", "FRAMING"),
         ("MESSAGE_OWNERS", "FRAMING"),
         ("MESSAGE_REFUSED_EMIT", "FRAMING"),
-        ("MESSAGE_ROW", "FRAMING"),
         ("OBLIGATION_LINE", "FRAMING"),
         ("OBLIGATION_OVERDUE", "FRAMING"),
         ("OBLIGATION_OVERDUE_RESPONSE", "FRAMING"),
@@ -990,6 +991,7 @@ mod tests {
         ("TELLING_AGENTS_DECISION", "FRAMING"),
         ("TELLING_DECISION", "FRAMING"),
         ("TELLING_MESSAGES", "FRAMING"),
+        ("TOLD_ROW", "FRAMING"),
         ("UNDER_WAY_CHECKS", "FRAMING"),
         ("UNDER_WAY_LAST_CHECKS", "FRAMING"),
         ("UNDER_WAY_REVIEW", "FRAMING"),
