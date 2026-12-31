@@ -91,6 +91,9 @@ pub struct Unit {
     /// Whether a drive was done with this unit, its work unmerged ([`STATUS_ENDED_UNMERGED`]), and no
     /// answer set it going since. A later start may have.
     pub ended_unmerged: bool,
+    /// Whether this unit, a check-in, is in the checks it starts with, before its writer
+    /// ([`STATUS_FIRST_CHECKS_START`]). A [`Status`] recorded since ends them as their own end does.
+    pub first_checks: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
@@ -768,6 +771,11 @@ pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
 /// wins. Not a [`Status`]: it leaves the unit's as it was.
 pub const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
+/// The `UnitStatus.status` tokens of the marks around the checks a check-in starts with, on the
+/// merged tree, before its writer (spec 310): the one that starts them and the one that ends them
+/// ([`Unit::first_checks`]). Neither is a [`Status`]: each leaves the unit's as it was.
+pub const STATUS_FIRST_CHECKS_START: &str = "first-checks-start";
+pub const STATUS_FIRST_CHECKS_OVER: &str = "first-checks-over";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -
 /// so an operator can grant an escalated unit more remediation depth without
@@ -1066,6 +1074,11 @@ impl RunState {
                 let u = self.unit(&p.id);
                 if let Some(s) = Status::parse(&p.status) {
                     u.status = s;
+                    u.first_checks = false;
+                } else if p.status == STATUS_FIRST_CHECKS_START {
+                    u.first_checks = true;
+                } else if p.status == STATUS_FIRST_CHECKS_OVER {
+                    u.first_checks = false;
                 } else if p.status == STATUS_ANSWERED {
                     u.status = Status::Grounding;
                     u.at_attempt = p.attempt;

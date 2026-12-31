@@ -1302,21 +1302,24 @@ pub fn run_gate_for_information(
     )
 }
 
-/// `unit`'s own gate-RUN verdicts in log order, each as its event, its replay key and its
+/// `unit`'s gate verdicts of one kind in log order, each as its event, its replay key and its
 /// decoded payload: every [`GateVerdict`](contextgraph::TYPE_GATE_VERDICT) whose replay key
-/// [`unit_of_gate_key`] resolves to `unit`. A skip, a post-merge re-gate and a deferred phase
-/// gate key under other infixes, so none of them is mistaken for the unit's own gate run. The
-/// one selection behind [`recorded_gate_outcome`] and [`gate_evidence_block`].
+/// `unit_of` resolves to `unit`. The one selection behind [`recorded_gate_outcome`] and
+/// [`gate_evidence_block`], which read the unit's own gate RUNS ([`unit_of_gate_key`]; a skip, a
+/// post-merge re-gate, a check-in's first gates and a deferred phase gate key under other infixes,
+/// so none of them is mistaken for one), and [`red_gates_block`], which reads a check-in's first
+/// gates ([`unit_of_first_gate_key`]).
 fn unit_gate_runs<'a>(
     events: &'a [Event],
     unit: &'a str,
+    unit_of: fn(&str) -> Option<&str>,
 ) -> impl Iterator<Item = (&'a Event, &'a str, GateVerdictData)> + 'a {
     events.iter().filter_map(move |e| {
         if e.type_ != contextgraph::TYPE_GATE_VERDICT {
             return None;
         }
         let key = e.meta.get(META_REPLAY_KEY)?;
-        if unit_of_gate_key(key) != Some(unit) {
+        if unit_of(key) != Some(unit) {
             return None;
         }
         let data = serde_json::from_slice::<GateVerdictData>(&e.data).ok()?;
@@ -1340,7 +1343,7 @@ fn gate_evidence_block(events: &[Event], unit: &str, commit: &str) -> String {
         return String::new();
     }
     let mut rows: Vec<(String, bool, String, String)> = Vec::new();
-    for (e, _, v) in unit_gate_runs(events, unit) {
+    for (e, _, v) in unit_gate_runs(events, unit, unit_of_gate_key) {
         let Some(digest) = e.meta.get(META_INPUT_DIGEST) else {
             continue;
         };
@@ -1410,7 +1413,7 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
         (u32, u32),
         std::collections::BTreeMap<&str, bool>,
     > = std::collections::BTreeMap::new();
-    for (_, key, v) in unit_gate_runs(events, unit) {
+    for (_, key, v) in unit_gate_runs(events, unit, unit_of_gate_key) {
         let Some(attempt) = gate_key_attempt(key) else {
             continue;
         };
@@ -1449,6 +1452,9 @@ struct GateOutcome {
     /// ([`CAUSE_INFRA_GATE`]). One product or flaky red among them makes the outcome a plain
     /// gate failure. False on a pass.
     infra: bool,
+    /// At least one failing gate's persistent class is `infra`, a product or flaky red beside it or
+    /// not: what a check-in's first gates rerun on ([`RunCtx::run_first_gates`]).
+    outage: bool,
 }
 
 impl GateOutcome {
@@ -1458,13 +1464,16 @@ impl GateOutcome {
             pass: true,
             evidence: Vec::new(),
             infra: false,
+            outage: false,
         }
     }
 
     /// Fold one failing gate in: the outcome is red, its `"{gate}: {evidence}"` line joins the
     /// evidence, and it stays infra only while every red so far is of the `infra` class.
     fn fail(&mut self, gid: &str, evidence: &str, class: failure::FailureClass) {
-        self.infra = (self.pass || self.infra) && class == failure::FailureClass::Infra;
+        let outage = class == failure::FailureClass::Infra;
+        self.infra = (self.pass || self.infra) && outage;
+        self.outage |= outage;
         self.pass = false;
         self.evidence.push(gate_line(gid, evidence));
     }
@@ -1504,10 +1513,15 @@ fn gate_line(gate: &str, found: &str) -> String {
 ///   tree. Skips only a gate the project declares `post_merge: false` (a gate judging the
 ///   unit's own diff, which the landed tree no longer differs from) and logs that skip; every
 ///   other gate runs, as in `Exhaustive`.
+/// - [`GateSelection::First`] is the pass a check-in starts with, before its writer (spec 310): the
+///   FULL library runs on the merged tree, keyed apart (`{unit}/first-gate:`) with each run of a gate
+///   under a key of its own, so a pass never replays an earlier one's verdict and still consults
+///   unit-1's content cache. Nothing is skipped.
 enum GateSelection<'a> {
     Narrowed(&'a [String]),
     Exhaustive,
     PostMerge,
+    First,
 }
 
 /// The result of integrating a unit ([`RunCtx::integrate_and_emit`]): the merge commit
@@ -3053,6 +3067,9 @@ struct UnitProposed {
 /// the re-drive honestly stops where the recorded behaviour runs out rather than
 /// fabricating one.
 ///
+/// The verdicts of the gates a check-in started with, before its writer, stay out: no pass replays
+/// an earlier one's ([`GateSelection::First`]), so the re-drive records that pass again as its own.
+///
 /// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
 /// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
 /// fresh `RunStarted` for the candidate criteria, so run scoping is by that boundary's POSITION
@@ -3065,7 +3082,8 @@ pub fn replay_trajectory(baseline: &[Event]) -> Vec<Event> {
     baseline
         .iter()
         .filter(|e| {
-            e.type_ == spawn::TYPE_SPAWN_RESULT || e.type_ == contextgraph::TYPE_GATE_VERDICT
+            e.type_ == spawn::TYPE_SPAWN_RESULT
+                || e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_of_a_first_gate(e)
         })
         .map(|e| crate::run::stamp::unmarked(e.clone()))
         .collect()
@@ -5534,6 +5552,14 @@ impl RunCtx<'_> {
         // Only the first iteration is skipped - if review then rejects, the retry
         // re-spawns the implementer normally to fix the rejected code.
         let mut skip_implement = phase == ResumePhase::Implemented;
+        // A check-in proves the merged tree before its writer (spec 310): its gates run once, until
+        // the first writer of the run is asked for. An attempt after a failure, or one that goes on
+        // with an answer once a writer worked, starts with its writer.
+        let mut owes_first_gates = accounts::closes_its_run(st, &self.cfg.workflow.stages)
+            && !failed_before
+            && !spawn::recorded_lenient(&events)
+                .keys()
+                .any(|id| accounts::is_writer(id) && spawn::unit_of(id) == Some(&*st.name));
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
@@ -5602,6 +5628,13 @@ impl RunCtx<'_> {
                     Go::Back => return self.hand_back(st, wt, attempts),
                 }
             }
+            if std::mem::take(&mut owes_first_gates) && !skip_implement {
+                self.run_first_gates(st, wt, dir, attempts, &mut infra)?;
+                // A question raised while they ran holds the writer all the same.
+                if self.go(&st.name, attempts, Step::Builder)? == Go::Back {
+                    return self.hand_back(st, wt, attempts);
+                }
+            }
             if skip_implement {
                 // Reuse the prior window's committed implementation: re-record the
                 // `green` status (the ledger reflects the reused diff) without
@@ -5640,12 +5673,15 @@ impl RunCtx<'_> {
                 // keeps the FULL context (adv-u36c1-planner-first-spawn-trimmed).
                 let mut prompt =
                     self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st), dir)?;
-                // The check-in stage's attempts are the run's note sweep until one fails: such a
-                // prompt ends with the notes the run's review upheld, read from the log at stage
-                // entry. An attempt after a failure answers its gates, as every stage's does.
+                // Until an attempt of the check-in fails, its writer settles the run's notes and
+                // what the gates it started with found: such a prompt ends with the notes the run's
+                // review upheld, read from the log at stage entry, and each gate that was red, read
+                // from the log now. An attempt after a failure answers its gates, as every stage's
+                // does.
                 if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
+                    prompt.push_str(&red_gates_block(&self.read_current_run()?, st));
                 }
                 // An implementer is an author: its prompt and its resumed task end with the
                 // handover contract, which its result is checked against below, after the ask for
@@ -9526,6 +9562,25 @@ fn notes_block(notes: &[RunNote]) -> String {
     block
 }
 
+/// The block a check-in's writer reads when a gate it started with was red (spec 310): each such gate
+/// of `st`, in the order the stage names them, with what its latest run before the writer found, as
+/// `events` record it. Empty when none was red, so the writer's prompt is then unchanged.
+fn red_gates_block(events: &[Event], st: &Stage) -> String {
+    let latest: BTreeMap<String, GateVerdictData> =
+        unit_gate_runs(events, &st.name, unit_of_first_gate_key)
+            .map(|(_, _, verdict)| (verdict.gate.clone(), verdict))
+            .collect();
+    let red = st.gates.iter().filter_map(|gate| latest.get(gate));
+    let rows: String = red
+        .filter(|verdict| !verdict.pass)
+        .map(|verdict| format!("- {}\n", gate_line(&verdict.gate, &verdict.evidence)))
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    format!("{RED_GATES_HEADER}{rows}{RED_GATES_CLOSING}")
+}
+
 /// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
 /// the line that lists them.
 fn escaped_list(items: &[String]) -> String {
@@ -12152,6 +12207,7 @@ mod events;
 mod faults;
 pub use faults::*;
 mod gates;
+use gates::{is_of_a_first_gate, unit_of_first_gate_key};
 mod infra_retry;
 mod lessons;
 mod planning;

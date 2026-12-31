@@ -849,8 +849,9 @@ impl MeetingRecord {
     }
 }
 
-/// One upheld review finding a workflow's check-in stage fixes before its gates: the finding's id,
-/// the locations it is about (a path, or a path and line) and its text.
+/// One upheld review finding a workflow's check-in stage fixes, once its gates have run on the merged
+/// tree (spec 310): the finding's id, the locations it is about (a path, or a path and line) and its
+/// text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunNote {
     pub id: String,

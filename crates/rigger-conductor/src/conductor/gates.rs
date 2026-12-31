@@ -11,6 +11,26 @@ pub(super) fn gate_verb_key(unit: &str, gate: &str, sha: &str, n: u32) -> String
     format!("{unit}{GATE_VERB_INFIX}{gate}@{sha}#{n}")
 }
 
+/// The replay-key infix of a verdict of the gates a check-in starts with, before its writer
+/// (spec 310): `{unit}/first-gate:{gate}#{n}` ([`first_gate_key`]). It carries no `/gate:` substring,
+/// so [`unit_of_gate_key`] never takes one for a run of an attempt's own gates.
+const FIRST_GATE_INFIX: &str = "/first-gate:";
+
+/// The replay key of the `n`th run of `gate` among the gates the check-in `unit` starts with.
+fn first_gate_key(unit: &str, gate: &str, n: u32) -> String {
+    format!("{unit}{FIRST_GATE_INFIX}{gate}#{n}")
+}
+
+/// The check-in whose first gates recorded the verdict under `key` ([`first_gate_key`]).
+pub(super) fn unit_of_first_gate_key(key: &str) -> Option<&str> {
+    key.split_once(FIRST_GATE_INFIX).map(|(unit, _)| unit)
+}
+
+/// Whether `event` is recorded under the key of a check-in's first gate ([`first_gate_key`]).
+pub(super) fn is_of_a_first_gate(event: &Event) -> bool {
+    (event.meta.get(META_REPLAY_KEY)).is_some_and(|key| unit_of_first_gate_key(key).is_some())
+}
+
 /// The re-verify key of the `n`th fresh run of the gate recorded under `key` (signed verdicts):
 /// `~reverify{n}` before the attempt tail (`u/gate:g~reverify1#0`), or appended to a key with none
 /// (`deferred/gate:g~reverify1`). It keeps the gate key's grammar, so [`unit_of_gate_key`] and the
@@ -102,6 +122,44 @@ impl RunCtx<'_> {
                 self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
             if !self.gates_rerun(&st.name, attempt, infra, &full)? {
                 return Ok(full);
+            }
+        }
+    }
+
+    /// Run every gate of the check-in `st` on the merged tree at `dir`, before its writer (spec 310),
+    /// between the two marks that say so ([`ledger::STATUS_FIRST_CHECKS_START`]). A pass with an
+    /// outage in it says nothing of the tree: it reruns uncharged under `infra`'s next retry ordinal,
+    /// a red beside the outage or not, until the taxonomy's infra limit halts the step. What the last
+    /// pass found is on the log for the writer's prompt ([`red_gates_block`]). What a gate leaves
+    /// uncommitted, or a driver that died in a pass left, is cleared; a gate's own commit stays.
+    pub(super) fn run_first_gates(
+        &self,
+        st: &Stage,
+        wt: Option<&Worktree>,
+        dir: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+    ) -> Result<(), Error> {
+        let mark = |status: &str| {
+            self.emit(
+                ledger::TYPE_UNIT_STATUS,
+                json!({"id": st.name, "status": status}),
+            )
+        };
+        let clear = || {
+            wt.map_or(Ok(()), |w| {
+                git_step(w.ensure_present())?;
+                git_step(w.restore_reviewed_sha(&worktree::head_sha_of(dir)))
+            })
+        };
+        mark(ledger::STATUS_FIRST_CHECKS_START)?;
+        loop {
+            clear()?;
+            let mut found = self.run_gates(st, dir, attempt, GateSelection::First)?;
+            clear()?;
+            found.infra = found.outage;
+            if !self.gates_rerun(&st.name, attempt, infra, &found)? {
+                return mark(ledger::STATUS_FIRST_CHECKS_OVER);
             }
         }
     }
@@ -443,12 +501,18 @@ impl RunCtx<'_> {
             }
             // The post-merge re-gate (spec 12, unit 5) keys apart from the pre-merge
             // `{unit}/gate:` verdict at the SAME `(unit, attempt)`, so it re-verifies the
-            // MERGED tree under its own key instead of REPLAYING the isolation green; every
-            // other selection uses the canonical gate-run key.
+            // MERGED tree under its own key instead of REPLAYING the isolation green. A check-in's
+            // first gates (spec 310) run afresh on each pass, so each run takes the first key of its
+            // gate the run holds no record under. Every other selection uses the canonical gate-run
+            // key.
             let mut key = match selection {
                 GateSelection::PostMerge => {
                     gate_key(GateKey::PostMergeVerdict, &st.name, attempt, ordinal, gid)
                 }
+                GateSelection::First => (0..)
+                    .map(|n| first_gate_key(&st.name, gid, n))
+                    .find(|key| !self.replayed_keys.contains(key))
+                    .unwrap_or_default(),
                 _ => gate_key(GateKey::Verdict, &st.name, attempt, ordinal, gid),
             };
             // The tree this gate begins on, after any earlier gate of the battery ran: the commit

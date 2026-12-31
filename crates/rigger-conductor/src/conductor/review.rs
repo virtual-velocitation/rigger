@@ -494,18 +494,14 @@ impl RunCtx<'_> {
         // THE REVIEW PACKET every step reads: the change this round judges, read from git once,
         // here, when the round starts.
         // It opens with the account its writer recorded with that change (spec 218), so a unit with
-        // no worktree gives it too: a speculation lane's own, else the newest. The check-in's is the
-        // run's closing account, given with the run it is of.
+        // no worktree gives it too: a speculation lane's own, else the newest. The check-in's,
+        // which is never raced, is the run's closing account, given with the run it is of.
         let events = self.read_current_run()?;
-        let lane = defer_reviewed.then(|| spawn_id(&st.name, ROLE_IMPLEMENTER, attempt));
         let account = if self.owes_account(st) == Some(AccountOf::Run) {
-            let account = match &lane {
-                Some(lane) => accounts::closing_of(&events, lane),
-                None => accounts::of_run(&events),
-            };
             let block = |account| closing_block(&account) + &self.run_plan(st, &events);
-            account.map(block).unwrap_or_default()
+            accounts::of_run(&events).map(block).unwrap_or_default()
         } else {
+            let lane = defer_reviewed.then(|| spawn_id(&st.name, ROLE_IMPLEMENTER, attempt));
             let account = match &lane {
                 Some(lane) => accounts::account_of(&events, lane),
                 None => accounts::of_piece(&events, &st.name),

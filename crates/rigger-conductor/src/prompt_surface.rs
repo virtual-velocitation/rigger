@@ -116,6 +116,15 @@ pub const RUN_NOTES_HEADER: &str = "\n\nRUN NOTES: the review of this run upheld
 pub const RUN_NOTES_CLOSING: &str =
     "Fix every note that is still true; leave a note that is false or already fixed.\n";
 
+/// FRAMING: the header of what the gates a check-in starts with found, printed to its writer only
+/// when one was red.
+pub const RED_GATES_HEADER: &str = "\n\nRED GATES: this check-in's gates ran on the merged tree \
+     before you started, and these were red:\n";
+
+/// FRAMING: what the writer does with the red gates, closing their block.
+pub const RED_GATES_CLOSING: &str = "Put right what each of them found, where it still stands; \
+     they run again once you hand your work over.\n";
+
 /// FRAMING: a re-run's task after the emit guard refused its record: the role's `{prompt}`,
 /// then the refusal, `{refusal}` holding the emit tool's recorded refusal.
 pub const REFUSED_RECORD_NOTE: &str =
@@ -786,6 +795,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             REVIEWER_BUILD_CACHE,
         ],
         "conductor::notes_block" => [RUN_NOTES_HEADER, RUN_NOTES_CLOSING],
+        "conductor::red_gates_block" => [RED_GATES_HEADER, RED_GATES_CLOSING],
         "conductor::RefusedRecord::task" => [REFUSED_RECORD_NOTE],
         "conductor::RunCtx::spec_line" => [SPEC_LINE],
         "conductor::RunCtx::question_ask" => [QUESTION_ASK],

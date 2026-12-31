@@ -9,7 +9,8 @@
 //! cannot drift. It reads only existing run state (the [`ledger`] projection) - no new event
 //! type, no control flow.
 //!
-//! The kinds are a fixed, closed set (spec 19a): `building`, `reviewing`,
+//! The kinds are a fixed, closed set (spec 19a): `building`, `checking` (a check-in whose checks
+//! run on the merged tree before its writer starts, spec 310), `reviewing`,
 //! `reject-recurrence`, `approved-not-integrated`, `escalated`, `waiting` (a unit handed back
 //! for the questions a claim holds it for, spec 202), `answered` (a unit at the attempt an answer
 //! to them gave it) and `resumed`. Determinism is by construction: units are folded from a [`BTreeMap`](std::collections::BTreeMap)
@@ -61,6 +62,9 @@ pub fn awaits_finding_audit(unit: &ledger::Unit) -> bool {
 pub enum Kind {
     /// The implementer is building this unit (grounding/red/green), on attempt `n`.
     Building { attempt: u32 },
+    /// Spec 310: this unit is a check-in and its gates run on the merged tree, before its writer
+    /// starts ([`ledger::Unit::first_checks`]).
+    Checking,
     /// Gates are green and the unit is under review (adjudication pending).
     Reviewing,
     /// The unit failed and is remediating: this is failure `n` of the `max` bound it
@@ -105,6 +109,9 @@ impl Blocker {
     pub fn line(&self) -> String {
         match &self.kind {
             Kind::Building { attempt } => format!("building (attempt {attempt})"),
+            Kind::Checking => {
+                "checking the merged tree (its gates run before its writer starts)".to_string()
+            }
             Kind::Reviewing => "reviewing (gates green, awaiting adjudication)".to_string(),
             Kind::RejectRecurrence { n, max, cause } => {
                 format!("reject-recurrence #{n}/{max} ({cause})")
@@ -131,6 +138,7 @@ impl Blocker {
     pub fn kind_tag(&self) -> &'static str {
         match &self.kind {
             Kind::Building { .. } => "building",
+            Kind::Checking => "checking",
             Kind::Reviewing => "reviewing",
             Kind::RejectRecurrence { .. } => "reject-recurrence",
             Kind::ApprovedNotIntegrated => "approved-not-integrated",
@@ -171,7 +179,8 @@ pub fn stage_max_retries(stage: &Stage, defaults: &Defaults) -> u32 {
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
 /// blocker): [`Kind::Waiting`] for one `waiting` names ([`crate::questions::waiting`]),
 /// [`Kind::Resumed`] while an operator's grant is in effect, and any other keyed by its [`Status`]:
-/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`;
+/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`, or
+///   [`Kind::Checking`] while a check-in's first checks run;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
 /// - `Failed` -> [`Kind::RejectRecurrence`] `#attempts/max` (mid-remediation), `max` the
@@ -229,6 +238,9 @@ pub fn classify(
             },
             Status::Reviewed => Kind::ApprovedNotIntegrated,
             Status::Verified => Kind::Reviewing,
+            Status::Pending | Status::Grounding | Status::Red | Status::Green if u.first_checks => {
+                Kind::Checking
+            }
             Status::Pending | Status::Grounding | Status::Red | Status::Green => Kind::Building {
                 attempt: u.attempts + 1,
             },
