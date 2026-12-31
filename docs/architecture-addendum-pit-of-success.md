@@ -363,7 +363,7 @@ unit being worked.
 - Add a human-readable `title` field to `SpawnRequest`, derived from the unit's
   `Stage.coverage` (the criterion text, trimmed to a short line). The thin driver
   renders it in the `log()` narrator and the per-unit progress-group detail, so the live
-  display shows the actual work — e.g. *"Building u-domain — grounder resolver
+  display shows the actual work - e.g. *"Building u-domain - grounder resolver
   test"*. The `title` is the only per-unit display string possible; the tagline is the
   fixed one.
 
