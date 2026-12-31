@@ -110,6 +110,17 @@ defaults:
   #   - match: {}                          # catch-all: any other failure is a defect
   #     class: product
 
+# Files nearly every piece adds a line to. A notice that two live runs meet names none of
+# them, and a pair of pieces that shares no other file is told nothing.
+list_files:
+  - tests/all.rs
+  - tests/spec_lint.rs
+  - tests/prompt_surface_sweep.rs
+  - crates/rigger-domain/src/docs.rs
+  - crates/rigger-domain/src/prompt_surface.rs
+  - crates/rigger-conductor/src/conductor/tests.rs
+  - docs/architecture.md
+
 build:
   # spec 91 retires the per-round `mutation` switch entirely (an explicit value of any
   # kind is now a validation error naming this spec): no per-round sweep; the sweep is the
