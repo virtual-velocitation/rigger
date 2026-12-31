@@ -958,8 +958,9 @@ impl RunCtx<'_> {
     /// builder talk in open sessions in its tree at `dir` ([`room::hold`]), each first given `packet`, what
     /// the round judges, with the requests its run's spec answers. Returns the conversation where the
     /// adjudicator is called on it: a reviewer holds a point for it or has no asks left and has not let its
-    /// point go, or a claim made in the meeting waits for the verdict of the round's infra `ordinal`; `None`
-    /// where the meeting settled. Each session is recorded as it ended, so a later attempt continues it.
+    /// point go, a claim made in the meeting waits for a verdict, or the round of infra `ordinal` has asked
+    /// for it already, whose verdict on record is then read back; `None` where the meeting settled. Each
+    /// session is recorded as it ended, so a later attempt continues it.
     // Each argument is a distinct review input `review_unit` already holds, the shape its other
     // spawns' helpers carry this allow for.
     #[allow(clippy::too_many_arguments)]
@@ -1001,12 +1002,14 @@ impl RunCtx<'_> {
             }
         }
         let met = met?;
-        // Read as they will be once the adjudicator is asked for, so a verdict of this round on record
-        // already is asked for again and not passed over.
+        // An adjudicator this round has asked for says that its meeting did not settle, whatever the claims
+        // say by now: its verdict has decided the one that called it, and is read back on a re-entry.
         let window = review_retry_window(ordinal);
-        let verdict = spawn_retry_id(&st.name, ROLE_ADJUDICATOR, attempt, *window.start());
-        let asked = questions::asked_once_requested(&read_log()?, &verdict);
-        let is_settled = met.is_settled() && questions::to_decide(&asked, &st.name).is_empty();
+        let adjudicator = spawn_retry_id(&st.name, ROLE_ADJUDICATOR, attempt, *window.start());
+        let was_called = spawn::is_recorded(&self.read_current_run()?, &adjudicator);
+        let asked = questions::asked(&read_log()?);
+        let is_claimed = !questions::to_decide(&asked, &st.name).is_empty();
+        let is_settled = met.is_settled() && !was_called && !is_claimed;
         Ok((!is_settled).then(|| met.conversation()))
     }
 
