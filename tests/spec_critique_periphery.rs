@@ -36,7 +36,7 @@ use common::cli::{
     run_stream_identity, scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run,
     seed_store, seed_turn, seed_turn_start, seed_turn_words, stamps, temp_project,
     temp_repoless_project, temp_store_project, this_host, told_lines, with_run_store,
-    write_spec_project, LiveCall, SeatTurn, Standing, ORCHESTRATOR,
+    write_spec_project, write_store_conn, LiveCall, SeatTurn, Standing, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok, held_event,
@@ -2880,6 +2880,39 @@ fn a_second_call_on_an_open_meeting_is_refused_and_the_first_goes_on_to_its_end(
     let (out, err, ok) = critique(root, SPEC_REL, &again_path, &scratch);
     assert!(ok, "the meeting is nobody's now; stderr:\n{err}");
     assert_eq!(after_turns(&out, SPEC_HASH, &[]), Standing::settled());
+}
+
+/// TWO CLONES (spec 232): given two clones of a project on one record, the seat of the one's open
+/// meeting at work, when the other critiques the same spec, then it is not refused: it starts that seat
+/// for itself and settles the text, and the first call, reading so on the record they share, ends with
+/// the text settled, its own seat's turn left with no words.
+#[test]
+fn a_clone_holds_the_meeting_another_clone_on_its_record_has_open_and_both_calls_end_settled() {
+    let (one, two) = (temp_project(), temp_project());
+    for clone in [&one, &two] {
+        scaffold(clone.path(), CRITIC_WORKFLOW);
+        pin_identity(clone.path(), "one-project");
+    }
+    let record = rigger_file(one.path(), "events.db");
+    write_store_conn(two.path(), &format!("sqlite:{}", record.display()));
+    let (work, path) = stub(&[NOTHING]);
+    let hold = hold_critique_turns(work.path(), None);
+    let first = live_critique(one.path(), &path, &one.path().join("scratch"));
+    hold.await_held();
+
+    let (others, others_path) = stub(&[NOTHING]);
+    let scratch = two.path().join("scratch");
+    let (out, err, ok) = critique(two.path(), SPEC_REL, &others_path, &scratch);
+
+    assert!(ok, "the other clone's call exits 0; stderr:\n{err}");
+    assert_settled_by_the_critic(&out);
+    assert_eq!(critique_stub_spawns(others.path()), 1);
+    let (out, err, ok) = first.ended();
+    assert!(ok, "the first call exits 0; stderr:\n{err}");
+    assert_eq!(after_turns(&out, SPEC_HASH, &[]), Standing::settled());
+    let [left, spoken] = [0, 1].map(|attempt| turn_events(SPEC_HASH, &[("critic", attempt)]));
+    let recorded = [&left[..1], &spoken].concat();
+    assert_eq!(spawn_events(&critique_events(one.path())), recorded);
 }
 
 /// Every file the sessions of critiques hold under `scratch`: their markers, spawn scratch and
