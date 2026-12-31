@@ -1537,41 +1537,49 @@ mod tests {
         );
     }
 
-    /// WHAT A TURN SAYS (specs 232 and 234), by its words with the blank space around them aside: exactly
-    /// that there is nothing to add, words that begin by addressing whoever settles what the room cannot,
-    /// a spec's author or a piece's decider, or anything else, a remark, words for the other meeting's
-    /// among them.
+    /// WHAT A TURN SAYS (spec 232), by its words with the blank space around them aside: exactly that
+    /// there is nothing to add, words that begin by addressing the author, or anything else, a
+    /// remark.
     #[test]
-    fn a_turn_says_nothing_or_holds_its_words_or_is_a_remark_by_its_words_alone() {
-        use TurnKind::{Held, Nothing, Remark};
-        const DECIDER: &str = "For the decider: it drops the last row";
-        // (the words, what they say in a spec's meeting, and in a piece's)
-        for (words, of_a_spec, of_a_piece) in [
-            (NOTHING, Nothing, Nothing),
-            ("\n  Nothing to add. \n", Nothing, Nothing),
-            ("Nothing to add", Remark, Remark),
-            ("nothing to add.", Remark, Remark),
-            ("Nothing to add. But what is a turn?", Remark, Remark),
-            ("Builder: Nothing to add.", Remark, Remark),
-            (ASKS_THE_AUTHOR, Held, Remark),
-            ("\n For the author:\nwhat is a turn?", Held, Remark),
-            ("For the author:", Held, Remark),
-            ("For the author", Remark, Remark),
-            ("for the author: what is a turn?", Remark, Remark),
-            (
-                "builder, see this. For the author: what is a turn?",
-                Remark,
-                Remark,
-            ),
-            (DECIDER, Remark, Held),
-            ("\n For the decider:\nit drops the last row", Remark, Held),
-            ("For the decider", Remark, Remark),
-            ("for the decider: it drops the last row", Remark, Remark),
-            ("", Remark, Remark),
+    fn a_turn_says_nothing_or_addresses_the_author_or_is_a_remark_by_its_words_alone() {
+        use TurnKind::{ForTheAuthor, Nothing, Remark};
+        for (words, kind) in [
+            (NOTHING, Nothing),
+            ("\n  Nothing to add. \n", Nothing),
+            ("Nothing to add", Remark),
+            ("nothing to add.", Remark),
+            ("Nothing to add. But what is a turn?", Remark),
+            ("Builder: Nothing to add.", Remark),
+            (ASKS_THE_AUTHOR, ForTheAuthor),
+            ("\n For the author:\nwhat is a turn?", ForTheAuthor),
+            ("For the author:", ForTheAuthor),
+            ("For the author", Remark),
+            ("for the author: what is a turn?", Remark),
+            ("builder, see this. For the author: what is a turn?", Remark),
+            ("", Remark),
         ] {
             let turn = a_turn(HASH, "critic", (1, 2), words);
-            assert_eq!(turn.kind(FOR_THE_AUTHOR), of_a_spec, "{words:?}");
-            assert_eq!(turn.kind(FOR_THE_DECIDER), of_a_piece, "{words:?}");
+            assert_eq!(turn.kind(), kind, "{words:?}");
+            assert_eq!(turn.is_remark(), kind == Remark, "{words:?}");
+        }
+    }
+
+    /// WHAT A TURN SAYS IN A PIECE'S MEETING (spec 234): as in a spec's, but that the words that hold a
+    /// point open are the decider's, and words for a spec's author a remark.
+    #[test]
+    fn a_turn_in_a_pieces_meeting_holds_its_words_for_the_decider_and_no_author() {
+        use TurnKind::{ForTheAuthor, Nothing, Remark};
+        for (words, kind) in [
+            (NOTHING, Nothing),
+            (REMARK, Remark),
+            ("For the decider: it drops the last row", ForTheAuthor),
+            ("\n For the decider:\nit drops the last row", ForTheAuthor),
+            ("For the decider", Remark),
+            ("for the decider: it drops the last row", Remark),
+            (ASKS_THE_AUTHOR, Remark),
+        ] {
+            let turn = a_turn("", "lens-sdet", (1, 2), words);
+            assert_eq!(turn.kind_by(FOR_THE_DECIDER), kind, "{words:?}");
         }
     }
 
