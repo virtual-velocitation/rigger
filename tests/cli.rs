@@ -34028,12 +34028,13 @@ fn write_the_hook(hooks: &Path, hook: impl AsRef<[u8]>) {
     make_executable(&path);
 }
 
-/// Run `rigger setup` twice in a repository that tracks none of rigger's documents and whose
+/// Run `rigger setup` twice in a repository that tracks a rendered document and whose
 /// `pre-commit` hook is `was`: the first leaves exactly `left`, untouched where that is what was
 /// there, and the second changes nothing and says nothing.
 fn assert_setup_leaves_the_hook(was: Option<&[u8]>, left: Option<&[u8]>) {
     let proj = temp_git_project_with_commit();
     let root = proj.path();
+    track_a_rendered_doc(root);
     let hooks = root.join(".git/hooks");
     if let Some(was) = was {
         write_the_hook(&hooks, was);
@@ -34056,14 +34057,27 @@ fn assert_setup_leaves_the_hook(was: Option<&[u8]>, left: Option<&[u8]>) {
     assert_eq!(stamped(&hook), after, "a second setup changes nothing");
 }
 
-/// `before`, the managed block an earlier build's setup wrote, then `after`.
+/// A rendered document of rigger's, for a repository that tracks one.
+const RENDERED_DOC: &str = "skills/using-rigger/SKILL.md";
+
+/// Commit [`RENDERED_DOC`] in the repository at `root`.
+fn track_a_rendered_doc(root: &Path) {
+    let doc = root.join(RENDERED_DOC);
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(doc, "rendered\n").unwrap();
+    git_ok(root, &["add", "--", RENDERED_DOC]);
+    git_ok(root, &["commit", "-q", "-m", "track a rendered document"]);
+}
+
+/// `before`, the managed block an earlier build's setup wrote, then `after`. The block refuses a
+/// commit while [`RENDERED_DOC`] differs from what [`track_a_rendered_doc`] committed.
 fn around_an_earlier_block(before: &str, after: &str) -> Vec<u8> {
-    format!("{before}{BEGIN}\n\"$rigger_bin\" docs >/dev/null 2>&1\ntrue\n{END}{after}")
+    format!("{before}{BEGIN}\ngrep -qx rendered {RENDERED_DOC} || exit 1\ntrue\n{END}{after}")
         .into_bytes()
 }
 
 rigger::test_cases! {
-    /// Setup puts nothing in the hooks of a project that is not rigger's own.
+    /// Setup puts nothing in the hooks of a repository that has none.
     setup_installs_no_hook_in_a_fresh_repo: assert_setup_leaves_the_hook(None, None);
     /// A hook of the project's own stays byte for byte, one not spelled in UTF-8 included.
     setup_leaves_a_projects_own_hook:
@@ -34128,8 +34142,15 @@ fn assert_setup_takes_the_block_back(
     let hook = hooks.join("pre-commit");
     let before = stamped(&hook);
 
-    setup_with_no_cargo(&cwd);
+    let said = setup_with_no_cargo(&cwd);
 
+    let removed = "removed the docs pre-commit hook an earlier setup installed - rigger puts no \
+                   hook in a repository's commits";
+    assert_eq!(
+        said.lines().any(|line| line == removed),
+        taken,
+        "setup says so exactly when it takes a block out; got:\n{said}"
+    );
     let after = stamped(&hook);
     if taken {
         assert_eq!(
@@ -34173,6 +34194,16 @@ rigger::test_cases! {
             |root, _| {
                 name_the_hooks_path(root, Path::new(".githooks"));
                 (root.to_path_buf(), root.join(".githooks"))
+            },
+            true,
+        );
+    /// From a subdirectory, the hooks are still the repository's.
+    setup_in_a_subdirectory_takes_its_block_out_of_the_repositorys_hooks:
+        assert_setup_takes_the_block_back(
+            |root, _| {
+                let app = root.join("app");
+                std::fs::create_dir(&app).unwrap();
+                (app, root.join(".git/hooks"))
             },
             true,
         );
@@ -34281,160 +34312,65 @@ fn setup_takes_its_block_out_of_the_file_a_linked_hook_names_in_the_repository()
     }
 }
 
-/// Where none of rigger's documents is tracked, setup makes no hooks directory, inside the
-/// repository or outside it.
+/// Setup makes no hooks directory, inside the repository or outside it, though the repository
+/// tracks a rendered document.
 #[test]
-fn setup_makes_no_hooks_directory_where_no_document_is_tracked() {
+fn setup_makes_no_hooks_directory_where_a_rendered_document_is_tracked() {
     let beside = tempfile::tempdir().unwrap();
     for hooks in [Path::new(".githooks"), &beside.path().join("hooks")] {
         let proj = temp_git_project_with_commit();
         let root = proj.path();
+        track_a_rendered_doc(root);
         name_the_hooks_path(root, hooks);
         setup_with_no_cargo(root);
         assert!(!root.join(hooks).exists(), "setup made {}", hooks.display());
     }
 }
 
-/// The hook follows the documents both ways: a repository that tracks one gets it, chained onto a
-/// hook of its own where it has one, and once the document is tracked no more, though still on
-/// disk, the next setup says it took the hook back and leaves what was there before the first.
+/// One setup takes out the hook an earlier setup wrote, so a commit of a drifted document that the
+/// hook refused goes through, in the main checkout and in a linked worktree. A hook of the
+/// project's own after the block stays byte for byte and still runs.
 #[test]
-fn setup_takes_back_the_hook_it_installed_once_no_document_is_tracked() {
-    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
-    for own in [None, Some(&b"#!/bin/sh\nmake lint\n"[..])] {
+fn setup_takes_out_an_earlier_setups_hook_and_the_refused_commit_goes_through() {
+    const OWN: &str = "touch OWN_HOOK_RAN\n";
+    for (own, linked) in [
+        (None, false),
+        (None, true),
+        (Some(OWN), false),
+        (Some(OWN), true),
+    ] {
         let proj = temp_git_project_with_commit();
+        let beside = tempfile::tempdir().unwrap();
         let root = proj.path();
+        track_a_rendered_doc(root);
         let hooks = root.join(".git/hooks");
-        if let Some(own) = own {
-            write_the_hook(&hooks, own);
-        }
-        let hook = hooks.join("pre-commit");
-        commit_stale_outputs(root, &[SKILL_REL]);
-        setup_with_the_hook(root);
-        let installed = std::fs::read_to_string(&hook).unwrap();
+        let after = format!("\n{}", own.unwrap_or_default());
+        write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", &after));
+        let tree = if linked {
+            linked_worktree_in(root, beside.path())
+        } else {
+            root.to_path_buf()
+        };
+        std::fs::write(tree.join(RENDERED_DOC), "drifted\n").unwrap();
+        git_ok(&tree, &["add", "--", RENDERED_DOC]);
+        let commit = || common::fixtures::run_git(&tree, &["commit", "-q", "-m", "drift"]);
+        assert!(!commit().status.success(), "the earlier hook refuses");
+
+        setup_with_no_cargo(root);
+
         assert_eq!(
-            (
-                installed.matches(BEGIN).count(),
-                installed.matches(END).count()
-            ),
-            (1, 1),
-            "the hook is installed while the document is tracked; got:\n{installed}"
+            stamped(&hooks.join("pre-commit")).map(|(bytes, _)| bytes),
+            own.map(|own| escaped(format!("#!/bin/sh\n{own}").as_bytes())),
+            "what stays of the hook"
         );
-
-        git_ok(root, &["rm", "-q", "--cached", "--", SKILL_REL]);
-        assert!(root.join(SKILL_REL).exists(), "the document stays on disk");
-        assert_ne!(setup_with_no_cargo(root), "", "setup says what it took out");
+        let committed = commit();
+        assert!(committed.status.success(), "{committed:?}");
         assert_eq!(
-            stamped(&hook).map(|(bytes, _)| bytes),
-            own.map(escaped),
-            "the hook is as it was before the first setup"
+            tree.join("OWN_HOOK_RAN").exists(),
+            own.is_some(),
+            "the project's own hook runs"
         );
-        assert_eq!(setup_with_no_cargo(root), "", "a second setup says nothing");
     }
-}
-
-/// The index is asked at the top of the worktree, where git runs the hook: from a subdirectory,
-/// a document tracked at the top, staged and not yet committed, gets the repository its hook.
-#[test]
-fn setup_in_a_subdirectory_follows_the_documents_tracked_at_the_top() {
-    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
-    let proj = temp_git_project_with_commit();
-    let root = proj.path();
-    setup_with_no_cargo(root);
-    std::fs::create_dir_all(root.join("skills/using-rigger")).unwrap();
-    std::fs::write(root.join(SKILL_REL), "staged\n").unwrap();
-    git_ok(root, &["add", "--", SKILL_REL]);
-    let app = root.join("app");
-    std::fs::create_dir(&app).unwrap();
-
-    setup_with_the_hook(&app);
-
-    let hook = std::fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
-    assert!(
-        hook.starts_with(&format!("#!/bin/sh\n{BEGIN}\n")),
-        "the hook is installed at the repository's hooks; got:\n{hook}"
-    );
-}
-
-/// The index asked is that of the worktree setup runs in, not the main checkout's: a linked
-/// worktree that alone tracks a document gets the shared hook, and setup in the main checkout,
-/// which tracks none, takes it back.
-#[test]
-fn setup_follows_the_documents_of_the_worktree_it_runs_in() {
-    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
-    let proj = temp_git_project_with_commit();
-    let beside = tempfile::tempdir().unwrap();
-    let root = proj.path();
-    setup_with_no_cargo(root);
-    let linked = linked_worktree_in(root, beside.path());
-    let hook = root.join(".git/hooks/pre-commit");
-    commit_stale_outputs(&linked, &[SKILL_REL]);
-
-    setup_with_the_hook(&linked);
-    let installed = std::fs::read_to_string(&hook).unwrap();
-    assert!(
-        installed.starts_with(&format!("#!/bin/sh\n{BEGIN}\n")),
-        "the linked worktree tracks a document; got:\n{installed}"
-    );
-
-    setup_with_no_cargo(root);
-    assert_eq!(stamped(&hook), None, "the main checkout tracks none");
-}
-
-/// A hooks directory outside the repository keeps even a hook that holds rigger's block alone, and
-/// every setup there is silent. Once a document is tracked, the hook is installed there as in any
-/// hooks directory, and a second setup changes nothing.
-#[test]
-fn setup_over_a_hooks_path_outside_the_repository_only_ever_installs() {
-    let proj = temp_git_project_with_commit();
-    let beside = tempfile::tempdir().unwrap();
-    let root = proj.path();
-    let hooks = beside.path().join("hooks");
-    let hook = hooks.join("pre-commit");
-    setup_with_no_cargo(root);
-    name_the_hooks_path(root, &hooks);
-    write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", "\n"));
-
-    let shared = stamped(&hook);
-    for run in ["first", "second"] {
-        assert_eq!(setup_with_no_cargo(root), "", "the {run} setup is silent");
-        assert_eq!(stamped(&hook), shared, "the {run} setup touches nothing");
-    }
-
-    commit_stale_outputs(root, &["skills/using-rigger/SKILL.md"]);
-    setup_with_the_hook(root);
-    let installed = stamped(&hook);
-    assert_ne!(installed, shared, "the earlier build's block is refreshed");
-    assert_eq!(setup_with_no_cargo(root), "", "a second setup is silent");
-    assert_eq!(stamped(&hook), installed, "and changes nothing");
-}
-
-/// Where git cannot read its index, setup fails in git's words and leaves the hook as it was.
-#[test]
-fn setup_fails_in_gits_words_where_git_cannot_read_its_index() {
-    let proj = temp_git_project_with_commit();
-    let root = proj.path();
-    setup_with_no_cargo(root);
-    let hooks = root.join(".git/hooks");
-    write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", "\n"));
-    let hook = hooks.join("pre-commit");
-    let before = stamped(&hook);
-    std::fs::write(
-        root.join(".git/index"),
-        "not an index, whatever its length\n",
-    )
-    .unwrap();
-    let git = common::fixtures::run_git(root, &["ls-files"]);
-    let said = String::from_utf8_lossy(&git.stderr).trim().to_string();
-    assert!(!git.status.success() && !said.is_empty(), "git refuses it");
-
-    let (out, err, ok) = run_rigger(root, &["setup"]);
-
-    assert!(
-        !ok && err.contains(&said),
-        "setup fails saying {said:?}; stdout: {out} stderr: {err}"
-    );
-    assert_eq!(stamped(&hook), before, "the hook is as it was");
 }
 
 // ---------------------------------------------------------------------------
