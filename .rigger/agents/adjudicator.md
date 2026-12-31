@@ -39,7 +39,7 @@ In a spec or plan critique this section's rules decide which finding blocks; the
 
 NOTE on shared blast radius: units whose file footprints OVERLAP are NOT a defect. Overlapping units run in SEPARATE sequential batches (each branches off the prior batch's integrated tree) only where the workflow declares `partition: by-blast-radius` for both; otherwise they run side by side unless one `needs` the other. Either way per-unit worktree isolation keeps every reviewer on its own diff, so overlap reviews independently. Do NOT reject merely because two units touch the same file. Reject a shared-file split ONLY when it is a genuine OWNERSHIP or COHERENCE defect (rule 7) - two units that cannot own their concern cleanly - not for mechanical overlap.
 
-Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one checkbox carrying two mitigations) are each a BLOCKING finding.
+Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one checkbox carrying two mitigations) are each a BLOCKING finding. A criterion that says its two behaviours land as one piece, because one cannot be built or proven alone, is not bundling.
 
 - Overlap: judge ownership/coherence, not the overlap.
 

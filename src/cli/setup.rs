@@ -2500,7 +2500,8 @@ Units with no such dependency carry no edge between them and run in parallel; ne
 chain units in order by default.\n\
 \n\
 Split a criterion whose one unit would be too large into ordered units (each `needs`\n\
-the one before it), each owning a named part. If you discover a NECESSARY sub-unit or\n\
+the one before it), each owning a named part. Never split a criterion that says it lands\n\
+as one piece. If you discover a NECESSARY sub-unit or\n\
 an ordering dependency the baseline missed, propose it. NEVER propose a unit that maps\n\
 to no acceptance criterion - that is scope creep. Propose each refinement the moment\n\
 you decide it. Only omit the id when you truly intend a new sub-unit.\n",
@@ -2616,7 +2617,9 @@ it is a genuine OWNERSHIP or COHERENCE defect (rule 7) - two units that cannot o
 concern cleanly - not for mechanical overlap.\n\
 \n\
 Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one\n\
-checkbox carrying two mitigations) are each a BLOCKING finding.\n\
+checkbox carrying two mitigations) are each a BLOCKING finding. A criterion that says its\n\
+two behaviours land as one piece, because one cannot be built or proven alone, is not\n\
+bundling.\n\
 \n\
 - Overlap: judge ownership/coherence, not the overlap.\n",
     ),
@@ -2664,7 +2667,9 @@ it is a genuine OWNERSHIP or COHERENCE defect (rule 7) - two units that cannot o
 concern cleanly - not for mechanical overlap.\n\
 \n\
 Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one\n\
-checkbox carrying two mitigations) are each a BLOCKING finding.\n\
+checkbox carrying two mitigations) are each a BLOCKING finding. A criterion that says its\n\
+two behaviours land as one piece, because one cannot be built or proven alone, is not\n\
+bundling.\n\
 \n\
 - Overlap: judge ownership/coherence, not the overlap.\n\
 \n\

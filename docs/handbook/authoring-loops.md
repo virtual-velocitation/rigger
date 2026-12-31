@@ -61,7 +61,7 @@ The excerpt below is from a real spec the Rigger repo ran on itself - Rigger is 
 
 Rules that make a spec loop-ready:
 
-1. **One criterion, one observable behavior.** A criterion an agent can partially satisfy is two criteria wearing one checkbox.
+1. **One criterion, one observable behavior.** A criterion an agent can partially satisfy is two criteria wearing one checkbox. When a second behavior cannot be built or proven alone (its code has its only caller in the first's, or neither can be observed without the other), the two are one criterion and one unit, and the criterion says so in a sentence ("landed as one piece, because ...").
 2. **Name the verification, not just the state.** "Verify by actually running the install into a temp `--root`" beats "install works" - it tells the implementer what evidence to produce and the adjudicator what evidence to demand.
 3. **State the fallback if the ideal is impossible.** "If a clean fresh resolve is genuinely impossible, the fallback is BOTH: document it AND add a CI job that catches the regression." Without this, an agent that hits the wall either stalls or silently ships less.
 4. **Flag what the gates cannot see.** If a criterion's proof lies outside the gate set (an artifact in a language your test suite never compiles, an install flow the dependency lock file hides), say so in the spec and instruct the adjudicator to demand explicit evidence. The gate suite verifies what it verifies - a green gate on an unverifiable criterion is a false positive factory.
