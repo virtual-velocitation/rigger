@@ -11,6 +11,8 @@
 #   a file of a crate under crates/: that package's tests and doc tests;
 #   a file under the root src/: the root package's unit tests and doc tests, and the module of the
 #     `all` executable named after its first component, when there is one (src/cli/: `cli`);
+#   either of those two: the sweep of every production file's literals (`prompt_surface_sweep`),
+#     which reads the file whichever suite is named after it;
 #   what the root suites share or run (tests/common/, tests/fixtures/, .rigger/gates/, scaffold/):
 #     every test of the root package;
 #   tests/all.rs: nothing, since a suite it mounts is selected by its own path;
@@ -56,6 +58,7 @@ own_executable() {
 # What each changed path read from stdin selects, one line each: `--workspace`, or a package, `doc`
 # when its doc tests run too (else `-`), and the nextest filter of its tests.
 selection() {
+    sweep='rigger - binary_id(rigger::all) & test(/^prompt_surface_sweep::/)'
     while IFS= read -r path; do
         case "$path" in
         Cargo.toml | Cargo.lock | build.rs | */build.rs | build/* | .cargo/* | .config/nextest.toml | crates/*/Cargo.toml)
@@ -63,9 +66,11 @@ selection() {
         crates/*/*)
             crate=${path#crates/}
             package=$(awk -F '"' '/^name = / { print $2; exit }' "crates/${crate%%/*}/Cargo.toml")
-            echo "$package doc package($package)" ;;
+            echo "$package doc package($package)"
+            echo "$sweep" ;;
         src/*)
             echo "rigger doc package(rigger) & (kind(lib) + kind(bin))"
+            echo "$sweep"
             suite=${path#src/}
             suite=${suite%%/*}
             suite=${suite%.rs}
