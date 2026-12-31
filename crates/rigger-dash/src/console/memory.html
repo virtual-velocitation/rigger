@@ -122,7 +122,7 @@ view("map", function (page) {
   // What the choices made ask of the server.
   function asks() {
     var says = [];
-    if (made.historical) says.push("historical=yes");
+    if (made.historical) says.push(page.historicalAsked);
     if (made.kind) says.push("kind=" + made.kind);
     if (made.run === OUTSIDE) says.push("outside=yes");
     else if (made.run === UNRECORDED) says.push("unrecorded=yes");
@@ -154,7 +154,7 @@ view("map", function (page) {
     function () {
       if (!here()) return "";
       var says = [target, shown ? "shown=" + shown : ""].filter(Boolean).join("&");
-      return "/api/console/memory" + (says && "?" + says);
+      return page.memoryAsked(says);
     },
     draw,
     function (err) {

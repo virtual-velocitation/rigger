@@ -447,9 +447,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // Which of them this page is a saved copy of, null in the page the dash serves.
   var COPY_OF = COPY && (COPY.run === null ? SAVES.understanding : SAVES.run);
 
-  // The records of one id are asked for by it, after `?id=`. A copy of the understanding holds every record
-  // of the memory under the route alone.
-  var RECORD_ROUTE = "/api/console/memory/record";
+  // The memory's list is asked for at MEMORY_ROUTE with what narrows it (memoryAsked), HISTORICAL_ASKED
+  // for the historical records too, and the records of one id by it, after `?id=`. A copy of the
+  // understanding holds every record of the memory under RECORD_ROUTE alone.
+  var MEMORY_ROUTE = "/api/console/memory";
+  var HISTORICAL_ASKED = "historical=yes";
+  var RECORD_ROUTE = MEMORY_ROUTE + "/record";
   var RECORD_ASKED = RECORD_ROUTE + "?id=";
 
   // What a copy answers: of a run as COPY says, and of the understanding by the address asked, its escapes
@@ -497,8 +500,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       return row.mark === null;
     });
     [
-      ["/api/console/memory", inForce],
-      ["/api/console/memory?historical=yes", rows],
+      [memoryAsked(""), inForce],
+      [memoryAsked(HISTORICAL_ASKED), rows],
     ].forEach(function (list) {
       answers.set(list[0], Object.assign({}, answers.get(list[0]), { records: list[1] }));
     });
@@ -786,6 +789,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
       // below).
       sayNeeds: sayNeeds,
+      // What the page asks for the memory's list, and what asks for the historical records in it
+      // (memoryAsked, below).
+      memoryAsked: memoryAsked,
+      historicalAsked: HISTORICAL_ASKED,
       // What the page asks for the page of a record (recordAsked, below).
       recordAsked: recordAsked,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
@@ -1200,6 +1207,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       history.replaceState(null, "", next);
       written = { address: next, hash: location.hash };
     }
+  }
+
+  // What the page asks for the memory's list, `says` what narrows it, "" where nothing does.
+  function memoryAsked(says) {
+    return MEMORY_ROUTE + (says && "?" + says);
   }
 
   // What the page asks for every record whose id is `id`.
