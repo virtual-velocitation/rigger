@@ -8,11 +8,15 @@
 # `cargo` more than once leaves every call, in order. Exits with $RECORDING_CARGO_EXIT_CODE
 # (default 0) so a test can drive both the success and failure return paths of
 # `build_wasm_artifact` without ever running a real (slow) nested cross-compile; a call whose
-# subcommand is one of the words of $RECORDING_CARGO_FAILS exits 1 instead.
+# subcommand is one of the words of $RECORDING_CARGO_FAILS exits 1 instead. A `nextest` call prints
+# the file $RECORDING_CARGO_NEXTEST_OUTPUT names, when it names one, on stderr as nextest does.
 {
   echo "ARGS:$*"
   env
 } >> "$RECORDING_CARGO_DUMP_FILE"
+if [ "$1" = nextest ] && [ -n "${RECORDING_CARGO_NEXTEST_OUTPUT:-}" ]; then
+  cat "$RECORDING_CARGO_NEXTEST_OUTPUT" >&2
+fi
 case " ${RECORDING_CARGO_FAILS:-} " in
   *" $1 "*) exit 1 ;;
 esac

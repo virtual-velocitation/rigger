@@ -1647,6 +1647,112 @@ fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails
     }
 }
 
+/// The failed tests a red [`nextest_output`] lists: the status nextest gives each, as it spells
+/// it, and the binary and test name.
+const NEXTEST_FAILURES: [(&str, &str); 7] = [
+    ("FAIL", "nx::it in_a_test_binary"),
+    ("FAIL", "nx outer::inner::plain"),
+    ("FAIL + LEAK", "nx outer::inner::fails_and_leaks"),
+    ("LEAK-FAIL", "nx outer::inner::leaks"),
+    ("SIGSEGV", "nx outer::inner::segv"),
+    ("SIGABRT", "nx outer::inner::aborts"),
+    ("TIMEOUT", "nx outer::inner::hangs"),
+];
+
+/// What nextest prints of a run whose failed tests are `failures`: each one's status line and own
+/// output, then the summary, which lists every one again. The run also holds a test nextest only
+/// warns of, and each failed test's own output spells a status line of some other run.
+fn nextest_output(failures: &[(&str, &str)]) -> String {
+    let line = |status: &str, name: &str| format!("{status:>12} [   0.006s] ( 2/99) {name}\n");
+    let mut text = "    Starting 99 tests across 2 binaries\n".to_string();
+    for (status, name) in failures {
+        let test = name.split(' ').next_back().unwrap();
+        text += &line(status, name);
+        text += &format!(
+            "  stdout ───\n\n            FAIL [   0.006s] (1/9) other not::here\n    \
+             test {test} ... FAILED\n\n    failures:\n\n    failures:\n        {test}\n\n    \
+             test result: FAILED. 0 passed; 1 failed\n\n  stderr ───\n\n    \
+             thread '{test}' (7) panicked at src/lib.rs:6:20:\n\n"
+        );
+    }
+    text += &line("LEAK", "nx outer::inner::only_warned_of");
+    text += "────────────\n     Summary [   2.130s] 99 tests run\n";
+    for (status, name) in failures {
+        text += &line(status, name);
+    }
+    text
+}
+
+/// A red run prints a `test <name> ... FAILED` line for each failed test, each test once, ahead of
+/// nextest's own output, so the evidence rigger keeps of the gate names a different failed test on
+/// each of its five lines. A green run prints nextest's output alone. Neither leaves the temporary
+/// file it kept that output in.
+#[test]
+fn the_test_script_names_every_failed_test_before_anything_else() {
+    use rigger::gate::{Autonomy, ExecRunner, Gate, Kind, Runner};
+    for (failures, fails) in [(&NEXTEST_FAILURES[..], "nextest"), (&[], "")] {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path();
+        let [tree, scratch] = ["tree", "scratch"].map(|dir| work.join(dir));
+        for dir in [&tree, &scratch] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let output = nextest_output(failures);
+        let said = work.join("nextest.out");
+        std::fs::write(&said, &output).unwrap();
+        let (path, dump) = (stub_test_tools(work), work.join("cargo.dump"));
+        let envs: [(&str, &OsStr); 5] = [
+            ("PATH", path.as_ref()),
+            ("TMPDIR", scratch.as_ref()),
+            ("RECORDING_CARGO_DUMP_FILE", dump.as_ref()),
+            ("RECORDING_CARGO_NEXTEST_OUTPUT", said.as_ref()),
+            ("RECORDING_CARGO_FAILS", fails.as_ref()),
+        ];
+        let named: Vec<String> = (failures.iter())
+            .map(|(_, name)| format!("test {name} ... FAILED"))
+            .collect();
+        let first: String = named.iter().map(|line| format!("{line}\n")).collect();
+        assert_eq!(
+            run_gate_script(&tree, "test.sh", &[], &envs),
+            (failures.is_empty(), first + &output)
+        );
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+
+        // The gate's command line sets its variables as `sh` reads them, which `cmd` does not.
+        if failures.is_empty() || cfg!(windows) {
+            continue;
+        }
+        let set: String = (envs.iter())
+            .map(|(name, value)| format!("{name}='{}' ", value.to_str().unwrap()))
+            .collect();
+        let script = repo_root().join(".rigger/gates/test.sh");
+        let gate = Gate {
+            id: "test".into(),
+            run: format!("{set}sh '{}'", script.display()),
+            kind: Kind::Core,
+            autonomy: Autonomy::Silent,
+            history: Vec::new(),
+        };
+        let (env, budget) = Default::default();
+        let kept = ExecRunner
+            .run(
+                &gate,
+                tree.to_str().unwrap(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                &env,
+                &budget,
+            )
+            .unwrap();
+        let mut wanted = vec!["FAIL"];
+        wanted.extend(named[..5].iter().map(String::as_str));
+        assert_eq!(kept.evidence.lines().collect::<Vec<_>>(), wanted);
+    }
+}
+
 /// On a machine without `cargo-nextest` the script stops before it runs anything, the container
 /// runtime snippet included, with one sentence naming the gate and the missing tool.
 // Unix only: the PATH holding no `cargo-nextest` is built of links to the machine's tools.
