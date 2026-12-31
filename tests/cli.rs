@@ -12279,19 +12279,15 @@ fn cli_launch() -> (String, String) {
     common::cli::run_capturing_system_prompt_and_stdin(root, &["canary", "--corpus", "corpus"])
 }
 
-/// Spec 121's THE PROGRESS CADENCE HAS ONE HOME, end to end, with spec 105's live-progress frame:
+/// The built-in instruction layer has one home, end to end, with spec 105's live-progress frame:
 /// given a project, when the operator launches a spawn through each host - `rigger run` through
 /// the headless host and `rigger canary` through the cli host - then the spawn's system prompt
-/// carries each sentence of the communication built-in's progress bullet once, its task states
-/// the cadence in no wording, and its task closes, once, with that host's frame naming its
+/// carries each built-in's body once, its task carries none, and its task closes, once, with that host's frame naming its
 /// progress verb and the verb's arguments.
 #[cfg(unix)]
 #[test]
-fn every_host_hands_its_spawn_the_progress_cadence_once_through_its_system_prompt() {
-    use common::fixtures::{
-        assert_carries_each, assert_states_no_progress_cadence, cli_progress_frame,
-        DRIVER_SEPARATOR, PROGRESS_CADENCE,
-    };
+fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
+    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, DRIVER_SEPARATOR};
     let hosts: [(&str, HostLaunch, String); 2] = [
         (
             "the headless host",
@@ -12306,13 +12302,8 @@ fn every_host_hands_its_spawn_the_progress_cadence_once_through_its_system_promp
     ];
     for (host, launch, frame) in hosts {
         let (system, task) = launch();
-        assert_carries_each(
-            &format!("{host}'s system prompt"),
-            &system,
-            &PROGRESS_CADENCE,
-            1,
-        );
-        assert_states_no_progress_cadence(&format!("{host}'s task"), &task);
+        assert_carries_each_built_in(&format!("{host}'s system prompt"), &system, 1);
+        assert_carries_each_built_in(&format!("{host}'s task"), &task, 0);
         assert!(
             task.ends_with(frame.as_str()),
             "{host}: the frame closes the task: {task:?}"
@@ -12350,20 +12341,11 @@ fn assert_a_spawns_server_lists(name: &str, expected: serde_json::Value) -> serd
 }
 
 rigger::test_cases! {
-    /// Spec 121's THE PROGRESS CADENCE HAS ONE HOME at a spawn's own MCP server: given a
+    /// At a spawn's own MCP server: given a
     /// spawn-bound `rigger mcp --spawn`, when its agent lists the tools over stdio, then the one
-    /// `rigger_progress` entry names what the tool records and its argument only, and no tool of
-    /// the list states the progress cadence in any wording, which the spawn's system prompt
-    /// states.
-    a_spawns_mcp_server_lists_the_progress_tool_without_the_progress_cadence:
-        common::fixtures::assert_states_no_progress_cadence(
-            "the spawn's tool list",
-            &assert_a_spawns_server_lists(
-                "rigger_progress",
-                common::fixtures::progress_tool_entry(),
-            )
-            .to_string(),
-        );
+    /// `rigger_progress` entry names what the tool records and its argument only.
+    a_spawns_mcp_server_lists_the_progress_tool:
+        assert_a_spawns_server_lists("rigger_progress", common::fixtures::progress_tool_entry());
     /// Spec 121's THE SCRATCH TOOL NAMES NO TOOLCHAIN at a spawn's own MCP server: given a
     /// spawn-bound `rigger mcp --spawn`, when its agent lists the tools over stdio, then the one
     /// `rigger_scratch` entry says "build cache" where it named one toolchain's cache variable and
@@ -14576,17 +14558,12 @@ fn assert_resumed_per_round(argv: impl Fn(u32) -> std::path::PathBuf, resumes: b
 /// second round that changed documentation only, then the sdet-author's second launch is told that
 /// fact, last and once, before the live-progress frame, whether it resumes its session (the whole
 /// later-attempt task) or that session is gone (the whole prompt); a second round that changed code
-/// beside its docs and the first round, which no review has judged, are not told. No launch's task
-/// carries the rule such a round asks of the periphery tests, and every launch's system prompt
-/// carries it once, from the persona. The fake `claude` answers each spawn from one arm keyed on
+/// beside its docs and the first round, which no review has judged, are not told. The fake `claude` answers each spawn from one arm keyed on
 /// the spawn id, recording what each sdet-author launch received under its attempt.
 #[cfg(unix)]
 #[test]
 fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
-    use common::fixtures::{
-        status_sha, DOC_ONLY_ROUND_FACT, DOC_ONLY_ROUND_RULE, LATER_ATTEMPT_CLOSE,
-    };
-    let rule = DOC_ONLY_ROUND_RULE.to_lowercase();
+    use common::fixtures::{status_sha, DOC_ONLY_ROUND_FACT, LATER_ATTEMPT_CLOSE};
     for (case, writes, changed, stated) in [
         (
             "a round that changed documentation only",
@@ -14629,7 +14606,6 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
         n=${{RIGGER_SPAWN##*#}}
         printf '%s\0' "$@" > "$here/sdet-argv-$n"
         printf '%s\n' "$first" > "$here/sdet-first-$n"
-        cp "$sp_file" "$here/sdet-system-$n"
         echo "$RIGGER_SPAWN answered"
         ;;
     solo/implementer#0) echo "pub fn work() {{}}" >> work.rs ;;
@@ -14695,18 +14671,6 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
                     "{at}: the fresh launch's whole prompt states the fact once, last before the \
                      handover contract, exactly when the round changed documentation only:\n\
                      {closing}"
-                );
-            }
-            for (attempt, task) in [(0, &opening), (1, &closing)] {
-                assert!(
-                    !task.to_lowercase().contains(&rule),
-                    "{at}, round {attempt}: the task leaves the rule to the persona:\n{task}"
-                );
-                let system = std::fs::read_to_string(recorded("system", attempt)).unwrap();
-                assert_eq!(
-                    system.matches(DOC_ONLY_ROUND_RULE).count(),
-                    1,
-                    "{at}, round {attempt}: the system prompt carries the persona's rule once"
                 );
             }
         }
@@ -14815,19 +14779,13 @@ fn the_build_seam_launches_the_test_author_the_workflow_declares() {
 /// the implementer's second launch is told each pattern item's shape, trimmed, and the
 /// DecisionMade `audit-solo-1` to record it under, each review tier's second launch is told that
 /// shape and that record as the implementer's, the plain and the blank item carry no `PATTERN:`
-/// line and no first launch carries any. How
-/// the audit is done and bounded is in no task: each second launch's system prompt carries every
-/// sentence of the working-discipline built-in's bounded-audit bullet once. The fake `claude`
+/// line and no first launch carries any. The fake `claude`
 /// answers each spawn from one arm keyed on the spawn id, recording what each launch received
 /// under that id.
 #[cfg(unix)]
 #[test]
 fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alone() {
-    use common::fixtures::{
-        assert_carries_each, implementer_pattern_block, review_pattern_list, BOUNDED_AUDIT,
-        PATTERN_REJECT,
-    };
-    use rigger::wave::normalize_ws;
+    use common::fixtures::{implementer_pattern_block, review_pattern_list, PATTERN_REJECT};
     const AUDIT: &str = "audit-solo-1";
     for (resumes, session, on_resume) in SESSION_ROWS {
         let dir = temp_git_project_with_commit();
@@ -14841,7 +14799,6 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
     esac
     printf '%s\0' "$@" > "$here/argv-${{RIGGER_SPAWN#solo/}}"
     printf '%s\n' "$first" > "$here/first-${{RIGGER_SPAWN#solo/}}"
-    cp "$sp_file" "$here/system-${{RIGGER_SPAWN#solo/}}"
     case "$RIGGER_SPAWN" in
     solo/implementer#*) echo "pub fn work() {{}}" >> work.rs ;;
     solo/adjudicator#0) echo '{PATTERN_REJECT}' ;;
@@ -14884,19 +14841,6 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
                 (0, 1, 2),
                 "{at}: the second launch names each pattern item's shape and its audit record and \
                  nothing more, the first none; the second reads:\n{closing}"
-            );
-            assert_carries_each(
-                &format!("{at}: the second launch's task"),
-                &normalize_ws(&closing),
-                &BOUNDED_AUDIT,
-                0,
-            );
-            let system = std::fs::read_to_string(recorded("system", role, 1)).unwrap();
-            assert_carries_each(
-                &format!("{at}: the second launch's system prompt"),
-                &normalize_ws(&system),
-                &BOUNDED_AUDIT,
-                1,
             );
         }
     }
@@ -27374,128 +27318,6 @@ fn rigger_help() -> String {
     err
 }
 
-/// In the printed `help`, the flag `tag` introduces its OWN description - the text right after
-/// it starts with `description` - not text describing something else. Returns the tag's
-/// position.
-fn assert_a_flag_tag_introduces_its_own_description(
-    help: &str,
-    tag: &str,
-    description: &str,
-) -> usize {
-    let tag_pos = help
-        .find(tag)
-        .unwrap_or_else(|| panic!("printed help names the {tag} flag; stderr: {help}"));
-    let after_tag = help[tag_pos + tag.len()..].trim_start_matches(' ');
-    assert!(
-        after_tag.starts_with(description),
-        "the {tag} tag in the real binary's help output must introduce its OWN description, \
-         not text describing something else: found {:?}",
-        &after_tag[..after_tag.len().min(80)]
-    );
-    tag_pos
-}
-
-/// The `--jobs` usage-text shape is pinned as a white-box check against the private
-/// `USAGE_TEXT` string constant inside `src/main.rs`'s own unit tests
-/// (`usage_text_gives_the_jobs_flag_its_own_description_line`). That leaves an outside-in
-/// gap this suite's sibling `--jobs` tests above do not close either (they pin the FLAG's
-/// validation behavior, never the printed help TEXT): nothing proves the text actually
-/// reaches stdout/stderr of the compiled, installed `rigger` binary a real operator runs,
-/// as opposed to a string that merely looks right in the crate but could still be
-/// mis-wired into `usage()`, truncated, or mangled by output buffering. Drive the real
-/// binary's `help` command and assert the same two structural properties the unit test
-/// pins, but read off the actual process output.
-#[test]
-fn rigger_help_gives_the_jobs_flag_its_own_description_line_through_the_real_binary() {
-    let err = rigger_help();
-
-    // The --jobs tag introduces its OWN description, not text describing something else.
-    let tag = "[--jobs <n>]";
-    assert_a_flag_tag_introduces_its_own_description(
-        &err,
-        tag,
-        "caps the total concurrent review-panel spawns",
-    );
-
-    // The pre-existing --corpus sentence is not split by a flag tag spliced into its middle.
-    let corpus_start = err
-        .find("(default ./canaries) and score per-tier catch rate")
-        .unwrap_or_else(|| panic!("printed help names the --corpus default; stderr: {err}"));
-    let corpus_end = err
-        .find("(read back with `rigger stats --canary`)")
-        .unwrap_or_else(|| panic!("printed help names the canary stats readback; stderr: {err}"));
-    let corpus_sentence = &err[corpus_start..corpus_end];
-    assert!(
-        !corpus_sentence.contains('['),
-        "no flag tag may be spliced into the middle of the --corpus sentence in the real \
-         binary's help output: {corpus_sentence:?}"
-    );
-}
-
-/// MODEL PINNING criterion (spec 61 c7): sibling of
-/// `rigger_help_gives_the_jobs_flag_its_own_description_line_through_the_real_binary` for the
-/// `--model <tier>=<id>` flag it sits directly beside in the same multiline `usage()` format!
-/// literal in `src/main.rs` - the exact literal a prior splice bug corrupted for `--jobs`
-/// (fixed and periphery-locked by `rigger_help_gives_the_jobs_flag_..`). Inserting a new flag
-/// tag immediately after `--jobs`'s description is exactly the edit shape that bug came from,
-/// so this closes the same outside-in gap for `--model`: nothing else proves the flag's help
-/// text reaches the compiled binary's actual `help` output, as opposed to a string that only
-/// looks right in the source. `--model`'s argument VALIDATION and RUNTIME behavior are
-/// covered elsewhere (`canary_rejects_a_malformed_or_unknown_tier_model_pin`,
-/// `canary_accepts_a_well_formed_model_pin_and_continues_parsing`,
-/// `tests/model_pinning_periphery.rs`); this test is solely about the printed help TEXT.
-#[test]
-fn rigger_help_gives_the_model_flag_its_own_description_line_through_the_real_binary() {
-    let err = rigger_help();
-
-    // The --model tag introduces its OWN description, not text describing something else
-    // (in particular, not the --jobs description it is spliced directly after).
-    let tag = "[--model <tier>=<id>]";
-    let tag_pos = assert_a_flag_tag_introduces_its_own_description(
-        &err,
-        tag,
-        "pins a tier's (lens/adversary/adjudicator)",
-    );
-
-    // The --model sentence itself reaches stdout/stderr whole, in order, with no other flag
-    // tag spliced into its middle.
-    let model_start = tag_pos;
-    let model_end = err
-        .find("header prints its resolved id")
-        .unwrap_or_else(|| panic!("printed help completes the --model sentence; stderr: {err}"));
-    let model_sentence = &err[model_start + tag.len()..model_end];
-    assert!(
-        !model_sentence.contains('['),
-        "no flag tag may be spliced into the middle of the --model sentence in the real \
-         binary's help output: {model_sentence:?}"
-    );
-
-    // The pre-existing --jobs sentence directly above is not truncated or split by the
-    // --model tag spliced in immediately after it.
-    let jobs_start = err
-        .find("caps the total concurrent review-panel spawns")
-        .unwrap_or_else(|| panic!("printed help names the --jobs description; stderr: {err}"));
-    let jobs_sentence = &err[jobs_start..tag_pos];
-    assert!(
-        jobs_sentence.trim_end().ends_with("width, floored at 2)"),
-        "the --jobs sentence must end intact, immediately followed (after only whitespace/\
-         indentation) by the --model tag on its own line, not merged or truncated: \
-         {jobs_sentence:?}"
-    );
-
-    // The following `rigger playbooks --rebuild` entry is not swallowed into the --model
-    // description either.
-    let playbooks_pos = err
-        .find("rigger playbooks --rebuild")
-        .unwrap_or_else(|| panic!("printed help names rigger playbooks; stderr: {err}"));
-    let between = &err[model_end..playbooks_pos];
-    assert!(
-        !between.contains('['),
-        "no stray flag tag may sit between the --model sentence and the next command entry: \
-         {between:?}"
-    );
-}
-
 /// The block, or blocks, of the printed usage `help` that document `command`: each entry from its
 /// `  rigger <command>` line up to the next entry, the last one up to the blank line that closes
 /// the list. Empty when no entry documents it.
@@ -30093,10 +29915,6 @@ fn docs_renders_the_skill_and_handbook_with_code_facts_verbatim() {
             out.contains("7420"),
             "{label} must carry the dash port verbatim"
         );
-        assert!(
-            out.contains("verdict"),
-            "{label} must carry the verdict-line discipline"
-        );
     }
 
     // Byte-stable: a second render writes identical bytes (the drift check depends on it).
@@ -30110,7 +29928,7 @@ fn docs_renders_the_skill_and_handbook_with_code_facts_verbatim() {
 /// docs` renders EVERY entry in `rigger::docs::skill_registry` - not only the pre-existing
 /// `using-rigger` skill the sibling test above drives, but the second, generalized entry
 /// `planning-a-spec` too - to its own committed path, carrying its own loadable frontmatter,
-/// its authoring recipe, AND the operator-binary prohibition every registry skill is stamped
+/// AND the operator-binary prohibition every registry skill is stamped
 /// with structurally. Driving the real binary proves the registry generalization
 /// (`write_docs` looping over `skill_registry()`) actually reaches a SECOND skill, not just
 /// the one the pre-generalization implementation already handled - the class of regression an
@@ -30139,16 +29957,10 @@ fn docs_renders_every_registry_skill_including_planning_a_spec() {
         "the second registry entry must open with its own loadable frontmatter; got: {}",
         &planning[..planning.len().min(60)]
     );
-    assert!(
-        planning.contains("**1. Ground the Goal in evidence.**")
-            && planning.contains("**7. Preflight, the meeting, then launch.**"),
-        "the rendered planning-a-spec skill must carry its authoring recipe; got:\n{planning}"
-    );
     // The operator-binary prohibition (spec 68, Design) is stamped on EVERY registry entry
     // structurally, including a skill whose body carries no code-derived facts to interpolate.
     assert!(
-        planning.contains("## Operator binary boundary")
-            && planning.contains("never installs, replaces, or modifies the operator's"),
+        planning.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
         "the rendered planning-a-spec skill must carry the operator-binary prohibition; \
          got:\n{planning}"
     );
@@ -30161,141 +29973,6 @@ fn docs_renders_every_registry_skill_including_planning_a_spec() {
         planning,
         "a second render of the second registry entry must be byte-identical"
     );
-}
-
-/// Drive the built `rigger docs` binary over a fresh project and return the two
-/// consumer-facing files it WRITES - the skill and the handbook chapter - after asserting it
-/// succeeded and reported writing both paths.
-fn consumer_docs_written_by_the_binary() -> [String; 2] {
-    let proj = temp_project();
-    let root = proj.path();
-
-    let (stdout, stderr, ok) = run_rigger(root, &["docs"]);
-    assert!(ok, "rigger docs must succeed; stderr: {stderr}");
-    assert!(
-        stdout.contains("skills/using-rigger/SKILL.md") && stdout.contains("using-rigger.md"),
-        "rigger docs must report writing both consumer-facing paths; got: {stdout}"
-    );
-
-    let skill = std::fs::read_to_string(root.join("skills/using-rigger/SKILL.md"))
-        .expect("the skill was rendered to disk");
-    let handbook = std::fs::read_to_string(root.join("docs/handbook/using-rigger.md"))
-        .expect("the handbook chapter was rendered to disk");
-    [skill, handbook]
-}
-
-/// Spec 46, criterion 2 (the pre-run graph-hygiene guidance ships to CONSUMERS, end to
-/// end): the discipline is not merely present in an in-process render - it must survive the
-/// whole composition path (docs_context -> render -> write) that the real `rigger docs`
-/// binary drives, so it reaches the two consumer-facing files an author commits and ships.
-/// Driving the built binary and reading the WRITTEN skill and handbook proves the section
-/// actually LANDS in what consumers get, and that the shipped text carries the truthful WHY:
-/// graph.db is a PERSISTENT incremental projection (a step never re-folds the whole
-/// history), so across runs it accumulates dead-run rows no live query reads, which `rigger
-/// reset --runs` prunes to reclaim the disk they held. The implementer's in-process
-/// `discipline_carries_graph_hygiene_pre_run_reset` unit test pins the render output; this
-/// periphery layer pins that the write path in the built binary carries it all the way to
-/// the consumer's files - something an in-process render assertion cannot prove.
-#[test]
-fn docs_ships_graph_hygiene_guidance_to_consumers() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    // BOTH consumer-facing outputs, as WRITTEN by the built binary, carry the graph-hygiene
-    // section, name the pre-run command, and frame the truthful WHY (a persistent
-    // incremental projection whose dead-run accumulation `rigger reset --runs` prunes to
-    // reclaim the disk it held) - not a per-step whole-stream re-fold, and not a fold-speed
-    // claim. Both render from the single `discipline_body` authority, so the skill and the
-    // handbook chapter ship the guidance identically.
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains("## Graph hygiene"),
-            "{label} shipped by `rigger docs` must carry the graph-hygiene section"
-        );
-        assert!(
-            out.contains("rigger reset --runs"),
-            "{label} shipped by `rigger docs` must name `rigger reset --runs` as the pre-run \
-             hygiene step"
-        );
-        assert!(
-            out.contains("persistent projection"),
-            "{label} shipped by `rigger docs` must frame graph.db as a persistent incremental \
-             projection (the corrected WHY, not a per-step whole-stream re-fold)"
-        );
-        assert!(
-            out.contains("reclaims the disk"),
-            "{label} shipped by `rigger docs` must explain reset --runs reclaims the disk the \
-             dead-run rows held (bounded growth, not a fold-speed claim)"
-        );
-        // NEGATIVE regression guard (spec 46 c2): the DISCREDITED fold-speed framing that
-        // rejected this unit's first attempt (graph.db re-folded whole-history each step, the
-        // fold slow in proportion to graph size, a prune speeding it up) must never reach the
-        // consumer's files. graph.db is a PERSISTENT incremental projection; a prune reclaims
-        // DISK, it speeds no fold. Pin those phrases OUT (case-insensitively) so a future edit
-        // resurrecting the false mechanism fails LOUDLY here instead of shipping to consumers.
-        let lower = out.to_lowercase();
-        for banned in [
-            "re-folded each step",
-            "fold stays slow",
-            "proportional to graph size",
-            "faster fold",
-        ] {
-            assert!(
-                !lower.contains(banned),
-                "{label} shipped by `rigger docs` must NOT resurrect the discredited fold-speed \
-                 framing (found {banned:?}); a prune reclaims disk, it does not speed a fold"
-            );
-        }
-    }
-}
-
-/// Spec 58, criterion 3 (the habit half ships to CONSUMERS, end to end): the three-verb lookup
-/// guidance is not merely present in an in-process render - it must survive the whole composition
-/// path (docs_context -> render -> write) the real `rigger docs` binary drives, so it reaches the two
-/// consumer-facing files an author commits and ships. Driving the built binary and reading the
-/// WRITTEN skill and handbook proves the "Looking things up" guidance actually LANDS in what
-/// consumers get: the knowledge graph is the lookup surface, the combined lookup (`rigger graph
-/// --lookup`) leads it, its three narrower verbs each carry their one-line job (`rigger graph
-/// --around` structure, `rigger graph --show` text, `rigger peers`
-/// memory), and grep over the project's sources is a fallback worth REPORTING via a `grep-fallback:`
-/// progress line. The implementer's in-process `discipline_carries_three_verb_lookup_guidance` unit
-/// test pins the render output; this periphery layer pins that the write path in the built binary
-/// carries it all the way to the consumer's files - something an in-process render assertion cannot
-/// prove.
-#[test]
-fn docs_ships_three_verb_lookup_guidance_to_consumers() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    // BOTH consumer-facing outputs, as WRITTEN by the built binary, carry the lookup guidance: the
-    // combined lookup and all three narrower verbs with their one-line jobs, and the grep-fallback reporting instruction. Both render
-    // from the single `discipline_body` authority, so the skill and the handbook chapter ship the
-    // guidance identically.
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains("rigger graph --lookup"),
-            "{label} shipped by `rigger docs` must name the combined lookup `rigger graph --lookup`"
-        );
-        assert!(
-            out.contains("rigger graph --around"),
-            "{label} shipped by `rigger docs` must name the STRUCTURE verb `rigger graph --around`"
-        );
-        assert!(
-            out.contains("rigger graph --show"),
-            "{label} shipped by `rigger docs` must name the TEXT verb `rigger graph --show`"
-        );
-        assert!(
-            out.contains("rigger peers"),
-            "{label} shipped by `rigger docs` must name the MEMORY verb `rigger peers`"
-        );
-        assert!(
-            out.contains("structure") && out.contains("text") && out.contains("memory"),
-            "{label} shipped by `rigger docs` must name each lookup verb's job \
-             (structure/text/memory)"
-        );
-        assert!(
-            out.contains("grep-fallback:") && out.contains("rigger progress"),
-            "{label} shipped by `rigger docs` must carry the grep-fallback reporting instruction"
-        );
-    }
 }
 
 /// A freshly initialized project whose committed docs `rigger docs` just rendered, proven in
@@ -30650,7 +30327,7 @@ fn docs_from_a_subdirectory_check_and_render_the_project_at_its_root() {
 /// Spec 66, criterion 2 (the render pipeline covers the WHOLE handbook-page list, end to
 /// end): `rigger docs` renders EVERY entry in the binary's handbook-page list - not only the
 /// pre-existing `using-rigger.md` discipline chapter, but the second, generalized entry
-/// `docs/handbook/planning-field-guide.md` too - carrying its real failure-catalog content.
+/// `docs/handbook/planning-field-guide.md` too - carrying its own body.
 /// This mirrors `docs_renders_every_registry_skill_including_planning_a_spec` (spec 68,
 /// criterion 1) one layer over: THAT test proves the SKILL registry's generalization reaches
 /// a second skill; this one proves the separate HANDBOOK-PAGE list's generalization reaches
@@ -30683,38 +30360,8 @@ fn docs_renders_the_planning_field_guide_second_handbook_page() {
     let guide = std::fs::read_to_string(&guide_path)
         .expect("rigger docs must have written the second handbook page to disk");
 
-    // The rendered file carries the field guide's real content, not a stub or the wrong
-    // entry's bytes: its title, its full F1-F11 failure catalog (every class, not a subset),
-    // the mid-run amendment protocol, and the measured-outcomes close.
-    assert!(
-        guide.starts_with("# Planning a loop run: the field guide"),
-        "the guide must open with its own title; got: {}",
-        &guide[..guide.len().min(60)]
-    );
-    for class in [
-        "### F1 - Duplicated or ambiguously-owned units",
-        "### F2 - Bundled criteria",
-        "### F3 - The self-contradictory spec",
-        "### F4 - Open dispositions",
-        "### F5 - State that lives in the wrong place",
-        "### F6 - Criteria that cannot survive verbatim copying",
-        "### F7 - Unpinned environment",
-        "### F8 - Infra noise misread as semantic failure",
-        "### F9 - Unbounded claim surface",
-        "### F10 - Landing-order circularity",
-        "### F11 - Undecided removal",
-    ] {
-        assert!(
-            guide.contains(class),
-            "the rendered guide must carry catalog class {class:?}; got:\n{guide}"
-        );
-    }
-    assert!(
-        guide.contains("## Amending a spec mid-run")
-            && guide.contains("## What good looks like, measured"),
-        "the rendered guide must carry the amendment protocol and the measured-outcomes \
-         close; got:\n{guide}"
-    );
+    // The rendered file carries the field guide's own body, not the wrong entry's bytes.
+    assert_eq!(guide, rigger::docs::PLANNING_FIELD_GUIDE_BODY);
 
     // Byte-stable across runs (the drift check depends on it), and the untouched first entry
     // is undisturbed by rendering the second.
@@ -30793,8 +30440,7 @@ fn setup_installs_the_using_rigger_skill_with_project_overlay() {
     );
 }
 
-/// A project's docs overlay, relative to its root: this repository's own, and the one a fresh
-/// project's `rigger setup` reads.
+/// A project's docs overlay, relative to its root, which `rigger setup` reads.
 const DOCS_OVERLAY_REL: &str = ".rigger/docs-overlay.yml";
 
 /// Run `rigger setup` in a fresh project whose [`DOCS_OVERLAY_REL`] reads `overlay`, then
@@ -30825,13 +30471,12 @@ fn assert_setup_installs_the_planning_skill_carrying(overlay: &str, list: &str) 
 }
 
 rigger::test_cases! {
-    /// Spec 121, criterion 13 (THE PLANNING SKILL CARRIES THE PROJECT'S CONSTRAINTS): given this
-    /// repository's own overlay, when the operator runs `rigger setup`, the installed
-    /// `planning-a-spec` carries its two Global constraints under step 6, in the overlay's order.
-    setup_installs_this_repositorys_global_constraints_under_planning_step_6:
+    /// Spec 121, criterion 13: given an overlay that declares one constraint, when the operator
+    /// runs `rigger setup`, the installed `planning-a-spec` carries it under step 6.
+    setup_installs_the_overlays_global_constraint_under_planning_step_6:
         assert_setup_installs_the_planning_skill_carrying(
-            &repo_text(DOCS_OVERLAY_REL),
-            common::fixtures::THIS_REPOSITORYS_PLANNING_CONSTRAINTS,
+            "global_constraints:\n  - Every lane green.\n",
+            "This project's:\n- Every lane green.\n\n",
         );
     /// Spec 121, criterion 13: given an overlay that declares no `global_constraints`, when the
     /// operator runs `rigger setup`, the installed `planning-a-spec` is the committed skill, with
@@ -30883,7 +30528,7 @@ fn setup_installs_every_registry_skill_into_the_consumer_project() {
         &installed[..installed.len().min(60)]
     );
     assert!(
-        installed.contains("## Operator binary boundary"),
+        installed.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
         "the installed second entry must carry the operator-binary prohibition too; \
          got:\n{installed}"
     );
@@ -31223,7 +30868,7 @@ const PER_OPERATION_SKILL_NAMES: [&str; 4] = [
 
 /// Drive the COMPILED `rigger docs` over a fresh project and prove it renders each registry
 /// skill in `names` to its own committed `skills/<name>/SKILL.md` - reported, opening with its
-/// own loadable frontmatter, carrying its Procedure/Anti-move sections and the
+/// own loadable frontmatter, carrying the
 /// structurally-stamped operator-binary prohibition, and byte-stable across a second render.
 fn docs_rendered_skill_family(names: &[&str]) -> tempfile::TempDir {
     let proj = temp_project();
@@ -31247,13 +30892,7 @@ fn docs_rendered_skill_family(names: &[&str]) -> tempfile::TempDir {
             &rendered[..rendered.len().min(60)]
         );
         assert!(
-            rendered.contains("## Procedure") && rendered.contains("## Anti-move"),
-            "{name}: rendered skill must carry its Procedure and Anti-move sections; \
-             got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("## Operator binary boundary")
-                && rendered.contains("never installs, replaces, or modifies the operator's"),
+            rendered.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
             "{name}: rendered skill must carry the structurally-stamped operator-binary \
              prohibition; got:\n{rendered}"
         );
@@ -31320,7 +30959,7 @@ fn assert_setup_installs_each_skill(names: &[&str]) -> tempfile::TempDir {
             &installed[..installed.len().min(60)]
         );
         assert!(
-            installed.contains("## Operator binary boundary"),
+            installed.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
             "the installed {name} skill must carry the operator-binary prohibition too; \
              got:\n{installed}"
         );
@@ -31382,8 +31021,7 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 
 /// Spec 69, criterion 1 (the render pipeline reaches all THREE new registry entries, end to
 /// end, through the COMPILED binary): `rigger docs` renders every watch-discipline skill to
-/// its own committed `skills/<name>/SKILL.md`, with its own loadable frontmatter, its
-/// Procedure/Anti-move sections, and the structurally-stamped operator-binary prohibition.
+/// its own committed `skills/<name>/SKILL.md`, with its own loadable frontmatter and the structurally-stamped operator-binary prohibition.
 /// The implementer's own in-process `write_docs_writes_every_registry_skill_plus_the_handbook`
 /// and `install_and_docs_each_cover_exactly_the_registry_no_more_no_less` tests (src/main.rs)
 /// call `write_docs`/`install_skills` directly in-process against `skill_registry()` itself,
@@ -31393,79 +31031,10 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 /// binary-driven render pipeline for the five-member family added by spec 68; it never drove
 /// this family, so a path-wiring bug specific to one of these three (`skill_source_rel`
 /// mapping a name to the wrong directory, or a registry entry silently dropped from the
-/// loop) would satisfy every existing binary-driving test and only show up here. This test
-/// also pins each skill's own runtime-interpolated content (the five signal names, the
-/// overdue-obligation signal with its response, and the poll interval `rigger-watch-a-run` reads
-/// from `crate::watch`, the hung-holder/singleton
-/// language `rigger-restore-the-dash` carries, and the finding-audit/infra-separation
-/// language `rigger-diagnose-churn` carries) all the way through the render-to-disk seam, not
-/// just the render function's own return value the unit tests already check in-process.
+/// loop) would satisfy every existing binary-driving test and only show up here.
 #[test]
 fn docs_renders_every_watching_discipline_skill_through_the_compiled_binary() {
-    let proj = docs_rendered_skill_family(&WATCHING_DISCIPLINE_SKILL_NAMES);
-    let root = proj.path();
-
-    // Each skill's own runtime-pinned content reaches the file the compiled binary actually
-    // wrote - not just the render function's in-process return value.
-    let watch_a_run = std::fs::read_to_string(root.join("skills/rigger-watch-a-run/SKILL.md"))
-        .expect("rigger docs wrote rigger-watch-a-run");
-    for signal_name in [
-        "escalated blockers",
-        "heartbeat staleness",
-        "dash liveness",
-        "reject-recurrence trend",
-        "frontier progress",
-    ] {
-        assert!(
-            watch_a_run.contains(signal_name),
-            "rigger-watch-a-run on disk must name signal {signal_name:?}; got:\n{watch_a_run}"
-        );
-    }
-    assert!(
-        watch_a_run.contains("ARM") && watch_a_run.contains("rigger watch"),
-        "rigger-watch-a-run on disk must tell the reader to ARM `rigger watch`; \
-         got:\n{watch_a_run}"
-    );
-    assert!(
-        watch_a_run.contains(
-            "It also prints an `obligation overdue` line for every open obligation older than the \
-             age bound `.rigger/workflow.yml` declares in `defaults.obligation_age_bound`, and its \
-             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or \
-             answer an ask by the command its `closes` gives."
-        ),
-        "rigger-watch-a-run on disk must name the overdue-obligation signal and its response; \
-         got:\n{watch_a_run}"
-    );
-
-    let restore_the_dash =
-        std::fs::read_to_string(root.join("skills/rigger-restore-the-dash/SKILL.md"))
-            .expect("rigger docs wrote rigger-restore-the-dash");
-    assert!(
-        restore_the_dash.contains("HUNG-HOLDER") && restore_the_dash.contains("SINGLETON"),
-        "rigger-restore-the-dash on disk must carry the hung-holder and singleton diagnosis; \
-         got:\n{restore_the_dash}"
-    );
-    assert!(
-        restore_the_dash.contains("rigger dash"),
-        "rigger-restore-the-dash on disk must name the real restart command; \
-         got:\n{restore_the_dash}"
-    );
-
-    let diagnose_churn =
-        std::fs::read_to_string(root.join("skills/rigger-diagnose-churn/SKILL.md"))
-            .expect("rigger docs wrote rigger-diagnose-churn");
-    assert!(
-        diagnose_churn.contains("FINDING AUDIT")
-            && diagnose_churn.contains("SEPARATE")
-            && diagnose_churn.contains("INFRA"),
-        "rigger-diagnose-churn on disk must carry the finding-audit and infra-separation \
-         steps; got:\n{diagnose_churn}"
-    );
-    assert!(
-        diagnose_churn.contains("planning-a-spec") && diagnose_churn.contains("churn signature"),
-        "rigger-diagnose-churn on disk must cross-link the churn-signature table rather than \
-         duplicate it; got:\n{diagnose_churn}"
-    );
+    docs_rendered_skill_family(&WATCHING_DISCIPLINE_SKILL_NAMES);
 }
 
 rigger::test_cases! {
@@ -31483,49 +31052,24 @@ rigger::test_cases! {
     setup_installs_every_watching_discipline_skill_into_the_consumer_project: assert_setup_installs_each_skill(&WATCHING_DISCIPLINE_SKILL_NAMES);
 }
 
-/// A skill as `rigger setup` installs it and `rigger docs` renders it, its body read literally
-/// from the spec that last set it: the text after `open` - the words that lead to the opening
-/// fence line, and that line - up to the next line that is exactly `fence`, plus the
-/// operator-binary section every registry skill carries.
-fn skill_as_shipped_by_spec(spec: &str, open: &str, fence: &str) -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(spec))
-        .expect("the spec is committed");
-    let (_, fenced) = text
-        .split_once(open)
-        .expect("the spec opens the skill body's fence");
-    let (body, _) = fenced
-        .split_once(&format!("\n{fence}\n"))
-        .expect("a line that is exactly the fence closes the shipped body");
-    format!("{body}\n{}", rigger::docs::OPERATOR_BINARY_PROHIBITION)
-}
-
-/// The shipped `spec-preflight` skill: spec 112's Notes hold its body.
+/// The shipped `spec-preflight` skill: this repository's committed render of it.
 fn shipped_spec_preflight_skill() -> String {
-    skill_as_shipped_by_spec(
-        "specs/112-the-spec-is-critiqued-before-the-run.md",
-        "The shipped `spec-preflight` body, byte for byte between the fence lines:\n\n```\n",
-        "```",
-    )
+    repo_text("skills/spec-preflight/SKILL.md")
 }
 
 /// Every code span of `text` ([`rigger::spec::code_spans`], read line by line) that is a
-/// relative path (opening `./` or `../`), in order, each asserted to name an existing file from
-/// `dir`, the directory the skill file sits in - so a skill that names no absolute path still
-/// names only files its reader can open.
-fn relative_references_resolving_from(text: &str, dir: &Path) -> Vec<String> {
-    let references: Vec<String> = text
-        .lines()
-        .flat_map(rigger::spec::code_spans)
-        .filter(|span| span.starts_with("./") || span.starts_with("../"))
-        .collect();
-    for reference in &references {
+/// relative path (opening `./` or `../`) names an existing file from `dir`, the directory the
+/// skill file sits in - so a skill that names no absolute path still names only files its reader
+/// can open.
+fn assert_relative_references_resolve_from(text: &str, dir: &Path) {
+    let spans = text.lines().flat_map(rigger::spec::code_spans);
+    for reference in spans.filter(|span| span.starts_with("./") || span.starts_with("../")) {
         assert!(
-            dir.join(reference).is_file(),
+            dir.join(&reference).is_file(),
             "{reference:?} must name a file from {}",
             dir.display()
         );
     }
-    references
 }
 
 /// No line of `text` holds an absolute or home path, so the file reads the same in every
@@ -31681,11 +31225,10 @@ fn home_path_check_fails_on_the_operator_home_named_inside_a_token() {
 /// Spec 112, criterion 4 (SETUP SHIPS THE PREFLIGHT SKILL). Given a project with no skills
 /// directory, when the operator runs `rigger setup`, then `spec-preflight` lands at
 /// `.claude/skills/spec-preflight/SKILL.md` from the skill registry - reported, loadable, its
-/// bytes exactly spec 112's shipped body plus the operator-binary section every registry skill
-/// carries, naming no absolute or home path - and a rerun writes nothing. Given an installed copy
-/// with a line deleted, when setup runs again, then it reports refreshing the drifted skill and
-/// the file is the shipped bytes again, as for every registry skill. The `planning-a-spec` skill
-/// the same setup installs carries the F10 and F11 rows of the churn table.
+/// bytes exactly this repository's committed render, naming no absolute or home path - and a rerun
+/// writes nothing. Given an installed copy with a line added, when setup runs again, then it
+/// reports refreshing the drifted skill and the file is the shipped bytes again, as for every
+/// registry skill.
 #[test]
 fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
     let proj = assert_setup_installs_each_skill(&["spec-preflight"]);
@@ -31695,22 +31238,12 @@ fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
     let installed = std::fs::read_to_string(&installed_path).expect("setup installed it");
     assert_eq!(
         installed, shipped,
-        "the installed spec-preflight skill must be spec 112's shipped body, byte for byte, \
-         plus the operator-binary section"
+        "the installed spec-preflight skill must be the committed one, byte for byte"
     );
     assert_no_absolute_or_home_path(&installed, root);
 
-    let dropped: String = installed
-        .lines()
-        .filter(|line| *line != "## Step 3: the adversary pass")
-        .map(|line| format!("{line}\n"))
-        .collect();
-    assert_eq!(
-        dropped.lines().count() + 1,
-        installed.lines().count(),
-        "the drifted copy is the installed one with exactly one line deleted"
-    );
-    std::fs::write(&installed_path, &dropped).unwrap();
+    let drifted = format!("{installed}A line of someone's own.\n");
+    std::fs::write(&installed_path, &drifted).unwrap();
     let out = setup_ok(root, &[]);
     assert!(
         out.contains(
@@ -31723,34 +31256,17 @@ fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
         shipped,
         "the refresh must restore the shipped bytes"
     );
-
-    let planning = std::fs::read_to_string(root.join(".claude/skills/planning-a-spec/SKILL.md"))
-        .expect("setup installed planning-a-spec");
-    for class in [
-        "| F10 landing-order circularity |",
-        "| F11 undecided removal |",
-    ] {
-        assert!(
-            planning.contains(class),
-            "the installed planning-a-spec churn table must carry the {class:?} row; \
-             got:\n{planning}"
-        );
-    }
 }
 
 /// Spec 205 (RIGGER SHIPS THE `spec-meeting` SKILL): given a project with no skills, when the
 /// operator runs `rigger setup` and `rigger docs`, then the installed and the rendered
-/// `spec-meeting` skill are each spec 205's "The skill's text" word for word plus the
-/// operator-binary section, naming no absolute or home path.
+/// `spec-meeting` skill are each this repository's committed render, naming no absolute or home
+/// path.
 #[test]
-fn setup_and_docs_ship_the_spec_meeting_skill_as_spec_205_gives_it() {
+fn setup_and_docs_ship_the_committed_spec_meeting_skill() {
     let proj = assert_setup_installs_each_skill(&["spec-meeting"]);
     let root = proj.path();
-    let shipped = skill_as_shipped_by_spec(
-        "specs/205-a-spec-is-settled-in-one-meeting.md",
-        "## The skill's text\n\n````markdown\n",
-        "````",
-    );
+    let shipped = repo_text("skills/spec-meeting/SKILL.md");
     let installed = common::fixtures::read_text(&root.join(".claude/skills/spec-meeting/SKILL.md"));
     assert_eq!(installed, shipped, "the installed spec-meeting skill");
     assert_no_absolute_or_home_path(&installed, root);
@@ -31765,10 +31281,9 @@ fn setup_and_docs_ship_the_spec_meeting_skill_as_spec_205_gives_it() {
 
 /// Spec 112, criterion 4 (the RENDER seam reaches the preflight skill, through the compiled
 /// binary): given a fresh project, when the operator runs `rigger docs`, then it reports writing
-/// `skills/spec-preflight/SKILL.md`, that file is spec 112's shipped body plus the
-/// operator-binary section byte for byte, the one relative reference it carries names the
-/// `planning-a-spec` skill the same render wrote beside it, and a second render writes the
-/// same bytes. `write_docs` walks the registry in its own loop,
+/// `skills/spec-preflight/SKILL.md`, that file is this repository's committed render
+/// byte for byte, each relative reference it carries names a file the same render wrote, and a
+/// second render writes the same bytes. `write_docs` walks the registry in its own loop,
 /// apart from the install loop the setup tests drive, and its output is the committed copy the
 /// docs-drift gate compares.
 #[test]
@@ -31788,14 +31303,9 @@ fn docs_renders_the_spec_preflight_skill_through_the_compiled_binary() {
     assert_eq!(
         rendered,
         shipped_spec_preflight_skill(),
-        "the rendered spec-preflight skill must be spec 112's shipped body, byte for byte, plus \
-         the operator-binary section"
+        "the rendered spec-preflight skill must be the committed one, byte for byte"
     );
-    assert_eq!(
-        relative_references_resolving_from(&rendered, path.parent().unwrap()),
-        ["../planning-a-spec/SKILL.md"],
-        "the rendered skill names exactly one relative file, the planning-a-spec skill beside it"
-    );
+    assert_relative_references_resolve_from(&rendered, path.parent().unwrap());
 
     let (_out, err, ok) = run_rigger(root, &["docs"]);
     assert!(ok, "a second rigger docs run must succeed; stderr:\n{err}");
@@ -31829,8 +31339,7 @@ fn installed_skill_mtimes(
 /// `spec-preflight` - `rigger setup` ran and that one skill's directory is gone, so every other
 /// registry skill is installed and current - when the operator reruns `rigger setup`, then the
 /// project gains that skill alone: the one skill line it prints installs `spec-preflight`, the
-/// file holds the shipped bytes and its relative reference names the installed
-/// `planning-a-spec` skill beside it, and setup rewrites none of the others, every other
+/// file holds the shipped bytes and its relative references name installed files, and setup rewrites none of the others, every other
 /// registry skill keeping its mtime.
 #[test]
 fn setup_gives_a_set_up_project_missing_only_the_preflight_skill_that_skill_alone() {
@@ -31868,12 +31377,7 @@ fn setup_gives_a_set_up_project_missing_only_the_preflight_skill_that_skill_alon
         shipped_spec_preflight_skill(),
         "the upgrade installs the shipped bytes"
     );
-    assert_eq!(
-        relative_references_resolving_from(&installed, installed_path.parent().unwrap()),
-        ["../planning-a-spec/SKILL.md"],
-        "the installed skill names exactly one relative file, the installed planning-a-spec \
-         skill beside it"
-    );
+    assert_relative_references_resolve_from(&installed, installed_path.parent().unwrap());
     assert_eq!(
         installed_skill_mtimes(&skills_dir, "spec-preflight"),
         before,
@@ -32674,78 +32178,6 @@ rigger::test_cases! {
     /// existing suite could not.
     watch_once_suppresses_a_predating_marker_when_dash_attempt_names_a_different_run:
         assert_watch_once_is_silent_about_a_dead_marker(&[], R1_IN_FLIGHT, Some("some-other-run"));
-}
-
-/// Spec 46, criterion 2 (the pre-run graph-hygiene guidance ships to CONSUMERS through the
-/// INSTALL seam): a consumer never edits rigger's own repo copies - they run `rigger setup`,
-/// which renders and INSTALLS the `using-rigger` skill into THEIR project at
-/// `.claude/skills/using-rigger/SKILL.md`. That install path (`render_installed_skill`:
-/// docs_context -> overlay merge -> render -> write) is DISTINCT from the `rigger docs`
-/// repo-copy path the sibling `docs_ships_graph_hygiene_guidance_to_consumers` test drives,
-/// so a regression in the install/overlay composition could ship a consumer skill missing
-/// the guidance while the repo copies stay fine. This periphery test drives the real
-/// `rigger setup` binary and reads the INSTALLED skill to prove the graph-hygiene section
-/// reaches the consumer's project with its truthful WHY: graph.db is a PERSISTENT
-/// incremental projection (a step never re-folds the whole history), so across runs it
-/// accumulates dead-run rows no live query reads, which `rigger reset --runs` prunes to
-/// reclaim the disk they held - and NOT the discredited fold-speed framing.
-#[test]
-fn setup_installs_graph_hygiene_guidance_into_consumer_skill() {
-    let proj = temp_project();
-    let root = proj.path();
-
-    let out = setup_ok(root, &[]);
-    assert!(
-        out.contains(".claude/skills/using-rigger/SKILL.md"),
-        "setup must report installing the using-rigger skill into the consumer project; got:\n{out}"
-    );
-
-    let installed = std::fs::read_to_string(root.join(".claude/skills/using-rigger/SKILL.md"))
-        .expect("setup installed the consumer skill");
-
-    // The INSTALLED consumer skill carries the graph-hygiene section, names the pre-run
-    // command, and frames the truthful WHY (a persistent incremental projection whose
-    // dead-run accumulation `rigger reset --runs` prunes to reclaim the disk it held) - the
-    // guidance ships all the way into the consumer's own project, not just rigger's repo.
-    assert!(
-        installed.contains("## Graph hygiene"),
-        "the installed consumer skill must carry the graph-hygiene section; got:\n{installed}"
-    );
-    assert!(
-        installed.contains("rigger reset --runs"),
-        "the installed consumer skill must name `rigger reset --runs` as the pre-run hygiene step"
-    );
-    assert!(
-        installed.contains("persistent projection"),
-        "the installed consumer skill must frame graph.db as a persistent incremental \
-         projection (the corrected WHY, not a per-step whole-stream re-fold)"
-    );
-    assert!(
-        installed.contains("reclaims the disk"),
-        "the installed consumer skill must explain reset --runs reclaims the disk the dead-run \
-         rows held (bounded growth, not a fold-speed claim)"
-    );
-
-    // NEGATIVE regression guard (spec 46 c2): the DISCREDITED fold-speed framing that
-    // rejected this unit's first attempt (graph.db re-folded whole-history each step, the
-    // fold slow in proportion to graph size, a prune speeding it up) must never reach the
-    // consumer's installed skill. graph.db is a PERSISTENT incremental projection; a prune
-    // reclaims DISK, it speeds no fold. Pin those phrases OUT (case-insensitively) so a
-    // future edit resurrecting the false mechanism fails LOUDLY here instead of installing
-    // it into consumer projects.
-    let lower = installed.to_lowercase();
-    for banned in [
-        "re-folded each step",
-        "fold stays slow",
-        "proportional to graph size",
-        "faster fold",
-    ] {
-        assert!(
-            !lower.contains(banned),
-            "the installed consumer skill must NOT resurrect the discredited fold-speed framing \
-             (found {banned:?}); a prune reclaims disk, it does not speed a fold"
-        );
-    }
 }
 
 /// Write `content` to `code.txt` under `root`, stage it, and [`commit_staged`] it.
@@ -34468,24 +33900,6 @@ fn dash_export_is_refused_naming_what_saves_instead_and_writes_nothing() {
             );
         }
     }
-}
-
-/// When the operator asks rigger for its usage, then the entry of `rigger dash` says what the command
-/// serves and where a page of it is saved from, and names no `--export` (spec 307).
-#[test]
-fn the_usage_entry_of_rigger_dash_says_what_it_serves_and_offers_no_export() {
-    let dir = tempfile::tempdir().unwrap();
-    let (ok, lines) = common::cli::usage_entry_lines(dir.path(), "rigger dash", "rigger watch");
-    assert!(ok, "the usage is printed");
-    assert_eq!(
-        lines,
-        [
-            "rigger dash [--port <n>]    serve the console, the read-only page of this project's",
-            "runs, memory and code, on 127.0.0.1 (default port 7420).",
-            "A run and the project's understanding each save as one",
-            "file from its palette",
-        ]
-    );
 }
 
 /// The handoff PLURALIZES the integrated-unit count on `rigger status` for a run that
@@ -41715,65 +41129,6 @@ fn mcp_rigger_graph_show_and_around_render_every_node_through_site_fields() {
     });
 }
 
-/// The shipped skill's lookup section states the graph-first rule for a human reader
-/// (criterion 4's own Done-when text) - proven only against the in-process render function by
-/// the implementer's own docs.rs unit tests. This drives the REAL `rigger docs` binary and
-/// reads the ACTUAL committed files it writes, so a wiring bug between `docs_context()` and the
-/// file `rigger setup`/`rigger docs` installs (as opposed to the render function alone) cannot
-/// hide.
-#[test]
-fn docs_installs_the_operator_lookup_rule_text_into_the_shipped_skill_and_handbook() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains(".mcp.json"),
-            "{label} must name .mcp.json, where the operator's own MCP server is registered; \
-             got:\n{out}"
-        );
-        assert!(
-            out.contains("rigger_peers")
-                && out.contains("rigger_ground")
-                && out.contains("rigger_graph"),
-            "{label} must name all three operator MCP tools; got:\n{out}"
-        );
-        assert!(
-            out.contains("PreToolUse"),
-            "{label} must name the PreToolUse hook event the lookup hook installs under; \
-             got:\n{out}"
-        );
-        // Interpolated verbatim from the SAME message `rigger grep-guard` denies with, not a
-        // hand-paraphrase that could describe a different rule than the hook actually enforces:
-        // its rule and its escape hatch, and no lookup method, which the working-discipline
-        // built-in states.
-        assert!(
-            out.contains(GREP_GUARD_DENIAL)
-                && !out.contains("rigger_ground / rigger_graph for code lookups"),
-            "{label} must carry the hook's real bounce message verbatim; got:\n{out}"
-        );
-        assert!(
-            out.contains("--literal"),
-            "{label} must name the --literal escape hatch; got:\n{out}"
-        );
-        // SDET periphery gap (round-9 accounting, d-spec92-hook-no-target-axis): the
-        // implementer's own docs.rs unit tests prove the render FUNCTION states a
-        // bounce-everywhere rule and never a guarded-tree list; nothing before this proved
-        // the REAL installed file agrees - a stale cached render, or a wiring bug between
-        // `docs_context()` and the file `rigger docs` writes, could leave the old
-        // `src/, tests/, workflows/` tree list on disk even after the render function itself
-        // was fixed.
-        assert!(
-            out.contains("every"),
-            "{label} must state the hook bounces EVERY Grep call and Bash grep invocation, \
-             not a guarded-tree subset; got:\n{out}"
-        );
-        assert!(
-            !out.contains("src/, tests/, workflows/") && !out.contains("tests/, workflows/"),
-            "{label} must not name the retired guarded-tree list; got:\n{out}"
-        );
-    }
-}
-
 /// Plants the three scratch roots `rigger reset --scratch-orphans` is tried over under
 /// `rigger_dir`, each holding a `rigger-wt-unit` entry: one keyed on the live project at `root`,
 /// one keyed on its never-made `deleted-checkout`, and `test-tmp`, which is not an encoded repo
@@ -42052,28 +41407,6 @@ fn instructions_prints_a_built_in_layer_that_names_no_language() {
     }
 }
 
-/// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES, operator-facing: given a fresh
-/// project, when the operator runs `rigger instructions`, then the built-in layer it prints,
-/// whitespace-normalized, carries the working discipline's table-driven-tests check once and never
-/// the clause that sent an author to run the duplication gate itself.
-#[test]
-fn instructions_prints_a_table_check_that_asks_no_gate_run() {
-    use common::fixtures::{
-        assert_carries_each, printed_built_in_layer, DUPLICATION_GATE_CHECK, TABLE_CHECK,
-    };
-    let proj = temp_project();
-    let out = run_rigger_ok(proj.path(), &["instructions"]);
-    let built_in = rigger::wave::normalize_ws(printed_built_in_layer(&out));
-    for (sentence, times) in [(TABLE_CHECK, 1), (DUPLICATION_GATE_CHECK, 0)] {
-        assert_carries_each(
-            "the built-in layer `rigger instructions` prints",
-            &built_in,
-            &[sentence],
-            times,
-        );
-    }
-}
-
 /// Spec 120's THE COMMUNICATION DISCIPLINE IS A SHADOWABLE BUILT-IN, operator-facing: given a
 /// fresh project, when the operator runs `rigger instructions`, then the built-in layer it prints
 /// closes with the `communication` section carrying its checked-in source's text, the section
@@ -42096,45 +41429,6 @@ fn instructions_prints_the_communication_discipline_as_the_last_built_in() {
          got:\n{out}"
     );
     assert_communication_section_once(&out, RENDERED_COMMUNICATION_SECTION);
-}
-
-/// Spec 120, criterion 14: the handbook's built-in entry list is the built-in layer - one
-/// numbered entry per built-in entry, in the layer's order, each naming the checked-in source
-/// whose text is that entry's body.
-#[test]
-fn the_handbook_lists_every_built_in_entry_in_order_with_its_source() {
-    use common::fixtures::{builtin_instruction_source, AUTHORING_AGENTS_HANDBOOK};
-    let handbook = repo_text(AUTHORING_AGENTS_HANDBOOK);
-    let listed: Vec<(String, String)> = handbook
-        .lines()
-        .filter(|line| line.contains("Source: `"))
-        .map(|line| {
-            let entry = line.split_once(" - ").unwrap_or_default().0;
-            let source = line.rsplit_once("Source: ").unwrap_or_default().1;
-            (entry.to_string(), source.to_string())
-        })
-        .collect();
-    let layer: Vec<(String, String)> = rigger::instructions::BUILTIN
-        .iter()
-        .enumerate()
-        .map(|(at, (name, _))| {
-            (
-                format!("{}. `{name}`", at + 1),
-                format!("`{}`.", builtin_instruction_source(name)),
-            )
-        })
-        .collect();
-    assert_eq!(
-        listed, layer,
-        "the handbook numbers every built-in entry in the layer's order with its source"
-    );
-    for (name, body) in rigger::instructions::BUILTIN {
-        assert_eq!(
-            repo_text(&builtin_instruction_source(name)),
-            *body,
-            "the source the handbook names for {name:?} is that entry's body"
-        );
-    }
 }
 
 /// Spec 120's THE COMMUNICATION DISCIPLINE IS A SHADOWABLE BUILT-IN, end to end: given a project

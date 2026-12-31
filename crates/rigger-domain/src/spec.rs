@@ -49,8 +49,7 @@ fn criterion_block_boundary(line: &str) -> bool {
 /// against `MAX_CRITERION_LEN` and clause-coordinator counts on committed spec prose - an
 /// OWNS/exclusion sentence on a continuation line routinely crosses the length threshold or
 /// adds a `"; "` coordinator, which is genuine required content, not a bundling/copyability
-/// defect. `spec_lint_self_clean_over_the_committed_corpus` (tests/spec_lint.rs) pins the
-/// shape lint's real-corpus total against this first-line calibration.
+/// defect.
 fn checkbox_opening_lines(text: &str) -> Vec<&str> {
     text.lines().filter_map(checkbox_text).collect()
 }
@@ -1548,9 +1547,7 @@ mod tests {
 
     // -----------------------------------------------------------------------------------
     // Spec 80 (unit c1): spec_shape_advisories must keep scanning a checkbox's FIRST
-    // PHYSICAL LINE ONLY (its pre-existing, corpus-calibrated behavior -
-    // tests/spec_lint.rs::spec_lint_self_clean_over_the_committed_corpus pins its
-    // corpus-wide total), never extract_criteria's new full-JOINING-RULE text - an
+    // PHYSICAL LINE ONLY (its pre-existing, corpus-calibrated behavior), never extract_criteria's new full-JOINING-RULE text - an
     // OWNS/exclusion sentence on a continuation line is real content, not a shape defect,
     // and routinely crosses MAX_CRITERION_LEN or adds a clause-coordinator that would
     // false-positive over-long/multi-behavior if the shape lint scanned it too.

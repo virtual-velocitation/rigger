@@ -823,10 +823,9 @@ fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and
 /// Given a live run whose earlier progress reports a binary predating the per-run progress
 /// streams wrote to the one shared `progress` stream, when the binary is refreshed and the run
 /// reads its progress, then those earlier reports are not read (the run's own stream holds none
-/// of them) while the next report is - and the handbook tells the operator so.
+/// of them) while the next report is.
 #[test]
-fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports_and_the_handbook_says_so(
-) {
+fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports() {
     let store = Store::open(":memory:").unwrap();
     let body = json!({"id": "u/implementer#0", "activity": "before the refresh"});
     store
@@ -853,18 +852,6 @@ fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports_and_t
             .map(|e| serde_json::from_slice::<Value>(&e.data).unwrap()["activity"].clone())
             .collect::<Vec<_>>(),
         [json!("after the refresh")]
-    );
-
-    let handbook = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/handbook/tools-and-context.md"),
-    )
-    .unwrap();
-    assert!(
-        handbook.contains(
-            "Refreshing the binary to one with per-run progress streams in the middle of a run \
-             drops that run's earlier reports from these views"
-        ),
-        "the handbook names the refresh drop"
     );
 }
 

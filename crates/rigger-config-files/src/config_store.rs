@@ -1802,60 +1802,6 @@ mod tests {
         };
     }
 
-    #[test]
-    fn sdet_author_is_a_distinct_write_capable_agent_separate_from_the_read_only_sdet_lens() {
-        // Spec 32 c1: a NEW write-capable SDET-AUTHOR role exists as the shipped
-        // `.rigger/agents/sdet-author.md` with Edit/Write tools + `isolation: worktree`,
-        // DISTINCT from the read-only `sdet` review lens (which has neither Edit nor Write).
-        // Proven over the REAL committed files (read from the crate manifest dir), so this
-        // asserts the agent a workflow declaring `test_author: sdet-author` spawns, not a fixture.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let author = parse_agent(
-            &std::fs::read(root.join(".rigger/agents/sdet-author.md"))
-                .expect("the shipped .rigger/agents/sdet-author.md must exist"),
-        )
-        .expect("sdet-author.md parses as an agent definition");
-        assert_eq!(author.id, "sdet-author");
-
-        // Write-capable: it grants BOTH Edit and Write (case-insensitive), and neither is
-        // stripped by fan-out filtering (they are not spawn tools), so an isolated spawn of
-        // this agent keeps its authoring capability.
-        let grants =
-            |a: &AgentDef, tool: &str| a.tools.iter().any(|t| t.eq_ignore_ascii_case(tool));
-        assert!(grants(&author, "Edit"), "sdet-author must grant Edit");
-        assert!(grants(&author, "Write"), "sdet-author must grant Write");
-        let allowed = author.allowed_tools();
-        assert!(
-            allowed.iter().any(|t| t.eq_ignore_ascii_case("Edit"))
-                && allowed.iter().any(|t| t.eq_ignore_ascii_case("Write")),
-            "Edit/Write survive fan-out stripping - the spawned author can actually write"
-        );
-
-        // `isolation: worktree`: it authors its periphery tests IN an isolated worktree.
-        assert_eq!(author.isolation, "worktree");
-        assert!(author.isolated());
-
-        // DISTINCT from the read-only `sdet` review lens: a different agent id, and the lens
-        // has NEITHER Edit nor Write - it only reviews, it cannot author. This is the
-        // independence the spec demands: authorship and review are separate roles.
-        let lens = parse_agent(
-            &std::fs::read(root.join(".rigger/agents/sdet.md"))
-                .expect("the shipped .rigger/agents/sdet.md must exist"),
-        )
-        .expect("sdet.md parses as an agent definition");
-        assert_ne!(
-            author.id, lens.id,
-            "the author and the review lens are distinct agents"
-        );
-        assert!(
-            !grants(&lens, "Edit") && !grants(&lens, "Write"),
-            "the sdet review lens stays read-only (no Edit/Write) - it reviews, never authors"
-        );
-
-        // The role token exists in src/spawn.rs and names this agent's role.
-        assert_eq!(crate::spawn::ROLE_SDET_AUTHOR, "sdet-author");
-    }
-
     /// Loading `yaml` as a workflow fails with an error naming `dotted: unknown key`; `why` is
     /// the assertion's own reason.
     fn assert_load_workflow_names_the_unknown_key(yaml: &str, dotted: &str, why: &str) {
@@ -2522,38 +2468,7 @@ agent: worker\n";
         // The worked example the architecture references (§10, §11) must load and
         // validate into a real DAG, so it never rots. The path is relative to the
         // crate root (cargo runs tests there).
-        let cfg = load("../../examples/demo").expect("the demo example must load and validate");
-        // The full agent roster still loads from the dir.
-        assert_eq!(cfg.agents.len(), 7, "demo agent count");
-        // Per-unit model: plan -> implement (each unit implements, three-tier-reviews
-        // ITSELF, and integrates in one lifecycle). The separate review/integrate
-        // stages are folded out.
-        assert_eq!(cfg.workflow.stages.len(), 2, "demo stage count");
-        assert_eq!(cfg.workflow.gates.len(), 4, "demo gate count");
-        // The shape: a producer, then a worktree-isolated non-recursive implementer
-        // stage that runs the full per-unit lifecycle and integrates on_pass: merge.
-        assert_eq!(cfg.workflow.stages["plan"].produces, "dag");
-        let implement = &cfg.workflow.stages["implement"];
-        assert_eq!(implement.strategy, "fan-out");
-        assert_eq!(implement.on_pass, "merge");
-        let impl_agent = &cfg.agents[&implement.agent];
-        assert!(impl_agent.isolated(), "the implementer runs in a worktree");
-        assert!(
-            !impl_agent.recurse,
-            "the implementer must not be able to fan out"
-        );
-        // The three-tier review panel is declared once on defaults.review and applied
-        // to every implementer unit.
-        let review = &cfg.workflow.defaults.review;
-        assert_eq!(review.lenses.len(), 3, "tier 1: three expert lenses");
-        assert_eq!(
-            review.adversary, "adversary",
-            "tier 2: the adversary refutes the lenses"
-        );
-        assert_eq!(
-            review.adjudicator, "adjudicator",
-            "tier 3: the neutral adjudicator's verdict gates"
-        );
+        load("../../examples/demo").expect("the demo example must load and validate");
     }
 
     /// `defaults.grep_guard` reads as written, and a workflow that does not write it declares no

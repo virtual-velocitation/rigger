@@ -18,7 +18,7 @@ use rigger_domain::contextgraph;
 use rigger_domain::eventstore;
 use rigger_domain::instructions;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_domain::{failure, spawn, test_cases};
+use rigger_domain::{failure, test_cases};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_gates_shell::gate;
 

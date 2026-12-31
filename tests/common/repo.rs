@@ -507,21 +507,6 @@ pub fn critique_stub_writes(work: &Path) -> PathBuf {
     work.join("bin").join(CRITIQUE_WRITES)
 }
 
-/// The committed text file `rel`, compared lowercase, carries none of `phrasings`; the failure
-/// names what `rel` must describe instead (`why`) and every phrasing still present.
-pub fn assert_doc_carries_none_of(rel: &str, phrasings: &[&str], why: &str) {
-    let text = repo_text(rel).to_lowercase();
-    let present: Vec<&str> = phrasings
-        .iter()
-        .copied()
-        .filter(|phrasing| text.contains(phrasing))
-        .collect();
-    assert!(
-        present.is_empty(),
-        "{rel} {why}. Phrasings still present in the document: {present:#?}"
-    );
-}
-
 /// Whether the TOML table `[header]` in `manifest` declares `key` (as `key = ..`, `key=..` or a
 /// dotted `key.sub = ..`).
 pub fn table_declares_key(manifest: &str, header: &str, key: &str) -> bool {
@@ -685,14 +670,4 @@ pub fn production_main_rs() -> String {
 pub fn production_part(src: &str) -> &str {
     src.find("#[cfg(test)]\nmod tests {")
         .map_or(src, |cut| &src[..cut])
-}
-
-/// The `(name, needle)` rows of `table` whose needle `text` does not contain, each rendered as
-/// `{name}  ({label}: {needle:?})`.
-pub fn missing_rows(text: &str, table: &[(&str, &str)], label: &str) -> Vec<String> {
-    table
-        .iter()
-        .filter(|(_, needle)| !text.contains(needle))
-        .map(|(name, needle)| format!("{name}  ({label}: {needle:?})"))
-        .collect()
 }

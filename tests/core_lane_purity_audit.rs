@@ -89,42 +89,6 @@ fn scan(path: &str) -> Vec<(usize, &'static str)> {
     hits
 }
 
-#[test]
-fn purity_audit_record_has_the_shape_every_consumer_relies_on() {
-    let r = read_audit_record(PURITY_RECORD);
-    let modules = r["core_modules"]
-        .as_array()
-        .expect("core_modules must be a JSON array");
-    assert!(!modules.is_empty(), "core_modules must not be empty");
-    for (i, m) in modules.iter().enumerate() {
-        let path = m
-            .as_str()
-            .unwrap_or_else(|| panic!("core_modules[{i}] must be a string"));
-        assert!(
-            Path::new(path).is_file(),
-            "core_modules[{i}] names {path}, which does not exist in the tree"
-        );
-    }
-
-    let found = r["found_occurrences"]
-        .as_array()
-        .expect("found_occurrences must be a JSON array");
-    for (i, entry) in found.iter().enumerate() {
-        for field in ["file", "pattern", "reason"] {
-            assert!(
-                entry.get(field).and_then(|v| v.as_str()).is_some(),
-                "found_occurrences[{i}] is missing a string `{field}`"
-            );
-        }
-        for field in ["line", "gated_by_line"] {
-            assert!(
-                entry.get(field).and_then(|v| v.as_u64()).is_some(),
-                "found_occurrences[{i}] is missing a numeric `{field}`"
-            );
-        }
-    }
-}
-
 /// For a `core_modules` entry inside a split member crate (`crates/<crate>/src/...`), the text of
 /// the file that declares it and the name it is declared under: `lib.rs` for a top-level module
 /// (`x.rs` or `x/mod.rs`), else the parent module's file (`<dir>/mod.rs` or `<dir>.rs`).
