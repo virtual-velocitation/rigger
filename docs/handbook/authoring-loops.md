@@ -35,6 +35,8 @@ defaults:
 
 A rejected unit is reviewed again after its fix. `later_rounds:` sets which members that later round re-runs: `all`, the default, re-runs every member; `finders` re-runs only the members whose findings, from any earlier round, the rejecting verdict upheld, plus the adjudicator. Under `finders`, every member still runs when the verdict upheld no member's finding, when the rejecting round ran under another review tier, or when the fix touches a file none of the verdict's required items names. A `tiers:` light panel reads its own `later_rounds:`.
 
+A stage may declare a `review:` of its own, in place of `defaults.review`. The check-in of the starter workflow does: it names the adjudicator alone, which reads the whole run and its closing account in the first round, and is told that no other reviewer went before it. Delete that block to have the check-in reviewed by the default panel. On a later round of a unit, a required item that is no correctness defect and whose file the fix did not touch goes to the operator instead of holding the unit back; a check-in keeps every item, so a refusal of its closing account holds in every round.
+
 ## The spec
 
 A spec is a Markdown file whose load-bearing content is its acceptance criteria: enumerable, machine-checkable "Done when" bullets. Everything else in the spec is context for the agents; the criteria are the contract.

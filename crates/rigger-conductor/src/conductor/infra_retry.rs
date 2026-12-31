@@ -46,25 +46,44 @@ impl RunCtx<'_> {
         })
     }
 
-    /// Whether the gates of `unit` at `attempt` that ended as `outcome` run again: an all-infra red
-    /// is an outage and says nothing of the tree it ran on (F3), so it is recorded uncharged and
-    /// `infra` moves to the next retry ordinal, for the caller to rerun those gates under. Any
-    /// other outcome stands. Past the taxonomy's infra limit the outage is the error that halts the
+    /// Whether the gates of `unit` at `attempt` that ended as `outcome` run again: they do where the
+    /// caller rules it an `outage` ([`GateOutcome::infra`], or [`GateOutcome::outage`] for a
+    /// check-in's first gates), which says nothing of the tree they ran on (F3), so it is recorded
+    /// uncharged under [`CAUSE_INFRA_GATE`] and `infra` moves to the next retry ordinal, for the
+    /// caller to rerun those gates under. Any other outcome stands. Past the taxonomy's infra limit the outage is the error that halts the
     /// step ([`Self::retry_infra_failure`]).
     pub(super) fn gates_rerun(
         &self,
         unit: &str,
         attempt: u32,
         infra: &mut InfraRetries,
+        outage: bool,
         outcome: &GateOutcome,
     ) -> Result<bool, Error> {
-        if outcome.pass || !outcome.infra {
+        if !outage {
             return Ok(false);
         }
         let evidence = outcome.evidence.join(" | ");
         *infra =
-            self.retry_infra_failure(unit, attempt, *infra, &outcome.cause(), &evidence, None)?;
+            self.retry_infra_failure(unit, attempt, *infra, CAUSE_INFRA_GATE, &evidence, None)?;
         Ok(true)
+    }
+
+    /// What `gates`, a run of gates of `unit` at `attempt` under the infra retry ordinal it is given,
+    /// came to once no outage spoiled it ([`Self::gates_rerun`]).
+    pub(super) fn gates_past_outages(
+        &self,
+        unit: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+        gates: impl Fn(u32) -> Result<GateOutcome, Error>,
+    ) -> Result<GateOutcome, Error> {
+        loop {
+            let outcome = gates(infra.ordinal)?;
+            if !self.gates_rerun(unit, attempt, infra, outcome.infra, &outcome)? {
+                return Ok(outcome);
+            }
+        }
     }
 
     /// Land `st` at `attempts` under `approval` ([`Self::land`]), rerunning the merge uncharged on a

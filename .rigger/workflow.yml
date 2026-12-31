@@ -65,7 +65,8 @@ defaults:
   # for 23 of a run's 41 live hours (docs/evaluation/20261106-0135-050ed244.md).
   max_parallel_units: 4
 
-  # The three-tier review panel applied to EVERY implementer unit (§3.2). TIER 1:
+  # The three-tier review panel applied to EVERY implementer unit (§3.2); the check-in declares
+  # its own below. TIER 1:
   # the expert lenses (architecture + sdet) review the unit's diff in parallel.
   # TIER 2: the adversary reviews THE LENSES' findings and tries to prove them
   # wrong - higher bar, surfaces what they all missed, refutes overreach (it
@@ -273,6 +274,10 @@ stages:
     needs: [implement]
     agent: rust-engineer
     max_retries: 2          # an ATTEMPT bound like defaults.max_retries: the gates, one remediation round, the gates again
+    # One reviewer checks in: the adjudicator alone, over the whole run and its closing account.
+    # Each piece was already reviewed by the panel above.
+    review:
+      adjudicator: adjudicator
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
     gates: [fmt, clippy, test-spec, style-spec, no-os-kill-spec,
             no-new-event-type-spec, boundary]

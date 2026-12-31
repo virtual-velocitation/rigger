@@ -675,7 +675,8 @@ mod tests {
     /// stage reviewed through it, so not on a producer, the plan's critique or a standalone review
     /// stage; the candidates raced and the test author are on a stage an agent builds; the autonomy is
     /// on a stage with gates; the bound of attempts and the partition are on every stage. A stage's own
-    /// value stands before a default.
+    /// value stands before a default, save that a check-in, as `own` is, races one candidate whatever
+    /// width is set.
     #[test]
     fn a_recorded_stage_holds_what_it_declares_and_the_defaults_the_driver_applies() {
         let declared = "
@@ -730,7 +731,7 @@ stages:
                 "own",
                 "sdet",
                 "{needs: [implement], agent: worker, gates: [fmt, test], autonomy: manual, \
-                 partition: none, coverage: the text, on_pass: none, speculation_width: 3, \
+                 partition: none, coverage: the text, on_pass: none, speculation_width: 1, \
                  max_retries: 9, review: {steps: [{adversary: adv}, {lenses: [arch]}, \
                  {adjudicator: adj}], tiers: {light: {adjudicator: adj}, threshold: 7, \
                  high_risk_paths: [src/]}}}",
