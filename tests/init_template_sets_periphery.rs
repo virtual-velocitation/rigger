@@ -33,6 +33,7 @@ use common::fixtures::{
     env_written_named, overlong_name_refusal, set_env_line_named, LONGEST_PLAIN_KEY,
 };
 use common::repo::{collect_files, repo_root};
+use rigger::config::ReviewStep;
 use std::path::Path;
 
 /// The line `rigger init` prints for a workflow written from the Rust set.
@@ -1003,7 +1004,7 @@ fn init_keeps_an_existing_workflow_and_still_writes_the_rust_sets_files() {
 
 /// Given a project with a root `Cargo.toml`, `rigger setup` scaffolds from the same template set
 /// as `rigger init`: it names the Rust set, reports every listed file, writes the Rust set's
-/// stage lists, and prints no no-set line.
+/// stage lists and a check-in the adjudicator alone reviews, and prints no no-set line.
 #[test]
 fn setup_beside_a_root_cargo_toml_scaffolds_from_the_rust_set() {
     let dir = cargo_project();
@@ -1020,6 +1021,12 @@ fn setup_beside_a_root_cargo_toml_scaffolds_from_the_rust_set() {
                 .to_vec(),
             ["fmt", "build", "test", "lint"].map(String::from).to_vec(),
         )
+    );
+    let check_in = &cfg.workflow.stages["checkin"];
+    assert_eq!(
+        cfg.workflow.effective_review_panel(check_in).steps(),
+        [ReviewStep::Adjudicator("adjudicator".to_string())],
+        "one reviewer checks in"
     );
 }
 
