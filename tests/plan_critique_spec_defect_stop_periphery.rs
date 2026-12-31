@@ -15,12 +15,17 @@
 //! that the task a run serves every round's adjudicator - the re-plan round whose reject stops
 //! included - asks for that cause on exactly the defect the stop is for.
 //!
+//! It also pins, over the same project and fake host, the re-plan a reject is still owed when its
+//! driver ended first (spec 316): that what the real host logs of its spawns, and a real
+//! `rigger hold` and `rigger release`, make the later `rigger run` re-plan before it reviews.
+//!
 //! Every run here is minted through `run_store::start_fresh` with a spec path and adopted by
 //! `rigger run`, never at a CLI mint site: a mint is criterion 2's surface, and an adopted run is
 //! never refused there. A run minted with no criteria is driven by a `rigger run` naming no spec
 //! (its criteria are empty and match), one minted on [`SPEC`]'s criteria by `rigger run` [`SPEC`],
 //! as a driver resumes a run it began on its spec. Each run ends where the fake host fails the
-//! first spawn its arm does not answer ([`critique_arm`]), unless the stop halts it first. The one
+//! first spawn its arm does not answer ([`critique_arm`]), unless the stop halts it first, a hold
+//! parks it or its gate approves, which drives it to done. The one
 //! exception to adoption is the relaunch the halt directs (Design *Relaunch*), where the stopped
 //! run meets criterion 2's refusal and criterion 1's verb: its new run is begun by `rigger run`
 //! [`SPEC`] - with `--fresh`, and with none after an amendment that leaves the criteria equal - the
@@ -29,16 +34,18 @@
 use crate::common;
 
 use common::cli::{
-    emit_unit_proposed, read_run_events, refused_new_run, run_on_arms, run_payloads, settle_spec,
-    temp_repoless_project, widget_unit, with_run_store, write_scaffold, Standing,
+    current_run_id_of, emit_unit_proposed, read_run_events, refused_new_run, run_on_arms,
+    run_payloads, run_rigger_ok, settle_spec, temp_repoless_project, widget_unit, with_run_store,
+    write_scaffold, Standing,
 };
 use common::fixtures::{
     critique_reject, dag_critique_verdict_paragraph, keyed_index, keyed_payload, served_task,
-    spec_defect_halt_text, stop_records, the_stop_records, RECORD_EACH_LAUNCH, STOP_ESCALATED_KEY,
-    STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
+    spec_defect_halt_text, stand_in_launches, stop_records, the_stop_records, RECORD_EACH_LAUNCH,
+    STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY, WIDGET_CRITERION,
 };
 use rigger::conductor::STREAM;
 use rigger::eventstore::{Event, ExpectedRevision};
+use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -80,7 +87,8 @@ const WORKFLOW: &str = "defaults:\n  grounder: nop\n  max_retries: 3\n\
                         adjudicator: judge\n  implement:\n    needs: [plan-critique]\n    \
                         agent: worker\n    strategy: fan-out\n";
 
-/// A repo-less project scaffolded with [`WORKFLOW`] and its four agents.
+/// A repo-less project scaffolded with [`WORKFLOW`] and its four agents, holding [`ORIGINAL_SPEC`]
+/// at [`SPEC`].
 fn critique_project() -> tempfile::TempDir {
     let dir = temp_repoless_project();
     let ids = ["planner", "worker", "adversary", "judge"];
@@ -92,6 +100,8 @@ fn critique_project() -> tempfile::TempDir {
         .zip(definitions.iter().map(String::as_str))
         .collect();
     write_scaffold(dir.path(), &agents, WORKFLOW);
+    std::fs::create_dir_all(dir.path().join("specs")).unwrap();
+    std::fs::write(dir.path().join(SPEC), ORIGINAL_SPEC).unwrap();
     dir
 }
 
@@ -102,6 +112,19 @@ fn launch(root: &Path, specs: &[&str], criteria: &[String]) {
             rigger::run_store::start_fresh(store, criteria, "", "", "", spec).unwrap();
         }
     });
+}
+
+/// A [`critique_project`] whose store holds `log`, as the driver that wrote it left it.
+fn project_holding(log: &[Event]) -> tempfile::TempDir {
+    let dir = critique_project();
+    with_run_store(dir.path(), |store| {
+        for e in log {
+            store
+                .append(STREAM, ExpectedRevision::Any, std::slice::from_ref(e))
+                .unwrap();
+        }
+    });
+    dir
 }
 
 /// The arm answering every spawn of [`critique_project`]'s agents, which share one prompt, each
@@ -182,7 +205,7 @@ fn requested(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
-/// A project holding [`ORIGINAL_SPEC`] at [`SPEC`] whose latest run, launched on [`SPEC`] after
+/// A [`critique_project`] whose latest run, launched on [`SPEC`] after
 /// one on [`EARLIER_SPEC`], both on `criteria`, one `rigger run` drives through two critique
 /// rounds: a `spec-ambiguity` reject, the re-plan it drives, and `second`, the round-1 reject
 /// line, the second re-plan failing should the gate ask for one. Asserts on the way that the
@@ -193,8 +216,6 @@ fn driven_through_a_second_reject_on(
 ) -> (tempfile::TempDir, Ran) {
     let dir = critique_project();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("specs")).unwrap();
-    std::fs::write(root.join(SPEC), ORIGINAL_SPEC).unwrap();
     launch(root, &[EARLIER_SPEC, SPEC], criteria);
     let ran = run(root, &critique_arm(&[&spec_ambiguity_first(), second], 1));
     assert!(
@@ -314,14 +335,7 @@ fn a_run_re_entering_a_crashed_stop_completes_it_in_a_fresh_process() {
     let log = read_run_events(dir.path());
     for crashed_before in [STOP_LESSON_KEY, STOP_ESCALATED_KEY] {
         let at = keyed_index(&log, crashed_before);
-        let resumed = critique_project();
-        with_run_store(resumed.path(), |store| {
-            for e in &log[..at] {
-                store
-                    .append(STREAM, ExpectedRevision::Any, std::slice::from_ref(e))
-                    .unwrap();
-            }
-        });
+        let resumed = project_holding(&log[..at]);
         let requested_before = requested(&log[..at]);
         let ran = run(resumed.path(), "");
         let events = read_run_events(resumed.path());
@@ -337,6 +351,145 @@ fn a_run_re_entering_a_crashed_stop_completes_it_in_a_fresh_process() {
             ran.out,
             ran.err
         );
+    }
+}
+
+/// The arms of a run whose gate rejects its first DAG and approves the re-plan's.
+fn rejects_then_approves() -> String {
+    critique_arm(&[&re_plannable_reject(), r#"{"verdict":"approve"}"#], 1)
+}
+
+/// A reject a re-plan can fix, never the spec-defect stop's.
+fn re_plannable_reject() -> String {
+    critique_reject("decomposition-conflict", &["adv-1"])
+}
+
+/// The project of a run a person holds from another terminal while its gate's first adjudicator is at
+/// work, driven as `rigger release` starts a driver, so the re-plan its reject asks for parks on the
+/// hold; and then released with `rigger release`.
+fn held_as_its_gate_rejected_then_released() -> tempfile::TempDir {
+    let dir = critique_project();
+    let root = dir.path();
+    launch(root, &[SPEC], &[WIDGET_CRITERION.to_string()]);
+    let holds = format!(
+        "plan-critique/adjudicator#0) (cd '{}' && env -u RIGGER_SPAWN '{}' hold --reason 'a \
+         person looks') >&2 || exit 1; ",
+        root.display(),
+        common::rigger_bin().display()
+    );
+    let arms = rejects_then_approves().replacen("plan-critique/adjudicator#0) ", &holds, 1);
+    let run_id = current_run_id_of(root).unwrap();
+    let args = ["run", SPEC, "--adopt", &run_id];
+    let (out, err, _ok, _fake) = run_on_arms(root, &args, &root.join("scratch"), &arms);
+    let events = read_run_events(root);
+    assert_eq!(
+        (
+            run_payloads(root, "RunHeld").len(),
+            run_payloads(root, "UnitFailed").len(),
+            requested(&events),
+        ),
+        (1, 1, BEFORE_THE_RE_PLAN.map(String::from).to_vec()),
+        "premise: the gate rejected under the hold and its re-plan parked with no request; \
+         stdout:\n{out}\nstderr:\n{err}"
+    );
+    let released = run_rigger_ok(root, &["release"]);
+    assert_eq!(released, "released the current run's hold\n");
+    dir
+}
+
+/// The spawns a run makes up to its gate's first reject.
+const BEFORE_THE_RE_PLAN: [&str; 3] = [
+    "plan/implementer#0",
+    "plan-critique/adversary#0",
+    "plan-critique/adjudicator#0",
+];
+
+/// The spawns a run whose gate rejects once makes after that reject.
+const FROM_THE_RE_PLAN: [&str; 4] = [
+    "plan/replan#1",
+    "plan-critique/adversary#1",
+    "plan-critique/adjudicator#1",
+    "u-widget/implementer#0",
+];
+
+/// Given a run whose plan-critique gate rejected and whose driver ended before the re-plan did - parked
+/// on a person's hold since released, ended before the re-plan's request, or ended while it was at
+/// work - when a later `rigger run` drives it, then it makes the re-plan, told the reject, before the
+/// round's reviewers and drives the run to done; and one whose re-plan had ended is reviewed without
+/// another (spec 316).
+#[test]
+fn a_later_rigger_run_makes_the_re_plan_a_reject_is_still_owed_before_it_reviews() {
+    let whole = critique_project();
+    launch(whole.path(), &[SPEC], &[WIDGET_CRITERION.to_string()]);
+    run(whole.path(), &rejects_then_approves());
+    let log = read_run_events(whole.path());
+    // Where the log of the run driven through holds the re-plan's event of `type_`.
+    let re_plans = |type_: &str| {
+        log.iter()
+            .position(|e| {
+                e.type_ == type_ && e.decode::<Value>().unwrap()["id"] == json!(FROM_THE_RE_PLAN[0])
+            })
+            .unwrap_or_else(|| panic!("the driven run logs the re-plan's {type_}"))
+    };
+    let asked = re_plans(TYPE_SPAWN_REQUESTED);
+    let ended = re_plans(TYPE_SPAWN_RESULT);
+    // (the row, the project the later run drives, the first of [`FROM_THE_RE_PLAN`] it launches)
+    let rows = [
+        (
+            "held, then released",
+            held_as_its_gate_rejected_then_released(),
+            0,
+        ),
+        (
+            "ended before the request",
+            project_holding(&log[..asked]),
+            0,
+        ),
+        (
+            "ended while it was at work",
+            project_holding(&log[..=asked]),
+            0,
+        ),
+        ("the re-plan had ended", project_holding(&log[..=ended]), 1),
+    ];
+    for (row, dir, first) in rows {
+        let root = dir.path();
+        let ran = run(root, &rejects_then_approves());
+        let mut launched = FROM_THE_RE_PLAN[first..].to_vec();
+        launched.sort_unstable();
+        let launches = stand_in_launches(&ran.fake.path().join("bin/launches"));
+        let results: Vec<Value> = run_payloads(root, TYPE_SPAWN_RESULT)
+            .iter()
+            .map(|result| result["id"].clone())
+            .collect();
+        assert_eq!(
+            (
+                launches.iter().map(|l| &*l.spawn).collect::<Vec<_>>(),
+                results,
+                ran.out.contains(DONE),
+            ),
+            (
+                launched,
+                [&BEFORE_THE_RE_PLAN[..], &FROM_THE_RE_PLAN[..]]
+                    .concat()
+                    .into_iter()
+                    .map(Value::from)
+                    .collect(),
+                true,
+            ),
+            "{row}: what the later run launched, every spawn that ended in order, and done; \
+             stdout:\n{}\nstderr:\n{}",
+            ran.out,
+            ran.err
+        );
+        if first == 0 {
+            let told = ran.served(FROM_THE_RE_PLAN[0]);
+            assert_eq!(
+                told.matches(&re_plannable_reject()).count(),
+                1,
+                "{row}: the re-plan is told the reject once:\n{told}"
+            );
+        }
     }
 }
 
