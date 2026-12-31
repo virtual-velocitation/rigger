@@ -4,7 +4,8 @@
 //! reads what the hook prints for the session, what it leaves on the run's log and what a person then
 //! reads of that with `rigger graph`. And for spec 225, criteria 2 and 3: the same hook, `rigger say --read`
 //! and the `rigger_messages` tool give an agent at work each message about a file its piece's criteria
-//! name, and each decision about one that an agent of another piece records.
+//! name, and each decision about one that an agent of another piece records. And for spec 314: which of
+//! the operator's decisions on its spec a launch sends its session, so that each is given once.
 //!
 //! Most tests stand the launches of a session on the progress store themselves; those of a driven run
 //! drive `rigger run`, whose own launch says where its session began.
@@ -22,8 +23,8 @@ use common::cli::{
     write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 use common::fixtures::{
-    answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
-    stamped, told_line, wait_until_for, with_graph_locked, STAMPS,
+    answering, append_decisions, asking_about, decision_line, ev_value, not_knowing,
+    run_started_with_spec, stamped, told_line, wait_until_for, with_graph_locked, STAMPS,
 };
 use common::mcp::{as_text, messages_given, McpSession};
 
@@ -160,10 +161,7 @@ fn a_session_on_the_old_file_of_a_record_that_moved_is_told_nothing_and_says_whe
 
 /// How a governing decision is told.
 fn decision_row(id: &str, at: &str, record: &str) -> String {
-    format!(
-        "\n- The operator's decision {id}, which governs this run's spec, as recorded at {at}: \
-         {record}"
-    )
+    format!("\n- {}", decision_line(id, at, record))
 }
 
 /// The words telling an agent the latest records of `ids` on `root`'s log: an answer as an agent
@@ -789,6 +787,284 @@ stages:
             .unwrap_or_else(|e| panic!("{file}: {e}: {printed:?}; stderr:\n{err}"))
     });
     assert_eq!(told, [adding(&words(root, &["a-1", "d-1"])), json!({})]);
+}
+
+/// The agents of the runs below: what each is, and its definition.
+#[cfg(unix)]
+const DIRECTED: [(&str, &str); 3] = [
+    ("worker", common::cli::ISOLATED_WORKER),
+    (
+        "closer",
+        "---\nid: closer\nmodel: sonnet\ntools: [Read, Edit]\n---\nClose the run.\n",
+    ),
+    (
+        "judge",
+        "---\nid: judge\nmodel: sonnet\ntools: [Read]\n---\nJudge it.\n",
+    ),
+];
+
+/// A piece for the spec's one criterion, which the judge judges, then a check-in.
+#[cfg(unix)]
+const DIRECTED_WORKFLOW: &str = r#"defaults:
+  grounder: nop
+  max_retries: 2
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  implement:
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+    review: { adjudicator: judge }
+  checkin:
+    agent: closer
+    needs: [implement]
+    gates: [ok]
+    on_pass: merge
+"#;
+
+/// A project with a spec of one criterion, about which nothing is asked and one decision, `d-0`, is recorded.
+#[cfg(unix)]
+fn a_directed_project() -> tempfile::TempDir {
+    let project = common::fixtures::temp_git_project_with_commit();
+    let root = project.path();
+    let spec = "# X\n\n## Done when\n\n- [ ] It works\n";
+    common::cli::write_spec_project(root, &DIRECTED, DIRECTED_WORKFLOW, SPEC, spec);
+    common::fixtures::commit_definitions(root);
+    common::cli::init_event_log(root);
+    operator(root, governing("d-0", SPEC));
+    project
+}
+
+/// The shell of an arm below that defines `record`, which records its argument as the operator's decision, and
+/// `hears`, which leaves what the hooks of two tool calls in a row print in `told-first` and `told-second`.
+#[cfg(unix)]
+fn records_and_hears() -> String {
+    let bin = common::rigger_bin();
+    let bin = bin.display();
+    format!(
+        r#"    record() {{ env -u RIGGER_SPAWN '{bin}' emit DecisionMade "$1" > /dev/null; }}
+    tell() {{ printf '%s' '{{"tool_name":"Read","tool_input":{{}}}}' | '{bin}' hook tell; }}
+    hears() {{ tell > "$here/told-first"; tell > "$here/told-second"; }}
+"#
+    )
+}
+
+/// Each launch the stand-in at `fake` recorded, as its spawn and whether it continues a session, with the
+/// operator's decisions its first message hands over, one list per time it does; and what `hears` left.
+#[cfg(unix)]
+fn sent_and_told(fake: &Path) -> (Vec<(String, bool, Vec<Vec<String>>)>, [Value; 2]) {
+    let bin = fake.join("bin");
+    let mut launches: Vec<_> = common::fixtures::stand_in_launches(&bin.join("launches"))
+        .into_iter()
+        .map(|launch| {
+            let task = common::fixtures::first_message_task(&launch.first_message.unwrap());
+            let continues = launch.argv.iter().any(|arg| arg == "--resume");
+            let decided = common::fixtures::shown_as_decided(&task);
+            (launch.spawn, continues, decided)
+        })
+        .collect();
+    launches.sort();
+    let told = ["told-first", "told-second"].map(|file| {
+        let printed = std::fs::read_to_string(bin.join(file)).unwrap();
+        serde_json::from_str(&printed).unwrap_or_else(|e| panic!("{file}: {e}: {printed:?}"))
+    });
+    (launches, told)
+}
+
+/// The rows handing a new session the operator's decisions of `ids` on `root`'s log.
+#[cfg(unix)]
+fn handed_over_rows(root: &Path, ids: &[&str]) -> Vec<String> {
+    let events = read_run_events(root);
+    common::fixtures::decision_lines(ids.iter().map(|id| recorded(&events, id)))
+}
+
+/// A DIRECTION RECORDED WHILE A RUN IS LIVE REACHES EACH SESSION STARTED AFTER IT (spec 314): GIVEN a spec
+/// nothing was asked about and one decision governs, WHEN the operator records another as the builder works, and
+/// an agent of the run one of its own, THEN the judge and the check-in, launched since, are each sent the
+/// operator's two, whole and in the order recorded, and the builder the first alone; and one recorded as the
+/// check-in works is told it by the hook of its next tool call, alone and once.
+#[cfg(unix)]
+#[test]
+fn the_check_in_is_sent_what_the_operator_decided_on_its_spec_since_the_run_began() {
+    use common::fixtures::RECORD_EACH_LAUNCH;
+    let project = a_directed_project();
+    let root = project.path();
+    let bin = common::rigger_bin();
+    let arms = format!(
+        r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}{records}    record '{since}'
+    '{bin}' emit DecisionMade '{agents}' > /dev/null
+    echo "pub fn work() {{}}" > work.rs
+    ;;
+  *"Judge it."*)
+{RECORD_EACH_LAUNCH}    echo '{{"verdict":"approve"}}'
+    ;;
+  *"Close the run."*)
+{RECORD_EACH_LAUNCH}{records}    record '{late}'
+    hears
+    ;;
+"#,
+        records = records_and_hears(),
+        bin = bin.display(),
+        since = json!({"id": "d-1", "summary": "close the seam too", "governs": [SPEC]}),
+        agents = json!({"id": "d-agents", "summary": "mine", "governs": [SPEC]}),
+        late = json!({"id": "d-late", "summary": "and the door", "governs": [SPEC]}),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) =
+        common::cli::run_on_arms(root, &["run", SPEC], scratch.path(), &arms);
+    assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
+
+    let (sent, told) = sent_and_told(fake.path());
+    let unit = rigger::wave::unit_slug(1, "It works");
+    let before = handed_over_rows(root, &["d-0"]);
+    let both = handed_over_rows(root, &["d-0", "d-1"]);
+    assert_eq!(
+        sent,
+        [
+            (
+                "checkin/implementer#0".to_string(),
+                false,
+                vec![both.clone()]
+            ),
+            (format!("{unit}/adjudicator#0"), false, vec![both]),
+            (format!("{unit}/implementer#0"), false, vec![before]),
+        ]
+    );
+    assert_eq!(told, [adding(&words(root, &["d-late"])), json!({})]);
+}
+
+/// A SESSION IS GIVEN EACH DECISION ONCE, HOWEVER IT GOES ON (spec 314): GIVEN a builder sent the decision that
+/// stood as its session began, WHEN the operator records a second before the builder's next launch and a third
+/// while that one works, THEN a launch that continues the session, for a new attempt or after an interruption, is
+/// sent none, old or new, and the hook of its next tool call tells it the second and the third, once; and where
+/// the session is gone, the new one started in its place is sent the first two, and told the third alone.
+#[cfg(unix)]
+#[test]
+fn a_session_that_goes_on_is_sent_no_decision_and_one_started_in_its_place_is_sent_each() {
+    use common::cli::{release_the_unit, run_on_arms_beside, unit_started};
+    use common::fixtures::RECORD_EACH_LAUNCH;
+    const WAITS: &str = r#"        : > "$here/started"
+        while [ ! -e "$here/release" ]; do sleep 0.05; done
+"#;
+    let dies = &*format!("{WAITS}        exit 1\n");
+    let rejects = &*format!(
+        r#"{WAITS}        echo '{{"verdict":"reject","required":[{{"finding":"say more","path":"work.rs","correctness":true}}]}}'
+"#
+    );
+    const APPROVES: &str = "        echo '{\"verdict\":\"approve\"}'\n";
+    const GONE: &str = r#"    case " $* " in *" --resume "*) exit 1 ;; esac
+"#;
+    /// A launch of the builder's after its first: its spawn, whether it continues a session, and the decisions
+    /// it is sent, `None` for no word of any.
+    type Launch = (&'static str, bool, Option<&'static [&'static str]>);
+    // (the case, how a launch that continues a session opens, how the builder's first launch ends, how the
+    // judge first answers, whether the run is held as that first launch ends, each later launch, what the last
+    // of them is told)
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        bool,
+        &'a [Launch],
+        &'a [&'a str],
+    );
+    let rows: [Row; 3] = [
+        (
+            "a second attempt",
+            "",
+            "",
+            rejects,
+            false,
+            &[("implementer#1", true, None)],
+            &["d-1", "d-2"],
+        ),
+        (
+            "a second attempt whose session is gone",
+            GONE,
+            "",
+            rejects,
+            false,
+            &[
+                ("implementer#1", false, Some(&["d-0", "d-1"])),
+                ("implementer#1", true, None),
+            ],
+            &["d-2"],
+        ),
+        (
+            "a relaunch after an interruption",
+            "",
+            dies,
+            APPROVES,
+            true,
+            &[("implementer#0", true, None)],
+            &["d-1", "d-2"],
+        ),
+    ];
+    for (case, on_resume, first_ends, judged_first, held, later, tells) in rows {
+        let project = a_directed_project();
+        let root = project.path();
+        let arms = format!(
+            r#"  *"Do the unit."*)
+{RECORD_EACH_LAUNCH}{on_resume}{records}    if [ -e "$here/began" ]; then
+        record '{third}'
+        hears
+    else
+        : > "$here/began"
+{first_ends}    fi
+    echo "pub fn work() {{}}" >> work.rs
+    ;;
+  *"Judge it."*)
+    if [ -e "$here/judged" ]; then
+{APPROVES}    else
+        : > "$here/judged"
+{judged_first}    fi
+    ;;
+  *"Close the run."*) echo done ;;
+"#,
+            records = records_and_hears(),
+            third = json!({"id": "d-2", "summary": "third", "governs": [SPEC]}),
+        );
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut decided, mut released) = (false, !held);
+        let (out, err, ok, fake) =
+            run_on_arms_beside(root, &["run", SPEC], scratch.path(), &arms, |fake| {
+                if !decided && unit_started(fake).exists() {
+                    operator(root, governing("d-1", SPEC));
+                    if held {
+                        run_rigger_ok(root, &["hold", "--reason", "wait"]);
+                    }
+                    release_the_unit(fake);
+                    decided = true;
+                }
+                // The host reads the hold before it writes that launch's close, which decides the relaunch.
+                if decided && !released {
+                    let launches = common::cli::recorded_progress::<SpawnLaunched>(root);
+                    if launches.iter().any(|launch| launch.ended.is_some()) {
+                        run_rigger_ok(root, &["release"]);
+                        released = true;
+                    }
+                }
+            });
+        assert!(ok, "{case}: the run lands; stderr:\n{err}\nstdout:\n{out}");
+
+        let (sent, told) = sent_and_told(fake.path());
+        let unit = rigger::wave::unit_slug(1, "It works");
+        let first: Launch = ("implementer#0", false, Some(&["d-0"]));
+        let expected: Vec<_> = ([first].iter().chain(later))
+            .map(|(spawn, continues, ids)| {
+                let decided = ids.map(|ids| handed_over_rows(root, ids));
+                let spawn = format!("{unit}/{spawn}");
+                (spawn, *continues, decided.into_iter().collect::<Vec<_>>())
+            })
+            .collect();
+        assert_eq!(sent, expected, "{case}: what each launch is sent");
+        let expected = [adding(&words(root, tells)), json!({})];
+        assert_eq!(told, expected, "{case}: what the last is told");
+    }
 }
 
 /// A planner, and the builder of a piece started for no criterion.

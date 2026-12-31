@@ -419,7 +419,7 @@ mod tests {
     /// with `e`, the four characters of the prompt [`check`] hands it named.
     fn refusal(e: &Error) -> String {
         format!(
-            "the API refused spawn {ID} of unit solo\na prompt of 4 characters, less the questions its launch was told: {}",
+            "the API refused spawn {ID} of unit solo\na prompt of 4 characters, less the decisions and questions its launch was told: {}",
             strip_failure_marker(e)
         )
     }

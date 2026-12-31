@@ -93,9 +93,9 @@ mod tests {
     use crate::eventstore::{Direction, Event, EventStore, ExpectedRevision, Revision, NO_STREAM};
     use crate::run::STREAM;
     use crate::test_support::{
-        a_harm, agent, already_asked, answering, append_decisions, asking_about, claiming,
-        implementer_opts, no_emit, not_knowing, test_spawn_host, told_line, what_an_answer_does,
-        ReadCountingStore, ReadsFailWhenArmed,
+        a_harm, agent, already_asked, already_decided, answering, append_decisions, asking_about,
+        claiming, decision_lines, implementer_opts, no_emit, not_knowing, test_spawn_host,
+        told_line, what_an_answer_does, ReadCountingStore, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
@@ -376,6 +376,86 @@ mod tests {
         }
     }
 
+    /// EACH LAUNCH IS HANDED THE OPERATOR'S DECISIONS ON ITS RUN'S SPEC (spec 314), whether or not a question
+    /// was asked about it: in its prompt, ahead of the questions, each recorded at a terminal that governs that
+    /// spec, however either path is written, as it was recorded and in the order recorded, one that another
+    /// supersedes too; and never in the options, which are what a host tells a session it continues. The log is
+    /// read at the launch, so a second launch of the same spawn is handed one recorded since the first. An
+    /// agent's decision, one about another spec and any other record reach none, nor does any a run of no spec.
+    #[test]
+    fn each_launch_is_handed_the_operators_decisions_that_govern_its_spec() {
+        const DECISION: &str = crate::contextgraph::TYPE_DECISION_MADE;
+        const SPEC: &str = "specs/run.md";
+        let governing =
+            |id: &str, governs: &str| json!({"id": id, "governs": ["src/a.rs", governs]});
+        let superseding = json!({"id": "d-6", "governs": [SPEC], "supersedes": "d-0"});
+        let agents = Some("u1/implementer#0");
+        // (the type of a record, its data, the spawn that made it, whether a launch is handed it)
+        let records = [
+            (DECISION, governing("d-0", SPEC), None, true),
+            (DECISION, governing("d-1", "./specs/run.md"), None, true),
+            (DECISION, governing("d-2", "specs/other.md"), None, false),
+            (
+                DECISION,
+                governing("d-3", "/project/specs/run.md"),
+                None,
+                true,
+            ),
+            (DECISION, governing("d-4", SPEC), agents, false),
+            (DECISION, governing("d-5", "specs/run.md:12-14"), None, true),
+            (DECISION, superseding, None, true),
+            (DECISION, governing("d-0", SPEC), None, true),
+            (DECISION, json!({"id": "d-7"}), None, false),
+            ("LessonLearned", governing("l-0", SPEC), None, false),
+        ];
+        // (whether a question is asked about the spec, the spec the run was started from)
+        for (asks, spec) in [(false, Some(SPEC)), (true, Some(SPEC)), (false, None)] {
+            let store = Store::open(":memory:").unwrap();
+            if asks {
+                ask(&store, "q-0", SPEC);
+            }
+            let host = Host::default();
+            let driver = AskedDriver::new(&host, &store);
+            let mut handed: Vec<Revision> = Vec::new();
+            // Launches, and asserts what the launch carries where `handed` are those it is handed.
+            let launch = |handed: &[Revision]| {
+                let opts = continuing(spec);
+                let launched = driver.spawn(&agent("worker"), "the prompt", &opts, &no_emit);
+                assert_eq!(launched.unwrap().output, "launched");
+                let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+                let decided = log.iter().filter(|e| handed.contains(&e.revision));
+                let decided = already_decided(&decision_lines(decided));
+                let asked = questions::asked(&log);
+                let lines = asked
+                    .iter()
+                    .map(|q| told_line(&questions::one_line(q), None));
+                let questions = match asks {
+                    true => already_asked(&lines.collect::<Vec<_>>()),
+                    false => String::new(),
+                };
+                let mut prompt = "the prompt".to_string();
+                if !handed.is_empty() {
+                    prompt += &format!("\n\n{decided}");
+                }
+                if asks {
+                    prompt += &format!("\n\n{questions}");
+                }
+                let (sent, [carried, ..]) = host.0.lock().unwrap().pop().unwrap();
+                let case = format!("asks {asks}, {spec:?}, handed {handed:?}");
+                assert_eq!((sent, carried), (prompt, questions), "{case}");
+            };
+            launch(&handed);
+            for (type_, data, spawn, is_handed) in &records {
+                append(&store, type_, data.clone(), *spawn);
+                let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+                if *is_handed && spec.is_some() {
+                    handed.push(log.last().unwrap().revision);
+                }
+                launch(&handed);
+            }
+        }
+    }
+
     /// EACH LAUNCH CARRIES THE REVISION OF THE NEWEST DECISION ITS QUESTIONS WERE READ WITH (spec
     /// 211), past which a session at work is told of an answer and given a message (spec 225): of any
     /// decision, whatever else follows it on the log, and the one before the first of a log with none, in a
@@ -401,16 +481,22 @@ mod tests {
         assert_eq!(marks(), [Some(2); 2], "a decision that is no question");
     }
 
-    /// AN ANSWER RECORDED AS A LAUNCH READS IS TOLD BY IT OR RECORDED PAST ITS MARK, never both and
-    /// never neither, behind whichever of its reads the answer lands, with a claim on the question,
-    /// which the run is read for, and with none.
+    /// AN ANSWER OR A DECISION RECORDED AS A LAUNCH READS IS TOLD BY IT OR RECORDED PAST ITS MARK (specs 211
+    /// and 314), never both and never neither, behind whichever of its reads it lands, with a claim on the
+    /// question, which the run is read for, and with none.
     #[test]
-    fn an_answer_landing_behind_a_launchs_read_is_told_or_past_its_mark() {
-        const ANSWER: Revision = 3;
-        // (whether a claim stands on the question, whether the answer is told behind each read)
+    fn a_record_landing_behind_a_launchs_read_is_told_or_past_its_mark() {
+        const LANDS: Revision = 3;
+        let landing = [
+            answering("a-1", "q-0", "hold it"),
+            json!({"id": "d-1", "summary": "hold it", "governs": ["specs/run.md"]}),
+        ];
+        // (whether a claim stands on the question, whether the record is told behind each read)
         let rows: [(bool, &[bool]); 2] = [(false, &[false]), (true, &[true, true, true, false])];
         for (claimed, told_behind) in rows {
-            for (at, told) in told_behind.iter().enumerate() {
+            for ((at, told), record) in (told_behind.iter().enumerate())
+                .flat_map(|read| landing.iter().map(move |record| (read, record)))
+            {
                 let inner = Store::open(":memory:").unwrap();
                 append(&inner, crate::run::TYPE_RUN_STARTED, json!({}), None);
                 ask(&inner, "q-0", "specs/run.md");
@@ -420,11 +506,10 @@ mod tests {
                 };
                 append_decisions(&inner, STREAM, [second]);
                 let store = ReadCountingStore::new(&inner);
-                store.after_call(at, |log| {
-                    let answer = answering("a-1", "q-0", "hold it").to_string().into_bytes();
-                    let answer = Event::new(crate::contextgraph::TYPE_DECISION_MADE, answer);
-                    log.append(STREAM, ExpectedRevision::Any, &[answer])
-                        .unwrap();
+                let lands = record.to_string().into_bytes();
+                store.after_call(at, move |log| {
+                    let lands = Event::new(crate::contextgraph::TYPE_DECISION_MADE, lands.clone());
+                    log.append(STREAM, ExpectedRevision::Any, &[lands]).unwrap();
                 });
                 let host = Host::default();
                 let opts = continuing(Some("specs/run.md"));
@@ -432,11 +517,11 @@ mod tests {
                     .spawn(&agent("worker"), "", &opts, &no_emit)
                     .unwrap();
 
-                let case = format!("claimed {claimed}, behind read {at}");
+                let case = format!("claimed {claimed}, behind read {at}, {record}");
                 assert_eq!(store.reads().len(), told_behind.len(), "{case}: the reads");
                 let (prompt, _) = host.0.lock().unwrap().pop().unwrap();
                 assert_eq!(prompt.contains("hold it"), *told, "{case}: {prompt}");
-                let mark = if *told { ANSWER } else { ANSWER - 1 };
+                let mark = if *told { LANDS } else { LANDS - 1 };
                 assert_eq!(*host.1.lock().unwrap(), [Some(mark)], "{case}");
             }
         }
