@@ -437,8 +437,8 @@ fn status_over(
     // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
-    // surfaces NO release-ready signal, and for one whose item is merged into its base (spec 206,
-    // [`Landings::merged`], asked of git for a done run alone).
+    // surfaces NO release-ready signal, and for one whose work has landed (specs 206 and 311,
+    // [`Landings::landed`], asked for a done run alone).
     // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
     // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or
@@ -449,14 +449,6 @@ fn status_over(
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
     let root = loc.repo_root();
     let landings = Landings::default();
-    let release_lines = release_ready_lines(
-        run_events,
-        &run_branch_at(Some(&root), run_events),
-        &release_base,
-        || landings.merged(&root, run_events, &release_base),
-        || rigger::questions::open_about_run(&read, Path::new(&root)),
-    );
-
     // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
     // it from git, which this only asks: `rigger watch` is what records one.
     let landing = landing::of(
@@ -471,6 +463,14 @@ fn status_over(
             landings.shown(&root, run_events, as_of)
         },
     )?;
+    let on_record = || matches!(landing, Landing::Found(_));
+    let release_lines = release_ready_lines(
+        run_events,
+        &run_branch_at(Some(&root), run_events),
+        &release_base,
+        || landings.landed(&root, run_events, &release_base, on_record),
+        || rigger::questions::open_about_run(&read, Path::new(&root)),
+    );
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -571,7 +571,7 @@ fn status_over(
     for line in live_elsewhere_lines(&elsewhere, alive) {
         println!("{line}");
     }
-    // Non-empty only when the run is done and its work not merged; the hand-over comes last.
+    // Non-empty only when the run is done and its work not landed; the hand-over comes last.
     for line in &release_lines {
         println!("{line}");
     }
@@ -722,7 +722,7 @@ pub(crate) fn held_line(
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
 /// for any run that is NOT done or has a deferred gate still to pass, and for any other whose work
-/// is `merged` into its base (spec 206), which is asked of those alone; else the summary naming the
+/// has `landed` (specs 206 and 311), asked only of a run otherwise ready; else the summary naming the
 /// run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
@@ -733,13 +733,13 @@ fn release_ready_lines(
     run_events: &[Event],
     run_branch: &str,
     base: &str,
-    merged: impl FnOnce() -> bool,
+    landed: impl FnOnce() -> bool,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) -> Vec<String> {
     ledger::project(run_events)
         .ok()
         .and_then(|rs| rs.release_ready(run_branch, base, questions))
-        .filter(|_| !merged())
+        .filter(|_| !landed())
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }
@@ -802,6 +802,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
     } else {
         std::thread::spawn(move || bell.ring("watch", Bell::look, told));
     }
+    let mut store = KeptStore::default();
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
     let mut moved: Option<String> = None;
@@ -822,7 +823,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 rigger::whole_line::say(format_args!("note: {note}"));
             }
             moved = now;
-            let polled = watch_poll(&loc, &selection, |run_events| {
+            let polled = watch_poll(&mut store, &loc, &selection, |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
                 if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
@@ -833,7 +834,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
             // A record that moved takes nothing more, one the poll could not read is not read again,
             // and a look that fails costs no anomaly.
             if polled.is_ok() && moved.is_none() {
-                if let Err(e) = landings.record_found(&loc, &selection) {
+                if let Err(e) = landings.record_found(&mut store, &loc, &selection) {
                     eprintln!("rigger: watch: landings not looked for: {e}");
                 }
             }
@@ -1293,8 +1294,8 @@ mod tests {
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
-    /// NOT done, and a done one whose work is merged (spec 206), surfaces no release-ready signal,
-    /// and only of a done one is it asked whether it is merged. Proven over the production render seam
+    /// NOT done, and a done one whose work has landed (specs 206 and 311), surfaces no release-ready
+    /// signal, and only of a done one is it asked whether it has. Proven over the production render seam
     /// (`release_ready_lines`) `cmd_status` prints, so the surface cannot silently drift from
     /// the one authority.
     ///
@@ -1353,15 +1354,15 @@ mod tests {
             ),
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u2"}"#.to_vec()),
         ];
-        let unasked = || panic!("git is asked of no unfinished run");
+        let unasked = || panic!("an unfinished run is not asked whether it landed");
         assert!(
             release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, unasked, || None)
                 .is_empty(),
             "an unfinished run surfaces no release-ready signal"
         );
-        // Nor does a done one whose work is merged.
-        let merged = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
-        assert_eq!(merged, Vec::<String>::new());
+        // Nor does a done one whose work has landed.
+        let landed = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
+        assert_eq!(landed, Vec::<String>::new());
     }
 
     #[test]

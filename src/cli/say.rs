@@ -349,6 +349,8 @@ pub(super) struct Bell {
     record: Option<String>,
     /// How far it is through that record.
     heard: Heard,
+    /// What it reads that record through.
+    pub(super) store: KeptStore,
 }
 
 /// The messages one look of a [`Bell`] finds, or why it failed.
@@ -361,14 +363,23 @@ impl Bell {
         let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
             return Ok(Vec::new());
         };
-        let record = record_name(&loc, &selection);
+        self.look_at(&loc, &selection)
+    }
+
+    /// [`Self::look`], at the clone's record `loc` and `selection` say.
+    pub(super) fn look_at(
+        &mut self,
+        loc: &StoreLocation,
+        selection: &StoreSelection,
+    ) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+        let record = record_name(loc, selection);
         if self.record.as_ref() != Some(&record) {
-            let mut heard = given_here(&loc, &record)?;
+            let mut heard = given_here(loc, &record)?;
             heard.given.extend(self.heard.given.drain());
             (self.record, self.heard) = (Some(record), heard);
         }
-        let clone = this_clone(&loc);
-        over_the_run_store_at(&loc, &selection, |store| {
+        let clone = this_clone(loc);
+        self.store.over(loc, selection, |store| {
             Ok(self.heard.hear(store, &clone)?)
         })
     }

@@ -1,7 +1,8 @@
-//! What git shows of a run's work on its base (spec 218): of its item, whether that is merged (spec
-//! 206), the one judgement `rigger status` and the dashboard take the release-ready handoff back on;
-//! and of what the run's own pieces landed, which `rigger status` tells and `rigger watch` records once
-//! the whole of it is there ([`Landings::record_found`]).
+//! Whether a run's work has landed, the one judgement `rigger status` and the dashboard take the
+//! release-ready handoff back on: its landing is on record (spec 311), or git shows its item merged
+//! (spec 206); and what git shows of a run's work on its base (spec 218): of its item, and of what
+//! the run's own pieces landed, which `rigger status` tells and `rigger watch` records once the whole
+//! of it is there ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
@@ -67,11 +68,33 @@ impl ItemAt {
 #[derive(Default)]
 pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
 
+/// Whether the landing of the run whose events are `run` is on record, among its own records or, for a
+/// done run, among `decisions` ([`landing::of`]). Decisions that cannot be read are a no.
+pub(crate) fn on_record<E>(
+    run: &[Event],
+    decisions: impl FnOnce() -> Result<Vec<Event>, E>,
+) -> bool {
+    let landing = landing::of(run, decisions, || Shown::Nothing);
+    matches!(landing, Ok(landing::Landing::Found(_)))
+}
+
 impl Landings {
+    /// Whether the work of the run whose events are `run` has landed: git shows it merged into `base`
+    /// in the repository at `repo`, or else its landing is `on_record`, found by rigger or recorded by
+    /// hand, asked only where git does not show it.
+    pub(crate) fn landed(
+        &self,
+        repo: &str,
+        run: &[Event],
+        base: &str,
+        on_record: impl FnOnce() -> bool,
+    ) -> bool {
+        self.merged(repo, run, base) || on_record()
+    }
+
     /// Whether the work of the run whose events are `run` is merged into `base` in the repository
-    /// at `repo` ([`Self::landing`]). What git cannot tell is a no, so the run is offered as it
-    /// always was.
-    pub(crate) fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
+    /// at `repo` ([`Self::landing`]). What git cannot tell is a no.
+    fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
         self.landing(repo, run, base) == Landing::There
     }
 
@@ -170,11 +193,17 @@ impl Landings {
     /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
     /// repository of the store at `loc`, and record the landing of each whose whole work is there
     /// ([`rigger::run_store::record_landing`]). A run is judged done by the log and the episode archive
-    /// beside it, where an ended run's plan is, so an archive that cannot be read is an error.
-    pub(super) fn record_found(&self, loc: &StoreLocation, selection: &StoreSelection) -> Res {
+    /// beside it, where an ended run's plan is, so an archive that cannot be read is an error. `store` is what
+    /// the watch reads the log through.
+    pub(super) fn record_found(
+        &self,
+        store: &mut KeptStore,
+        loc: &StoreLocation,
+        selection: &StoreSelection,
+    ) -> Res {
         let done = runscope::landing::DONE_TYPES;
         let done = rigger::eventstore::TypeSelection::Only(&done);
-        let (awaited, events) = over_the_run_store_at(loc, selection, |store| {
+        let (awaited, events) = store.over(loc, selection, |store| {
             let awaited = landing::read_awaited(store, conductor::STREAM)?;
             let events = match awaited.first() {
                 None => Vec::new(),
@@ -234,7 +263,9 @@ impl Landings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{git_ok_with_identity, git_out, init_repo, landed_run};
+    use crate::test_support::{
+        git_ok_with_identity, git_out, init_repo, landed_by_hand, landed_run,
+    };
     use rigger::worktree::Landing::{self, CannotTell, NotThere, There};
 
     const ITEM: &str = "rigger/item/x";
@@ -372,6 +403,30 @@ mod tests {
                 landing == There,
                 "{case}"
             );
+        }
+    }
+
+    /// A done run git does not show merged has landed where a decision records its landing; decisions
+    /// that cannot be read, or that record none of it, leave what git shows.
+    #[test]
+    fn decisions_that_cannot_be_read_leave_what_git_shows_of_a_landing() {
+        let (repo, start, tip) = fast_forwarded(true);
+        git_ok_with_identity(repo.path(), &["branch", "-q", "behind", &start]);
+        let repo = repo.path().to_str().unwrap();
+        let by_hand = |run| Ok(vec![landed_by_hand(run, "behind")]);
+        // (the base, the decisions, whether the run has landed)
+        let cases = [
+            ("behind", by_hand("r1"), true),
+            ("behind", by_hand("r0"), false),
+            ("behind", Err("the record does not answer"), false),
+            ("main", Err("the record does not answer"), true),
+        ];
+        for (base, decisions, landed) in cases {
+            let run = landed_run(base, &start, &tip);
+            let case = format!("{base}: {decisions:?}");
+            let answer =
+                Landings::default().landed(repo, &run, base, || on_record(&run, || decisions));
+            assert_eq!(answer, landed, "{case}");
         }
     }
 
