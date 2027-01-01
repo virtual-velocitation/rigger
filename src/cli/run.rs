@@ -1828,7 +1828,8 @@ fn sweep_terminal_at_start(
 /// lifecycle before the first branch is judged, and the last-run read (every run's events but
 /// perception, with the episodes `rigger reset --runs` moved beside the log merged back by
 /// `archived`, [`with_archived_episodes`] over that log) when a branch first reaches the arm that
-/// reads it, so a start with no unheld unit branch reads its own run alone. Of each, the records
+/// reads it, so a start with no unheld unit branch reads its own run alone. Each item that arm asks of
+/// is judged once, at its first branch. Of each read, the records
 /// of another clone are left out ([`runscope::stamp::is_from`]), but for the landings the last-run
 /// read keeps whoever recorded them ([`judges_items_of`]). Best-effort: a
 /// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
@@ -1884,11 +1885,27 @@ fn reclaim_orphans_at_start(
                 history.retain(|e| judges_items_of(clone, e));
                 Ok(history)
             });
+            let mut judged = std::collections::HashMap::new();
+            let mut last_run = |item: &str, exists: bool| {
+                let history = (*history).as_ref().map_err(String::clone)?;
+                let judge = || match exists {
+                    true => item_landed(repo, item, history).map(drop),
+                    false => item_run_done(item, history),
+                };
+                let verdict = judged.entry(item.to_string()).or_insert_with(judge);
+                Ok(verdict.clone())
+            };
             match unheld {
                 Ok(unheld) => {
                     for (branch, tip) in &unheld {
                         if let Some(line) = reap_dead_run_branch(
-                            repo, branch, tip, &own, &lifecycle, &history, &declared,
+                            repo,
+                            branch,
+                            tip,
+                            &own,
+                            &lifecycle,
+                            &mut last_run,
+                            &declared,
                         ) {
                             say(&line);
                         }
@@ -3644,7 +3661,8 @@ mod tests {
     /// recorded by hand in any clone, and a gone item's last run must read done, base or none, for
     /// the branch to be deleted, its line naming the restore; every other answer, an archive that is unreadable or another log's among them, keeps it, named. Two
     /// branches going to a last run are each judged, in name order whichever started first,
-    /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
+    /// on that one read of each kind and, where they are of one item, on one judging of it, whatever
+    /// its base takes meanwhile. A deletion git refuses keeps the branch, a branch
     /// another tree holds is not judged, a repository with no unheld unit branch is read no
     /// further than `read_own_run` reads it, and a directory holding no repository says the one
     /// line that nothing was judged. Another clone's runs on the record say nothing of this one's
@@ -3653,9 +3671,9 @@ mod tests {
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
             archive_not_the_logs, git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line,
-            landed_by_hand, run_git, seed_another_history, unreadable_archive, write_file,
-            CountedRead, ReadCountingStore, GONE_AND_NOT_DONE, NOT_A_DATABASE,
-            NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
+            landed_by_hand, no_commit_is_the_item, run_git, seed_another_history,
+            unreadable_archive, write_file, CountedRead, ReadCountingStore, GONE_AND_NOT_DONE,
+            NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
         };
         use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
         /// The base every run but one whose corner is a missing base records.
@@ -3794,7 +3812,11 @@ mod tests {
             /// its own the item lacks: why the sweep keeps it, said before `rigger/u/u1`'s
             /// line, its `{tip}` that commit.
             beside: Option<&'static str>,
-            /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
+            /// The base takes the item as soon as the sweep has said the first branch's line: one start
+            /// judges an item once.
+            taken_since: bool,
+            /// `{tip}` is the branch's tip, `{off_base}` why an item off [`BASE`] is kept,
+            /// `{unreadable}` the error of an archive that is no
             /// database, `{another_logs}` the words for another log's, `{refused}` git's words and `{restore}` [`RESTORE`].
             said: Said,
             /// The reads made beyond `read_own_run`'s, in order.
@@ -3811,6 +3833,7 @@ mod tests {
             archive: Archive::Absent,
             ref_locked: false,
             beside: None,
+            taken_since: false,
             said: Said::Nothing,
             reads: &[],
         };
@@ -3819,6 +3842,8 @@ mod tests {
         const HELD: &str = "of earlier run r0, whose tip {tip} its item rigger/item/1-old holds";
         const NOT_DONE: &str = "its item rigger/item/1-old lacks its tip {tip}, and run r0 is not \
                                 done; `git branch -D rigger/u/u1` deletes it";
+        const OFF_BASE: &str = "its item rigger/item/1-old lacks its tip {tip}, and {off_base}; \
+                                `git branch -D rigger/u/u1` deletes it";
         const GONE_AND_DONE: &str = "of earlier run r0: its item rigger/item/3-gone is gone and \
                                      its last run reads done{restore}";
         const ABANDONED: &str = "of abandoned run r0: its item rigger/item/1-old lacks its tip \
@@ -3892,10 +3917,30 @@ mod tests {
                     NEW_RUN,
                 ],
                 off_base: true,
-                said: Said::Kept(
-                    "its item rigger/item/1-old lacks its tip {tip}, and not on main; `git \
-                     branch -D rigger/u/u1` deletes it",
+                said: Said::Kept(OFF_BASE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name:
+                    "two unlanded branches of an item off its base, which takes the item once the \
+                       first is judged",
+                events: &[
+                    OLD_RUN,
+                    START,
+                    Ev::Started("u0"),
+                    Ev::Run("r0-again", OLD, BASE),
+                    Ev::Started("u2"),
+                    Ev::Integrated("u2"),
+                    NEW_RUN,
+                ],
+                off_base: true,
+                beside: Some(
+                    "its item rigger/item/1-old lacks its tip {tip}, and {off_base}; `git branch \
+                     -D rigger/u/u0` deletes it",
                 ),
+                taken_since: true,
+                said: Said::Kept(OFF_BASE),
                 reads: HISTORY,
                 ..ROW
             },
@@ -4170,6 +4215,7 @@ mod tests {
                 let tree = format!("{ITEM}^{{tree}}");
                 let own = git_out(&root, &["commit-tree", "-m", "beside", "-p", ITEM, &tree]);
                 git_ok(&root, &["branch", BESIDE, &own]);
+                let why = why.replace("{off_base}", &no_commit_is_the_item(BASE));
                 kept_branch_line(BESIDE, &why.replace("{tip}", &own))
             });
             let has_branch = !matches!(row.tree, Tree::NoBranch | Tree::NoRepository);
@@ -4244,7 +4290,12 @@ mod tests {
                 &|live| {
                     with_archived_episodes(log.to_str().unwrap(), &StoreSelection::Sqlite, live)
                 },
-                &mut |line| lines.push(line.to_string()),
+                &mut |line| {
+                    lines.push(line.to_string());
+                    if row.taken_since && line.contains(BESIDE) {
+                        git_ok(&root, &["branch", "-f", BASE, ITEM]);
+                    }
+                },
             );
 
             let [present, beside_present] = [branch, BESIDE].map(|branch| {
@@ -4274,6 +4325,7 @@ mod tests {
             .map(|line| {
                 line.replace("{restore}", RESTORE)
                     .replace("{tip}", &tip)
+                    .replace("{off_base}", &no_commit_is_the_item(BASE))
                     .replace(
                         "{unreadable}",
                         &unreadable_archive(archive.display(), NOT_A_DATABASE),

@@ -391,22 +391,24 @@ fn watch_streaming_survives_a_transient_store_read_failure_and_recovers() {
     assert!(child.try_wait().expect("try_wait").is_none());
 
     // Phase 2: corrupt the store mid-stream (the exact fault a torn or racing write can leave
-    // behind) - a store-read failure squarely inside `watch_poll`'s own fallible operations.
-    std::fs::write(&db_path, b"not a database, deliberately corrupted mid-poll")
-        .expect("corrupt the store");
-
+    // behind) - a store-read failure squarely inside `watch_poll`'s own fallible operations. A poll
+    // still at work, the first one on a busy machine, may write the store whole over it, so the
+    // store is corrupted anew until a poll meets it.
+    //
     // Phase 3: the process must survive the failing poll(s), reporting the failure on stderr
-    // rather than dying silently or propagating it out of the process.
-    let err_line = err_rx
-        .recv_timeout(Duration::from_secs(5))
-        .ok()
-        .and_then(Result::ok)
-        .expect(
-            "a transient store-read failure must be reported on stderr, not silently swallowed",
-        );
+    // rather than dying silently or propagating it out of the process. The watch's message reader
+    // and its look for landings report the same store on lines of their own, in no fixed order.
+    let reported = (0..10).any(|_| {
+        std::fs::write(&db_path, b"not a database, deliberately corrupted mid-poll")
+            .expect("corrupt the store");
+        std::iter::from_fn(|| err_rx.recv_timeout(Duration::from_secs(2)).ok())
+            .take(5)
+            .map_while(Result::ok)
+            .any(|line| line.starts_with("rigger: watch: poll failed, will retry: "))
+    });
     assert!(
-        err_line.contains("watch") && err_line.contains("poll"),
-        "stderr must name the poll failure: {err_line}"
+        reported,
+        "a transient store-read failure must be reported on stderr, not silently swallowed"
     );
     assert!(
         child.try_wait().expect("try_wait").is_none(),

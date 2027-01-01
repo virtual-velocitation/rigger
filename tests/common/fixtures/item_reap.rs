@@ -93,6 +93,12 @@ pub fn landed_by_hand(run: &str, base: &str) -> Event {
 pub const HOLDS_LATER_COMMITS: &str =
     "it holds commits made after the landing of run r1 was recorded";
 
+/// Why an item is kept where no commit its base `base` gained after the item's tip is the item (spec
+/// 317).
+pub fn no_commit_is_the_item(base: &str) -> String {
+    format!("no commit of the base {base} made after its tip is the item")
+}
+
 /// The whole line the reap gives when it keeps `item`, saying `why`.
 pub fn item_kept_line(item: &str, why: &str) -> String {
     format!("kept the item {item}: {why}")
