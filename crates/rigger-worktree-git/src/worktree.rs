@@ -14094,7 +14094,7 @@ mod tests {
         const TWO: &[Made] = &[(Some(0), 1), (Some(1), 2)];
         const THREE: &[Made] = &[(Some(0), 1), (Some(1), 2), (Some(2), 3)];
         type Row<'a> = (&'a str, &'a str, &'a [Made], &'a [Option<&'a str>]);
-        let rows: [Row; 45] = [
+        let rows: [Row; 50] = [
             ("item a=1; base o=1", "base", ONE, &[None]),
             (
                 "item a=1; item b=1; squash; base o=1",
@@ -14301,6 +14301,44 @@ mod tests {
                 "base",
                 &[(Some(1), 2), (Some(2), 3)],
                 &[Some("base b=2"); 2],
+            ),
+            // The last rewrote lines of two before it: in two files, in one, taken before the rest, and
+            // where the one in between is not asked of or wrote more than was rewritten.
+            (
+                "item c=1; item a=1; item b=1; item a=2 b=2; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("squash"); 3],
+            ),
+            (
+                "base f=a.b.c.d.e.f.g; item c=1; item f=A.b.c.d.e.f.g; item f=A.b.c.d.e.f.G; \
+                 item f=X.b.c.d.e.f.Y; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("squash"); 3],
+            ),
+            (
+                "item a=1; item b=1; item c=1; item a=2 b=2; base a=2 b=2; base c=1",
+                "base",
+                &[(Some(0), 1), (Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[
+                    Some("base a=2 b=2"),
+                    Some("base a=2 b=2"),
+                    Some("base c=1"),
+                    Some("base a=2 b=2"),
+                ],
+            ),
+            (
+                "item c=1; item a=1; item b=1; item a=2 b=2; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(3), 4)],
+                &[Some("squash"); 2],
+            ),
+            (
+                "item c=1; item a=1; item b=1 o=1; item a=2 b=2; base a=2 b=2; base o=1",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=2 b=2"), Some("base o=1"), Some("base a=2 b=2")],
             ),
             // The second rewrote a line another had changed since the first, which git cannot merge onto
             // the first's, and the third rewrote the first's other line.
