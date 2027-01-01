@@ -493,6 +493,37 @@ fn a_reset_killed_before_the_delete_leaves_blocks_every_reader_reads_and_the_nex
     assert_eq!(ran.answers("r01", "read"), before);
 }
 
+/// THE LOG KEEPS WHAT A BLOCK DAMAGED SINCE HOLDS: given a reset that stopped once its blocks were
+/// written and before the log let their rows go, and one of those blocks damaged since, when the next
+/// reset runs, then it stops, naming the archive and the block that does not open; the log, the blocks
+/// and the sealed places are as they were; and once that archive is moved aside, the next reset seals
+/// every row anew and the ended runs read as before.
+#[test]
+fn a_reset_run_again_beside_a_block_damaged_since_deletes_no_row_from_the_log() {
+    for of_starts in [true, false] {
+        let ran = Ran::of(3);
+        let before = ran.answers("r01", "absent");
+        let (kept, due) = ran.split(2, 3);
+        ran.refuse_deletes("events.db", "events", true);
+        assert_eq!(ran.reset(), Err(stopped("stopped here")));
+        ran.refuse_deletes("events.db", "events", false);
+        let (starts, others) = ran.blocks();
+        let damaged = if of_starts { &starts[0] } else { &others[0] };
+        ran.damage(damaged);
+        let standing = || (ran.as_stored(), read_run_events(ran.root()));
+        let stood = standing();
+        assert!(stood.1 == ran.whole, "the log holds every record");
+
+        assert_eq!(ran.reset(), Err(stopped(&does_not_open(damaged))));
+
+        assert!(standing() == stood, "{damaged:?}: it left a change");
+        drop(move_the_archive_aside(ran.root()));
+        ran.reset_moves(due.len());
+        assert_eq!(ran.places(), (kept, due));
+        assert_eq!(ran.answers("r01", "read"), before);
+    }
+}
+
 /// THE NEWEST BLOCK IS NEVER LOST: given an archive a reset wrote and a run ended since, when the next
 /// reset stops while it rewrites the newest block, or finds that block damaged, then it stops, naming
 /// the archive; the blocks and the due rows are as they were, each record held once; and where nothing

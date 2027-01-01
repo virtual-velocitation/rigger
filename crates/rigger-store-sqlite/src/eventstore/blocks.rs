@@ -809,6 +809,72 @@ mod tests {
         assert_eq!(as_stored(&archive), stood);
     }
 
+    /// A ROW SEALED EARLIER IS PASSED OVER ONLY WHERE IT STILL READS, since its place in `sealed` says that
+    /// it was sealed once: the block that holds it, a full one too, opens and holds a record equal to it,
+    /// or the sealing is refused and nothing changed. A damaged block that holds none of the rows refuses
+    /// nothing, though their places lie among its own.
+    #[test]
+    fn a_row_sealed_earlier_is_passed_over_only_where_its_block_still_holds_it() {
+        const LIMIT: usize = 2000;
+        let [one, two, three, five, seven] = [1, 2, 3, 5, 7].map(|at| start(at, "a"));
+        let four = verdict(4, "a");
+        let mut differing = three.clone();
+        differing.data = b"{}".to_vec();
+        let mut foreign = differing.clone();
+        foreign.id = "of another log".into();
+        let damage =
+            |id| format!("UPDATE blocks SET frame = zeroblob(bytes_after) WHERE id = {id}");
+        let broken =
+            |id| format!("event store: block {id} does not open: Unknown frame descriptor");
+        // (what was done to the blocks, the rows handed in again, why they are refused)
+        let cases: [(String, Vec<&Event>, Option<String>); 10] = [
+            (
+                String::new(),
+                vec![&one, &two, &three, &four, &five, &seven],
+                None,
+            ),
+            (String::new(), vec![&foreign], None),
+            (
+                String::new(),
+                vec![&differing],
+                Some("event store: block 2 does not hold the record at 3 as the log does".into()),
+            ),
+            (damage(1), vec![&one], Some(broken(1))),
+            (damage(1), vec![&two, &five], Some(broken(1))),
+            (damage(1), vec![&two, &three, &four, &seven], None),
+            (damage(2), vec![&one, &three], Some(broken(2))),
+            (damage(2), vec![&one, &four, &five, &seven], None),
+            (damage(3), vec![&one, &seven], Some(broken(3))),
+            (
+                "DELETE FROM blocks WHERE id = 2".into(),
+                vec![&three],
+                Some("event store: no block holds the record sealed at 3".into()),
+            ),
+        ];
+        for (done, rows, refused) in cases {
+            let mut archive = empty();
+            for sealed in [&[&one, &five][..], &[&two, &three], &[&seven], &[&four]] {
+                let sealed: Vec<Event> = sealed.iter().copied().cloned().collect();
+                reset(&mut archive, &sealed, LIMIT).unwrap();
+            }
+            // The first two are full, and the places of the second lie among the first's.
+            let entry = |first, last, records| ("a".to_string(), first, last, records);
+            assert_eq!(
+                entries(&archive, TYPE_SPAWN_REQUESTED),
+                [entry(1, 5, 2), entry(2, 3, 2), entry(7, 7, 1)]
+            );
+            archive.execute_batch(&done).unwrap();
+            let stood = as_stored(&archive);
+
+            let again: Vec<Event> = rows.into_iter().cloned().collect();
+            let answer = reset(&mut archive, &again, LIMIT);
+
+            let case = format!("{done:?}, {:?}", positions_of(&again));
+            assert_eq!(answer, refused.map_or(Ok(()), Err), "{case}");
+            assert_eq!(as_stored(&archive), stood, "{case}");
+        }
+    }
+
     /// A block takes the next record while its bytes are under the limit and none once they reach it,
     /// and how many blocks there are is the same whether the records come in one reset or in one each. A
     /// full one is never written again.
