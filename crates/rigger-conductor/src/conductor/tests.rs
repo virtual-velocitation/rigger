@@ -52930,14 +52930,14 @@ fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
             "s",
             sdet_lane_cfg(false),
             &[][..],
-            format!("no account of its piece and {}", no_answer(&silent)),
+            format!("{} and {}", of.lacking(), no_answer(&silent)),
             MISSED_ACCOUNT.to_string() + &silent_on(&["feature.rs"], false),
         ),
         AccountOf::Run => (
             "checkin",
             fan_out_checkin_cfg("ok", "ok"),
             &SWEEP_CRITERIA[..1],
-            "no closing account of the run".to_string(),
+            of.lacking().to_string(),
             MISSED_CLOSING_ACCOUNT.to_string(),
         ),
     };
@@ -53094,7 +53094,8 @@ fn every_hand_back_needs_an_account_of_its_own() {
     };
     assert!(halt.contains("\nIt ended so 3 times. "), "{halt}");
     let lacks = format!(
-        "(no account of its piece and {})",
+        "({} and {})",
+        AccountOf::Piece.lacking(),
         no_answer(&["feature.rs".into()])
     );
     assert!(halt.contains(&lacks), "{halt}");
@@ -54087,7 +54088,8 @@ fn a_lane_that_leaves_a_file_unanswered_loses_and_its_group_says_which() {
                 !reason.contains(&outage),
                 "{case}: not every lane crashed: {reason}"
             );
-            let some_crashed = reason.contains("crashed or lost to infrastructure");
+            let (_, crashed) = outage.split_once(" 2 ").expect("it counts the lanes");
+            let some_crashed = reason.contains(crashed);
             assert_eq!(some_crashed, lanes.contains(&Crashes), "{case}: {reason}");
             let failed = count_of_type(&events, ledger::TYPE_UNIT_FAILED);
             assert_eq!(failed, usize::from(lanes.contains(&Rejected)), "{case}");
