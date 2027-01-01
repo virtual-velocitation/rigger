@@ -2,8 +2,8 @@
 //! `meeting: true`, its reviewers and its builder in stand-in sessions that stay open behind every layer
 //! `rigger run` starts a session through. GIVEN what each seat says turn by turn, WHEN the operator runs
 //! the project, THEN the turns are asked for in exchanges, each seat has one session, what a turn was
-//! given is what the others said, what the builder changes there is gated, given to every reviewer and
-//! landed, the decider is called only for what the room could not settle, `rigger status` names who
+//! given is what the others said, what the builder changes there is answered for, gated, given to every
+//! reviewer and landed, the decider is called only for what the room could not settle, `rigger status` names who
 //! checked the piece, `rigger stats` says what the meetings did, and `rigger replay` holds them again from
 //! the record. So it ends too where a seat's session
 //! dies, where the driver does, where an operator holds the run, and where no session outlives its turn.
@@ -25,9 +25,9 @@ use common::fixtures::{
 };
 use common::is_running;
 use common::repo::{
-    critique_stub_dies, critique_stub_given, critique_stub_leaves, critique_stub_seat,
-    end_critique_stub_after_each_turn, flag_value, hold_critique_turns, hook_words, words_in,
-    write_critique_stub, StubEnds, StubHold,
+    critique_stub_dies, critique_stub_given, critique_stub_leaves, critique_stub_records,
+    critique_stub_seat, end_critique_stub_after_each_turn, flag_value, hold_critique_turn,
+    hold_critique_turns, hook_words, words_in, write_critique_stub, StubEnds, StubHold,
 };
 
 use rigger::conductor::{is_settle_record, unit_branch, unit_of_gate_key, META_WORKTREE_SHA};
@@ -36,7 +36,7 @@ use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
-use rigger_conductor::prompt_surface::REVIEW_ANSWER;
+use rigger_conductor::prompt_surface::{FILES_SILENT, REVIEW_ANSWER};
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
 use rigger_domain::prompt_surface::fill;
 use serde_json::{json, Value};
@@ -59,6 +59,9 @@ const HELD: &str = "For the decider: the fault is in the piece that landed befor
 const POINT: &str = "The bound is off by one.";
 const OTHER_POINT: &str = "No test covers eight.";
 const ANSWER: &str = "It stands: the loop ends at seven.";
+
+/// What an answer of the builder's in the room says a file is for.
+const IS_FOR: &str = "Where the loop ends.";
 
 /// What the gate `mended` says of a tree whose `change.rs` is broken, and what a broken and a mended one
 /// hold.
@@ -107,6 +110,10 @@ struct Play<'a> {
     /// What a turn leaves in its tree: the seat, which of its turns over every attempt, counted from 0,
     /// the path, and what it holds.
     leaves: &'a [(&'a str, usize, &'a str, &'a str)],
+    /// The files that turns of the builder's, counted as in `leaves`, tell its account again with an answer
+    /// about, one that names none telling nothing. Every other turn that leaves a file tells it with an answer
+    /// about each file of its tree, and one that leaves none tells nothing.
+    tells: &'a [(usize, &'a [&'a str])],
     /// Whether the piece is raced by a group of two lanes.
     is_raced: bool,
     /// The turns a seat's session dies in ([`critique_stub_dies`]).
@@ -137,6 +144,7 @@ fn set_up(play: Play) -> Met {
         api_refuses,
         outage,
         leaves,
+        tells,
         is_raced,
         dies,
         ends_each_turn,
@@ -187,6 +195,16 @@ stages:
     }
     for (seat, turn, path, holds) in leaves {
         critique_stub_leaves(seats.path(), seat, *turn, path, holds);
+        if *seat == BUILDER {
+            critique_stub_records(seats.path(), seat, *turn, "record_account solo");
+        }
+    }
+    for (turn, files) in tells {
+        let told = match files {
+            [] => ":".to_string(),
+            files => emit_answers("solo", &answers_about(files)),
+        };
+        critique_stub_records(seats.path(), BUILDER, *turn, &told);
     }
     for (seat, turns) in dies {
         critique_stub_dies(seats.path(), seat, turns);
@@ -258,6 +276,7 @@ fn taken_by_the_seats(seats: &Path) -> String {
         mkfifo "$here/messages.$$"
         exec 4<&0
         {{ printf '%s\n' "$first"; cat; }} <&4 >"$here/messages.$$" 2>/dev/null 3>&- 4<&- &
+        export RIGGER_TEST_TURN="$RIGGER_SPAWN"
         export RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0"
         exec '{seats}' "$@" <"$here/messages.$$" >&3 3>&- 4<&- ;;
 "#,
@@ -423,10 +442,16 @@ impl Met {
     }
 }
 
+/// What an account of `solo` answers about each of `files`.
+fn answers_about(files: &[&str]) -> Value {
+    let answer = |path: &&str| json!({"path": path, "account": IS_FOR});
+    files.iter().map(answer).collect()
+}
+
 /// What the builder of a piece that [`Play::confirms`] answers about the two files it changed.
 fn answers_in_the_room() -> Value {
     json!([
-        {"path": "feature.rs", "account": "Where the loop ends."},
+        {"path": "feature.rs", "account": IS_FOR},
         {"path": "base.rs", "holds": true},
     ])
 }
@@ -597,7 +622,7 @@ fn every_seat_and_the_decider_are_given_each_answer_and_the_account_one_confirms
         ("account", ""),
     ];
     let holds = fill(REVIEW_ANSWER, &holds);
-    let written = answer_given("feature.rs", "Where the loop ends.");
+    let written = answer_given("feature.rs", IS_FOR);
     let seated = |seat| (seat, critique_stub_given(met.seats.path(), seat, 0));
     let decides = (
         "the decider",
@@ -759,6 +784,138 @@ fn what_the_builder_changes_is_gated_then_given_to_every_reviewer_and_lands() {
             assert!(!given.contains("BROKEN"), "{seat} was given {given}");
         }
     }
+}
+
+/// GIVEN a builder that changes files in its meeting, of a piece built alone or by the first of two lanes,
+/// WHEN the run is driven, THEN each file its account has no answer for is asked of it alone, before any gate
+/// runs or any reviewer is asked, and again while it records nothing, one it answered before and no longer
+/// does included; once it answers for every one the gates run, every reviewer is given the new answers and the
+/// piece lands with no attempt charged. One that changes a test alone is asked nothing. Where it never answers
+/// no gate runs: the attempt fails naming the file, or its lane loses and the other lands.
+#[test]
+fn a_file_the_builder_changes_in_its_meeting_is_answered_for_before_any_gate_or_reviewer() {
+    const ALL: &[&str] = &["feature.rs", "other.rs", "change.rs"];
+    const CHANGE: &[&str] = &["change.rs"];
+    const NO_FILE: &[&str] = &[];
+    struct Row<'a> {
+        name: &'a str,
+        leaves: &'a [&'a str],
+        /// The files each turn of the builder's answers for, one that names none recording nothing.
+        tells: &'a [&'a [&'a str]],
+        /// The files each of those turns is asked about.
+        asked_about: &'a [&'a [&'a str]],
+        is_answered: bool,
+    }
+    let rows = [
+        Row {
+            name: "one file its account answers and one it does not",
+            leaves: &["change.rs", "other.rs"],
+            tells: &[&["feature.rs", "other.rs"], ALL],
+            asked_about: &[&[], CHANGE],
+            is_answered: true,
+        },
+        Row {
+            name: "a reply that records nothing",
+            leaves: CHANGE,
+            tells: &[&[], &[], ALL],
+            asked_about: &[&[], CHANGE, CHANGE],
+            is_answered: true,
+        },
+        Row {
+            name: "an account told again without an earlier answer",
+            leaves: CHANGE,
+            tells: &[CHANGE, ALL],
+            asked_about: &[&[], &["feature.rs"]],
+            is_answered: true,
+        },
+        Row {
+            name: "a test alone",
+            leaves: &["tests/ends.rs"],
+            tells: &[&[]],
+            asked_about: &[&[]],
+            is_answered: true,
+        },
+        Row {
+            name: "never answered",
+            leaves: CHANGE,
+            tells: &[NO_FILE; 8],
+            asked_about: &[&[], CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE, CHANGE],
+            is_answered: false,
+        },
+    ];
+    for (row, is_raced) in rows.iter().flat_map(|row| [(row, false), (row, true)]) {
+        let leaves = row.leaves.iter().map(|path| (BUILDER, 0, *path, MENDED));
+        let leaves: Vec<_> = leaves.collect();
+        let tells: Vec<_> = row.tells.iter().copied().enumerate().collect();
+        let met = meet(Play {
+            max_retries: 1,
+            says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+            verdict: APPROVES,
+            leaves: &leaves,
+            tells: &tells,
+            is_raced,
+            ..Play::default()
+        });
+        let output = format!("{}, raced: {is_raced}: {}", row.name, met.output);
+        let charged = match row.is_answered || is_raced {
+            true => vec![],
+            false => vec!["unanswered".to_string()],
+        };
+        let lands = charged.is_empty();
+        assert_eq!((met.landed(), met.charged()), (lands, charged), "{output}");
+
+        let turns = 1..=row.tells.len() as u32;
+        let mut expected = reviewers(1);
+        expected.extend(turns.map(|n| turn(BUILDER, 0, n)));
+        if row.is_answered {
+            expected.extend([green(), reviewers(2)].concat());
+        }
+        let told = met.told();
+        let seated = turn("lens:arch", 0, 1);
+        let met_at = told.iter().position(|id| *id == seated);
+        let mut told = told[met_at.expect(&output)..].to_vec();
+        if is_raced && !row.is_answered {
+            // The other lane's gates and meeting follow.
+            let others = told.split_off(expected.len());
+            assert_eq!(others[..2], green(), "{output}");
+            assert_eq!(others[2], turn("lens:arch", 1, 1), "{output}");
+        }
+        assert_eq!(told, expected, "{output}");
+
+        for (n, files) in row.asked_about.iter().enumerate() {
+            let given = critique_stub_given(met.seats.path(), BUILDER, n);
+            assert_eq!(asked_about(&given), *files, "turn {n}: {given}: {output}");
+        }
+        for path in ["change.rs", "other.rs", "tests/ends.rs"] {
+            let lands = row.is_answered && row.leaves.contains(&path);
+            let has_landed = met.holds(NO_SPEC_ITEM, path).is_some();
+            assert_eq!(has_landed, lands, "{path}: {output}");
+        }
+        if row.is_answered {
+            for seat in REVIEWERS {
+                let given = critique_stub_given(met.seats.path(), seat, 1);
+                for path in *row.tells.last().unwrap() {
+                    let answer = answer_given(path, IS_FOR);
+                    assert!(given.contains(&answer), "{seat}: {path} in {given}");
+                }
+            }
+        } else if !is_raced {
+            let failed = run_payloads(met.project.path(), TYPE_UNIT_FAILED);
+            assert_eq!(failed[0]["unanswered"], json!(CHANGE), "{output}");
+        }
+    }
+}
+
+/// The files the message `given` to a builder in its meeting names as left with no answer that fits.
+fn asked_about(given: &str) -> Vec<&str> {
+    let (opens, _) = FILES_SILENT.split_once("{files}").unwrap();
+    let Some((_, told)) = given.split_once(opens.trim_start()) else {
+        return Vec::new();
+    };
+    let of_the_files = told.lines().take_while(|line| line.starts_with(['-', ' ']));
+    of_the_files
+        .filter_map(|line| line.strip_prefix("- "))
+        .collect()
 }
 
 /// GIVEN a decider that rejects a piece whose reviewer kept its point through all eight asks, WHEN the run is
@@ -1260,7 +1417,8 @@ fn rigger_replay_holds_a_meeting_again_from_the_words_on_record() {
 }
 
 /// GIVEN a meeting whose driver dies with a reviewer at work, with the builder's change in the tree and in no
-/// commit, with a gate at work on that change, or with its decider still to be called, or whose driver ends as
+/// commit, with the builder at work on the answer it was asked for about that change (spec 221), which it is
+/// then asked for again, with a gate at work on that change, or with its decider still to be called, or whose driver ends as
 /// the API refuses a reviewer's turn, which holds the run until its release, WHEN the operator runs
 /// the project again, THEN it ends as an unbroken run does: the change lands by the one decider, uncharged,
 /// no turn that has its words is asked again, no gate that has its verdict on that commit runs again, a
@@ -1277,6 +1435,8 @@ fn a_meeting_outlives_its_driver() {
     enum Ends<'a> {
         /// Its death with this seat at work, or this gate, and these turns on record.
         AtWork(&'a str, Vec<String>),
+        /// Its death with the builder at work on its second turn.
+        Answering,
         /// The log's refusal of its request of this spawn.
         Asking(&'a str),
         /// The API's refusal to start this spawn.
@@ -1285,6 +1445,8 @@ fn a_meeting_outlives_its_driver() {
     struct Row<'a> {
         name: &'a str,
         ends: Ends<'a>,
+        /// The files the builder's turns answer for ([`Play::tells`]).
+        tells: &'a [(usize, &'a [&'a str])],
         /// What ran on the piece and who was asked, in order, before the decider was.
         told: Vec<String>,
         again: Vec<(String, String)>,
@@ -1313,6 +1475,7 @@ fn a_meeting_outlives_its_driver() {
         Row {
             name: "a reviewer's turn refused by the API",
             ends: Ends::Refused(&refused),
+            tells: &[],
             told: told_anew(),
             again: seated_anew(),
         },
@@ -1324,13 +1487,16 @@ fn a_meeting_outlives_its_driver() {
                     .map(|seat| turn(seat, 0, 1))
                     .to_vec(),
             ),
+            tells: &[],
             told: told_anew(),
             again: seated_anew(),
         },
         Row {
             name: "the change in no commit",
             ends: Ends::AtWork(BUILDER, reviewers(1)),
-            told: [built(), answers(1), green(), answers(2), reviewers(2)].concat(),
+            tells: &[],
+            // It is unanswered too, so the builder is asked again before a gate runs on it.
+            told: [built(), answers(1), answers(2), green(), reviewers(2)].concat(),
             again: [
                 all_again(),
                 vec![(turn(BUILDER, 0, 2), format!("solo/{BUILDER}#0"))],
@@ -1338,14 +1504,33 @@ fn a_meeting_outlives_its_driver() {
             .concat(),
         },
         Row {
+            name: "the change asked about and not answered for",
+            ends: Ends::Answering,
+            tells: &[(0, &[]), (1, &["feature.rs", "change.rs"])],
+            told: [
+                built(),
+                [answers(1), answers(2), answers(3)].concat(),
+                green(),
+                reviewers(2),
+            ]
+            .concat(),
+            again: [
+                all_again(),
+                vec![(turn(BUILDER, 0, 3), format!("solo/{BUILDER}#0"))],
+            ]
+            .concat(),
+        },
+        Row {
             name: "a gate at work on the change",
             ends: Ends::AtWork("mended", vec![turn(BUILDER, 0, 1)]),
+            tells: &[],
             told: [built(), answers(1), green(), reviewers(2)].concat(),
             again: all_again(),
         },
         Row {
             name: "the decider still to be called",
             ends: Ends::Asking(&decides),
+            tells: &[],
             told: [built(), answers(1), green(), reviewers(2)].concat(),
             again: vec![],
         },
@@ -1353,7 +1538,7 @@ fn a_meeting_outlives_its_driver() {
     for row in rows {
         let name = row.name;
         let (refused, api_refuses) = match row.ends {
-            Ends::AtWork(..) => (None, None),
+            Ends::AtWork(..) | Ends::Answering => (None, None),
             Ends::Asking(spawn) => (Some(spawn), None),
             Ends::Refused(spawn) => (None, Some(spawn)),
         };
@@ -1362,13 +1547,21 @@ fn a_meeting_outlives_its_driver() {
             says: &[("lens:arch", &[POINT, HELD]), (BUILDER, &[ANSWER])],
             verdict: APPROVES,
             leaves: MENDS,
+            tells: row.tells,
             refused,
             api_refuses,
             ..Play::default()
         });
-        if let Ends::AtWork(at_work, spoken) = &row.ends {
-            let hold = hold_critique_turns(met.seats.path(), Some(at_work));
-            let driver = met.drive_until(&hold, spoken);
+        let seats = met.seats.path();
+        let held = match &row.ends {
+            Ends::AtWork(at_work, spoken) => {
+                Some((hold_critique_turns(seats, Some(at_work)), spoken.clone()))
+            }
+            Ends::Answering => Some((hold_critique_turn(seats, BUILDER, 1), answers(1))),
+            _ => None,
+        };
+        if let Some((hold, spoken)) = held {
+            let driver = met.drive_until(&hold, &spoken);
             let pid = hold.pid().unwrap();
             #[cfg(unix)]
             let held = common::OwnedPid::new(pid);
@@ -1379,7 +1572,7 @@ fn a_meeting_outlives_its_driver() {
             let is_over = wait_until_for(2400, || !is_running(pid));
             assert!(is_over, "{name}: what was at work has ended");
             hold.release();
-            if *at_work == BUILDER {
+            if matches!(row.ends, Ends::AtWork(BUILDER, _)) {
                 // So what lands is what the builder cut short had changed.
                 let leaves = met.seats.path().join("bin/leaves");
                 std::fs::remove_dir_all(leaves).unwrap();

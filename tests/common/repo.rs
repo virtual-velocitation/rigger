@@ -241,6 +241,15 @@ pub fn critique_stub_leaves(work: &Path, seat: &str, turn: usize, path: &str, ho
     std::fs::write(left, holds).unwrap();
 }
 
+/// Have the turn `turn` of `seat` under the critique stub in `work`, counted as [`critique_stub_leaves`]
+/// counts it, run the shell `records` before it answers: as the spawn of a piece's meeting its session was
+/// started as, with what `launch-args.sh` defines.
+pub fn critique_stub_records(work: &Path, seat: &str, turn: usize, records: &str) {
+    let of_the_seat = work.join("bin").join("records").join(seat);
+    std::fs::create_dir_all(&of_the_seat).unwrap();
+    std::fs::write(of_the_seat.join(turn.to_string()), records).unwrap();
+}
+
 /// How many sessions of the critique stub under `work` were started.
 pub fn critique_stub_spawns(work: &Path) -> usize {
     std::fs::read_to_string(work.join("bin").join(CRITIQUE_SPAWNS))
@@ -329,6 +338,14 @@ pub fn hold_critique_turns(work: &Path, seat: Option<&str>) -> StubHold {
         held: bin.join(held),
     };
     std::fs::write(&hold.hold, "").unwrap();
+    hold
+}
+
+/// [`hold_critique_turns`] for the turn `turn` of `seat` alone, counted from 0 over every session of the
+/// seat: the turns before it and after it go on.
+pub fn hold_critique_turn(work: &Path, seat: &str, turn: usize) -> StubHold {
+    let hold = hold_critique_turns(work, Some(seat));
+    std::fs::write(&hold.hold, turn.to_string()).unwrap();
     hold
 }
 
