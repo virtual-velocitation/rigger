@@ -1234,7 +1234,7 @@ pub struct Reclamation {
     pub compaction_error: Option<String>,
 }
 
-fn be<E: std::fmt::Display>(e: E) -> Error {
+pub(super) fn be<E: std::fmt::Display>(e: E) -> Error {
     Error::Backend(e.to_string())
 }
 

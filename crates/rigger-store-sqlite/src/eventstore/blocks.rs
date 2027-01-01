@@ -1,45 +1,394 @@
 //! BLOCKS (spec 237): the records of ended runs, sealed many to a compressed block in a sqlite file
-//! that holds nothing else of them but each block's index entry and the position and id of each record.
+//! that holds nothing else of them but each block's index entry ([`Block`]) and the position and id of
+//! each sealed record. An agent's starts are in blocks of their own and every other record in others,
+//! so a read that wants no start opens none.
+//!
+//! Every block but the newest of its kind has reached the limit it was sealed under, and is never
+//! written again. [`seal`] takes the newest in while it has not, so the number of blocks and their size
+//! are the same however often a person resets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::iter::Peekable;
+use std::vec::IntoIter;
 
-use rigger_domain::eventstore::{Error, Event, Position, TypeSelection};
-use rusqlite::{Connection, Transaction};
+use rigger_domain::eventstore::{
+    from_nanos, to_nanos, Error, Event, Position, Revision, TypeSelection,
+};
+use rigger_domain::run::live::said_run;
+use rigger_domain::spawn::TYPE_SPAWN_REQUESTED;
+use rusqlite::{params, Connection, Row, Transaction};
 
-/// A block's index entry.
+use super::frame::{framed_long, opened};
+use super::sqlite::be;
+
+/// The format of the blocks this rigger writes, and the one it reads: a zstd frame over each record's
+/// JSON line ([`encode`]) and, after the line, its data.
+const FORMAT: i64 = 1;
+
+/// The frame is the last column, so a read of the entries alone reads none of it.
+const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS blocks (
+  id           INTEGER PRIMARY KEY,
+  format       INTEGER NOT NULL,
+  runs         TEXT NOT NULL,
+  types        TEXT NOT NULL,
+  first        INTEGER NOT NULL,
+  last         INTEGER NOT NULL,
+  records      INTEGER NOT NULL,
+  bytes_before INTEGER NOT NULL,
+  bytes_after  INTEGER NOT NULL,
+  frame        BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sealed (
+  position INTEGER PRIMARY KEY,
+  id       TEXT NOT NULL
+);
+";
+
+/// A block's index entry: what a read picks the block by, and what the block must hold to be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
+    /// Its place among the blocks: a later one is a higher number.
     pub id: i64,
+    /// The runs its records name, an empty one among them where a record names none.
     pub runs: BTreeSet<String>,
     pub types: BTreeSet<String>,
+    /// The positions of its first and its last record. Those of two blocks may overlap.
     pub first: Position,
     pub last: Position,
     pub records: usize,
+    /// Its size before compression and after it.
     pub bytes_before: usize,
     pub bytes_after: usize,
 }
 
-/// Seal `rows` into blocks of at most about `limit` bytes.
+impl Block {
+    /// The entry of a block of `records`, in log order, of these sizes.
+    fn of(id: i64, records: &[Event], bytes_before: usize, bytes_after: usize) -> Self {
+        let each = || records.iter();
+        Block {
+            id,
+            runs: each().map(|record| named_run(record).into()).collect(),
+            types: each().map(|record| record.type_.clone()).collect(),
+            first: records.first().map_or(0, |record| record.position),
+            last: records.last().map_or(0, |record| record.position),
+            records: records.len(),
+            bytes_before,
+            bytes_after,
+        }
+    }
+
+    /// Whether it may hold a record [`read`] hands over for `run` and `types`.
+    pub fn may_hold(&self, run: Option<&str>, types: TypeSelection) -> bool {
+        self.runs.iter().any(|named| may_be_of(named, run))
+            && self.types.iter().any(|type_| admits(types, type_))
+    }
+
+    /// Whether it is a block of starts.
+    fn of_starts(&self) -> bool {
+        self.types.contains(TYPE_SPAWN_REQUESTED)
+    }
+
+    /// The error that it does not open, for `why`.
+    fn does_not_open(&self, why: impl std::fmt::Display) -> Error {
+        be(format!("block {} does not open: {why}", self.id))
+    }
+}
+
+/// The run `record` names, empty where it names none.
+fn named_run(record: &Event) -> &str {
+    said_run(record).flatten().unwrap_or_default()
+}
+
+/// Whether a record that names the run `named` may be of `run`, any run where that is `None`: only its
+/// place in the log says whose a record that names none is.
+fn may_be_of(named: &str, run: Option<&str>) -> bool {
+    run.is_none_or(|run| named.is_empty() || named == run)
+}
+
+fn admits(types: TypeSelection, type_: &str) -> bool {
+    match types {
+        TypeSelection::Only(types) => types.contains(&type_),
+        TypeSelection::Except(types) => !types.contains(&type_),
+    }
+}
+
+/// Seal `rows`, handed in log order, into the blocks of the file `archive` writes to, making the tables
+/// where there are none. A row whose position is sealed already is passed over, whatever its id: the log's
+/// row at a sealed position is the sealed record only where `sealed` holds its id there.
+///
+/// A block takes records until its bytes before compression reach `limit`, which the last of them may
+/// pass, and the next begins. The newest block of a kind, where it has not reached `limit`, is taken into
+/// the first block written of that kind, its records among the rows in log order. Each block is read back
+/// and found equal to the records it was made of before the block it takes the place of is removed.
+///
+/// Nothing stands until the caller commits. On an error, a block to take in that does not open among
+/// them, the caller lets the transaction go, and the file is as it was.
 pub fn seal(
-    _archive: &Transaction,
-    _rows: impl IntoIterator<Item = Result<Event, Error>>,
-    _limit: usize,
+    archive: &Transaction,
+    rows: impl IntoIterator<Item = Result<Event, Error>>,
+    limit: usize,
 ) -> Result<(), Error> {
+    archive.execute_batch(TABLES).map_err(be)?;
+    let mut of_starts = None;
+    let mut of_others = None;
+    for row in rows {
+        let row = row?;
+        let sql = "INSERT OR IGNORE INTO sealed (position, id) VALUES (?1, ?2)";
+        let place = params![row.position, row.id];
+        if archive.execute(sql, place).map_err(be)? == 0 {
+            continue;
+        }
+        let starts = row.type_ == TYPE_SPAWN_REQUESTED;
+        let kind = if starts {
+            &mut of_starts
+        } else {
+            &mut of_others
+        };
+        let filling = match kind {
+            Some(filling) => filling,
+            None => kind.insert(Filling::newest(archive, starts, limit)?),
+        };
+        filling.take(row)?;
+    }
+    for filling in [of_others, of_starts].into_iter().flatten() {
+        filling.finish()?;
+    }
     Ok(())
 }
 
-/// The entry of every block.
-pub fn blocks(_archive: &Connection) -> Result<Vec<Block>, Error> {
-    Ok(Vec::new())
+/// The block of one kind that is being filled.
+struct Filling<'a> {
+    archive: &'a Transaction<'a>,
+    limit: usize,
+    /// The block whose place the written ones take, and its records not yet among `records`.
+    earlier: Option<Block>,
+    of_earlier: Peekable<IntoIter<Event>>,
+    records: Vec<Event>,
+    /// `records`, encoded.
+    bytes: Vec<u8>,
 }
 
-/// The sealed records of `run` and `types`.
+impl<'a> Filling<'a> {
+    /// One that takes in the newest block of its kind where that has not reached `limit`.
+    fn newest(archive: &'a Transaction<'a>, starts: bool, limit: usize) -> Result<Self, Error> {
+        let newest = blocks(archive)?
+            .into_iter()
+            .rfind(|b| b.of_starts() == starts);
+        let earlier = newest.filter(|block| block.bytes_before < limit);
+        let of_earlier = match &earlier {
+            Some(block) => records(archive, block)?,
+            None => Vec::new(),
+        };
+        Ok(Filling {
+            archive,
+            limit,
+            earlier,
+            of_earlier: of_earlier.into_iter().peekable(),
+            records: Vec::new(),
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Take `row`, after every record of the earlier block the log holds before it.
+    fn take(&mut self, row: Event) -> Result<(), Error> {
+        let before = |record: &Event| record.position < row.position;
+        while let Some(record) = self.of_earlier.next_if(before) {
+            self.add(record)?;
+        }
+        self.add(row)
+    }
+
+    fn add(&mut self, record: Event) -> Result<(), Error> {
+        encode(&record, &mut self.bytes)?;
+        self.records.push(record);
+        if self.bytes.len() >= self.limit {
+            self.write()?;
+        }
+        Ok(())
+    }
+
+    /// Write what was taken as one block, read it back as the file holds it, and begin the next.
+    fn write(&mut self) -> Result<(), Error> {
+        let bytes = std::mem::take(&mut self.bytes);
+        let taken = std::mem::take(&mut self.records);
+        let frame = framed_long(&bytes).map_err(be)?;
+        let block = Block::of(0, &taken, bytes.len(), frame.len());
+        drop(bytes);
+        let sql = "INSERT INTO blocks
+                   (format, runs, types, first, last, records, bytes_before, bytes_after, frame)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+        let row = params![
+            FORMAT,
+            serde_json::to_string(&block.runs).map_err(be)?,
+            serde_json::to_string(&block.types).map_err(be)?,
+            block.first,
+            block.last,
+            block.records,
+            block.bytes_before,
+            block.bytes_after,
+            frame,
+        ];
+        self.archive.execute(sql, row).map_err(be)?;
+        drop(frame);
+        let written = blocks(self.archive)?.pop();
+        let written = written.ok_or_else(|| be("a block that was written is not there"))?;
+        if records(self.archive, &written)? != taken {
+            return Err(be(format!(
+                "block {} does not read back as the records it was made of",
+                written.id
+            )));
+        }
+        Ok(())
+    }
+
+    /// Write what is left, and remove the block the written ones hold the records of.
+    fn finish(mut self) -> Result<(), Error> {
+        while let Some(record) = self.of_earlier.next() {
+            self.add(record)?;
+        }
+        if !self.records.is_empty() {
+            self.write()?;
+        }
+        if let Some(earlier) = self.earlier {
+            let sql = "DELETE FROM blocks WHERE id = ?1";
+            self.archive.execute(sql, [earlier.id]).map_err(be)?;
+        }
+        Ok(())
+    }
+}
+
+/// The entry of every block of the sealed file `archive`, in the order they were written, reading no
+/// block. One of a format this rigger does not know is refused: what its entry says cannot be trusted
+/// either.
+pub fn blocks(archive: &Connection) -> Result<Vec<Block>, Error> {
+    let sql = "SELECT id, format, runs, types, first, last, records, bytes_before, bytes_after
+               FROM blocks ORDER BY id";
+    let mut stmt = archive.prepare(sql).map_err(be)?;
+    let mut rows = stmt.query([]).map_err(be)?;
+    let mut blocks = Vec::new();
+    while let Some(row) = rows.next().map_err(be)? {
+        blocks.push(entry(row)?);
+    }
+    Ok(blocks)
+}
+
+/// The entry in `row`, its format read before anything else of it.
+fn entry(row: &Row) -> Result<Block, Error> {
+    let id = row.get(0).map_err(be)?;
+    let format: i64 = row.get(1).map_err(be)?;
+    if format != FORMAT {
+        return Err(be(format!(
+            "a newer rigger sealed block {id}: its format is {format}, and this rigger reads format \
+             {FORMAT}"
+        )));
+    }
+    let names = |column| -> Result<BTreeSet<String>, Error> {
+        let names: String = row.get(column).map_err(be)?;
+        serde_json::from_str(&names).map_err(be)
+    };
+    Ok(Block {
+        id,
+        runs: names(2)?,
+        types: names(3)?,
+        first: row.get(4).map_err(be)?,
+        last: row.get(5).map_err(be)?,
+        records: row.get(6).map_err(be)?,
+        bytes_before: row.get(7).map_err(be)?,
+        bytes_after: row.get(8).map_err(be)?,
+    })
+}
+
+/// Every record of `block`, in log order, each as it was first read from the log. A block whose checksum
+/// does not hold, or that holds other than its entry says, is refused, named.
+pub fn records(archive: &Connection, block: &Block) -> Result<Vec<Event>, Error> {
+    let sql = "SELECT frame FROM blocks WHERE id = ?1";
+    let frame: Vec<u8> = archive
+        .query_row(sql, [block.id], |r| r.get(0))
+        .map_err(|e| block.does_not_open(e))?;
+    let bytes = opened(&frame).map_err(|e| block.does_not_open(e))?;
+    let records = decoded(&bytes).ok_or_else(|| block.does_not_open("its records do not read"))?;
+    if Block::of(block.id, &records, bytes.len(), frame.len()) != *block {
+        return Err(block.does_not_open("it does not hold what its entry says"));
+    }
+    Ok(records)
+}
+
+/// The sealed records of `run`, and those that name none, or of every run where that is `None`, of
+/// `types`, in log order. It opens the blocks that may hold one ([`Block::may_hold`]) and no other, all
+/// as one state of the file, which `archive` holds.
 pub fn read(
-    _archive: &Transaction,
-    _run: Option<&str>,
-    _types: TypeSelection,
+    archive: &Transaction,
+    run: Option<&str>,
+    types: TypeSelection,
 ) -> Result<Vec<Event>, Error> {
-    Ok(Vec::new())
+    let mut read = Vec::new();
+    for block in blocks(archive)? {
+        if block.may_hold(run, types) {
+            let held = records(archive, &block)?.into_iter();
+            read.extend(held.filter(|e| may_be_of(named_run(e), run) && admits(types, &e.type_)));
+        }
+    }
+    read.sort_by_key(|record| record.position);
+    Ok(read)
+}
+
+/// What a record's line says of it: its position, revision, stream, type, id, valid and recorded time
+/// in nanoseconds, stamps, and the bytes of data that follow the line.
+type Line = (
+    Position,
+    Revision,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    BTreeMap<String, String>,
+    usize,
+);
+
+/// Append `record` to `bytes`: its [`Line`] as JSON, which holds no line break, then its data.
+fn encode(record: &Event, bytes: &mut Vec<u8>) -> Result<(), Error> {
+    let line = (
+        record.position,
+        record.revision,
+        &record.stream,
+        &record.type_,
+        &record.id,
+        to_nanos(record.valid_from),
+        to_nanos(record.recorded_at),
+        &record.meta,
+        record.data.len(),
+    );
+    serde_json::to_writer(&mut *bytes, &line).map_err(be)?;
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&record.data);
+    Ok(())
+}
+
+/// The records [`encode`] made `bytes` of, or `None` where it made no such bytes.
+fn decoded(mut bytes: &[u8]) -> Option<Vec<Event>> {
+    let mut records = Vec::new();
+    while !bytes.is_empty() {
+        let end = bytes.iter().position(|byte| *byte == b'\n')?;
+        let (line, rest) = (&bytes[..end], &bytes[end + 1..]);
+        let (position, revision, stream, type_, id, valid_from, recorded_at, meta, size): Line =
+            serde_json::from_slice(line).ok()?;
+        let (data, rest) = rest.split_at_checked(size)?;
+        records.push(Event {
+            id,
+            stream,
+            type_,
+            data: data.to_vec(),
+            meta,
+            valid_from: from_nanos(valid_from),
+            recorded_at: from_nanos(recorded_at),
+            position,
+            revision,
+        });
+        bytes = rest;
+    }
+    Some(records)
 }
 
 #[cfg(test)]
