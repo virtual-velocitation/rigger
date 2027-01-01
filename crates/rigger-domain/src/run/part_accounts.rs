@@ -8,8 +8,8 @@
 //! file it left changed is told to have no answer that fits ([`Changed::is_silent`]), and which account an
 //! answer is of ([`answered`]), which its reviewers are given. Where a piece's work came to be is read
 //! off its run's records and the landing on record, and, where that does not name it, off git, which is
-//! the caller's to ask ([`MainLine`]). A file the main line renamed is read under each name it had there,
-//! in the time it had it. What a person or an agent asks for also says how many changes reached the file
+//! the caller's to ask ([`MainLine`]); a piece that changed nothing is where what it landed on is. A file
+//! the main line renamed is read under each name it had there, in the time it had it. What a person or an agent asks for also says how many changes reached the file
 //! since the account that stands landed, and whether the main line deleted it ([`Accounts::show`],
 //! [`count`]). What `rigger reset --runs` moves off the log changes no answer. It is pure and compiles in
 //! the `core` lane, so the terminal and an agent are told the same words ([`FileAccount::lines`]).
@@ -23,7 +23,7 @@ use std::iter;
 use std::time::SystemTime;
 
 use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
-use super::landing::{self, landed_pieces, Brought, Landed, PieceWork};
+use super::landing::{self, landed_units, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
 use super::{current_run_base, current_run_base_tip, current_run_id, read_decisions};
 use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
@@ -371,7 +371,7 @@ struct Run {
     base: String,
     records: Vec<Event>,
     handed_back: Vec<HandedBack>,
-    landed: Vec<(String, PieceWork)>,
+    landed: Vec<(String, Option<PieceWork>)>,
     /// Its landing on record.
     landing: Option<Landed>,
     /// What git shows of it, once asked.
@@ -389,11 +389,12 @@ enum Place {
 }
 
 /// A piece that is on the main line, or may be: its place there, its place in the order its run landed
-/// its pieces in, and the commit it landed as.
+/// its pieces in, and the commit it landed as, or landed on where it changed nothing, none where that is what
+/// its run began with.
 struct OnLine<'a> {
     place: Place,
     landed: usize,
-    tip: &'a str,
+    tip: Option<&'a str>,
 }
 
 /// What one piece says of a file or a part.
@@ -419,7 +420,7 @@ impl Run {
         Run {
             base: current_run_base(&records).unwrap_or_default(),
             handed_back,
-            landed: landed_pieces(&records),
+            landed: landed_units(&records),
             landing: landing::recorded(landings, &id).map(|found| found.landed),
             brought: OnceCell::new(),
             id,
@@ -434,27 +435,58 @@ impl Run {
     }
 
     /// Where the piece `unit` is on the main line: by the landing on record where that names it, else by
-    /// git; and where git does not show it there, by that landing, which says that the whole run is.
+    /// git; and where git does not show it there, by that landing, which says that the whole run is. One that
+    /// changed nothing is where what it landed on is ([`Self::beneath`]).
     fn on_line(&self, line: &dyn MainLine, unit: &str) -> Option<OnLine<'_>> {
         let landed = self.landed(unit)?;
+        let Some(work) = &self.landed[landed].1 else {
+            return self.beneath(line, landed);
+        };
         let named = |pieces: &[Brought]| {
             let piece = pieces.iter().find(|piece| piece.unit == unit);
             piece.map(|piece| Place::At(piece.commit.clone()))
         };
-        let on_record = self.landing.as_ref();
-        let by_then = || on_record.map(|landing| Place::ByThen(landing.commit.clone()));
-        let on_record_at = on_record.and_then(|landing| named(&landing.pieces));
+        let on_record_at = self
+            .landing
+            .as_ref()
+            .and_then(|landing| named(&landing.pieces));
         let place = on_record_at.or_else(|| {
             match self.brought.get_or_init(|| line.brought(&self.records)) {
-                Some(brought) => named(brought).or_else(by_then),
-                None => by_then().or(Some(Place::Untold)),
+                Some(brought) => named(brought).or_else(|| self.by_then()),
+                None => self.by_then().or(Some(Place::Untold)),
             }
         })?;
         Some(OnLine {
             place,
             landed,
-            tip: &self.landed[landed].1.tip,
+            tip: Some(&work.tip),
         })
+    }
+
+    /// Where what the piece at `landed` of this run landed on is: the piece that landed before it, or, where none
+    /// stands, what the run began with.
+    fn beneath(&self, line: &dyn MainLine, landed: usize) -> Option<OnLine<'_>> {
+        if let Some((unit, _)) = self.landed[..landed].last() {
+            let on_line = self.on_line(line, unit)?;
+            return Some(OnLine { landed, ..on_line });
+        }
+        let began = current_run_base_tip(&self.records).filter(|_| is_a_main_line(&self.base))?;
+        let place = match line.holds(&self.base, &began) {
+            Some(true) => Place::At(began),
+            Some(false) => self.by_then()?,
+            None => self.by_then().unwrap_or(Place::Untold),
+        };
+        Some(OnLine {
+            place,
+            landed,
+            tip: None,
+        })
+    }
+
+    /// That all of this run was there by its landing, where one is on record.
+    fn by_then(&self) -> Option<Place> {
+        let landing = self.landing.as_ref()?;
+        Some(Place::ByThen(landing.commit.clone()))
     }
 
     /// What the last hand-back of each piece of this run answers about the file that had `names`: by the
@@ -818,7 +850,9 @@ impl<'l> Accounts<'l> {
 
     /// Whether the piece of `a` is known to be later on the main line than that of `b`: the commit that
     /// brought it holds the other's in its history. Of two one commit brought, the one that landed later
-    /// in their run is, or, of two runs, the one whose own commit holds the other's.
+    /// in their run is, or, of two runs, the one whose own commit holds the other's; one that changed nothing
+    /// in a run that began at that commit is later than what it brought, and than another such where its
+    /// writer was given the account of that.
     fn is_later(&self, a: &Said, b: &Said) -> bool {
         let (Some(on), Some(other)) = (&a.on_line, &b.on_line) else {
             return false;
@@ -827,7 +861,11 @@ impl<'l> Accounts<'l> {
         match (&on.place, &other.place) {
             (Place::At(at), Place::At(its)) if at != its => holds(at, its),
             _ if a.run.id == b.run.id => on.landed > other.landed,
-            (Place::At(_), Place::At(_)) => holds(on.tip, other.tip),
+            (Place::At(_), Place::At(_)) => match (on.tip, other.tip) {
+                (Some(tip), Some(its)) => holds(tip, its),
+                (None, None) => matches!(a.over, Existed::Account(of) if *of == b.whose()),
+                (tip, _) => tip.is_none(),
+            },
             (Place::At(at), Place::ByThen(its)) => at != its && holds(at, its),
             _ => false,
         }

@@ -5,7 +5,7 @@
 //! and a run's agents may not: this module declares the record's shape and the emit guard's step that
 //! refuses any other ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the
 //! one read of a run's landing ([`of`]), which the terminal and the console both use. It reads off a run's
-//! records too which of its pieces landed on its own branch, and as what ([`landed_pieces`]). What git
+//! records too which of its pieces landed on its own branch, and as what ([`landed_units`]). What git
 //! shows of a run's work is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
 
 use std::collections::BTreeSet;
@@ -59,7 +59,7 @@ pub struct Landed {
     pub base: String,
     pub commit: String,
     /// In the order the pieces landed in their run. A piece it does not name is one git is to be asked
-    /// of: a landing recorded by hand or by an older rigger may name none.
+    /// of, as a landing recorded by hand or by an older rigger may name none, or one that changed nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pieces: Vec<Brought>,
 }
@@ -208,17 +208,27 @@ pub fn landed_commits(run: &[Event]) -> impl Iterator<Item = String> + '_ {
         .filter(|commit| !commit.is_empty())
 }
 
-/// THE PIECES OF THE RUN WHOSE EVENTS ARE `run` WHOSE WORK STANDS ON ITS BRANCH: each unit by the last of its
-/// [`landings`], unless a compensation took that back since ([`taken_back`]).
-pub fn landed_pieces(run: &[Event]) -> Vec<(String, PieceWork)> {
+/// THE UNITS OF THE RUN WHOSE EVENTS ARE `run` THAT LANDED, in the order they came onto its branch: each by
+/// the last of its [`landings`], unless a compensation took that back since ([`taken_back`]), with the work
+/// it put there, none where it changed nothing.
+pub fn landed_units(run: &[Event]) -> Vec<(String, Option<PieceWork>)> {
     let stands = landings(run).into_iter().filter(|landing| landing.stands);
     stands.map(|of| (of.unit, of.work)).collect()
+}
+
+/// THE PIECES OF THE RUN WHOSE EVENTS ARE `run` WHOSE WORK STANDS ON ITS BRANCH: those of its
+/// [`landed_units`] that put some there.
+pub fn landed_pieces(run: &[Event]) -> Vec<(String, PieceWork)> {
+    let landed = landed_units(run).into_iter();
+    landed
+        .filter_map(|(unit, work)| Some((unit, work?)))
+        .collect()
 }
 
 /// Every piece of work the units of the run whose events are `run` put on its branch, whether or not it
 /// stands there still ([`landings`]).
 pub fn every_piece(run: &[Event]) -> Vec<PieceWork> {
-    landings(run).into_iter().map(|of| of.work).collect()
+    landings(run).into_iter().filter_map(|of| of.work).collect()
 }
 
 /// One landing of a unit on its run's branch.
@@ -226,15 +236,17 @@ struct UnitLanding {
     /// The place among the run's events of the one it is ordered by.
     at: usize,
     unit: String,
-    work: PieceWork,
+    /// None where it changed nothing.
+    work: Option<PieceWork>,
     /// Whether it is its unit's last and none took it back.
     stands: bool,
 }
 
 /// Each commit a unit of the run whose events are `run` put on its branch ([`integrated`]), made on where
 /// that branch stood before the first merge of the attempt that landed it ([`merged`]), where a record
-/// says so. They stand in the order they came onto the branch: by that commit's merge, which another's may
-/// follow before the piece is recorded as landed, or by that record where none says.
+/// says so; and each landing of a unit that put none there, unless work it landed before stands. They stand
+/// in the order they came onto the branch: by that commit's merge, which another's may follow before the
+/// piece is recorded as landed, or by that record where none says.
 fn landings(run: &[Event]) -> Vec<UnitLanding> {
     let mut landings: Vec<UnitLanding> = Vec::new();
     // Each merge with the place of its record.
@@ -242,6 +254,13 @@ fn landings(run: &[Event]) -> Vec<UnitLanding> {
     for (at, event) in run.iter().enumerate() {
         if let Some((unit, tip)) = integrated(event) {
             if tip.is_empty() {
+                let has_landed = landings.iter().any(|of| of.stands && of.unit == unit);
+                landings.extend((!has_landed).then_some(UnitLanding {
+                    at,
+                    unit,
+                    work: None,
+                    stands: true,
+                }));
                 continue;
             }
             let merge = merges.iter().rfind(|(_, merge)| merge.sha == tip);
@@ -255,7 +274,7 @@ fn landings(run: &[Event]) -> Vec<UnitLanding> {
             landings.push(UnitLanding {
                 at,
                 unit,
-                work: PieceWork { from, tip },
+                work: Some(PieceWork { from, tip }),
                 stands: true,
             });
         } else if let Some(back) = taken_back(event) {

@@ -171,7 +171,7 @@ fn unplaced<'c>(
         Some(Place::Untold) | None => None,
     };
     let (_, work) = &run.landed[run.landed(&one.handed_back.unit)?];
-    let work = made_on(run, work);
+    let work = made_on(run, work.as_ref()?);
     let has_changed = line.changed(&work, names) != Some(false);
     if !has_changed && !is_placed {
         return None;
@@ -263,7 +263,9 @@ fn owners(
         return Some(owners);
     }
     for (at, run) in runs.iter().enumerate() {
-        for (unit, work) in run.landed.iter().filter(|(_, work)| is_its_own(work)) {
+        let pieces = run.landed.iter();
+        let pieces = pieces.filter_map(|(unit, work)| Some((unit, work.as_ref()?)));
+        for (unit, work) in pieces.filter(|(_, work)| is_its_own(work)) {
             let on_record = run.landing.as_ref();
             let named =
                 on_record.and_then(|landing| landing.pieces.iter().find(|of| of.unit == *unit));
