@@ -1,20 +1,34 @@
 //! Periphery for spec 323, WHAT IS NEXT IN A RUN: what `console::next` answers, in the form the page
 //! and a brief are sent, of the log a real `rigger run` leaves, read up to one record after another as
-//! the slider reads it, in the stages the built dash answers of the project's own workflow.
+//! the slider reads it, in the stages the built dash answers of the project's own workflow. And what
+//! the console's rail draws of that answer: the served page's own script is run under node, over the
+//! stand-in browser of `console_page`, for a run the built dash sends, folded by the core it serves, and
+//! for each form of the answer.
 //!
 //! NOT OWNED HERE: the table of every place a unit can stand, over records made by hand
-//! (`rigger-console`'s `next.rs` tests), and what the rail draws of the answer.
+//! (`rigger-console`'s `next.rs` tests), and when the page asks for the workflow
+//! (`console_theater_periphery`).
 
 use crate::common;
+use crate::console_page::{drive_page, over_the_served_core};
 
 use common::cli::{
-    dash_over, emit_unit_proposed, handed_over, json_at, read_run_events, run_on_arms_beside,
+    dash_over, emit_unit_proposed, handed_over, json_at, read_run_events, rigger_file,
+    run_on_arms_beside, run_rigger_ok, seed_on_the_run, start_run, temp_store_project,
     write_spec_project, ISOLATED_WORKER,
 };
-use common::fixtures::{commit_definitions, critique_reject, temp_git_project_with_commit};
-use rigger::console::next::next;
+use common::fixtures::{
+    commit_definitions, critique_reject, ended_unmerged, ev_value, of_unit, requested_spawn,
+    temp_git_project_with_commit, unit_status,
+};
+use rigger::console::next::{next, Entry, Next, State, Tally};
 use rigger::console::theater::DeclaredStage;
+use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::Event;
+use rigger::ledger::{
+    TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED,
+};
 use serde_json::{json, Value};
 
 const SPEC: &str = "specs/views.md";
@@ -245,4 +259,238 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let done =
         json!({"states": [{"state": "done"}], "entries": [], "at_hand": null, "standing": []});
     assert_eq!(answered(&events), done, "the whole run");
+}
+
+/// The driver's `drawn`, what the rail's Next block holds, beside every view, as four lists: each state
+/// of the run with the facts said of it; each entry's number, its kind, its facts and whether it is
+/// marked as the one at hand; where each unit stands; and what it says besides. A fact is what stands in
+/// an element of its own among the words.
+const RAIL: &str = r#"
+const facts = function(e){ return e.className === "mono" ? [e.textContent] : e.kids.flatMap(facts); };
+const drawn = function(){
+  const block = document.getElementById("next");
+  if (!block || block.within !== null || document.getElementById("dock").hidden) throw new Error("no Next beside every view");
+  const states = [], lines = [], standing = [], said = saidBy(["nextNone"]).filter(function(note){ return note !== null; });
+  block.kids.forEach(function(kid){
+    const state = kid.getAttribute("data-state");
+    if (state !== null) states.push([state].concat(facts(kid)));
+    else if (kid.tagName === "OL") kid.kids.forEach(function(li){
+      lines.push([li.kids[0].textContent, li.getAttribute("data-kind"), facts(li.kids[1]), li.getAttribute("aria-current") === "step"]); });
+    else if (kid.tagName === "UL") kid.kids.forEach(function(li){ standing.push(li.textContent); });
+    else said.push(kid.textContent);
+  });
+  return [states, lines, standing, said]; };
+const answerWorkflow = async function(answer){
+  askedWorkflow.forEach(function(ask){ ask(true, answer); }); await settle(); };
+"#;
+
+/// What the rail draws of a run: its `states`, its `lines`, the one at `at_hand` marked, and nothing
+/// beside them.
+fn rail(states: Value, lines: &[(&str, &[&str])], at_hand: Option<usize>) -> Value {
+    let line = |(at, (kind, facts)): (usize, &(&str, &[&str]))| {
+        json!([(at + 1).to_string(), kind, facts, at_hand == Some(at)])
+    };
+    let lines: Vec<Value> = lines.iter().enumerate().map(line).collect();
+    json!([states, lines, [], []])
+}
+
+/// THE RAIL LISTS WHAT IS NEXT (spec 323), given a run with a unit at nearly every place, one of them
+/// over with its work unmerged at its second attempt, and a gate that failed at its end, WHEN its
+/// console is open on any view, THEN the built dash's page lists, numbered and in the Theater's order,
+/// one line for each unit that has one and then the run's, each with its facts, and marks the one at
+/// hand, which is not the first; AND once the operator holds the run, says so above the same lines; AND
+/// stepped back, it lists what was next then, and forward again what is.
+#[test]
+fn the_rail_lists_what_is_next_at_the_moment_the_slider_shows() {
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+    let before = ev_value(
+        TYPE_DECISION_MADE,
+        json!({"id": "d-0", "summary": "before the run"}),
+    );
+    seed_on_the_run(root, before);
+    start_run(root, "r1", "specs/x.md");
+    let failed = |unit: &str| {
+        let failed = json!({"id": unit, "attempts": 1, "attempt": 0, "cause": "reject"});
+        ev_value(TYPE_UNIT_FAILED, failed)
+    };
+    let started = |unit: &str| of_unit(TYPE_UNIT_STARTED, unit);
+    let landed = |unit: &str| of_unit(TYPE_UNIT_INTEGRATED, unit);
+    let plan = json!({
+        "units": ["plan", "plan-critique", "u-back", "u-build", "u-done", "u-judge", "u-merge",
+            "u-over", "u-ready", "u-waits", "checkin"],
+        "planning": ["plan", "plan-critique"],
+        "needs": {"plan-critique": ["plan"], "u-waits": ["u-build", "u-done", "u-ready"]},
+        "deferred": ["late"],
+    });
+    for event in [
+        ev_value(TYPE_DAG_RECORDED, plan),
+        started("plan"),
+        landed("plan"),
+        landed("plan-critique"),
+        started("u-done"),
+        landed("u-done"),
+        started("u-back"),
+        failed("u-back"),
+        started("u-build"),
+        requested_spawn("u-build/implementer#0"),
+        started("u-judge"),
+        failed("u-judge"),
+        requested_spawn("u-judge/adjudicator#1"),
+        started("u-merge"),
+        unit_status("u-merge", "reviewed"),
+        started("u-over"),
+        failed("u-over"),
+        ended_unmerged("u-over", 1),
+        ev_value(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "late"})),
+    ] {
+        seed_on_the_run(root, event);
+    }
+    run_rigger_ok(root, &["hold", "--reason", "look"]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let lines: &[(&str, &[&str])] = &[
+        ("goes-back", &["u-back", "2"]),
+        ("at-work", &["implementer", "u-build", "1"]),
+        ("judge-rules", &["u-judge", "2"]),
+        ("merge-next", &["u-merge", "1"]),
+        ("ready-to-build", &["u-ready"]),
+        ("waits", &["u-waits", "u-build", "u-ready"]),
+        ("once-every-piece-lands", &["checkin", "1", "8"]),
+        ("gates-failed", &["late"]),
+    ];
+    let planned: &[(&str, &[&str])] = &[
+        ("ready-to-build", &["plan"]),
+        ("waits", &["plan-critique", "plan"]),
+        ("once-every-piece-lands", &["checkin"]),
+    ];
+    let drive = format!(
+        r#"{RAIL}
+        const onlySays = function(when){{ const now = drawn(); same([now.slice(0, 3), now[3].length], [[[], [], []], 1], when); }};
+        onlySays("before the workflow's answer");
+        await answerWorkflow({workflow});
+        const LIVE = {live}, HELD = {held}, PLANNED = {planned};
+        same(drawn(), LIVE, "live");
+        for (const view of ["agents", "theater", "brief"]) {{ tab(view); same(drawn(), LIVE, view); }}
+        slide(SNAPSHOT.events[1].position); same(drawn(), PLANNED, "stepped back to the plan");
+        source.on.event({{ data: JSON.stringify(hold) }});
+        same(drawn(), PLANNED, "a record that comes in while it is stepped back");
+        slide(1); onlySays("before the run");
+        key("End"); same(drawn(), HELD, "live again, the run held");
+        "#,
+        workflow = json_at(&served, "/api/console/workflow"),
+        live = rail(json!([]), lines, Some(1)),
+        held = rail(json!([["held", "operator"]]), lines, Some(1)),
+        planned = rail(json!([]), planned, Some(0)),
+    );
+    let drive = format!(
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        const hold = SNAPSHOT.events.pop(); SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;
+        {}"#,
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page("", "UTC", true, &drive, "the rail lists what is next");
+}
+
+/// EACH FORM OF THE ANSWER reads as itself on the rail: a state of the run with no line, two states at
+/// once, the lines the run above has none of, where each unit stands where there is neither, and, in
+/// words of its own each, a run with nothing of any of these, no run, one that had not started, one that
+/// is not read, with why, and lines given though the workflow could not be read, with why. Words of the
+/// record that hold markup show as text.
+#[test]
+fn the_rail_says_each_form_of_the_answer() {
+    let of = |next: Next| {
+        let mut answer = json!(next);
+        answer["run"] = json!("started");
+        answer
+    };
+    let states = |states: Vec<State>| Next {
+        states,
+        ..Next::default()
+    };
+    let entries = |entries: Vec<Entry>| Next {
+        entries,
+        at_hand: Some(0),
+        ..Next::default()
+    };
+    let held = || State::Held {
+        by: "<b>mia</b>".to_string(),
+    };
+    let closing = |landed| Entry::OnceEveryPieceLands {
+        unit: "checkin".to_string(),
+        pieces: Some(Tally { landed, planned: 3 }),
+    };
+    let to_pass = Entry::GatesToPass {
+        gates: vec!["e2e".to_string(), "<i>late</i>".to_string()],
+    };
+    let ready = Entry::ReadyToBuild {
+        unit: "<b>u</b>".to_string(),
+    };
+    let standing = Next {
+        standing: vec!["u: <b>building</b>".to_string(), "v: verified".to_string()],
+        ..Next::default()
+    };
+    let mut stands = rail(json!([]), &[], None);
+    stands[2] = json!(standing.standing);
+    let nothing = || rail(json!([]), &[], None);
+    let read = json!([true, {"stages": []}]);
+    let unread = json!([false, "parse workflow: <u>x</u>"]);
+    // (the case, the workflow's answer, the core's, what is drawn, what its one note holds if it has one)
+    let cases = json!([
+        ["done", read, of(states(vec![State::Done])), rail(json!([["done"]]), &[], None), null],
+        ["held and stopped", read, of(states(vec![held(), State::SpecDefect])),
+            rail(json!([["held", "<b>mia</b>"], ["spec-defect"]]), &[], None), null],
+        ["the closing stage and the gates to pass", read, of(entries(vec![closing(0), to_pass])),
+            rail(json!([]), &[("once-every-piece-lands", &["checkin", "0", "3"]),
+                ("gates-to-pass", &["e2e", "<i>late</i>"])], Some(0)), null],
+        ["where each unit stands", read, of(standing), stands, null],
+        ["nothing yet", read, of(Next::default()), nothing(), ""],
+        ["no run", read, {"run": "none"}, nothing(), "rigger run <spec>"],
+        ["not started", read, {"run": "not-started"}, nothing(), ""],
+        ["not read", read, {"error": "fold_reset: <b>why</b>"}, nothing(), "fold_reset: <b>why</b>"],
+        ["the workflow unread", unread, of(entries(vec![ready])),
+            rail(json!([]), &[("ready-to-build", &["<b>u</b>"])], Some(0)), "parse workflow: <u>x</u>"],
+    ]);
+    let drive = format!(
+        r#"{RAIL}
+        const notes = [];
+        await settle();
+        for (const [what, [ok, body], answer, want, holds] of {cases}) {{
+          CORE.view = function(asked){{ same([asked.name, asked.position, asked.stages], ["next", 5, ok ? body.stages : []], what + ": what the core is asked");
+            return answer; }};
+          push("RunStarted"); slide(5);
+          askedWorkflow[askedWorkflow.length - 1](ok, body); await settle();
+          const now = drawn(), said = now[3]; now[3] = [];
+          same([now, said.length], [want, holds === null ? 0 : 1], what);
+          if (holds === null) continue;
+          same(said[0].includes(holds), true, what + ": " + said[0]);
+          notes.push(said[0]);
+        }}
+        same(new Set(notes).size, notes.length, "each note says another thing");
+        "#
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &drive,
+        "the rail says each form of the answer",
+    );
+}
+
+/// A CONSOLE WHOSE RUN FAILED TO LOAD says on the rail why what is next cannot be told.
+#[test]
+fn the_rail_says_why_what_is_next_cannot_be_told() {
+    let drive = format!(
+        r#"{RAIL}
+        snapshotRefused = "dash: <b>no store</b>";
+        await answerWorkflow({{ stages: [] }});
+        const [, lines, , said] = drawn();
+        same([lines, said.length, said[0].includes("dash: <b>no store</b>")], [[], 1, true], said[0]);
+        "#
+    );
+    drive_page("", "UTC", true, &drive, "the rail says why it cannot tell");
 }

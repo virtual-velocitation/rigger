@@ -7200,11 +7200,12 @@ mod tests {
         }
     }
 
-    /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), which
-    /// console-core's `WireEvent` restores so the page's fold knows the pass a run is done by, and of
-    /// no other record.
+    /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), by which
+    /// the page's fold knows the pass a run is done by, and of the mark of a piece that ended unmerged
+    /// (spec 323), by which it knows the attempt that did, and of no other record.
     #[test]
-    fn console_event_wire_carries_the_replay_key_of_an_end_of_run_gates_verdict_alone() {
+    fn console_event_wire_carries_the_replay_key_of_the_two_records_the_page_reads_by_it() {
+        use crate::test_support::unit_status;
         let verdict = || ev(crate::contextgraph::TYPE_GATE_VERDICT, r#"{"gate":"late"}"#);
         let landed = || ev("UnitIntegrated", r#"{"id":"u"}"#);
         let of_the_end = "deferred/gate:late~reverify1";
@@ -7212,6 +7213,18 @@ mod tests {
             ("at the run's end", verdict(), of_the_end, Some(of_the_end)),
             ("of a piece", verdict(), "u/gate:late#0", None),
             ("no verdict", landed(), of_the_end, None),
+            (
+                "ended unmerged",
+                unit_status("u", ledger::STATUS_ENDED_UNMERGED),
+                "u/ended-unmerged#1",
+                Some("u/ended-unmerged#1"),
+            ),
+            (
+                "another status",
+                unit_status("u", "verified"),
+                "u/verified#1",
+                None,
+            ),
         ] {
             let e = e.with_meta(crate::eventstore::META_REPLAY_KEY, key);
             let v = console_event_wire(&e, "");

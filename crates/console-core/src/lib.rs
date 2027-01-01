@@ -1190,12 +1190,17 @@ mod dispatch_tests {
         {"type":"UnitIntegrated","data":{"id":"u"},"position":9}
     ]}"#;
 
-    /// The Theater's view of `s` at `position`, in a workflow of two stages.
-    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+    /// The view `name` of `s` at `position`, in a workflow of two stages.
+    fn view_at(s: &mut ConsoleSession, name: &str, position: u64) -> serde_json::Value {
         let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
             {"name":"plan","needs":[],"fans_out":false}]"#;
-        let input = format!(r#"{{"name":"theater","position":{position},"stages":{stages}}}"#);
+        let input = format!(r#"{{"name":"{name}","position":{position},"stages":{stages}}}"#);
         call(s, "view", &input)
+    }
+
+    /// [`view_at`] of the Theater.
+    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+        view_at(s, "theater", position)
     }
 
     /// THE THEATER FOLLOWS THE POSITION IT IS ASKED AT (spec 302), each of its stages in order with
@@ -1257,6 +1262,45 @@ mod dispatch_tests {
         }
     }
 
+    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with: before
+    /// the run set out it says so, and a record pushed or a scrub made since changes nothing of an
+    /// earlier moment.
+    #[test]
+    fn what_is_next_is_answered_at_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let not_started = serde_json::json!({"run": "not-started"});
+        let started =
+            |states: serde_json::Value, entries: serde_json::Value, at_hand: Option<u32>| {
+                serde_json::json!({"run": "started", "states": states, "entries": entries,
+                "at_hand": at_hand, "standing": []})
+            };
+        let nothing_yet = started(serde_json::json!([]), serde_json::json!([]), None);
+        let ready = |unit: &str| {
+            let entry = serde_json::json!({"kind": "ready-to-build", "unit": unit});
+            started(serde_json::json!([]), serde_json::json!([entry]), Some(0))
+        };
+        let later = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":100}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", later)] {
+            call(&mut s, op, input);
+            for (position, want) in [
+                (4, &not_started),
+                (5, &nothing_yet),
+                (6, &ready("plan")),
+                (99, &ready("plan")),
+            ] {
+                let answer = view_at(&mut s, "next", position);
+                assert_eq!(&answer, want, "{position}, after {op}");
+            }
+        }
+        let done = started(
+            serde_json::json!([{"state": "done"}]),
+            serde_json::json!([]),
+            None,
+        );
+        assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
+    }
+
     /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
     /// 302): `fold_push` answers the dock at the head, whatever `fold_at` answered last, and a record
     /// held already is answered with the moment that was asked for.
@@ -1282,11 +1326,11 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (spec 302) the Theater says which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302 and 323) the Theater and what is next say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
-    fn the_theater_tells_no_run_from_a_run_that_is_not_loaded() {
+    fn a_view_of_the_run_tells_no_run_from_a_run_that_is_not_loaded() {
         let undecoded = r#"{"events":[{"type":"DagRecorded","data":null,"position":1}]}"#;
         let undecodable =
             "fold_reset: invalid type: null, expected struct DagRecorded at line 1 column 4";
@@ -1310,19 +1354,28 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            assert_eq!(theater_at(&mut s, 1), want, "{resets:?}");
+            for name in ["theater", "next"] {
+                assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
+            }
         }
     }
 
-    /// The Theater asked without the position it is to be drawn at is refused, never drawn live.
+    /// The Theater, or what is next, asked without the position it is to be read at is refused, never
+    /// answered live.
     #[test]
-    fn the_theater_is_never_drawn_at_a_position_it_was_not_given() {
+    fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        let v = call(&mut s, "view", r#"{"name":"theater","stages":[]}"#);
-        let why = v["error"].as_str().unwrap_or_default();
-        let asked = "view: malformed input: missing field `position`";
-        assert!(why.starts_with(asked), "{v:?}");
+        for name in ["theater", "next"] {
+            let v = call(
+                &mut s,
+                "view",
+                &format!(r#"{{"name":"{name}","stages":[]}}"#),
+            );
+            let why = v["error"].as_str().unwrap_or_default();
+            let asked = "view: malformed input: missing field `position`";
+            assert!(why.starts_with(asked), "{v:?}");
+        }
     }
 
     /// `statusline` is a direct shortcut to the SAME field `view("statusline")` answers -
