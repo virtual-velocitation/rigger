@@ -808,15 +808,15 @@ mod tests {
         };
         let found = |at| group_looked_in(STREAM, "/work/a", Some(at));
         let in_none = |clone| group_looked_in(STREAM, clone, None);
-        // The whole group of the clone `a`, `of` starts.
-        let whole = |of| {
+        // The newest start of the clone `a`, at the position `newest`, then its whole group, `of` starts.
+        let whole = |newest, of| {
             let group = CountedRead::Group {
                 stream: STREAM.to_string(),
                 group: starts_group("/work/a"),
                 after: 0,
                 materialized: of,
             };
-            [in_none("/work/a"), vec![group]].concat()
+            [found(newest), vec![group]].concat()
         };
         let a = Stamp::of_clone("/work/a", "host", None);
         let c = Stamp::of_clone("/work/c", "host", None);
@@ -907,7 +907,7 @@ mod tests {
                 handed("a-1"),
                 None,
                 &[1, 2],
-                [whole(2), vec![run_from(0, 5)]].concat(),
+                [whole(3, 2), vec![run_from(0, 5)]].concat(),
             ),
             (
                 "a session handed the later of them",
@@ -923,7 +923,7 @@ mod tests {
                 handed("a-1"),
                 None,
                 &[1, 2],
-                [whole(1), searched(2, 2), vec![run_from(0, 3)]].concat(),
+                [whole(3, 1), searched(2, 2), vec![run_from(0, 3)]].concat(),
             ),
         ];
         for (case, log, whose, live, own, reads) in rows {
