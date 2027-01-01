@@ -295,6 +295,7 @@ pub const META_ESCALATION_REASON: &str = "escalation_reason";
 const STATUS_SPECULATION_CANCELLED: &str = "speculation-cancelled";
 
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
+use crate::metrics::{STATUS_CHECKS_START, STATUS_MEETING_SETTLED};
 
 use crate::ledger::STATUS_REVIEW_TIER;
 /// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103,
@@ -321,23 +322,6 @@ use crate::ledger::STATUS_REVIEW_TIER;
 /// ([`turn_mark_key`]), once every gate is green on what the turn left: from then on that commit is
 /// the one the round judges, so the attempt's LAST mark is the round's baseline.
 const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
-
-/// The `UnitStatus.status` token of the mark a lane records before the first gate of an
-/// attempt's checks, those its review waits for ([`RunCtx::mark`]), so a run that
-/// stopped before any of them gave a verdict tells they were under way
-/// ([`RunCtx::attempt_gates_started`]). Like [`STATUS_REVIEW_ROUND_START`] it is deliberately NOT
-/// a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
-///
-/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
-/// run on it ([`turn_mark_key`]), with its attempt and its commit, which the lane's own carries
-/// neither of: no verdict from before it answers for a commit after it ([`RunCtx::changed_at`]).
-const STATUS_CHECKS_START: &str = "checks-start";
-
-/// The `UnitStatus.status` token of the mark that a speculation lane's meeting settled (spec 234),
-/// which approves its work with no adjudicator's verdict on record: the lane's `reviewed` waits until it
-/// wins, and a lane brought back before that reads here that it was approved ([`RunCtx::stood`]). Like
-/// [`STATUS_REVIEW_ROUND_START`] no fold of the ledger or the metrics reads it.
-const STATUS_MEETING_SETTLED: &str = "meeting-settled";
 
 /// The `UnitStatus` token of a SPAWN SESSION mark: spawn [`META_SPAWN`] of the unit, at the
 /// mark's `attempt` and in its `dir`, ran as the Claude Code session [`META_SESSION_ID`] names (continuing

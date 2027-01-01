@@ -1001,6 +1001,18 @@ impl SpawnResult {
         !self.error.is_empty()
     }
 
+    /// The words this result of a turn's spawn records, or why it is no turn: the error its session
+    /// ended in, or that it ended with none.
+    pub(crate) fn words(self) -> Result<String, String> {
+        if self.is_error() {
+            Err(self.error)
+        } else if self.output.trim().is_empty() {
+            Err("its session ended with no words".to_string())
+        } else {
+            Ok(self.output)
+        }
+    }
+
     /// Whether this result is a driver-synthesized LIVENESS fault (spec 10, unit 3): it
     /// carries the [`META_LIVENESS_CLASS`] meta key. The replay driver re-parks such a
     /// result instead of answering the spawn as a charged failure, so a hung agent never

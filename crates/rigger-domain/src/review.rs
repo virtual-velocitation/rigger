@@ -439,18 +439,6 @@ pub struct Turns {
     pub started: Vec<Start>,
 }
 
-/// The words the result `said` of a turn's spawn records, or why it is no turn: the error its session
-/// ended in, or that it ended with none.
-fn words_of(said: SpawnResult) -> Result<String, String> {
-    if said.is_error() {
-        Err(said.error)
-    } else if said.output.trim().is_empty() {
-        Err("its session ended with no words".to_string())
-    } else {
-        Ok(said.output)
-    }
-}
-
 /// The turns of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
 /// text. `critiques` is the critique's own stream, in log order. A seat has had a turn once a result
 /// with words and no error is recorded of a spawn [`turn_spawn_id`] names, requested for that path.
@@ -509,7 +497,7 @@ fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, Str
                 let turn = first.get(&said.id)?.clone();
                 Some(Turn {
                     recorded: event.position,
-                    words: words_of(said).ok()?,
+                    words: said.words().ok()?,
                     ..turn
                 })
             })());
@@ -878,12 +866,12 @@ fn count_requests(
     Ok(counted.count() as u32)
 }
 
-/// The words the turn `id` recorded on `log`, or why it recorded none ([`words_of`]), `None` when its
+/// The words the turn `id` recorded on `log`, or why it recorded none ([`SpawnResult::words`]), `None` when its
 /// spawn has no result.
 fn spoken_on(log: &[Event], id: &str) -> Result<String, Option<String>> {
     let result = latest_results_lenient(log).remove(id);
     let result = result.and_then(|event| SpawnResult::from_event(event).ok());
-    words_of(result.ok_or(None)?).map_err(Some)
+    result.ok_or(None)?.words().map_err(Some)
 }
 
 /// The requests the spec at `spec`, a path in the project at `root`, answers that stand (spec 232), each
@@ -1028,7 +1016,7 @@ impl MeetingRecord {
         last.map(|turn| turn.words.as_str())
     }
 
-    /// The words the turn `id` recorded, or why it recorded none ([`words_of`]), `None` when its
+    /// The words the turn `id` recorded, or why it recorded none ([`SpawnResult::words`]), `None` when its
     /// spawn has no result.
     pub fn spoken(&self, id: &str) -> Result<String, Option<String>> {
         spoken_on(&self.critiques, id)

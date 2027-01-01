@@ -3411,6 +3411,8 @@ fn parallelism_retention_line(m: &Metrics) -> Option<String> {
 ///     where `fail` is the remediation signal (sorted by gate id, stable);
 ///   - **escalation rate** as a percentage with the escalated/started fraction;
 ///   - **review approve/reject** counts.
+///
+/// Where a meeting of a piece was held, one line more says what the meetings did.
 fn format_stats(m: &Metrics) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push("run stats:".to_string());
@@ -3430,6 +3432,18 @@ fn format_stats(m: &Metrics) -> Vec<String> {
         "  review             {} approved / {} rejected",
         m.review_approve, m.review_reject,
     ));
+    let met = m.meetings;
+    if met.held > 0 {
+        lines.push(format!(
+            "  meetings           {} held: {} settled ({} changed by the builder), {} went to the \
+             decider; {:.1} turns each",
+            met.held,
+            met.settled,
+            met.changed,
+            met.decided,
+            met.turns as f64 / met.held as f64,
+        ));
+    }
     // The runtime parallelism-retention row (spec 17 criterion 4c): shown only when structural
     // grounding measured it (`Some`); omitted with `grep` or `nop` so that output
     // is unchanged. The line is `parallelism_retention_line`'s, shared with the end-of-run

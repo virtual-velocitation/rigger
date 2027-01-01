@@ -52,6 +52,10 @@
 //! regression test `agentless_gate_failure_is_counted_as_a_review_reject_known_false_positive`
 //! pins the trade-off. The approve count (`reviewed`) is exact.
 //!
+//! A unit's **meeting** (spec 234) is read from the run's record too ([`MeetingCounts`]). An
+//! attempt that held one is a review reject only where its `UnitFailed` names the reject as its
+//! cause ([`CAUSE_REJECT`]): a change the builder left red there fails the attempt on a gate.
+//!
 //! Reject counts are reported in **aggregate only**. The spec allows splitting
 //! rejects by flagging tier *where the actor metadata makes it derivable*, but the
 //! conductor stamps no `META_ACTOR` on either `UnitFailed` emit site (both route
@@ -108,15 +112,16 @@ use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::Event;
 use crate::ledger::{
-    STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    CAUSE_REJECT, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
+use crate::run::accounts::EVIDENCE_SETTLED;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{
-    review_step_of, spawn_role, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult,
-    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    attempt_of, review_step_of, spawn_role, turn_of, unit_of, ReviewKind, SpawnEvent, SpawnRequest,
+    SpawnResult, ROLE_ADJUDICATOR, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 
 // The following consts and the two partition functions below moved here from
@@ -186,6 +191,21 @@ pub const META_WORKTREE_SHA: &str = "worktree_sha";
 /// records (adj-u1-verdict-reject-disjoint-attribution), so a fold keyed on that would be
 /// always-zero in production.
 pub const STATUS_SPECULATION_REJECTED: &str = "speculation-rejected";
+
+/// The `UnitStatus.status` token of the mark recorded before the first gate of an attempt's checks,
+/// those its review waits for, so a run that stopped before any of them gave a verdict tells they were
+/// under way. It is deliberately NOT a [`ledger::Status`] variant, so the ledger fold ignores it.
+///
+/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
+/// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
+/// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
+pub const STATUS_CHECKS_START: &str = "checks-start";
+
+/// The `UnitStatus.status` token of the mark that a speculation lane's meeting settled (spec 234),
+/// which approves its work with no adjudicator's verdict on record: the lane's `reviewed` waits until it
+/// wins, and a lane brought back before that reads here that it was approved. The ledger fold ignores
+/// it; the metrics fold counts the meeting as settled by it.
+pub const STATUS_MEETING_SETTLED: &str = "meeting-settled";
 
 /// Whether two units' safe-superset radii CONFLICT - the ONE co-scheduling rule (§3.2, §8): they
 /// share a file, or either is EMPTY. An empty radius is a TOTAL grounding miss, the worst
@@ -696,6 +716,16 @@ struct UnitFold {
     last_reject_cause: Option<String>,
 }
 
+/// What the record says of one meeting of a unit.
+#[derive(Default)]
+struct MeetingFold {
+    settled: bool,
+    /// The builder changed the code in it.
+    changed: bool,
+    /// The adjudicator was called on it.
+    decided: bool,
+}
+
 /// Fold an ordered event slice into the operator [`Metrics`], mirroring
 /// [`crate::ledger::project`]. Pure and replay-safe: unknown event types and
 /// malformed payloads are ignored, so the same shared log feeds this read-model
@@ -705,6 +735,10 @@ pub fn project(events: &[Event]) -> Metrics {
     // The run a unit or a spawn is of, and its id within that run.
     type OfRun = (Option<String>, String);
     let mut units: BTreeMap<OfRun, UnitFold> = BTreeMap::new();
+    // Each meeting by its unit, in its own run, and attempt; and the attempt of each unit's latest,
+    // which a record that names no attempt is about.
+    let mut meetings: BTreeMap<(OfRun, u32), MeetingFold> = BTreeMap::new();
+    let mut latest_meeting: BTreeMap<OfRun, u32> = BTreeMap::new();
     let mut metrics = Metrics::default();
 
     // Review-quality accumulators (spec 11, unit 1), resolved into `metrics.review_quality`
@@ -775,7 +809,9 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(status) = field_str(e, "status") else {
                     continue;
                 };
+                let meeting_of = (run.clone(), id.clone());
                 let u = units.entry(of_its_run(id)).or_default();
+                let mut settles = status == STATUS_MEETING_SETTLED;
                 match status.as_str() {
                     // Per-unit review: `verified` means gates passed and the
                     // adjudicator is about to run; arm the reject detector so a
@@ -790,6 +826,8 @@ pub fn project(events: &[Event]) -> Metrics {
                     // a subset of units_started.
                     "reviewed" if u.started => {
                         metrics.review_approve += 1;
+                        settles = (e.decode::<Value>())
+                            .is_some_and(|v| v["evidence"][EVIDENCE_SETTLED].is_string());
                         // Flip-flop (spec 11): an approve on a sha this unit was already
                         // REJECTED on is a verdict reversal over unchanged code - reviewer
                         // noise. Matched by the worktree-sha meta stamped on both events.
@@ -818,13 +856,31 @@ pub fn project(events: &[Event]) -> Metrics {
                             u.rejected_shas.insert(sha.clone());
                         }
                     }
+                    STATUS_CHECKS_START => {
+                        // The lane's own mark names no attempt: only a change in a meeting does.
+                        let at = field_u32(e, "attempt");
+                        if let Some(m) = at.and_then(|at| meetings.get_mut(&(meeting_of, at))) {
+                            m.changed = true;
+                        }
+                        continue;
+                    }
                     _ => {}
+                }
+                if settles {
+                    let at = latest_meeting.get(&meeting_of).copied();
+                    if let Some(m) = at.and_then(|at| meetings.get_mut(&(meeting_of, at))) {
+                        m.settled = true;
+                    }
                 }
             }
             TYPE_UNIT_FAILED => {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
+                let in_a_meeting = field_u32(e, "attempt")
+                    .is_some_and(|at| meetings.contains_key(&((run.clone(), id.clone()), at)));
+                let is_no_review =
+                    in_a_meeting && field_str(e, "cause").is_none_or(|cause| cause != CAUSE_REJECT);
                 let key = of_its_run(id);
                 let u = units.entry(key.clone()).or_default();
                 u.failed = true;
@@ -836,7 +892,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 //     the module doc for the accepted false positive).
                 // A gate / spawn failure of a normal, agent-named unit matches
                 // neither arm and is correctly not counted.
-                if u.started && (u.armed || u.review_only) {
+                if u.started && (u.armed || u.review_only) && !is_no_review {
                     metrics.review_reject += 1;
                     // Record the rejected sha so a later approve on it reads as a
                     // flip-flop (spec 11).
@@ -941,6 +997,18 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Ok(req) = SpawnRequest::from_event(e) else {
                     continue;
                 };
+                if let Some(unit) = unit_of(&req.id) {
+                    let of_the_unit = (run.clone(), unit.to_string());
+                    let at = attempt_of(&req.id);
+                    if turn_of(&req.id).is_some() {
+                        latest_meeting.insert(of_the_unit.clone(), at);
+                        meetings.entry((of_the_unit, at)).or_default();
+                    } else if spawn_role(&req.id) == ROLE_ADJUDICATOR {
+                        if let Some(m) = meetings.get_mut(&(of_the_unit, at)) {
+                            m.decided = true;
+                        }
+                    }
+                }
                 spawn_requested_at
                     .entry((run.clone(), req.id))
                     .or_insert(e.recorded_at);
@@ -1011,8 +1079,19 @@ pub fn project(events: &[Event]) -> Metrics {
     let mut spawn_result_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
     for (run, results) in spawn_results {
         for (id, e) in crate::spawn::latest_results_lenient(results) {
+            let words = || SpawnResult::from_event(e).is_ok_and(|said| said.words().is_ok());
+            if turn_of(&id).is_some() && words() {
+                metrics.meetings.turns += 1;
+            }
             spawn_result_at.insert((run.clone(), id), e.recorded_at);
         }
+    }
+
+    for meeting in meetings.values() {
+        metrics.meetings.held += 1;
+        metrics.meetings.settled += u64::from(meeting.settled);
+        metrics.meetings.changed += u64::from(meeting.settled && meeting.changed);
+        metrics.meetings.decided += u64::from(meeting.decided);
     }
 
     // ---- Finalize the spec-61 SPAWN TIMING fold: pair each recorded request with its result by
@@ -1153,6 +1232,12 @@ impl GateRow {
 fn field_str(e: &Event, key: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(&e.data).ok()?;
     value.get(key)?.as_str().map(str::to_owned)
+}
+
+/// Pull a number field out of an event's JSON payload, as [`field_str`] pulls a string one.
+fn field_u32(e: &Event, key: &str) -> Option<u32> {
+    let value: serde_json::Value = serde_json::from_slice(&e.data).ok()?;
+    value.get(key)?.as_u64()?.try_into().ok()
 }
 
 /// Pull a string-array field out of an event's JSON payload as a `Vec<String>`; empty
