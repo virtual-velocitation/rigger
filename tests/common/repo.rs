@@ -249,6 +249,15 @@ pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
     std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
 }
 
+/// Have the turn `turn` of `seat` under the critique stub in `work`, counted from 0 over every session of
+/// the seat, leave the file `path` holding `holds` in its session's working directory.
+pub fn critique_stub_leaves(work: &Path, seat: &str, turn: usize, path: &str, holds: &str) {
+    let leaves = work.join("bin").join("leaves").join(seat);
+    let left = leaves.join(turn.to_string()).join(path);
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(left, holds).unwrap();
+}
+
 /// How many sessions of the critique stub under `work` were started.
 pub fn critique_stub_spawns(work: &Path) -> usize {
     std::fs::read_to_string(work.join("bin").join(CRITIQUE_SPAWNS))

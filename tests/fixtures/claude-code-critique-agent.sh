@@ -15,6 +15,8 @@
 # of `says/<seat>/` for a seat with no directory of its own. Each turn it answers goes on record as
 # one line of `turns/<seat>`, and each message it is given as `given/<seat>/<n>`.
 #
+# What stands in `leaves/<seat>/<n>/` is copied into its working directory as that turn is taken.
+#
 # While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
 # the message of, that session takes the line out and dies there, in failure and with nothing printed:
 # the turn is not answered, so the seat's next session is given the same one.
@@ -85,6 +87,7 @@ while IFS= read -r line; do
     [ -e "$transcript" ] || transcript="$says/last.jsonl"
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
+    [ ! -d "$here/leaves/$seat/$turn" ] || cp -R "$here/leaves/$seat/$turn/." .
     dies="$here/dies-$seat"
     if [ -s "$dies" ] && [ "$(head -n 1 "$dies")" = "$turn" ]; then
         tail -n +2 "$dies" > "$dies.left"
