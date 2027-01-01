@@ -526,13 +526,18 @@ instead, which a piece that landed before in the run may have made or grown.
 
 `run::part_accounts::parts` reads them by the rules of a file's. An account is of the part that shares four
 fifths both ways with what it was written for: of its recorded members that still exist, and of that part's
-own members, each member by the names the main line has given its file since (`MainLine::touched`). It says
-how many members it was written for, how many are there still and how many others are, and how many of the
-part's files changed on the main line since it landed. A part no account fits reads "not recorded" and lists
-the earlier accounts that had a member in it, or that name one and whose members could not be read, each by an
-address. `--show` and the `show` of `rigger_graph` read a part by its id, the system by `.` and an earlier
-account by its address, and name of a file the group it is in and the concepts that cite it. Only these, a
-launch, a review and an emit that carries `parts` read what the whole log tells of parts.
+own members. A member is recorded by the name its file had in the tree the piece left, so it is followed by
+what was renamed since that tree and never by a rename that tree already had: by each commit the main line
+gained since (`MainLine::touched`), the one that brought the run read as the commits the run made after the
+piece, so that a squash, a merge and a fast-forward of one history count alike. Where the graph has the file by
+none of those names, every rename since the run began is tried, and then what was renamed between that tree
+and the main line (`MainLine::moved`). An account says how many members it was written for, how many are there
+still and how many others are, and how many of the part's files changed on the main line since it landed. A
+part no account fits reads "not recorded" and lists the earlier accounts that had a member in it, or that name
+one and whose members could not be read, each by an address. `--show` and the `show` of `rigger_graph` read a
+part by its id, the system by `.` and an earlier account by its address, and name of a file the group it is in
+and the concepts that cite it. Only these, a launch, a review and an emit that carries `parts` read what the
+whole log tells of parts.
 
 An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
 under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
