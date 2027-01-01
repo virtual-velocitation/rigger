@@ -1477,32 +1477,93 @@ fn a_change_has_an_answer_only_where_that_was_of_the_account_that_stands() {
     assert_eq!(changed(root, RATES), [changes([0, 1, 1])]);
 }
 
-/// GIVEN a run that answered `holds` and whose change a person squashed with the lines it changed written
-/// otherwise, so that git shows no place of it, WHEN that is the one change to the file since, THEN it
-/// reads as one that cannot be told and none with none, whether or not a person recorded its landing; and
-/// a commit made after that landing counts with none.
+/// GIVEN a commit of a person's and then a run made on it that answered `holds` and whose change a person
+/// squashed with the lines it changed written otherwise, so that git shows no place of it, WHEN that is the
+/// one change to the file since, THEN it reads as one that cannot be told, and the commit before it as one
+/// with none, whether or not a person recorded its landing; and a commit made after that landing counts with
+/// none.
 #[test]
 fn a_run_whose_place_cannot_be_told_is_one_change_with_the_commits_that_may_be_its() {
-    for recorded in [true, false] {
+    for (recorded, before) in [(true, 0), (false, 0), (true, 1), (false, 1)] {
+        let case = format!("recorded: {recorded}, commits before it: {before}");
         let (dir, _) = project_with_rates();
         let root = dir.path();
+        let text = |first| match before {
+            0 => rates(&[(1, first)]),
+            _ => rates(&[(1, first), (20, "before")]),
+        };
+        if before == 1 {
+            commits(root, "main", || put(root, RATES, &text("one")));
+        }
         let run = Run::of(root, "r");
-        run.writes(
-            "u",
-            ("holds", json!(true)),
-            &[rates(&[(1, "as the run has it")])],
-        );
-        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "not there yet");
-        let text = rates(&[(1, "as a person has it")]);
-        let altered = commits(root, "main", || put(root, RATES, &text));
+        let says = ("holds", json!(true));
+        run.writes("u", says, &[text("as the run has it")]);
+        let yet = changes([0, before, 0]);
+        assert_eq!(changed(root, RATES), [yet], "{case}, not there yet");
+        let altered = commits(root, "main", || {
+            put(root, RATES, &text("as a person has it"))
+        });
         if recorded {
             run.is_landed_by_hand(&altered);
         }
-        assert_eq!(changed(root, RATES), [changes([0, 0, 1])], "{recorded}");
+        assert_eq!(changed(root, RATES), [changes([0, before, 1])], "{case}");
         if recorded {
             commits(root, "main", || put(root, RATES, &rates(&[(1, "since")])));
-            assert_eq!(changed(root, RATES), [changes([0, 1, 1])]);
+            let since = changes([0, before + 1, 1]);
+            assert_eq!(changed(root, RATES), [since], "{case}");
         }
+    }
+}
+
+/// GIVEN a run that answered `holds` of a file it did not change, and whose change to another a person
+/// squashed with its lines written otherwise, WHEN a person then changes the file, THEN that run is no change
+/// to it and the person's counts with none, whether or not a person recorded the run's landing.
+#[test]
+fn a_run_whose_place_cannot_be_told_is_no_change_to_a_file_it_left_alone() {
+    for recorded in [true, false] {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let other = |text| commits(root, "main", || put(root, "other.dat", text));
+        other("as it was\n");
+        let run = Run::of(root, "r");
+        let spawn = "u/implementer#0";
+        run.tells(spawn, json!([{"path": RATES, "holds": true}]));
+        run.hands_back(spawn);
+        run.is_approved(spawn);
+        let before = git_out(root, &["rev-parse", "main"]);
+        let commit = commits(root, &run.item(), || {
+            put(root, "other.dat", "as the run has it\n")
+        });
+        run.records(landed_as("u", &commit, &before));
+        let altered = other("as a person has it\n");
+        if recorded {
+            run.is_landed_by_hand(&altered);
+        }
+        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{recorded}");
+        commits(root, "main", || put(root, RATES, &rates(&[(1, "since")])));
+        assert_eq!(changed(root, RATES), [changes([0, 1, 0])], "{recorded}");
+    }
+}
+
+/// GIVEN a run of two pieces, of which the first answered `holds` and the second nothing, WHEN a person takes
+/// both by one squash, or each by one, with the line of the first written otherwise, THEN git shows the place
+/// of the second alone, and the run reads as one change that cannot be told.
+#[test]
+fn a_run_of_which_the_piece_that_answered_cannot_be_placed_cannot_be_told() {
+    for apart in [false, true] {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        let says = ("holds", json!(true));
+        run.writes("u", says, &[rates(&[(1, "as the run has it")])]);
+        run.lands_writing("v", &[rates(&[(1, "as the run has it"), (20, "v")])]);
+        if apart {
+            let text = rates(&[(1, "as a person has it")]);
+            commits(root, "main", || put(root, RATES, &text));
+        }
+        let text = rates(&[(1, "as a person has it"), (20, "v")]);
+        commits(root, "main", || put(root, RATES, &text));
+        assert_eq!(changed(root, RATES), [changes([0, 0, 1])], "apart: {apart}");
     }
 }
 

@@ -278,7 +278,7 @@ fn owners(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{landing, log, of, over, piece, starts, tells, FILE};
+    use super::super::tests::{began, landing, log, of, over, piece, starts, tells, FILE};
     use super::super::{Accounts, Standing};
     use super::*;
     use crate::ledger::{META_COMPENSATED, STATUS_INTEGRATE_LANDED};
@@ -541,6 +541,158 @@ mod tests {
                     ..line()
                 },
                 [0, 0, 0],
+            ),
+            (
+                "a run git fails on, a commit it was made on and one since",
+                holds("r/u", it(), Some("a")),
+                LineSeen {
+                    history: vec!["m0", "x", "m1", "m2", "a", "m3", "m4"],
+                    changed: vec!["m2", "m3"],
+                    fails_on: vec!["r"],
+                    ..line()
+                },
+                [0, 1, 1],
+            ),
+            (
+                "one the main line may hold, a commit it was made on and one since",
+                holds("r/u", it(), Some("a")),
+                LineSeen {
+                    history: vec!["m0", "x", "m1", "m2", "a", "m3", "m4"],
+                    changed: vec!["m2", "m3"],
+                    may_hold: vec!["a"],
+                    ..line()
+                },
+                [0, 1, 1],
+            ),
+            (
+                "one the main line may hold, no commit but one it was made on",
+                holds("r/u", it(), Some("a")),
+                LineSeen {
+                    history: vec!["m0", "x", "m1", "m2", "a", "m3", "m4"],
+                    changed: vec!["m2"],
+                    may_hold: vec!["a"],
+                    ..line()
+                },
+                [0, 1, 0],
+            ),
+            (
+                "one there by a landing that names no piece, a commit it was made on and one since",
+                [holds("r/u", it(), Some("a")), vec![landing("r", "m3", &[])]].concat(),
+                LineSeen {
+                    history: vec!["m0", "x", "m1", "m2", "a", "m3", "m4"],
+                    changed: vec!["m2", "m3"],
+                    ..line()
+                },
+                [0, 1, 1],
+            ),
+            (
+                "one whose piece this clone lacks, a commit it began with and one since",
+                [vec![began("t", "m2")], holds("t/u", it(), Some("a"))].concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    fails_on: vec!["t"],
+                    ..line()
+                },
+                [0, 1, 1],
+            ),
+            (
+                "a run git fails on that left the file as it was",
+                holds("r/u", it(), Some("a")),
+                LineSeen {
+                    changed: vec!["m2"],
+                    fails_on: vec!["r"],
+                    spares: vec!["a"],
+                    ..line()
+                },
+                [0, 1, 0],
+            ),
+            (
+                "one the main line may hold that left the file as it was",
+                holds("r/u", it(), Some("a")),
+                LineSeen {
+                    changed: vec!["m2"],
+                    may_hold: vec!["a"],
+                    spares: vec!["a"],
+                    ..line()
+                },
+                [0, 1, 0],
+            ),
+            (
+                "one there by a landing that names no piece that left the file as it was",
+                [holds("r/u", it(), Some("a")), vec![landing("r", "m3", &[])]].concat(),
+                LineSeen {
+                    spares: vec!["a"],
+                    ..line()
+                },
+                [0, 0, 0],
+            ),
+            (
+                "a piece that answered and may be there, by the squash that brought another of its run",
+                [holds("r/u", it(), Some("a")), vec![lands("r/v", "b")]].concat(),
+                LineSeen {
+                    changed: vec!["m3"],
+                    brought: vec![("x", "m1"), ("b", "m3")],
+                    may_hold: vec!["a"],
+                    ..line()
+                },
+                [0, 0, 1],
+            ),
+            (
+                "such a piece, by a commit beside that which brought the other",
+                [holds("r/u", it(), Some("a")), vec![lands("r/v", "b")]].concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    brought: vec![("x", "m1"), ("b", "m3")],
+                    may_hold: vec!["a"],
+                    ..line()
+                },
+                [0, 0, 1],
+            ),
+            (
+                "such a piece that left the file as it was",
+                [holds("r/u", it(), Some("a")), vec![lands("r/v", "b")]].concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    brought: vec![("x", "m1"), ("b", "m3")],
+                    may_hold: vec!["a"],
+                    spares: vec!["a"],
+                    ..line()
+                },
+                [0, 1, 1],
+            ),
+            (
+                "a piece that answered and is not there, another of its run being there",
+                [holds("r/u", it(), Some("a")), vec![lands("r/v", "b")]].concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    brought: vec![("x", "m1"), ("b", "m3")],
+                    ..line()
+                },
+                [0, 2, 0],
+            ),
+            (
+                "a piece that may be there, another of its run being there and having answered",
+                [holds("r/u", it(), Some("a")), holds("r/v", it(), Some("b"))].concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    brought: vec![("x", "m1"), ("b", "m3")],
+                    may_hold: vec!["a"],
+                    ..line()
+                },
+                [1, 0, 0],
+            ),
+            (
+                "a piece of an answer of another account, there by a landing that names another of its run",
+                [
+                    holds("r/u", over("z/z"), Some("a")),
+                    vec![lands("r/v", "b"), landing("r", "m3", &[["v", "m3"]])],
+                ]
+                .concat(),
+                LineSeen {
+                    changed: vec!["m2", "m3"],
+                    ..line()
+                },
+                [0, 1, 0],
             ),
             (
                 "one that is not there",

@@ -14938,6 +14938,24 @@ mod tests {
         assert_eq!(InRepo("").names("base", "f"), None, "no repository");
     }
 
+    /// A file that was moved and edited is followed however many others that commit moved and edited, and
+    /// whatever limit this clone's git is set to look for renames within.
+    #[test]
+    fn a_rename_is_followed_whatever_limit_git_is_set_to() {
+        let first = "base f=a.b.c.d.e.f h=u.v.w.x.y.z";
+        let moved = "base f- h- g=a.b.c.d.e.F i=u.v.w.x.y.Z";
+        let (repo, ..) = item_history(&format!("{first}; {moved}; item"));
+        let p = repo.path().to_str().unwrap();
+        git(p, &["config", "diff.renameLimit", "1"]).unwrap();
+        for (path, before) in [("g", "f"), ("i", "h")] {
+            let named = [(path, Some(commit_by(p, moved))), (before, None)].map(|(path, since)| {
+                let path = path.to_string();
+                Named { path, since }
+            });
+            assert_eq!(InRepo(p).names("base", path), Some(named.to_vec()));
+        }
+    }
+
     /// WHAT REACHED A FILE after a commit of a branch: each commit of its own that changed the file, under
     /// whichever name; of a merge, those it brought since that changed it, and itself only where it made the
     /// change; nothing of what a merged branch did and undid, or brought back from before that commit; and

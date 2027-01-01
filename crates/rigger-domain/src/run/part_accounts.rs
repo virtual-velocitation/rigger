@@ -706,6 +706,17 @@ mod tests {
         runs.iter().map(start).collect()
     }
 
+    /// The start of `run`, on `main` as that was at the commit `at`.
+    pub(super) fn began(run: &str, at: &str) -> Event {
+        let start = RunStarted {
+            run: run.to_string(),
+            base: "main".to_string(),
+            base_tip: at.to_string(),
+            ..RunStarted::default()
+        };
+        of(run, start.to_event().unwrap())
+    }
+
     /// `event` of the run `run`.
     pub(super) fn of(run: &str, event: Event) -> Event {
         stamped(event, [run, run, "host", "ann"])
@@ -1351,15 +1362,6 @@ mod tests {
             // `g` came to be `f` by the second of these.
             renamed: vec![vec![("f", Some("m2")), ("g", None)]],
             ..LineSeen::default()
-        };
-        let began = |run: &str, at: &str| {
-            let start = RunStarted {
-                run: run.to_string(),
-                base: "main".to_string(),
-                base_tip: at.to_string(),
-                ..RunStarted::default()
-            };
-            of(run, start.to_event().unwrap())
         };
         let told = |path: &str, tip: Option<&str>| {
             let mut events = piece("r/u", ("account", json!("x")), json!("none"), tip);
