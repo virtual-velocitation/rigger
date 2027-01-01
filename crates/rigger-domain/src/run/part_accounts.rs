@@ -671,6 +671,26 @@ mod tests {
             let failed = ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": 1}));
             vec![of("r", failed.with_meta("compensated_commits", "a"))]
         };
+        // `v` merged after `u`, and recorded as landed before it.
+        let crossed = || {
+            let merged = |unit: &str, sha: &str, before: &str| {
+                let evidence = json!({"sha": sha, "pre_merge": before});
+                let merged =
+                    json!({"id": unit, "status": "integrate-landed", "evidence": evidence});
+                ev_value(TYPE_UNIT_STATUS, merged)
+            };
+            let landed = |unit: &str, commit: &str| {
+                ev_value(TYPE_UNIT_INTEGRATED, json!({"id": unit, "commit": commit}))
+            };
+            let records = [
+                merged("u", "a", "start"),
+                merged("v", "b", "a"),
+                landed("v", "b"),
+                landed("u", "a"),
+            ];
+            records.map(|event| of("r", event)).to_vec()
+        };
+        let telling = |named: &str| piece(named, ("account", json!("x")), json!("none"), None);
         // (the case, the pieces that tell, what follows them, git, which stands or may, those pending and
         // those replaced, the newest told first)
         let none: [&str; 0] = [];
@@ -745,6 +765,15 @@ mod tests {
                 "two pieces of a run one commit brought",
                 [&u[..], &v].concat(),
                 vec![],
+                line(&[("a", "m1"), ("b", "m1")]),
+                stands("r/v"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "two such pieces, recorded as landed in the other order than they were merged in",
+                [telling("r/u"), telling("r/v")].concat(),
+                crossed(),
                 line(&[("a", "m1"), ("b", "m1")]),
                 stands("r/v"),
                 vec![],
