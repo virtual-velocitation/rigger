@@ -17,11 +17,12 @@ use crate::console_brief_periphery::{
 };
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
-use crate::common::cli::{seed_on_the_run, start_run, temp_store_project};
+use crate::common::cli::{seed_on_the_run, temp_store_project};
 use crate::common::fixtures::{ev, ev_value, requested_spawn};
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::ledger::{short_run_id, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
 use rigger::run::list::Archive;
+use rigger::run::RunStarted;
 use serde_json::{json, Value};
 
 /// The address of [`RUN`], opened.
@@ -526,20 +527,52 @@ fn the_brief_is_asked_for_again_as_any_record_arrives() {
     drive_page(&opened(), "UTC", true, &drive, claim);
 }
 
+/// A RUN THE STREAM DID NOT TELL OF: given the current run's brief above the lists, WHEN the dash refuses
+/// to go on with the stream and the page reads the run again, THEN the brief is that of the run it then
+/// reads, nothing of the first one standing, and where none is recorded any more the page says so there.
+#[test]
+fn the_brief_follows_the_run_read_again_once_the_stream_was_refused() {
+    let drive = over_a_brief(&format!(
+        r#"
+        const refuse = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
+        SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, {brief}); same(drawn().length, 9, "the first run's");
+
+        SNAPSHOT.run_id = "r/2"; await refuse();
+        same(briefs().pop().url, "{BRIEF}?id=r%2F2", "the run read again is asked for");
+        says(null, "nothing of the first run stands"); await answer(true, {brief}); same(drawn().length, 9, "and drawn");
+
+        SNAPSHOT.run_id = ""; const n = briefs().length; await refuse();
+        says("o run recorded", "no run is recorded any more"); same(briefs().length, n, "none is asked for");
+        "#,
+        brief = of_worked(),
+    ));
+    let claim = "the brief follows the run read again";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
 /// THE BRIEFING OVER THE BUILT DASH: given a project whose clone has a run, WHEN its console is opened at
 /// the Briefing over the core the built dash serves, THEN the page asks the dash for that run by the id the
 /// run was started under, whole, and draws the brief the dash answers, which names the run as every view
-/// prints it.
+/// prints it; and WHEN a piece's account is recorded, THEN it asks again and draws the account the same dash
+/// then answers.
 #[test]
 fn the_briefing_draws_the_built_dashs_brief_of_the_current_run() {
     let id = "0f6415bb-6f59-4ab0-b72a-10826e6c1277";
     let project = temp_store_project();
     let root = project.path();
-    start_run(root, id, "specs/9-views.md");
+    let started = RunStarted {
+        run: id.to_string(),
+        spec: "specs/9-views.md".to_string(),
+        ..RunStarted::default()
+    };
+    seed_on_the_run(root, started.to_event().unwrap());
     seed_on_the_run(root, landed("a"));
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let address = format!("{BRIEF}?id={id}");
+    let before = json_at(&served, &address);
+    seed_on_the_run(root, account("a", "the legend"));
+    let after = json_at(&served, &address);
     let drive = over_a_brief(&format!(
         r#"Object.assign(SNAPSHOT, {snapshot});
         {}"#,
@@ -547,9 +580,12 @@ fn the_briefing_draws_the_built_dashs_brief_of_the_current_run() {
             state.path(),
             &format!(
                 r#"await settle(); same(briefs().pop().url, {address:?}, "the run is asked for whole");
-                await answer(true, {brief});
-                same(drawn()[1][1], ["run", {short:?}], "its id"); same(drawn()[0][1][1], "9-views", "its name");"#,
-                brief = json_at(&served, &address),
+                const told = function(){{ return drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(2); }};
+                await answer(true, {before});
+                same(drawn()[1][1], ["run", {short:?}], "its id"); same(drawn()[0][1][1], "9-views", "its name");
+                same(told(), [], "no account yet"); const n = briefs().length;
+                push("DecisionMade"); await settle(); same(briefs().length, n + 1, "asked for again"); await answer(true, {after});
+                same(told(), [["account", "a", "a is drawn.", "the legend"]], "the account recorded since");"#,
                 short = short_run_id(id),
             )
         ),
