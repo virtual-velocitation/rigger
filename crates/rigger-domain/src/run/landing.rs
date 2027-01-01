@@ -1171,7 +1171,8 @@ mod tests {
             failed.with_meta(META_COMPENSATED, "a")
         };
         // (the case, the run's records, each unit with the commit it landed as, empty where it changed nothing)
-        let rows: [(&str, Vec<Event>, &[(&str, &str)]); 6] = [
+        type Row<'a> = (&'a str, Vec<Event>, &'a [(&'a str, &'a str)]);
+        let rows: [Row; 6] = [
             ("alone", vec![landed("u", "")], &[("u", "")]),
             (
                 "between two others",
