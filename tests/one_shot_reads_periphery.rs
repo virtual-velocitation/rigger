@@ -1610,3 +1610,94 @@ fn a_projects_read_of_every_type_except_some_on_a_server_answers_as_its_stream_r
         assert_eq!(typed(0, &[STARTS]).unwrap(), others);
     });
 }
+
+/// A PROJECT'S READS OF NAMED TYPES ON A SERVER ANSWER AS ITS STREAM READ DOES, AND COST NO PASS OVER IT
+/// (spec 243): given a server two projects share, whose logs grow by 150 records at a time as an older
+/// rigger writes them, when two stores read one project's records by type at once after each growth, then
+/// they and every later read by type, by record id and of the questions are handed that project's own
+/// records, whole and once; a read after them passes over fewer than 100 records; and nothing but records
+/// is read off the log, whose next append lands on the stream's own end. It needs a container runtime,
+/// and is skipped with a notice where there is none.
+#[test]
+fn a_projects_reads_of_named_types_on_a_server_answer_as_its_stream_read_does_at_no_pass_over_it() {
+    use common::fixtures::{records_the_server_read, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    const GROWN: usize = 150;
+    with_kurrentdb(|conn| {
+        let (server, beside) = (Server::open(conn).unwrap(), Server::open(conn).unwrap());
+        let ours = Namespaced::new(&server, "p");
+        let theirs = Namespaced::new(&server, "q");
+        let question = asking_about("twice", "specs/x.md");
+        let grown: Vec<Event> = (0..GROWN)
+            .map(|n| match n % 30 {
+                3 => ev("DecisionMade", &question.to_string()),
+                13 => ev("DecisionMade", &numbered_decision(n).to_string()),
+                23 => ev("LessonLearned", r#"{"id":"twice"}"#),
+                _ => ev("RunNote", &format!(r#"{{"id":"twice","n":{n}}}"#)),
+            })
+            .collect();
+        let typed = |store: &Server, from, types: &[&str]| {
+            let store = Namespaced::new(store, "p");
+            let read = store.read_stream_typed(STREAM, from, TypeSelection::Only(types));
+            read.unwrap()
+        };
+
+        for growth in 0..3 {
+            let end = (growth * GROWN) as i64;
+            for store in [&ours, &theirs] {
+                let at_its_end = match growth {
+                    0 => ExpectedRevision::NoStream,
+                    _ => ExpectedRevision::Exact(end - 1),
+                };
+                store.append(STREAM, at_its_end, &grown).unwrap();
+            }
+            let whole = ours.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            assert_eq!(whole.len(), (growth + 1) * GROWN, "growth {growth}");
+            let cut = |from: i64, types: &[&str]| -> Vec<Event> {
+                let asked = |e: &&Event| e.revision >= from && types.contains(&&e.type_[..]);
+                whole.iter().filter(asked).cloned().collect()
+            };
+
+            // Both pass over more than 100 records that no link names yet.
+            let later = end + 20;
+            let (first, second) = std::thread::scope(|scope| {
+                let second = scope.spawn(|| typed(&beside, later, &["LessonLearned"]));
+                let first = typed(&server, 0, &["DecisionMade"]);
+                (first, second.join().unwrap())
+            });
+            assert_eq!(first, cut(0, &["DecisionMade"]), "growth {growth}");
+            assert_eq!(second, cut(later, &["LessonLearned"]), "growth {growth}");
+
+            let last = whole.len() as i64 - 1;
+            for types in [&["DecisionMade"][..], &["LessonLearned", "DecisionMade"]] {
+                for from in [0, 3, 4, end - 1, end, end + 1, later, last, last + 1] {
+                    let read = typed(&server, from, types);
+                    assert_eq!(read, cut(from, types), "growth {growth}: {types:?}, {from}");
+                }
+            }
+            let carried = ["DecisionMade", "LessonLearned"];
+            let held = ours.read_by_record_id(STREAM, &carried, "twice").unwrap();
+            let mut of_id = cut(0, &carried);
+            of_id.retain(|e| payload_ids(std::slice::from_ref(e)) == ["twice"]);
+            assert_eq!(of_id.len(), (growth + 1) * 10, "premise");
+            assert_eq!(held, of_id, "growth {growth}: by record id");
+            of_id.retain(|e| e.type_ == "DecisionMade");
+            let questions = ours.read_question_records(STREAM).unwrap();
+            assert_eq!(questions, of_id, "growth {growth}: the questions");
+
+            let before = records_the_server_read(conn);
+            assert_eq!(typed(&beside, 0, &["NeverRecorded"]), []);
+            let passed = records_the_server_read(conn) - before;
+            assert!(
+                passed < 100,
+                "growth {growth}: {passed} records read for none"
+            );
+
+            let forward = Direction::Forward;
+            let log = ours.read_all(0, forward, &Filter::default()).unwrap();
+            assert_eq!(log, whole, "growth {growth}: the project's log");
+            let all = server.read_all(0, forward, &Filter::default()).unwrap();
+            assert_eq!(all.len(), 2 * whole.len(), "growth {growth}: the log");
+        }
+    });
+}
