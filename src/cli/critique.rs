@@ -8,16 +8,16 @@
 //! its author, is read from the record alone ([`MeetingRecord::asks`], [`review::meeting`]), as a new
 //! run's refusal reads it, so a call that died holds nobody and the next goes on from the record. While
 //! a call lives, no other in its clone holds the same spec's meeting ([`hold_meeting`]), and nothing
-//! reaps what its sessions use ([`LiveCritiques`]); a seat whose session is lost in mid turn is started
-//! again ([`SeatHost::hear`]). The author is in the room too: what waits for them is printed, their
-//! decisions are given to the seats, and a text they change is taken with the next of those ([`OnTable`]) and settled in the same call.
+//! reaps what its sessions use ([`LiveCritiques`]). The loop that holds the open sessions, and starts a
+//! seat again whose session is lost in mid turn, is the one a piece's meeting is held by too
+//! ([`room::hold`]); what a spec's meeting asks of it is here ([`SpecMeeting`]), the record of each turn lost
+//! so among it: a failed result with the reason the call prints. The author is in the room
+//! too: what waits for them is printed, their decisions are given to the seats, and a text they change is
+//! taken with the next of those ([`OnTable`]) and settled in the same call.
 
 use super::*;
 
 use std::collections::{HashMap, HashSet};
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use rigger::conductor::{AgentDriver, SpawnHost, SpawnOpts};
@@ -26,8 +26,9 @@ use rigger::driver::{claude_code, replay};
 use rigger::eventstore::{from_nanos, Event, Position, Watch};
 use rigger::liveness;
 use rigger::review::{self, Meeting, MeetingRecord};
-use rigger::spawn::{unit_of, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
-use rigger_domain::agent::{Next, Room};
+use rigger::spawn::{unit_of, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger_conductor::room::{self, speaking, Asked, Session, Step};
+use rigger_domain::agent::Error as AgentError;
 use rigger_domain::quoting::single_quoted;
 
 /// The command, as its refusals and notices name it.
@@ -35,11 +36,6 @@ const COMMAND: &str = "rigger critique";
 
 /// The stage a critique spawn is recorded under.
 const CRITIQUE_STAGE: &str = "critique";
-
-/// How long the call waits for a turn to end before it looks whether the record has grown
-/// ([`SeatHost::has_moved`]), so the author's words, a close among them, reach a room in which every seat
-/// is at work or none is.
-const RECORD_POLL: Duration = Duration::from_secs(1);
 
 /// The critique's own store: the namespace of the project's critiques
 /// ([`Namespaced::critiques_of`]), so a critique's spawn request and result land on a stream of their
@@ -229,7 +225,8 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// scratch root ([`remove_critique_scratch`]). It ends by saying where the meeting stands
 /// ([`standing`]) on the text it was last held on, and what else the spec's file holds by then
 /// ([`SeatHost::file_holds_another`]), and exits 0 whichever that is; a seat whose session is lost in
-/// mid turn twice running ends it there with an error.
+/// mid turn twice running ends it there with an error, each turn lost on record as failed with the reason
+/// printed.
 pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let parsed = parse_critique_args(args)?;
     let site = Site::here();
@@ -521,125 +518,110 @@ struct RecordWatch {
     decisions: Watch,
 }
 
-/// A turn whose request is recorded and which its seat is to be given ([`SeatHost::give`]).
-struct Asked {
-    seat: String,
-    attempt: u32,
-    message: String,
-    /// Which of the meeting's sessions answers it, `None` for a new one.
-    session: Option<usize>,
+/// A spec's meeting as one call holds it ([`room::hold`]): the text on its table, which its author may
+/// change, and the wait for the author once its room is quiet.
+struct SpecMeeting<'a> {
+    host: &'a SeatHost<'a>,
+    table: OnTable,
+    /// Whether the call's options chose the record.
+    by_option: bool,
+    /// What the record held when the call last read it.
+    watch: RecordWatch,
+    /// Since when the call waits for the author.
+    waiting: Option<Instant>,
+    /// Whether that wait ended the meeting ([`Met::waited_out`]).
+    waited_out: bool,
 }
 
-/// What the meeting hears from a session, which its [`Session::spawn`] names.
-enum Heard {
-    /// The turn under way in this session has ended, its result recorded.
-    Turn(String),
-    /// This session is over, with the error it ended in when it ended in one, or the panic its host
-    /// did.
-    Over(String, std::thread::Result<Result<(), String>>),
-}
+impl room::Meeting for SpecMeeting<'_> {
+    type Record = MeetingRecord;
 
-/// One seat's session as the meeting holds it.
-struct Session {
-    seat: String,
-    /// What its host asks ([`Room`]).
-    desk: Arc<Desk>,
-    /// The spawn the session runs as, its first turn's: what its scratch is filed under, whichever
-    /// texts it answers for after.
-    spawn: String,
-    /// The attempt of that first turn, which chose the model the session runs on.
-    attempt: u32,
-    /// The spawn of the turn under way in it, none while it is idle or over.
-    turn: Option<String>,
-    /// The hash of the text its last turn was asked on.
-    on: String,
-    /// Whether the session is still open.
-    open: bool,
-}
-
-/// The sessions of a meeting under way: however its conversation ends, a panic too, each is ended with
-/// it, so no session's thread waits on a meeting that is over.
-struct Seated<'a>(&'a mut Vec<Session>);
-
-impl Drop for Seated<'_> {
-    fn drop(&mut self) {
-        for session in self.0.iter() {
-            session.desk.with(|state| state.over = true);
-        }
-    }
-}
-
-/// What a seat's session is given, as its host asks ([`Room`]): the meeting's side of one open session.
-struct Desk {
-    /// The session's spawn ([`Session::spawn`]).
-    spawn: String,
-    state: Mutex<DeskState>,
-    /// Where the meeting hears that a turn has ended.
-    heard: Mutex<Sender<Heard>>,
-}
-
-struct DeskState {
-    /// Whether a turn is under way: from the session's start, and from each message given.
-    speaking: bool,
-    /// The next turn's spawn and message, until the host takes them.
-    given: Option<(String, String)>,
-    /// Whether the meeting has ended the session.
-    over: bool,
-}
-
-impl Desk {
-    /// The desk of the session `spawn`, its first turn under way.
-    fn new(spawn: &str, heard: &Sender<Heard>) -> Self {
-        Desk {
-            spawn: spawn.to_string(),
-            state: Mutex::new(DeskState {
-                speaking: true,
-                given: None,
-                over: false,
-            }),
-            heard: Mutex::new(heard.clone()),
-        }
-    }
-
-    /// Change the desk's state. A lock another thread panicked under still holds that state.
-    fn with<T>(&self, change: impl FnOnce(&mut DeskState) -> T) -> T {
-        let mut state = self.state.lock().unwrap_or_else(|held| held.into_inner());
-        change(&mut state)
-    }
-
-    /// Tell the meeting.
-    fn tell(&self, heard: Heard) {
-        let heard_at = self.heard.lock().unwrap_or_else(|held| held.into_inner());
-        let _ = heard_at.send(heard);
-    }
-}
-
-impl Room for Desk {
-    /// The first asking of an idle session after a turn says that turn has ended, which the meeting
-    /// hears; then the message the meeting gave, if it gave one. A session at work is given nothing.
-    /// Either is ended once the meeting is over.
-    fn next(&self, working: bool) -> Next {
-        let (ended, next) = self.with(|state| {
-            if state.over {
-                return (false, Next::End);
+    /// Take the text the author's last decision came with ([`SeatHost::take_the_authors_text`]), unless that
+    /// decision closed the one on the table; and ask every seat asked for a turn as the record stands
+    /// ([`SeatHost::request`]). When no seat is at work and none is left to ask, the room is the author's:
+    /// the call says once what waits for the author ([`SeatHost::say_what_waits`]) and waits, for a decision
+    /// that has a seat asked again, for the close, or for the critic's `max_wall_clock` where it has one.
+    fn step(
+        &mut self,
+        mut record: MeetingRecord,
+        sessions: &[Session],
+    ) -> Result<(MeetingRecord, Step), AgentError> {
+        let host = self.host;
+        loop {
+            // A close names the text it closes, so one made after an edit ends the call on this one.
+            let mut stands = record.stands(host.seats, &self.table.hash);
+            if !matches!(stands, Meeting::Closed { .. })
+                && host.take_the_authors_text(&record, &mut self.table)
+            {
+                stands = record.stands(host.seats, &self.table.hash);
             }
-            if working {
-                return (false, Next::Wait);
+            if !stands.is_owing() {
+                return Ok((record, Step::Over));
             }
-            let ended = std::mem::take(&mut state.speaking);
-            let next = match state.given.take() {
-                Some((id, message)) => {
-                    state.speaking = true;
-                    Next::Turn { id, message }
+            let requested = host.request(&self.table, record, sessions, &mut self.watch);
+            let (read, asked) = requested.map_err(|e| AgentError(e.to_string()))?;
+            record = read;
+            if !asked.is_empty() {
+                self.waiting = None;
+                return Ok((record, Step::Ask(asked)));
+            }
+            // The author decided as the requests were recorded: the file is read before more are asked.
+            if self.table.unlooked(&record).is_some() {
+                continue;
+            }
+            if !speaking(sessions).is_empty() {
+                self.waiting = None;
+            } else if let Some(since) = self.waiting {
+                if liveness::past_bound(since.elapsed(), host.wait_for_the_author()) {
+                    self.waited_out = true;
+                    return Ok((record, Step::Over));
                 }
-                None => Next::Wait,
-            };
-            (ended, next)
-        });
-        if ended {
-            self.tell(Heard::Turn(self.spawn.clone()));
+            } else {
+                // The record was read again if a request was recorded.
+                let stands = record.stands(host.seats, &self.table.hash);
+                if !stands.is_owing() {
+                    continue;
+                }
+                host.say_what_waits(&record, &self.table.hash, &stands, self.by_option);
+                self.waiting = Some(Instant::now());
+            }
+            return Ok((record, Step::Hear));
         }
-        next
+    }
+
+    fn read_again(&mut self, heard: bool) -> Result<Option<MeetingRecord>, AgentError> {
+        let mut read = || {
+            let has_grown = heard || self.host.has_moved(&mut self.watch)?;
+            let read = has_grown.then(|| self.host.record(&mut self.watch));
+            read.transpose()
+        };
+        read().map_err(|e: Box<dyn std::error::Error>| AgentError(e.to_string()))
+    }
+
+    fn spoken(&self, record: &MeetingRecord, id: &str) -> Result<String, Option<String>> {
+        record.spoken(id)
+    }
+
+    fn said(&self, seat: &str, words: &str) {
+        println!("{seat}: {}", words.trim());
+    }
+
+    /// Under the [`head`] of the text the turn was asked on.
+    fn line(&self, id: &str, said: &str) -> String {
+        let hash = review::critiqued_hash(id).unwrap_or_default();
+        head(self.host.spec, hash) + said
+    }
+
+    fn log(&self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    /// Record it as the turn's failed result, on the critique's own stream, unless one stands already: a
+    /// silence stop's fault, or a turn that ended with no words.
+    fn lost(&self, id: &str, why: &str) -> Result<(), AgentError> {
+        let failed = SpawnResult::failed(id, why);
+        spawn_store::record_result_if_absent(self.host.critiques, &failed)?;
+        Ok(())
     }
 }
 
@@ -713,10 +695,8 @@ impl SeatHost<'_> {
     /// stays open until the meeting ends, where the host can keep one open ([`AgentDriver::converse`]),
     /// but for the critic's, which ends where it reads a changed text cold in a new one. The meeting
     /// ends when the text is settled or closed, or when the wait for its author ends
-    /// ([`Self::converse`]). Every session is then ended ([`Seated`]), one still at
-    /// work with no turn recorded, and what each left under the scratch root is reaped
-    /// ([`reap_spawn`]); none is reaped sooner, since an open session uses its scratch between its
-    /// turns.
+    /// ([`SpecMeeting::step`]). What each session left under the scratch root is then reaped
+    /// ([`reap_spawn`]).
     fn meet(
         &self,
         sessions: &dyn AgentDriver,
@@ -724,24 +704,31 @@ impl SeatHost<'_> {
         table: OnTable,
         by_option: bool,
     ) -> Result<Met, Box<dyn std::error::Error>> {
-        let (heard, hearing) = channel();
-        let mut seated: Vec<Session> = Vec::new();
-        let met = std::thread::scope(|scope| {
-            let room = Meet {
-                scope,
-                sessions,
-                heard: &heard,
-                hearing: &hearing,
-                by_option,
-            };
-            let seated = Seated(&mut seated);
-            self.converse(&room, record, table, seated.0)
-        });
+        let mut meeting = SpecMeeting {
+            host: self,
+            table,
+            by_option,
+            watch: RecordWatch::default(),
+            waiting: None,
+            waited_out: false,
+        };
+        let (met, seated) = room::hold(&mut meeting, sessions, record);
         for session in &seated {
-            let run = unit_of(&session.spawn).unwrap_or_default();
-            reap_spawn(self.scratch_root, run, &session.spawn);
+            let spawn = &session.opts.id;
+            reap_spawn(self.scratch_root, unit_of(spawn).unwrap_or_default(), spawn);
         }
-        met
+        Ok(Met {
+            record: met.map_err(|e| e.0)?,
+            table: meeting.table,
+            waited_out: meeting.waited_out,
+        })
+    }
+
+    /// How long a call waits for the author of a quiet room: the critic's bound, where it has one.
+    fn wait_for_the_author(&self) -> Duration {
+        let critic = self.cfg.agents.get(&self.seats[0]);
+        let wait = critic.and_then(|critic| critic.max_wall_clock);
+        Duration::from_secs(wait.unwrap_or_default())
     }
 
     /// TAKE THE AUTHOR'S TEXT (spec 232): where the author has decided something that governs the spec
@@ -813,126 +800,36 @@ impl SeatHost<'_> {
         })
     }
 
-    /// The conversation of one call. Each pass takes the text the author's last decision came with
-    /// ([`Self::take_the_authors_text`]), unless that decision closed the one on the table; reads where
-    /// the meeting stands and who is asked next ([`MeetingRecord::asks`]); records the request of every
-    /// seat asked before any of them is given its message ([`Self::request`]), so seats asked together are
-    /// handed the same record; and then hears: a turn that ended, a session that is over, or,
-    /// [`RECORD_POLL`] on, nothing. The record is read again where something was heard or has been recorded
-    /// since ([`Self::has_moved`]). When no seat is at work and none is left to ask, the room is the
-    /// author's: the call says once what waits for the author ([`Self::say_what_waits`]) and waits, for a
-    /// decision that has a seat asked again, for the close, or for the critic's `max_wall_clock` where it
-    /// has one.
-    fn converse<'scope>(
-        &'scope self,
-        room: &Meet<'scope, '_>,
-        mut record: MeetingRecord,
-        mut table: OnTable,
-        seated: &mut Vec<Session>,
-    ) -> Result<Met, Box<dyn std::error::Error>> {
-        let critic = self.cfg.agents.get(&self.seats[0]);
-        let wait = critic.and_then(|critic| critic.max_wall_clock);
-        let wait = Duration::from_secs(wait.unwrap_or_default());
-        let mut watch = RecordWatch::default();
-        let mut waiting: Option<Instant> = None;
-        // The seats whose last turn under way was lost, with none recorded since.
-        let mut lost = HashSet::new();
-        loop {
-            // A close names the text it closes, so one made after an edit ends the call on this one.
-            let mut stands = record.stands(self.seats, &table.hash);
-            if !matches!(stands, Meeting::Closed { .. })
-                && self.take_the_authors_text(&record, &mut table)
-            {
-                stands = record.stands(self.seats, &table.hash);
-            }
-            if !stands.is_owing() {
-                // A turn the record holds, whose session has not yet said it ended, is a turn taken.
-                let turns = seated.iter().filter_map(|s| Some((s, s.turn.as_ref()?)));
-                for (session, turn) in turns {
-                    if let Ok(words) = record.spoken(turn) {
-                        println!("{}: {}", session.seat, words.trim());
-                    }
-                }
-                return Ok(Met {
-                    record,
-                    table,
-                    waited_out: false,
-                });
-            }
-            let speaking: Vec<String> = seated
-                .iter()
-                .filter(|session| session.turn.is_some())
-                .map(|session| session.seat.clone())
-                .collect();
-            let (read, asked) = self.request(&table, record, &speaking, seated, &mut watch)?;
-            record = read;
-            for turn in asked {
-                self.give(room, seated, &table.hash, turn)?;
-            }
-            // The author decided as the requests were recorded: the file is read before more are asked.
-            if table.unlooked(&record).is_some() {
-                continue;
-            }
-            if seated.iter().any(|session| session.turn.is_some()) {
-                waiting = None;
-            } else if let Some(since) = waiting {
-                if liveness::past_bound(since.elapsed(), wait) {
-                    return Ok(Met {
-                        record,
-                        table,
-                        waited_out: true,
-                    });
-                }
-            } else {
-                // The record was read again if a request was recorded.
-                let stands = record.stands(self.seats, &table.hash);
-                if !stands.is_owing() {
-                    continue;
-                }
-                self.say_what_waits(&record, &table.hash, &stands, room.by_option);
-                waiting = Some(Instant::now());
-            }
-            let mut heard: Vec<Heard> =
-                room.hearing.recv_timeout(RECORD_POLL).into_iter().collect();
-            heard.extend(room.hearing.try_iter());
-            if !heard.is_empty() || self.has_moved(&mut watch)? {
-                record = self.record(&mut watch)?;
-            }
-            for heard in heard {
-                self.hear(heard, &record, seated, &mut lost)?;
-            }
-        }
-    }
-
     /// Record the request of the turn of every seat asked for one on the text of `table`, `record` as it
-    /// was just read and `speaking` the seats at work then ([`MeetingRecord::start_turns`]). A seat whose
-    /// session among `seated` is open answers there, unless it reads the text cold: it is asked with what
-    /// it was not given, and the request names the model that session runs on; any other is handed the
-    /// record whole ([`MeetingRecord::asking`]), in a session started on the model of the turn's own
-    /// attempt. Returns the record as last read, and the turns to give; none is asked for on that text
-    /// once the author has decided something that may come with another ([`OnTable::looked`]).
+    /// was just read and `seated` the call's sessions ([`MeetingRecord::start_turns`]), and say each on
+    /// stderr. A seat whose session among them is open answers there, unless it reads the text cold: it is
+    /// asked with what it was not given, and the request names the model that session runs on; any other
+    /// is handed the record whole ([`MeetingRecord::asking`]), in a session started on the model of the
+    /// turn's own attempt. Returns the record as last read, and the turns to give; none is asked for on
+    /// that text once the author has decided something that may come with another ([`OnTable::looked`]).
     fn request(
         &self,
         table: &OnTable,
         record: MeetingRecord,
-        speaking: &[String],
         seated: &[Session],
         watch: &mut RecordWatch,
     ) -> Result<(MeetingRecord, Vec<Asked>), Box<dyn std::error::Error>> {
         let OnTable { text, hash, .. } = table;
         let unit = review::critique_unit(hash);
-        let answers =
-            |session: &Session| session.open && !record.reads_cold(&session.seat, self.seats, hash);
-        let places = seated.iter().enumerate();
-        let open: HashMap<&str, usize> = places
-            .filter(|(_, session)| answers(session))
-            .map(|(at, session)| (&*session.seat, at))
+        let speaking = speaking(seated);
+        let answers = |session: &&Session| {
+            session.open && !record.reads_cold(&session.seat, self.seats, hash)
+        };
+        let open: HashMap<&str, u32> = seated
+            .iter()
+            .filter(answers)
+            .map(|session| (&*session.seat, session.opts.attempt))
             .collect();
         let messages = |record: &MeetingRecord| {
             if table.unlooked(record).is_some() {
                 return Vec::new();
             }
-            let asks = record.asks(self.seats, hash, speaking).into_iter();
+            let asks = record.asks(self.seats, hash, &speaking).into_iter();
             let asked = asks.map(|(seat, ask)| {
                 let is_open = open.contains_key(&*seat);
                 let message = record.asking(&seat, self.seats, text, ask, is_open);
@@ -944,140 +841,34 @@ impl SeatHost<'_> {
             let agent = self.seated(seat)?;
             let opts = self.opts(&agent, hash, seat, attempt);
             let mut request = conductor::spawn_request(&agent, message, &opts);
-            if let Some(at) = open.get(seat) {
-                request.model = agent.model_for_attempt(seated[*at].attempt);
+            if let Some(started_at) = open.get(seat) {
+                request.model = agent.model_for_attempt(*started_at);
             }
             spawn_store::park_in_run(self.critiques, &request, &unit, self.scratch_root)?;
             Ok(())
         };
         let (record, turns) = record.start_turns(hash, messages, || self.record(watch), park)?;
-        let asked = turns.into_iter().map(|(seat, attempt, message)| Asked {
-            session: open.get(&*seat).copied(),
-            seat,
-            attempt,
-            message,
-        });
-        Ok((record, asked.collect()))
-    }
-
-    /// Give a seat the message of the turn it was `asked` for on the text of `hash`: to its open session,
-    /// which answers there, or to a new session started on it, a thread of its own holding the
-    /// conversation with the host ([`AgentDriver::converse`]). A session of the seat's that is still open
-    /// then is the critic's on an earlier text, and is ended: a cold read takes one that was given
-    /// nothing. A seat whose earlier session of this call has ended or was lost is started again so,
-    /// handed the record, and the call says so.
-    fn give<'scope>(
-        &'scope self,
-        room: &Meet<'scope, '_>,
-        seated: &mut Vec<Session>,
-        hash: &str,
-        asked: Asked,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Asked {
-            seat,
-            attempt,
-            message,
-            session,
-        } = asked;
-        let head = head(self.spec, hash);
-        let turn = review::turn_spawn_id(hash, &seat, attempt);
-        eprintln!("{head}asking {seat} at attempt {attempt}");
-        if let Some(at) = session {
-            let session = &mut seated[at];
-            session.turn = Some(turn.clone());
-            session.on = hash.to_string();
-            session
-                .desk
-                .with(|state| state.given = Some((turn, message)));
-            return Ok(());
+        let mut asked = Vec::new();
+        for (seat, attempt, message) in turns {
+            eprintln!(
+                "{}asking {seat} at attempt {attempt}",
+                head(self.spec, hash)
+            );
+            let starts = if open.contains_key(&*seat) {
+                None
+            } else {
+                let agent = self.seated(&seat)?;
+                let opts = self.opts(&agent, hash, &seat, attempt);
+                Some((agent, opts))
+            };
+            asked.push(Asked {
+                turn: review::turn_spawn_id(hash, &seat, attempt),
+                seat,
+                message,
+                starts,
+            });
         }
-        let of_the_seat = |session: &Session| session.seat == seat;
-        if let Some(open) = seated.iter_mut().find(|s| s.open && of_the_seat(s)) {
-            open.open = false;
-            open.desk.with(|state| state.over = true);
-        } else if seated.iter().any(of_the_seat) {
-            eprintln!("{head}{seat}'s session has ended, so a new one is handed the record");
-        }
-        let agent = self.seated(&seat)?;
-        let opts = self.opts(&agent, hash, &seat, attempt);
-        let desk = Arc::new(Desk::new(&turn, room.heard));
-        let (sessions, at_desk) = (room.sessions, Arc::clone(&desk));
-        room.scope.spawn(move || {
-            // A panic is raised again on the call's own thread ([`Self::hear`]), which would else wait
-            // on a turn nothing will report.
-            let ended = catch_unwind(AssertUnwindSafe(|| {
-                let ended = sessions.converse(&agent, &message, &opts, &*at_desk);
-                ended.map(drop).map_err(|e| e.to_string())
-            }));
-            at_desk.tell(Heard::Over(at_desk.spawn.clone(), ended));
-        });
-        seated.push(Session {
-            seat,
-            desk,
-            spawn: turn.clone(),
-            attempt,
-            turn: Some(turn),
-            on: hash.to_string(),
-            open: true,
-        });
-        Ok(())
-    }
-
-    /// Take what the meeting `heard` from a session, `record` read since. A turn that ended is
-    /// printed: the words the record holds for it, never the session's own output. A session that is
-    /// over with a turn under way took that turn if the record holds its words; it had ended before it
-    /// was asked if it ended in no error on a later turn of its own, whose request is then left as an
-    /// ended call leaves one and whose seat is asked anew; and otherwise the turn is lost, and the call
-    /// says why. A session that lost its turn is over, one that ended it wordless too, so its seat, asked
-    /// anew while it owes a turn, is started again. `lost` holds the seats whose last turn was lost: a
-    /// second loss of a seat's with no turn between is the call's error. A panic a session ended in is
-    /// raised again here.
-    fn hear(
-        &self,
-        heard: Heard,
-        record: &MeetingRecord,
-        seated: &mut [Session],
-        lost: &mut HashSet<String>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (spawn, over) = match heard {
-            Heard::Turn(spawn) => (spawn, None),
-            Heard::Over(spawn, ended) => (
-                spawn,
-                Some(ended.unwrap_or_else(|panic| resume_unwind(panic))),
-            ),
-        };
-        let open = seated.iter_mut().find(|s| s.spawn == spawn && s.open);
-        let Some(session) = open else {
-            return Ok(());
-        };
-        session.open = over.is_none();
-        let Some(turn) = session.turn.take() else {
-            return Ok(());
-        };
-        let head = head(self.spec, &session.on);
-        let seat = &session.seat;
-        let why = match (record.spoken(&turn), over) {
-            (Ok(words), _) => {
-                println!("{seat}: {}", words.trim());
-                lost.remove(seat);
-                return Ok(());
-            }
-            (Err(None), Some(Ok(()))) if turn != session.spawn => {
-                eprintln!("{head}{seat}'s session had ended before it was asked");
-                return Ok(());
-            }
-            (Err(Some(why)), _) => why,
-            (Err(None), Some(Err(why))) => why,
-            (Err(None), _) => "its session recorded no result".to_string(),
-        };
-        let said = format!("{head}no turn of {seat} was recorded - {why}");
-        if !lost.insert(seat.clone()) {
-            return Err(said.into());
-        }
-        eprintln!("{said}");
-        session.open = false;
-        session.desk.with(|state| state.over = true);
-        Ok(())
+        Ok((record, asked))
     }
 
     /// Say what waits for the author on the text of `hash` (spec 232), as the call begins to wait: the
@@ -1108,17 +899,6 @@ impl SeatHost<'_> {
             println!("{head}{said}");
         }
     }
-}
-
-/// What one call's conversation runs on ([`SeatHost::converse`]): the scope its sessions' threads live
-/// in, the host that holds them, where the meeting hears from them, and whether the call's options
-/// chose the record.
-struct Meet<'scope, 'env> {
-    scope: &'scope std::thread::Scope<'scope, 'env>,
-    sessions: &'scope dyn AgentDriver,
-    heard: &'scope Sender<Heard>,
-    hearing: &'scope Receiver<Heard>,
-    by_option: bool,
 }
 
 /// Remove what the session started as the critique spawn `spawn_id` of run `run_id` left under
@@ -1175,8 +955,8 @@ mod tests {
 
     use crate::test_support::{cfg_for, test_spawn_host, CountedRead, ReadCountingStore};
     use rigger::eventstore::sqlite::Store;
-    use rigger::spawn::SpawnResult;
-    use rigger_domain::agent::{AgentResult, Error as AgentError};
+    use rigger_domain::agent::{AgentResult, Next, Room};
+    use std::sync::mpsc::channel;
 
     /// How long the critic's bound lets the call wait for an author who says nothing, in seconds.
     const BOUND: u64 = 4;

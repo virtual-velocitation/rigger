@@ -147,6 +147,7 @@ pub fn panel_of(lenses: &[&str], adversary: &str, adjudicator: &str) -> ReviewPa
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     }
 }
 
@@ -445,6 +446,42 @@ fn adjudicator_placement_refusals() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The panels declared a meeting (spec 234) that no meeting can be held on, in either form, each with
+/// its refusal after the name of the scope: one with nobody to speak to the builder, one with nobody to
+/// decide what the room cannot settle, and one that picks who reviews again.
+fn meeting_refusals() -> Vec<(&'static str, String)> {
+    let no_reviewer =
+        "sets meeting and names no lens and no adversary: a meeting needs a reviewer \
+                       to talk to the builder";
+    let no_adjudicator =
+        "sets meeting and names no adjudicator: a meeting needs one to decide what \
+                          its room cannot settle";
+    let finders =
+        "sets meeting and later_rounds: finders: every reviewer of a meeting sits in the \
+                   next one";
+    [
+        ("{ meeting: true }", no_reviewer),
+        ("{ meeting: true, adjudicator: z }", no_reviewer),
+        ("{ meeting: true, steps: [] }", no_reviewer),
+        (
+            "{ meeting: true, steps: [{ adjudicator: z }] }",
+            no_reviewer,
+        ),
+        ("{ meeting: true, lenses: [a] }", no_adjudicator),
+        ("{ meeting: true, adversary: x }", no_adjudicator),
+        (
+            "{ meeting: true, steps: [{ lenses: [a] }, { adversary: x }] }",
+            no_adjudicator,
+        ),
+        (
+            "{ meeting: true, lenses: [a], adjudicator: z, later_rounds: finders }",
+            finders,
+        ),
+    ]
+    .map(|(panel, refusal)| (panel, refusal.to_string()))
+    .to_vec()
+}
+
 /// A workflow declaring `panel` in each of the two full [`PANEL_SCOPES`], with `refusal` after
 /// the prefix each of them gives a tier refusal.
 fn tier_refusal_rows(panel: &str, refusal: &str) -> [(String, String); 2] {
@@ -521,6 +558,7 @@ pub fn panel_rule_refusals() -> Vec<(String, String)> {
         lens_named_twice_refusals(),
         panel_separator_refusals(),
         adjudicator_placement_refusals(),
+        meeting_refusals(),
     ]
     .concat();
     let mut rows = tier_adjudicator_refusals();
@@ -558,6 +596,7 @@ pub fn lens_only_panel() -> ReviewPanel {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     }
 }
 

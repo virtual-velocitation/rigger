@@ -1,5 +1,9 @@
 # 175 - The dock and its remedies
 
+Spec 322 replaces this spec's deferred gate, heartbeat, idle and release-ready entries and its
+resume command. Left here: Next, the Run section, buttons and remedies, the manual review entry
+and the tone colours.
+
 ## Goal
 
 The console's dock is a placeholder. A person cannot see on the page what the run does next, what

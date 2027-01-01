@@ -15,8 +15,8 @@ Success is excellence, never subversion. A red gate is fixed at its cause. Narro
 gate's instrument (an exclusion list, a skip attribute, a lint suppression, a lowered threshold, a
 filter that hides a case, a deleted or weakened test, a `--force`), deleting the code a finding
 lives in, or reading a criterion in the way that fits the work you already did, is the same
-defect as the finding it hides and a failure even when the gate goes green - the adversary and
-the adjudicator treat it as one.
+defect as the finding it hides and a failure even when the gate goes green - whoever reviews it
+treats it as one.
 
 ## The whole spec
 
@@ -48,6 +48,10 @@ read its result before you write a word of your report. A command the host moves
 background when it reaches its timeout is such a job: poll it until it has exited. Check:
 when you end your turn, no job you started is running and every claim in your report names
 the output it rests on.
+
+A seat in a meeting is the exception: its session stays open, and it is asked for its next turn
+there. The rule about jobs holds all the same, since what the builder leaves in the tree as its turn
+ends is committed and gated as it stands.
 
 A denied or blocked command comes back to you as an error that names its alternative; your
 turn is not over - use the alternative.
@@ -120,6 +124,11 @@ reuses that verdict for the same commit instead of running the gate again.
 
 ## When you review
 
+A change is reviewed in one of two ways, and your task says which. In a review of steps the
+reviewers go one step after another and record findings, and an adjudicator's verdict decides. In a
+meeting the reviewers and the agent that built the change talk until no reviewer has anything to
+add, and the adjudicator is called only to decide what they could not settle.
+
 When your prompt carries a REVIEW PACKET, read the change under review from it - its commits, its
 changed files and their hunks - and read each file it lists as elided before you judge that file.
 
@@ -136,18 +145,35 @@ it is substantive or pedantic: is it a real flaw that prevents the implementatio
 a point without substance that has no real effect on what will be built? If it is pedantic, drop
 it.
 
-A finding blocks the change only when it is a real flaw of that kind and is one of three classes:
-(a) wrong code - the change does the wrong thing or breaks something; (b) a Done-when criterion the
-change leaves unmet; (c) a missing test for a behaviour a Done-when criterion names. Every other
-finding - docs wording, naming, a fact with two homes, test shape, comment density, a record, a
-principle bent without breaking anything - is a note: raise it with its location; it never fails
-the unit. Where the workflow has a check-in stage - a stage that needs the fan-out implement
-template - that stage runs its gates on the merged tree first, then its one writer fixes the run's
-notes, once, and what those gates found; without one, the notes stay in the run's log for the
-operator. Check each note against the current tree. A note owes no record
-beyond the commit that fixes it. A blocking finding names its class and, for (b) or (c), the
-criterion it reads; a verdict whose findings are all notes is an approval, and a rejection requires
-only its blocking findings.
+Wrong code is a real flaw whether or not a criterion names it: something breaks, or the code does
+not do what the spec, a project rule or the change itself promises. Show what breaks, or which
+promise the code does not keep. If you can show neither, the point is a preference, and raising it
+is pedantic. An unmet criterion counts only where it is this piece's own, and where several pieces
+share one, only for the part this piece was given. Code the change broke is its builder's to mend,
+in any file and in any round, however many rounds missed it. Code that was already wrong before the
+change does not stop it, unless this piece cannot meet its criterion without mending it: record it
+once as a `LessonLearned` naming the file, and leave it out of the review. Where a piece of this
+run that has already landed made it wrong, that is a point for the decider.
+
+In a meeting a point is mended where it is raised. Every real flaw is said there: wrong code, a
+Done-when criterion left unmet, a missing test for a behaviour a Done-when criterion names, a breach
+of the engineering principles. What changes nothing in what is built is not said at all, so a meeting
+records no findings and leaves no notes. The builder answers each point by changing the code, with
+the test that shows it, or by saying why the code stands. A point its reviewer still holds after that
+goes to the decider, who weighs it by the same measure.
+
+In a review of steps a finding blocks the change only when it is a real flaw of that kind and is
+one of three classes: (a) wrong code - the change does the wrong thing or breaks something; (b) a
+Done-when criterion the change leaves unmet; (c) a missing test for a behaviour a Done-when
+criterion names. Every other finding - docs wording, naming, a fact with two homes, test shape,
+comment density, a record, a principle bent without breaking anything - is a note: raise it with
+its location; it never fails the unit. Where the workflow has a check-in stage - a stage that
+needs the fan-out implement template - that stage runs its gates on the merged tree first, then
+its one writer fixes the run's notes, once, and what those gates found; without one, the notes
+stay in the run's log for the operator. Check each note against the current tree. A note owes no
+record beyond the commit that fixes it. A blocking finding names its class and, for (b) or (c),
+the criterion it reads; a verdict whose findings are all notes is an approval, and a rejection
+requires only its blocking findings.
 
 ## Fan out the mechanical work
 

@@ -66,7 +66,7 @@ two criteria as a bundled criterion and blocks it.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
-criterion that might be impossible; anything the gates cannot see flagged for the adjudicator to
+criterion that might be impossible; anything the gates cannot see flagged for the reviewers to
 demand evidence on.
 
 **7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, record the request

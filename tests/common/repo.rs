@@ -228,8 +228,29 @@ pub fn end_critique_stub_after_each_turn(work: &Path, ends: StubEnds) {
 /// nothing said, at each of `turns` in order: the seat's turns counted from 0 over every session, a turn
 /// a session died in being asked again under the same number, so one named twice running is lost twice.
 pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
+    write_ending_turns(work, &format!("dies-{seat}"), turns);
+}
+
+/// Have the API refuse a session of `seat` under the critique stub in `work` at each of `turns`, counted as
+/// [`critique_stub_dies`] counts them: it prints an `is_error` result of the class `rate_limit`, and exits in
+/// failure, unless [`hold_critique_refusal`] holds it there.
+pub fn critique_stub_refused(work: &Path, seat: &str, turns: &[usize]) {
+    write_ending_turns(work, &format!("refused-{seat}"), turns);
+}
+
+/// Write the `turns` at which a session of the critique stub in `work` ends as its file `name` says.
+fn write_ending_turns(work: &Path, name: &str, turns: &[usize]) {
     let lines: String = turns.iter().map(|turn| format!("{turn}\n")).collect();
-    std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
+    std::fs::write(work.join("bin").join(name), lines).unwrap();
+}
+
+/// Have the turn `turn` of `seat` under the critique stub in `work`, counted from 0 over every session of
+/// the seat, leave the file `path` holding `holds` in its session's working directory.
+pub fn critique_stub_leaves(work: &Path, seat: &str, turn: usize, path: &str, holds: &str) {
+    let leaves = work.join("bin").join("leaves").join(seat);
+    let left = leaves.join(turn.to_string()).join(path);
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(left, holds).unwrap();
 }
 
 /// How many sessions of the critique stub under `work` were started.
@@ -257,13 +278,23 @@ pub fn critique_stub_given(work: &Path, seat: &str, turn: usize) -> String {
     message["message"]["content"].as_str().unwrap().to_string()
 }
 
+/// Which of the `known` words `said` holds, in the order it holds them.
+pub fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
+    let held = known
+        .iter()
+        .filter_map(|words| Some((said.find(words)?, *words)));
+    let mut held: Vec<(usize, &str)> = held.collect();
+    held.sort_unstable();
+    held.into_iter().map(|(_, words)| words).collect()
+}
+
 /// The critique stub's hold, which stops each turn before it replays while it stands, and the
 /// record a session writes once it is held.
 const CRITIQUE_HOLD: &str = "critique-hold";
 const CRITIQUE_HELD: &str = "critique-held";
 
-/// A hold on turns of the critique stub: a turn it stops leaves its mark and waits until the hold is
-/// released.
+/// A hold on turns of the critique stub: a turn it stops leaves its session's pid as its mark and waits until
+/// the hold is released.
 pub struct StubHold {
     hold: PathBuf,
     held: PathBuf,
@@ -273,13 +304,22 @@ impl StubHold {
     /// Wait until a turn is held.
     pub fn await_held(&self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !self.held.exists() {
+        while self.pid().is_none() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no critique turn was held"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The process the hold stops, once one is.
+    pub fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.held)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     /// Release the hold: a turn it holds goes on, and no later one is stopped.
@@ -302,6 +342,12 @@ pub fn hold_critique_turns(work: &Path, seat: Option<&str>) -> StubHold {
     };
     std::fs::write(&hold.hold, "").unwrap();
     hold
+}
+
+/// Hold a session of `seat` under the critique stub in `work` that the API refused ([`critique_stub_refused`])
+/// past its error result, so that it does not exit by itself.
+pub fn hold_critique_refusal(work: &Path, seat: &str) -> StubHold {
+    hold_critique_turns(work, Some(&format!("refused-{seat}")))
 }
 
 /// Hold the critique stub under `work`, then on a thread run `act` once a turn is held and

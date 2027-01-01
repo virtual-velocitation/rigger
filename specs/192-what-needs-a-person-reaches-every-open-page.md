@@ -1,5 +1,8 @@
 # 192 - What needs a person reaches every open page
 
+Spec 322 replaces the `since` rows of this spec's deferred gate, heartbeat, idle and release-ready
+kinds. Left here: the frame across projects, the inbox and notifications.
+
 ## Goal
 
 The dock (spec 175) says what a run needs of a person, and the Fleet (97) shows how the machine's

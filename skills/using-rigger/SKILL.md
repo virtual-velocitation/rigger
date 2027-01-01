@@ -56,11 +56,11 @@ Where several clones share a record, `rigger say "<text>"`, run in your clone, t
 
 ## Auto-integration on approve
 
-An approved unit integrates itself onto the run branch. A human reviews the whole run by opening a pull request FROM the run branch, or by reading that branch before merging it where the repository has no remote, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
+An approved unit integrates itself onto the run branch: one its adjudicator approved, or one whose review is a meeting that settled, every reviewer having nothing to add. A human reviews the whole run by opening a pull request FROM the run branch, or by reading that branch before merging it where the repository has no remote, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
 
 ## The verdict line
 
-Every gating agent ends its output with its verdict line: a JSON line carrying {"verdict":"approve"} to approve (or the rejecting value to send the unit back). The integration gate reads that result line, not events recorded through any side channel, so an agent that records its verdict only out-of-band returns no verdict the gate can see and stalls the run. Anyone authoring or porting a gating persona must keep this line.
+Every gating agent ends its output with its verdict line: a JSON line carrying {"verdict":"approve"} to approve (or the rejecting value to send the unit back). The integration gate reads that result line, not events recorded through any side channel, so an agent that records its verdict only out-of-band returns no verdict the gate can see and stalls the run. Anyone authoring or porting a gating persona must keep this line. In a review that is a meeting the adjudicator alone is a gating agent, called only for what the meeting cannot settle, and the reviewers write no verdict line.
 
 ## Self-serve
 
@@ -72,7 +72,7 @@ The discipline explains its own constraints:
 
 - One source of truth: every drift-prone fact in this document is read from the code the binary runs on, so the document cannot silently disagree with behavior. A drift check re-renders and diffs it, so it stays accurate rather than merely starting accurate.
 - Blast-radius isolation: each unit does its work in its own worktree, so concurrent units never clobber one another and every unit's change is reviewed on its own diff.
-- Fail-closed review: only an explicit approve verdict integrates a unit; a missing, unparseable, or rejecting verdict routes the unit back to remediation rather than passing it silently.
+- Fail-closed review: only an explicit approve verdict integrates a unit, or a meeting in which every reviewer said it has nothing to add; a missing, unparseable, or rejecting verdict routes the unit back to remediation rather than passing it silently.
 
 ## Operator binary boundary
 

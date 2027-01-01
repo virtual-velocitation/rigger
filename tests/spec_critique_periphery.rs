@@ -9,7 +9,8 @@
 //! to add. The call prints each turn, then where the meeting stands; where the room is quiet with
 //! words left open it says what waits for the author and waits, and takes a text the author edits with
 //! the author's next decision; on a text that is settled or closed
-//! by its author it starts nothing. A seat whose session is lost in mid turn is started again, a call
+//! by its author it starts nothing. A seat whose session is lost in mid turn is started again, that turn on
+//! record as failed with the reason the call prints, a call
 //! ended from outside holds nobody, and a second call on an open meeting is refused. A session silent
 //! past its bound is stopped, since this
 //! verb's host is the one wired with no beat source (spec 105 LIVENESS), and a session ending
@@ -34,9 +35,9 @@ use common::cli::spec_meeting::{
 };
 use common::cli::{
     assert_selected_server, clone_at, close_as_printed, declare_grep_guard, emit, emit_decision,
-    failure_line, init_event_log, lines_where, no_result_failure, pin_identity, progress_events,
-    question_line, read_run_events, recorded_progress, refusal_line, resolve, rigger_db,
-    rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    failure_line, init_event_log, no_result_failure, pin_identity, progress_events, question_line,
+    read_run_events, recorded_progress, refusal_line, resolve, rigger_db, rigger_file,
+    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
     run_stream_identity, scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run,
     seed_store, seed_turn, seed_turn_start, seed_turn_words, stamps, temp_project,
     temp_repoless_project, temp_store_project, this_host, told_lines, with_run_store,
@@ -50,13 +51,15 @@ use common::fixtures::{
 };
 use common::repo::{
     assert_carries_spawn_hooks, bound_grant, collect_files, critique_stub_argv, critique_stub_dies,
-    critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_seat,
-    critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
-    end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
-    hold_critique_stub, hold_critique_turns, hook_words, stub_path, write_critique_stub_reporting,
-    StubEnds, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
+    critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_refused,
+    critique_stub_seat, critique_stub_sessions, critique_stub_spawns, critique_stub_task,
+    critique_stub_writes, end_critique_stub_after_each_turn, flag_value,
+    handed_helpers_agents_json, hold_critique_refusal, hold_critique_seat, hold_critique_stub,
+    hold_critique_turns, hook_words, stub_path, words_in, write_critique_stub_reporting, StubEnds,
+    StubHold, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
 };
 use common::workflow_probe::{rigger_dir, write_workflow};
+use rigger::conductor::strip_failure_marker;
 use rigger::driver::claude_code::{framed, AGENT_STREAM_SUBDIR};
 use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::namespace::Namespaced;
@@ -188,6 +191,40 @@ fn said_turns(root: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What each turn of `seat` on the critique stream under `root` came to, in the order recorded: the error
+/// it was lost in, `None` for one with none. Each is held to be the one result of the turn `seat` was last
+/// asked for.
+fn came_to(root: &Path, seat: &str) -> Vec<Option<String>> {
+    let mut asked = None;
+    let mut came = Vec::new();
+    let events = critique_events(root);
+    for (event, (of, id)) in events.iter().zip(spawn_events(&events)) {
+        if !id.contains(&format!("/seat:{seat}#")) {
+            continue;
+        }
+        if of == TYPE_SPAWN_REQUESTED {
+            asked = Some(id);
+        } else {
+            assert_eq!(
+                asked.take(),
+                Some(id),
+                "the one result of the turn asked for"
+            );
+            let result = SpawnResult::from_event(event).unwrap();
+            came.push(Some(result.error).filter(|why| !why.is_empty()));
+        }
+    }
+    came
+}
+
+/// Why each turn of `seat` was lost, as `err`, what a call on [`SPEC`] printed on stderr, says it, in
+/// order.
+fn losses_told(err: &str, seat: &str) -> Vec<String> {
+    let loss = format!("{}no turn of {seat} was recorded - ", verb_head(SPEC_HASH));
+    let told = err.lines().filter_map(|line| line.split_once(&loss));
+    told.map(|(_, why)| why.to_string()).collect()
+}
+
 /// `turns`, each a `(seat, words)`, as [`said_turns`] reads them.
 fn as_said(turns: &[(&str, &str)]) -> Vec<(String, String)> {
     let said = turns.iter();
@@ -219,16 +256,6 @@ fn after_turns(out: &str, hash: &str, turns: &[(&str, &str)]) -> Standing {
 fn assert_settled_by_the_critic(out: &str) {
     let stands = after_turns(out, SPEC_HASH, &[("critic", NOTHING)]);
     assert_eq!(stands, Standing::settled(), "{out}");
-}
-
-/// Which of the `known` words `said` holds, in the order it holds them.
-fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
-    let held = known
-        .iter()
-        .filter_map(|words| Some((said.find(words)?, *words)));
-    let mut held: Vec<(usize, &str)> = held.collect();
-    held.sort_unstable();
-    held.into_iter().map(|(_, words)| words).collect()
 }
 
 /// Which of the `known` words `prompt`, one a session is started with, holds ahead of the spec's
@@ -2335,7 +2362,8 @@ fn critique_closes(root: &Path, hash: &str) -> Vec<(u32, String, Option<String>)
 /// Spec 105, the host's `interrupted` close behind its hold sink: given a seat's session that ends
 /// API-side, when `rigger critique` hosts it, then the launch closes `fault` under its class, a
 /// hold or wait class and a run standing held on the project included, as does that of the session
-/// started in its place, whose error is the verb's, and no hold lands: this verb's host is wired with no hold sink, since nothing decorates
+/// started in its place, whose error is the verb's, each turn is on record as failed with the reason the
+/// verb printed, which names no mark of its class, and no hold lands: this verb's host is wired with no hold sink, since nothing decorates
 /// it to wait out a hold or to launch again.
 #[test]
 fn a_critique_session_ending_api_side_closes_fault_since_no_hold_sink_is_wired() {
@@ -2422,21 +2450,27 @@ fn a_critique_session_ending_api_side_closes_fault_since_no_hold_sink_is_wired()
             "{name}: the one close of each session; stderr:\n{err}"
         );
         let ids = [0, 1].map(|attempt| turn_spawn_id(SPEC_HASH, "critic", attempt));
-        let failed = format!(
-            "rigger: rigger critique: {SPEC_REL} (hash {SPEC_HASH}): no turn of critic was recorded \
-             - conductor: {}",
-            no_result_failure(&ids[1], class, case.tail)
+        let whys = ids.map(|id| {
+            let failure = no_result_failure(&id, class, case.tail);
+            strip_failure_marker(&rigger::conductor::Error(failure))
+        });
+        let last = format!(
+            "{}no turn of critic was recorded - {}",
+            verb_head(SPEC_HASH),
+            whys[1]
         );
         assert_eq!(
-            err.lines().last(),
-            Some(failed.as_str()),
+            failure_line(ok, &err),
+            Some(refusal_line(&last)),
             "{name}: the error the verb leaves with"
         );
+        assert_eq!(losses_told(&err, "critic"), whys, "{name}:\n{err}");
         assert_eq!(
             spawn_events(&critique_events(root)),
-            ids.map(|id| (TYPE_SPAWN_REQUESTED.to_string(), id)),
-            "{name}: the closes record no result"
+            turn_events(SPEC_HASH, &[("critic", 0), ("critic", 1)]),
+            "{name}: one result a turn"
         );
+        assert_eq!(came_to(root, "critic"), whys.map(Some), "{name}");
         assert_eq!(
             run_payloads(root, rigger::run::TYPE_RUN_HELD).len(),
             usize::from(case.run_held),
@@ -2683,8 +2717,8 @@ fn a_text_reverted_to_a_settled_one_is_settled_with_no_session() {
 
 /// NO TURN RECORDED (specs 229 and 232): given a seat whose every session the host stops before it
 /// records a result, when its meeting is held, then the seat is started once more and the call fails
-/// with that error, printing nothing; and its requests, left with nothing recorded as an ended call
-/// leaves one, do not hold the next call, which starts that seat again at the next attempt.
+/// with that error, printing nothing; and its two turns, each on record as failed with the reason the call
+/// printed, do not hold the next call, which starts that seat again at the next attempt.
 #[test]
 fn a_launch_that_records_no_result_says_why_and_the_next_call_starts_that_seat_again() {
     let dir = temp_project();
@@ -2706,22 +2740,22 @@ fn a_launch_that_records_no_result_says_why_and_the_next_call_starts_that_seat_a
     assert_eq!(out, "", "nothing is printed on stdout");
     assert_eq!(critique_stub_spawns(failed.path()), 2);
     let turns = turn_events(SPEC_HASH, &[("critic", 0), ("critic", 1), ("critic", 2)]);
-    let parked = [turns[0].clone(), turns[2].clone()];
     assert_eq!(
         spawn_events(&critique_events(root)),
-        parked,
-        "each parked request stands with no result"
+        turns[..4],
+        "each turn lost has its one result"
     );
+    let whys = losses_told(&err, "critic");
+    assert_eq!(whys.len(), 2, "{err}");
+    let lost: Vec<Option<String>> = whys.into_iter().map(Some).collect();
+    assert_eq!(came_to(root, "critic"), lost);
 
     let (work, path) = stub(&[NOTHING]);
     let (out, err, ok) = critique(root, SPEC_REL, &path, &scratch);
     assert!(ok, "the next call starts the seat again; stderr:\n{err}");
     assert_settled_by_the_critic(&out);
     assert_eq!(critique_stub_spawns(work.path()), 1);
-    assert_eq!(
-        spawn_events(&critique_events(root)),
-        [&parked[..], &turns[4..]].concat()
-    );
+    assert_eq!(spawn_events(&critique_events(root)), turns);
 }
 
 /// A CALL ENDED FROM OUTSIDE (specs 229 and 232): given a call three of whose four seats have had their
@@ -2919,8 +2953,8 @@ fn a_reset_during_a_meeting_leaves_what_its_idle_seats_use_after_a_changed_text_
 /// when the meeting goes on, then the seat is started again in a new session handed the record, the
 /// critic's cold read with no seat's words still, and the text is settled in that call; a loss after the
 /// seat has had a turn since is a first one again; and a seat that dies twice running with no turn
-/// between ends the call with that error, every turn said kept, each loss said, and nothing left of any
-/// session.
+/// between ends the call with that error, every turn said kept, each loss said and on record as the failed
+/// result of the turn it was, with the reason said, and nothing left of any session.
 #[test]
 fn a_seat_that_dies_in_mid_turn_is_started_again_once_and_twice_running_ends_the_call() {
     const AGAIN: &str = "And what of the border?";
@@ -3051,16 +3085,26 @@ fn a_seat_that_dies_in_mid_turn_is_started_again_once_and_twice_running_ends_the
         let ahead = given.split_once(SPEC).map(|(ahead, _)| ahead);
         let ahead = ahead.expect("a new session is handed the text whole");
         assert_eq!(words_in(ahead, &known), words, "{name}: a new session");
-        let loss = format!("{}no turn of {lost} was recorded - ", verb_head(SPEC_HASH));
-        let losses = lines_where(&err, |line| line.contains(&loss));
+        let losses = losses_told(&err, lost);
         assert_eq!(losses.len(), row.dies.len(), "{name}:\n{err}");
+        // The k-th loss comes after the k before it and the turns the seat had answered by then.
+        let mut came = vec![None; row.said.iter().filter(|(seat, _)| *seat == lost).count()];
+        for (k, (turn, why)) in row.dies.iter().zip(&losses).enumerate() {
+            came.insert(turn + k, Some(why.clone()));
+        }
+        assert_eq!(came_to(&root, lost), came, "{name}: on record");
         if row.settles {
             assert!(ok, "{name}: the call exits 0; stderr:\n{err}");
             let stands = after_turns(&out, SPEC_HASH, row.said);
             assert_eq!(stands, Standing::settled(), "{name}");
         } else {
             let failed = failure_line(ok, &err).expect("the call fails");
-            assert!(failed.starts_with(&refusal_line(&loss)), "{name}:\n{err}");
+            let last = losses.last().unwrap();
+            let loss = format!(
+                "{}no turn of {lost} was recorded - {last}",
+                verb_head(SPEC_HASH)
+            );
+            assert_eq!(failed, refusal_line(&loss), "{name}:\n{err}");
             let said = row
                 .said
                 .iter()
@@ -3069,6 +3113,193 @@ fn a_seat_that_dies_in_mid_turn_is_started_again_once_and_twice_running_ends_the
         }
         assert_eq!(session_files(&scratch).len(), 0, "{name}: nothing is left");
     }
+}
+
+/// Wait until the host of a call under `root` says `words` in its progress.
+fn await_progress(root: &Path, words: &str) {
+    let is_said = || {
+        let said = progress_events(root);
+        let mut said = said.iter().map(|e| String::from_utf8_lossy(&e.data));
+        said.any(|said| said.contains(words))
+    };
+    assert!(wait_until_for(2400, is_said), "the host says {words:?}");
+}
+
+/// What the host says as it stops a session silent for 3 s, before it waits for that session to wind down,
+/// which one held by the stub does once it is released.
+const STOPPED_FOR_SILENCE: &str = "its agent stream stayed silent for 3s";
+
+/// A SEAT SILENT IN A LATER TURN (spec 238): given a session that has answered once and then stays silent past
+/// its seat's bound, when the host stops it, then that later turn is on record as failed with the reason the
+/// call printed, beside the words of the first, and the seat is started again and the text settled.
+#[test]
+fn a_session_stopped_for_silence_in_a_later_turn_leaves_that_turn_failed_on_the_record() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    bound_seat(root, ("critic", CRITIC), 3);
+    let (work, path) = seats_stub(&[("builder", &[REMARK, NOTHING])]);
+    let builder = hold_critique_turns(work.path(), Some("builder"));
+    let call = live_critique(root, &path, &root.join("scratch"));
+    builder.await_held();
+    let has_spoken = || said_turns(root) == as_said(&[("critic", NOTHING)]);
+    assert!(wait_until_for(2400, has_spoken), "the critic's first turn");
+    let critic = hold_critique_turns(work.path(), Some("critic"));
+    builder.release();
+    await_progress(root, STOPPED_FOR_SILENCE);
+    critic.release();
+    let (out, err, ok) = call.ended();
+
+    assert!(ok, "the seat is started again; stderr:\n{err}");
+    let said = [
+        ("critic", NOTHING),
+        ("builder", REMARK),
+        ("critic", NOTHING),
+        ("builder", NOTHING),
+    ];
+    assert_eq!(said_turns(root), as_said(&said));
+    assert_eq!(after_turns(&out, SPEC_HASH, &said), Standing::settled());
+    assert_eq!(session_seats(work.path()), ["builder", "critic", "critic"]);
+    let losses = losses_told(&err, "critic");
+    let [why] = &losses[..] else {
+        panic!("one turn is lost:\n{err}");
+    };
+    assert!(why.contains("stayed silent for 3s"), "{why}");
+    let came = [None, Some(why.clone()), None];
+    assert_eq!(came_to(root, "critic"), came);
+}
+
+/// A SEAT THAT HAD FAILED AS ANOTHER'S SECOND LOSS ENDS THE CALL (spec 238): given one seat's session being
+/// stopped for silence in a later turn and a third seat at work, when another seat's session dies twice
+/// running, then the call ends with that second loss as its error, and the stopped session, which is over only
+/// past that end, still leaves its turn failed on the record with the reason the call printed, while the seat
+/// the call itself ended leaves its request with no result and is told of by nothing.
+#[test]
+fn a_seat_stopped_as_another_is_lost_twice_is_on_the_record_and_one_still_at_work_is_not() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    bound_seat(root, ("critic", CRITIC), 3);
+    let scratch = root.join("scratch");
+    let (work, path) = seats_stub(&[("lens", &[REMARK])]);
+    critique_stub_dies(work.path(), "builder", &[0, 0]);
+    let [builder, tester, lens] =
+        ["builder", "tester", "lens"].map(|seat| hold_critique_turns(work.path(), Some(seat)));
+    let call = live_critique(root, &path, &scratch);
+    [&builder, &tester, &lens]
+        .into_iter()
+        .for_each(StubHold::await_held);
+    let has_spoken = || said_turns(root) == as_said(&[("critic", NOTHING)]);
+    assert!(wait_until_for(2400, has_spoken), "the critic's first turn");
+    let critic = hold_critique_turns(work.path(), Some("critic"));
+    lens.release();
+    await_progress(root, STOPPED_FOR_SILENCE);
+    builder.release();
+    // The call ends its sessions, the one at work among them.
+    await_progress(root, "its room ended the session with a turn under way");
+    critic.release();
+    let (out, err, ok) = call.ended();
+
+    let of_the_builder = losses_told(&err, "builder");
+    assert_eq!(of_the_builder.len(), 2, "{err}");
+    let second = format!(
+        "{}no turn of builder was recorded - {}",
+        verb_head(SPEC_HASH),
+        of_the_builder[1]
+    );
+    assert_eq!(failure_line(ok, &err), Some(refusal_line(&second)), "{err}");
+    let of_the_critic = losses_told(&err, "critic");
+    let [why] = &of_the_critic[..] else {
+        panic!("the critic is lost once:\n{err}");
+    };
+    assert!(why.contains("stayed silent for 3s"), "{why}");
+    assert_eq!(losses_told(&err, "tester"), [""; 0], "{err}");
+
+    let builders: Vec<_> = of_the_builder.iter().cloned().map(Some).collect();
+    assert_eq!(came_to(root, "builder"), builders);
+    assert_eq!(came_to(root, "critic"), [None, Some(why.clone())]);
+    assert_eq!(came_to(root, "lens"), [None]);
+    let of_the_tester = came_to(root, "tester");
+    assert!(of_the_tester.is_empty(), "{of_the_tester:?}");
+    let recorded = spawn_events(&critique_events(root));
+    let (of, id) = recorded.last().unwrap();
+    assert_eq!(of, TYPE_SPAWN_RESULT);
+    assert!(id.contains("/seat:critic#"), "it is over past the end");
+    let said = [("critic", NOTHING), ("lens", REMARK)];
+    assert_eq!(said_turns(root), as_said(&said));
+    let printed = said.map(|(seat, words)| format!("{seat}: {words}"));
+    assert_eq!(out.lines().collect::<Vec<_>>(), printed);
+    assert_eq!(
+        session_seats(work.path()),
+        ["builder", "builder", "critic", "lens", "tester"]
+    );
+    assert_eq!(session_files(&scratch).len(), 0, "nothing is left");
+}
+
+/// Why the turn of `spawn`, a session the API refused with `rate_limit`, is lost.
+fn refused(spawn: &str) -> String {
+    let failure = no_result_failure(spawn, "rate_limit", "");
+    strip_failure_marker(&rigger::conductor::Error(failure))
+}
+
+/// A START THE API REFUSES ONCE (spec 238): given a seat whose first session the API refuses, when its meeting
+/// is held, then that turn is on record as failed with the reason the call printed, the seat is started again,
+/// and the text is settled with its turn.
+#[test]
+fn a_seat_the_api_refuses_once_is_on_the_record_and_the_meeting_goes_on() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_refused(work.path(), "critic", &[0]);
+    let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+
+    assert!(ok, "the seat is started again; stderr:\n{err}");
+    assert_settled_by_the_critic(&out);
+    assert_eq!(critique_stub_spawns(work.path()), 2);
+    let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
+    assert_eq!(losses_told(&err, "critic"), [&*why], "{err}");
+    assert_eq!(came_to(root, "critic"), [Some(why), None]);
+}
+
+/// A SEAT THE API HAD REFUSED AS ANOTHER'S SECOND LOSS ENDS THE CALL (spec 238): given a session that has
+/// printed its error result and does not exit, when another seat's session dies twice running, then the call
+/// ends, that session with it, and its turn is on record as failed once, with the API's own reason, which the
+/// call printed, its launch closed under that class.
+#[test]
+fn a_seat_refused_but_not_yet_over_as_another_is_lost_twice_is_on_the_record() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    let scratch = root.join("scratch");
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_dies(work.path(), "builder", &[0, 0]);
+    critique_stub_refused(work.path(), "critic", &[0]);
+    let refusal = hold_critique_refusal(work.path(), "critic");
+    let builder = hold_critique_turns(work.path(), Some("builder"));
+    let call = live_critique(root, &path, &scratch);
+    refusal.await_held();
+    builder.await_held();
+    builder.release();
+    let (_, err, ok) = call.ended();
+
+    let of_the_builder = losses_told(&err, "builder");
+    assert_eq!(of_the_builder.len(), 2, "{err}");
+    let second = format!(
+        "{}no turn of builder was recorded - {}",
+        verb_head(SPEC_HASH),
+        of_the_builder[1]
+    );
+    assert_eq!(failure_line(ok, &err), Some(refusal_line(&second)), "{err}");
+    let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
+    assert_eq!(losses_told(&err, "critic"), [&*why], "{err}");
+    // On a slow machine the refused seat may be started again before the builder is lost twice.
+    let came = came_to(root, "critic").into_iter().flatten();
+    assert_eq!(came.collect::<Vec<_>>(), [why]);
+    let fault = (0, "fault".to_string(), Some("rate_limit".to_string()));
+    let closes = critique_closes(root, SPEC_HASH);
+    assert!(closes.contains(&fault), "{closes:?}");
+    assert_eq!(session_files(&scratch).len(), 0, "nothing is left");
 }
 
 /// THE AUTHOR ANSWERS BY A DECISION (spec 229): given a meeting an ended call left with one seat's

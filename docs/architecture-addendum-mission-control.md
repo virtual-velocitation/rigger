@@ -602,9 +602,10 @@ past meeting; open says that the record holds no end, never that a call is runni
 The transcript holds, in the order they were recorded, each turn with its seat, its time and its words whole,
 and each request, decision, question and answer the seats are given, with who recorded it or that this is
 not recorded. Between them stand where the text changed and where the meeting ended. A turn made on an
-earlier text, or asked for before an end and recorded after it, says so. A session that left an error on
-record stands as that error, before the turn its seat was asked for again; a session that ended with nothing on
-record leaves nothing to draw, and only the terminal of its call says why. While a meeting is open, a seat
+earlier text, or asked for before an end and recorded after it, says so. A lost session stands as its error,
+before the turn its seat was asked for again. A session its call ended, or whose call was killed, was not lost
+and leaves nothing to draw, and nor does one lost in a call made before such losses were recorded, of which only
+that call's terminal said why. While a meeting is open, a seat
 whose last request has no result reads as asked for, with no answer yet.
 
 The decisions stand in a list of their own, to the right of the transcript, under the meetings where the

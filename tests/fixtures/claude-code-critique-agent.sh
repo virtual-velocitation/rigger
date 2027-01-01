@@ -15,9 +15,15 @@
 # of `says/<seat>/` for a seat with no directory of its own. Each turn it answers goes on record as
 # one line of `turns/<seat>`, and each message it is given as `given/<seat>/<n>`.
 #
+# What stands in `leaves/<seat>/<n>/` is copied into its working directory as that turn is taken, before
+# any hold on it. Every line of a transcript names the session the launch runs as, as the host's do.
+#
 # While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
 # the message of, that session takes the line out and dies there, in failure and with nothing printed:
-# the turn is not answered, so the seat's next session is given the same one.
+# the turn is not answered, so the seat's next session is given the same one. A `refused-<seat>` file is read
+# so too, and the session then prints what the real one does of a start the API refuses, an assistant line of
+# the class `rate_limit` and an `is_error` result, and exits in failure: at once, or, while a
+# `hold-refused-<seat>` file stands, held there as a turn is below.
 #
 # The first session of all to read a message - one claims it, whichever seat's - records its argv
 # (one NUL-terminated field per argument), the system prompt its `--system-prompt-file` names
@@ -30,7 +36,7 @@
 # `critique-spawns` once it has read its first message.
 #
 # While a `critique-hold` file stands beside it, or a `hold-<seat>` file for its own seat, a session
-# that has read a message writes `critique-held`, or `held-<seat>`, and waits (bounded, for a test
+# that has read a message writes its pid to `critique-held`, or `held-<seat>`, and waits (bounded, for a test
 # that panicked) until the hold is removed, so a test acts while that turn is under way. A
 # checked-in executable fixture (never written at test time), for the same reason as every sibling
 # fixture here: no concurrent test's fork+exec can inherit a write fd to it.
@@ -50,12 +56,24 @@ mkdir -p "$here/turns" "$here/given/$seat"
 # Waits while the hold `$1` stands, having left the mark `$2`.
 held_by() {
     [ -e "$1" ] || return 0
-    : > "$2"
+    echo "$$" > "$2"
     waited=0
     while [ -e "$1" ] && [ "$waited" -lt 600 ]; do
         sleep 0.1
         waited=$((waited + 1))
     done
+}
+
+# Whether the file `$1` names this turn on its first line, which is then taken out.
+is_due() {
+    [ -s "$1" ] && [ "$(head -n 1 "$1")" = "$turn" ] || return 1
+    tail -n +2 "$1" > "$1.left"
+    mv "$1.left" "$1"
+}
+
+# The transcript `$1`, as the session this launch runs as prints it.
+replayed() {
+    sed "s/\"session_id\":\"[^\"]*\"/\"session_id\":\"$sid\"/" "$1"
 }
 
 first=1
@@ -83,19 +101,24 @@ while IFS= read -r line; do
     printf '%s\n' "$line" > "$here/given/$seat/$turn"
     transcript="$says/$turn.jsonl"
     [ -e "$transcript" ] || transcript="$says/last.jsonl"
+    [ ! -d "$here/leaves/$seat/$turn" ] || cp -R "$here/leaves/$seat/$turn/." .
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
-    dies="$here/dies-$seat"
-    if [ -s "$dies" ] && [ "$(head -n 1 "$dies")" = "$turn" ]; then
-        tail -n +2 "$dies" > "$dies.left"
-        mv "$dies.left" "$dies"
+    if is_due "$here/dies-$seat"; then
+        exit 1
+    fi
+    if is_due "$here/refused-$seat"; then
+        replayed "$transcript" | head -n 1
+        echo '{"type":"assistant","message":{"content":[]},"error":"rate_limit"}'
+        echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Refused"}'
+        held_by "$here/hold-refused-$seat" "$here/held-refused-$seat"
         exit 1
     fi
     echo "$turn" >> "$here/turns/$seat"
     if [ -s "$here/critique-ends-after-a-turn" ]; then
-        (sleep 0.3; as_launched "$sid" <"$transcript") &
+        (sleep 0.3; replayed "$transcript") &
         exit 0
     fi
-    as_launched "$sid" <"$transcript"
+    replayed "$transcript"
     [ ! -e "$here/critique-ends-after-a-turn" ] || exit 0
 done

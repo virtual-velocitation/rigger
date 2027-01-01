@@ -4093,6 +4093,12 @@ pub struct EndedRun {
     _state: tempfile::TempDir,
 }
 
+/// Place an operator hold on the current run of the project at `root`, as `rigger hold` does.
+pub fn hold_the_run(root: &Path) {
+    let (out, err, ok) = run_rigger(root, &["hold", "--reason", "the operator stops the run"]);
+    assert!(ok, "the operator hold lands; stdout: {out}\nstderr: {err}");
+}
+
 /// Plant a stale agent stream under `scratch`, for a run that must leave it: its path.
 pub fn plant_stale_stream(scratch: &Path) -> std::path::PathBuf {
     let stale = scratch.join("agent-stream/old-run/old-spawn.0.jsonl");

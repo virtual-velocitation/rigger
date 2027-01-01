@@ -298,7 +298,8 @@ impl RunCtx<'_> {
         )?;
         // The winner's `reviewed` status was DEFERRED out of `review_unit` (so a non-winning
         // approved candidate never folds the shared unit to `Reviewed`). Re-emit it here keyed
-        // by the winning attempt, but ONLY when an adjudicator actually rendered the verdict: an
+        // by the winning attempt, but ONLY when a verdict was rendered or a meeting settled
+        // (spec 234), whose panel names an adjudicator too: an
         // empty / adjudicator-less panel approves trivially and emits no `reviewed`, exactly as
         // the single-lane path does. It carries the adjudicator's requested alias + the resolved
         // id `review_unit` stashed, and the winner's reviewed-tree sha (spec 11, unit 1).
@@ -316,19 +317,19 @@ impl RunCtx<'_> {
         // what the review judged.
         let steps = self.cfg.workflow.effective_review_panel(st).steps();
         if let Some(adjudicator) = step_adjudicator(&steps) {
+            // A meeting that settled called no adjudicator, so it names no model of one.
+            let was_called = review.settled.is_empty();
+            let alias = was_called.then(|| self.agent_model(st, adjudicator, attempt));
             self.emit_keyed_meta(
                 &reviewed_key(&st.name, attempt),
                 ledger::TYPE_UNIT_STATUS,
                 json!({
                     "id": st.name,
                     "status": "reviewed",
-                    "evidence": review_evidence(&review.reason),
+                    "evidence": unit_review_evidence(&review.reason, &review.settled),
                 }),
                 &[
-                    (
-                        META_MODEL_ALIAS,
-                        &self.agent_model(st, adjudicator, attempt),
-                    ),
+                    (META_MODEL_ALIAS, &alias.unwrap_or_default()),
                     (META_MODEL_RESOLVED, &review.adj_resolved),
                     (META_WORKTREE_SHA, &review.round_start_sha),
                     (META_SPEC_GROUP, group),

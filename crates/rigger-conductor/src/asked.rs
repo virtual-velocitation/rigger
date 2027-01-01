@@ -13,9 +13,14 @@
 //! continues a session sends it none: it was sent those its first launch read and is told each later one as
 //! it works ([`telling::due`]). The options carry too the point on the run's log all of these were read
 //! up to ([`SpawnOpts::told_up_to`]), past which a session at work is told of an answer or a decision (spec
-//! 211) and given a message (spec 225), so a launch in a run of no spec carries that point too.
+//! 211) and given a message (spec 225), so a launch in a run of no spec carries that point too. A
+//! conversation ([`AgentDriver::converse`]) is one launch: its later turns are given to a session at work.
 
-use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
+use std::borrow::Cow;
+
+use rigger_domain::agent::{
+    store_fault, task_of, AgentDriver, AgentResult, Error, Room, SpawnOpts,
+};
 use rigger_domain::{questions, telling};
 use serde_json::Value;
 
@@ -38,20 +43,17 @@ impl<'a> AskedDriver<'a> {
     pub fn new(inner: &'a dyn AgentDriver, store: &'a dyn EventStore) -> Self {
         AskedDriver { inner, store }
     }
-}
 
-impl AgentDriver for AskedDriver<'_> {
-    /// Launch `inner` with the decisions that govern the run's spec and the questions about it read now,
-    /// and the revision of the newest decision of that one read, so a decision or an answer is told by it or
-    /// recorded past it, never both and never neither. In a run of no spec there is neither to read, and the
-    /// launch carries the revision of the newest decision alone. A read that fails is a store fault, since no launch ran.
-    fn spawn(
+    /// What `inner` is launched with in place of `prompt` and `opts`: them, with the decisions that govern
+    /// the run's spec and the questions about it read now, and the revision of the newest decision of that one
+    /// read, so a decision or an answer is told by the launch or recorded past it, never both and never
+    /// neither. In a run of no spec there is neither to read, and the launch carries the revision of the
+    /// newest decision alone. A read that fails is a store fault, since no launch ran.
+    fn told<'p>(
         &self,
-        agent: &AgentDef,
-        prompt: &str,
+        prompt: &'p str,
         opts: &SpawnOpts,
-        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
-    ) -> Result<AgentResult, Error> {
+    ) -> Result<(Cow<'p, str>, SpawnOpts), Error> {
         let Some(spec) = &opts.host.spec else {
             let newest = self.store.last_position(STREAM, TYPE_DECISION_MADE);
             let newest = newest.map_err(|e| store_fault(Error::from(e)))?;
@@ -59,7 +61,7 @@ impl AgentDriver for AskedDriver<'_> {
                 told_up_to: Some(newest.unwrap_or(NO_STREAM)),
                 ..opts.clone()
             };
-            return self.inner.spawn(agent, prompt, &marked, emit);
+            return Ok((Cow::Borrowed(prompt), marked));
         };
         let read = questions::read_log(self.store, STREAM);
         let read = read.map_err(|e| store_fault(Error::from(e)))?;
@@ -72,7 +74,31 @@ impl AgentDriver for AskedDriver<'_> {
         };
         let decided = telling::at_launch(&read, &spec.recorded, &spec.root);
         let prompt = task_of([prompt, &decided, &told.questions]);
+        Ok((Cow::Owned(prompt), told))
+    }
+}
+
+impl AgentDriver for AskedDriver<'_> {
+    fn spawn(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        let (prompt, told) = self.told(prompt, opts)?;
         self.inner.spawn(agent, &prompt, &told, emit)
+    }
+
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        let (prompt, told) = self.told(prompt, opts)?;
+        self.inner.converse(agent, &prompt, &told, room)
     }
 }
 
@@ -83,7 +109,7 @@ mod tests {
     use std::sync::Mutex;
 
     use rigger_domain::agent::{
-        store_fault, AgentDriver, AgentResult, Error, RunSpec, SpawnHost, SpawnOpts,
+        store_fault, AgentDriver, AgentResult, Error, Next, Room, RunSpec, SpawnHost, SpawnOpts,
     };
     use rigger_domain::questions;
     use rigger_domain::spawn::META_SPAWN;
@@ -97,17 +123,22 @@ mod tests {
     use crate::test_support::{
         a_harm, agent, already_asked, already_decided, answering, append_decisions, asking_about,
         claiming, decision_lines, implementer_opts, no_emit, not_knowing, test_spawn_host,
-        told_line, what_an_answer_does, ReadCountingStore, ReadsFailWhenArmed,
+        told_line, what_an_answer_does, OneMoreTurn, ReadCountingStore, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
     /// `resume_task`, `relaunch_task` and `id`.
     type Handed = (String, [String; 5]);
 
-    /// A host that records what each launch is handed, and apart from it the revision it was told
-    /// the questions up to, and answers `launched`.
+    /// A host that records what each launch is handed, apart from it the revision it was told
+    /// the questions up to, and apart from both the id and message of each later turn its room gives, and
+    /// answers `launched`.
     #[derive(Default)]
-    struct Host(Mutex<Vec<Handed>>, Mutex<Vec<Option<Revision>>>);
+    struct Host(
+        Mutex<Vec<Handed>>,
+        Mutex<Vec<Option<Revision>>>,
+        Mutex<Vec<(String, String)>>,
+    );
 
     impl AgentDriver for Host {
         fn spawn(
@@ -131,6 +162,19 @@ mod tests {
                 output: "launched".to_string(),
                 ..AgentResult::default()
             })
+        }
+
+        fn converse(
+            &self,
+            agent: &AgentDef,
+            prompt: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, Error> {
+            while let Next::Turn { id, message } = room.next(false) {
+                self.2.lock().unwrap().push((id, message));
+            }
+            self.spawn(agent, prompt, opts, &no_emit)
         }
     }
 
@@ -455,6 +499,33 @@ mod tests {
                 }
                 launch(&handed);
             }
+        }
+    }
+
+    /// A CONVERSATION IS TOLD WHAT ANY LAUNCH IS (spec 234), as it starts, in a run of a spec and in one of
+    /// none, and its room reaches the host, which is given its later turns as they were said.
+    #[test]
+    fn a_conversation_is_told_as_a_launch_is_and_its_room_reaches_the_host() {
+        let store = Store::open(":memory:").unwrap();
+        ask(&store, "q-0", "specs/run.md");
+        for spec in [Some("specs/run.md"), None] {
+            let host = Host::default();
+            let driver = AskedDriver::new(&host, &store);
+            let (agent, opts) = (agent("worker"), continuing(spec));
+            let room = OneMoreTurn::new("u/lens:a#0~turn2", "go on");
+            let spawned = driver.spawn(&agent, "the prompt", &opts, &no_emit);
+            let conversed = driver.converse(&agent, "the prompt", &opts, &room);
+
+            let answers = [spawned, conversed].map(|answer| answer.unwrap().output);
+            assert_eq!(answers, ["launched", "launched"], "{spec:?}");
+            let handed = host.0.lock().unwrap();
+            assert_eq!(handed.len(), 2, "{spec:?}: a start each");
+            assert_eq!(handed[0], handed[1], "{spec:?}: what each was handed");
+            let marks = host.1.lock().unwrap();
+            assert_eq!(*marks, [Some(0); 2], "{spec:?}: the mark of each");
+            let later = host.2.lock().unwrap();
+            let gave = ("u/lens:a#0~turn2".to_string(), "go on".to_string());
+            assert_eq!(*later, [gave], "{spec:?}: the later turns");
         }
     }
 

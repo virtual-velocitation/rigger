@@ -13,7 +13,7 @@
 #
 # The review is PER UNIT, not a downstream stage. Each implementer unit runs its
 # OWN lifecycle - ground -> implement (red/green TDD in a worktree) -> the unit's
-# gates -> three-tier review OF THIS UNIT (lenses -> adversary -> adjudicator) ->
+# gates -> the review OF THIS UNIT, a meeting of its reviewers and its builder ->
 # integrate - and a reject or a gate failure feeds back into that same unit's
 # remediation loop. `defaults.review` declares the panel once; every unit (the
 # `implement` stage and every planner-proposed unit) inherits it.
@@ -65,23 +65,20 @@ defaults:
   # for 23 of a run's 41 live hours (docs/evaluation/20261106-0135-050ed244.md).
   max_parallel_units: 4
 
-  # The three-tier review panel applied to EVERY implementer unit (§3.2); the check-in declares
-  # its own below. TIER 1:
-  # the expert lenses (architecture + sdet) review the unit's diff in parallel.
-  # TIER 2: the adversary reviews THE LENSES' findings and tries to prove them
-  # wrong - higher bar, surfaces what they all missed, refutes overreach (it
-  # reviews the reviews; it is not a parallel lens). TIER 3: the adjudicator is the
-  # neutral final judge - it weighs the lenses against the adversary, blocks only on
-  # wrong code, an unmet Done-when criterion or a missing test for one (every other
-  # finding a note), and its approve/reject verdict GATES the unit's integration. Declared once; inherited by the implement stage and
-  # every planner-proposed unit. A unit the adjudicator sent back is reviewed again after its
-  # fix by the members whose upheld findings sent it back and the adjudicator; every member when
-  # the verdict upheld none of theirs or the fix reaches a file no required item names.
+  # The review panel of EVERY implementer unit (§3.2), held as a meeting; the check-in declares
+  # its own below. Once a unit's gates are green its reviewers (the lenses and the adversary)
+  # each say what they found, the agent that built the unit answers them in its own session and
+  # may change the code, every change goes through the unit's gates before a reviewer is asked
+  # again, and the unit is approved when no reviewer has anything to add. The adjudicator is
+  # called only for what they cannot settle: it blocks only on wrong code, an unmet Done-when
+  # criterion or a missing test for one (every other finding a note), and its verdict then
+  # GATES the unit's integration. Declared once; inherited by the implement stage and every
+  # planner-proposed unit.
   review:
-    lenses: [architecture-reviewer, sdet]   # tier 1: the expert lenses
-    adversary: adversary                    # tier 2: refutes the lenses
-    adjudicator: adjudicator                # tier 3: neutral judge; verdict gates
-    later_rounds: finders                   # a later round re-runs only the upheld findings' members
+    meeting: true
+    lenses: [architecture-reviewer, sdet]   # reviewers: the expert lenses
+    adversary: adversary                    # reviewer: asks what the lenses missed
+    adjudicator: adjudicator                # the decider, for what the meeting cannot settle
 
   # The declarative failure taxonomy (spec 10, unit 2). An ORDERED, first-match-wins
   # list of rules that classify a failure signal (a process's `exit_status`, terminating
@@ -258,7 +255,7 @@ stages:
   #    every unit alone. Each unit's complete lifecycle runs inside this one stage:
   #    red -> green is enforced around the change, the full gate set
   #    (fmt + clippy + test + style) must pass, THEN
-  #    the unit reviews ITSELF through `defaults.review`'s three tiers, and only on adjudicator-approve + green gates
+  #    the unit is reviewed in `defaults.review`'s meeting, and only when that settles or the adjudicator approves, on green gates,
   #    does it integrate (on_pass: merge). A reject or a gate failure feeds back into
   #    this same unit's remediation loop (re-ground, re-implement with the feedback)
   #    and escalates after the retry bound - it does NOT integrate. Every
@@ -270,7 +267,7 @@ stages:
     gates: [fmt, clippy, test, style, no-os-kill,
             no-new-event-type, boundary, red-before-green]
     on_pass: merge
-    coverage: "each unit is implemented, three-tier-reviews itself, and integrates on a green workspace"
+    coverage: "each unit is implemented, is reviewed in its meeting, and integrates on a green workspace"
 
   # 3. Check in ONCE, after every implement unit has integrated (spec 91). A `needs`
   #    entry naming the fan-out `implement` TEMPLATE is satisfied exactly when every

@@ -1,6 +1,6 @@
-//! The review ceremony example of `docs/handbook/authoring-loops.md` is an operator-copyable
-//! fragment, so it is spliced under a minimal workflow and run through the production parser and
-//! `Config::validate` to the five steps it declares; a page that drops the block fails.
+//! The review ceremony example of a sequence of steps in `docs/handbook/authoring-loops.md` is an
+//! operator-copyable fragment, so it is spliced under a minimal workflow and run through the production
+//! parser and `Config::validate` to the five steps it declares; a page that drops the block fails.
 
 use crate::common;
 
@@ -41,6 +41,9 @@ fn yaml_block(text: &str) -> String {
     body.join("\n")
 }
 
+/// What opens the part of the review ceremony on a review run as steps, which the example follows.
+const A_SEQUENCE_OF_STEPS: &str = "**A sequence of steps.**";
+
 /// The heading of the section holding the example, in of `authoring-loops.md`.
 const WHAT_RIGGER_PRESCRIBES: &str = "## What rigger prescribes";
 
@@ -55,7 +58,11 @@ const ADJUDICATOR_BODY: &str = "End your output with the line {\"verdict\":\"app
 fn the_review_ceremony_example_validates_to_its_five_steps() {
     let text = handbook_page("authoring-loops.md");
     let prescribes = section(&text, WHAT_RIGGER_PRESCRIBES);
-    let example = yaml_block(under_heading(prescribes, "### The review ceremony"));
+    let ceremony = under_heading(prescribes, "### The review ceremony");
+    let (_, of_steps) = ceremony
+        .split_once(A_SEQUENCE_OF_STEPS)
+        .expect("the ceremony says how a review runs as steps");
+    let example = yaml_block(of_steps);
     let workflow = format!("{example}\n{ONE_STAGE}");
 
     let mut cfg = cfg_for(&["a", "b", "c", "x"]);

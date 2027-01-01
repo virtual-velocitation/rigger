@@ -77,7 +77,7 @@ project in tests, comments, or commit messages.
 
 You author; you do not review your own work. The `sdet` lens reviews the implementer's code
 and unit tests; the adversary vets your periphery tests, and a behaviour a Done-when criterion
-names that no test drives is the missing test the review rule blocks on. The adjudicator gates.
+names that no test drives is the missing test the review rule blocks on. The review gates.
 No role grades its own artifact, so the guarantee that no criterion's boundary lands untested
 never rests on your judgment alone.
 
