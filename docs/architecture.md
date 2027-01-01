@@ -481,6 +481,29 @@ found on the main line" or "cannot tell yet", each with when this clone's base w
 or that there was nothing to land. A base that names an item is never looked on, and a run from before
 accounts were recorded reads "not recorded" for good.
 
+**One read tells what a file is for.** An account, a piece's or a run's closing one, may carry `files`: of
+each file its change left changed, the path and one answer. That is what the file is for (`account`), that
+the account it has still `holds`, which part of that one holds `no_longer` and why, what its writer knows of
+a file that has none (`only`), that it is left without one (`not_recorded`), or that nobody writes it
+(`generated`). The emit guard refuses a list it cannot read, and records with each answer which account of
+the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
+writer's own run to land there left, else the one that stands on the main line, or that it could not be
+told. So no reader works that out from times, and an emit that carries no answers reads no other run's
+records for it.
+
+`run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
+alike, for a path the graph holds no node of too. A piece speaks by the last hand-back taken of it, with what
+its builder told again in its meeting. What stands is the latest on the main line, by the commit that
+brought the piece, as the landing on record names it or else git shows it (`conductor::InRepo`), whenever
+rigger found it there; two pieces one commit brought stand in the order they landed in their run, or, of two
+runs, as one's own commit holds the other's. Where that leaves two with no order, both are given and neither
+stands. An account whose piece is not on the main line is shown as pending, a run's own piece taken back
+there among them. The one that stands is shown with who wrote it, in which run and when; who reviewed or
+refused it, an adjudicator, or the reviewers of a meeting that settled, or why nobody did; that it was
+written without sight of the one it replaced, where `over` names another; and who confirmed or disputed it
+since, each only where its `over` names that very account and its own piece is on the main line. It reads
+records `rigger reset --runs` keeps, so its answers outlast them.
+
 ```mermaid
 flowchart LR
   S["spec"] --> RDY{"loop-ready?<br/>(enumerable<br/>Done-when criteria)"}
