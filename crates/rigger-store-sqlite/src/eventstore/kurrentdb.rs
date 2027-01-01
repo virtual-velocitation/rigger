@@ -3565,6 +3565,8 @@ mod type_links {
         order: VecDeque<usize>,
         /// The readers that are done.
         done: Vec<usize>,
+        /// The revision of the project's stream at which a forward read of it fails, if any does.
+        breaks: Option<u64>,
     }
 
     impl Log {
@@ -3760,7 +3762,11 @@ mod type_links {
             let records = self.call(|log| log.records(stream).to_vec());
             let records = records.into_iter().skip(from.max(0) as usize);
             records.map(|stored| {
-                self.server.log.lock().unwrap().passed += 1;
+                let mut log = self.server.log.lock().unwrap();
+                log.passed += 1;
+                if log.breaks == Some(stored.revision) {
+                    return Err(kurrentdb::Error::AccessDenied);
+                }
                 Ok(stored)
             })
         }
@@ -4108,6 +4114,19 @@ mod type_links {
                 );
                 assert_eq!(log.appends, appends, "{case}");
             }
+        }
+    }
+
+    /// A lookup whose read of the stream fails on the way is that failure, never an older record it had
+    /// met, whether or not it would have linked first.
+    #[test]
+    fn a_lookup_whose_read_fails_on_the_way_is_an_error_and_no_older_record() {
+        for links_after in [1, LINKED_AFTER] {
+            let mut log = Log::of(["A", "B", "A"]);
+            log.breaks = Some(1);
+            let (newest, _) = log.asked(links_after, |by_type| by_type.newest("A"));
+            let said = newest.unwrap_err().to_string();
+            assert_eq!(said, "Access denied error", "linking {links_after}");
         }
     }
 
