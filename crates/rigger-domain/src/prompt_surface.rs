@@ -441,6 +441,18 @@ pub const PART_CONFIRMED: &str = "  confirmed by {by} in run {run} at {at}";
 /// `{words}`, its other slots as [`PART_WRITTEN`]'s.
 pub const PART_DISPUTED: &str = "  no longer holds: {words} (said by {by} in run {run} at {at})";
 
+/// FRAMING: how many changes reached a file since the account that stands landed (spec 221): those somebody
+/// answered for of that account in `{answered}`, those nobody did in `{unanswered}`, and those of which
+/// neither can be told in `{untold}`.
+pub const PART_CHANGES: &str = "  changes to the file since it landed: {answered} with an answer, \
+     {unanswered} with none, {untold} that cannot be told";
+
+/// FRAMING: what is said in place of [`PART_CHANGES`] where git cannot count them (spec 221).
+pub const PART_CHANGES_UNTOLD: &str = "  changes to the file since it landed: cannot tell";
+
+/// FRAMING: what is said of an account whose file the main line deleted since (spec 221).
+pub const PART_GONE: &str = "  the file is gone from the main line";
+
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
 /// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
 pub const LANDING_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `landed` is \
@@ -1141,6 +1153,9 @@ pub fn prompt_groups() -> &'static [Group] {
             PART_SIGHT_UNTOLD,
             PART_CONFIRMED,
             PART_DISPUTED,
+            PART_CHANGES,
+            PART_CHANGES_UNTOLD,
+            PART_GONE,
         ],
         "run::landing::refuse_emit" => [
             LANDING_REFUSED_SHAPE,

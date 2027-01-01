@@ -33,6 +33,7 @@ use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::accounts::is_a_path;
+use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::{Accounts, FileAccount, MainLine};
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
 
@@ -140,11 +141,12 @@ pub struct Server<'a> {
     /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
     gone: fn(&str, &str) -> bool,
     /// What of every run's work is on the main line, by which `rigger_emit` and the `show` of
-    /// `rigger_graph` tell which account of a file stands, and the caller's tree, whose files such a show
+    /// `rigger_graph` tell which account of a file stands and that show what reached the file since, and
+    /// the caller's tree, whose files such a show
     /// answers of though the graph holds no node of one: both wired via
     /// [`with_main_line`](Server::with_main_line). With none wired git shows nothing and the tree holds
     /// no file.
-    line: &'a dyn MainLine,
+    line: &'a dyn FileLine,
     tree: Option<PathBuf>,
 }
 
@@ -191,7 +193,7 @@ impl<'a> Server<'a> {
 
     /// Wire what of every run's work is on the main line, and the working tree at `tree` a caller asks
     /// about the files of (spec 221).
-    pub fn with_main_line(mut self, line: &'a dyn MainLine, tree: PathBuf) -> Self {
+    pub fn with_main_line(mut self, line: &'a dyn FileLine, tree: PathBuf) -> Self {
         self.line = line;
         self.tree = Some(tree);
         self
@@ -812,9 +814,8 @@ impl<'a> Server<'a> {
                 .map_err(|e| e.to_string())?;
             let label = graph.stamp_label().to_string();
             let account = file_account(self.tree.as_deref(), show, &located, |path| {
-                let told = Accounts::read(self.store, &self.stream, self.line, &[path]);
-                let told = told.map_err(|e| e.to_string())?;
-                Ok::<_, String>(told.map(|told| told.of(path)))
+                let told = Accounts::show(self.store, &self.stream, self.line, path);
+                told.map_err(|e| e.to_string())
             })?;
             let mut answer = match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log

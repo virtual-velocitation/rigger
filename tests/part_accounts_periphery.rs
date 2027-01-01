@@ -28,17 +28,25 @@ use rigger::spawn::{
     attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use rigger_domain::prompt_surface::{
-    fill, ACCOUNT_REFUSED_FILES, PART_BESIDE, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED,
-    PART_GENERATED, PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED,
-    PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED,
-    PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+    fill, ACCOUNT_REFUSED_FILES, PART_BESIDE, PART_CANNOT_TELL, PART_CHANGES, PART_CHANGES_UNTOLD,
+    PART_CONFIRMED, PART_DISPUTED, PART_GENERATED, PART_GONE, PART_NOT_RECORDED, PART_ONLY,
+    PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED, PART_REVIEW_ENDED,
+    PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED,
+    PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
 };
+use rigger_domain::run::accounts::META_ACCOUNTS;
 use rigger_domain::run::workflow::RecordedStage;
 use serde_json::{json, Value};
 use std::path::Path;
 
 /// The file most runs here write of. No project here holds it, so the graph has no node of it.
 const FILE: &str = "data/rates.dat";
+
+/// A file the runs that change one write, which every project here that says so holds.
+const RATES: &str = "rates.dat";
+
+/// How a branch reaches the main line.
+const WAYS: [&str; 3] = ["a squash", "a merge", "a fast-forward"];
 
 /// What an account says is recorded of which one existed for its writer, where that could not be told.
 const UNTOLD: &str = "could not be told";
@@ -78,6 +86,21 @@ impl<'p> Run<'p> {
     /// The run `id` of a clone of its own, on `main`, whose pieces a lens and a judge review.
     fn of(root: &'p Path, id: &'p str) -> Self {
         Run::on(root, [id, id], "main", judged())
+    }
+
+    /// The run `id` of the clone at `clone`, on `main`, whose driver was from before accounts.
+    fn from_before(root: &'p Path, [id, clone]: [&'p str; 2]) -> Self {
+        let started = RunStarted {
+            run: id.to_string(),
+            base: "main".to_string(),
+            base_tip: git_out(root, &["rev-parse", "main"]),
+            ..RunStarted::default()
+        };
+        let mut started = started.to_event().unwrap();
+        started.meta.remove(META_ACCOUNTS);
+        let run = Run { root, id, clone };
+        run.records([started]);
+        run
     }
 
     /// Whose the records of this run are.
@@ -186,6 +209,31 @@ impl<'p> Run<'p> {
         commit
     }
 
+    /// The piece `unit` lands on the run's branch, having made each of `texts` what [`RATES`] holds by a
+    /// commit of its own. The last of them.
+    fn lands_writing(&self, unit: &str, texts: &[String]) -> String {
+        let before = git_answer(self.root, &["rev-parse", "--verify", "-q", &self.item()]);
+        let before = before.unwrap_or_else(|| git_out(self.root, &["rev-parse", "main"]));
+        for text in texts {
+            commits(self.root, &self.item(), || put(self.root, RATES, text));
+        }
+        let commit = git_out(self.root, &["rev-parse", &self.item()]);
+        self.records(landed_as(unit, &commit, &before));
+        commit
+    }
+
+    /// The piece `unit` whole, as [`Run::builds`] has it, that answers `says` of [`RATES`] and made each
+    /// of `texts` what that holds.
+    fn writes(&self, unit: &str, says: (&str, Value), texts: &[String]) -> Event {
+        let spawn = format!("{unit}/implementer#0");
+        let (key, words) = says;
+        let told = self.tells(&spawn, json!([{"path": RATES, key: words}]));
+        self.hands_back(&spawn);
+        self.is_approved(&spawn);
+        self.lands_writing(unit, texts);
+        told
+    }
+
     /// The piece `unit` whole: its writer tells `files` and hands it back, the judge approves it and it
     /// lands on the run's branch. The record its account is.
     fn builds(&self, unit: &str, files: Value) -> Event {
@@ -211,6 +259,62 @@ impl<'p> Run<'p> {
             &["emit", TYPE_DECISION_MADE, &record.to_string()],
         );
     }
+}
+
+/// Commit what `change` stages to the branch `on` of `root`, made from `main` where there is none, and
+/// answer that commit, `main` checked out again.
+fn commits(root: &Path, on: &str, change: impl FnOnce()) -> String {
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    if git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
+        git(&["branch", on, "main"]);
+    }
+    git(&["checkout", "-q", on]);
+    change();
+    git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+    git(&["checkout", "-q", "main"]);
+    git_out(root, &["rev-parse", on])
+}
+
+/// Stage `text` as what the file `file` of `root` holds.
+fn put(root: &Path, file: &str, text: &str) {
+    write_file(&root.join(file), text.as_bytes());
+    git_ok_with_identity(root, &["add", file]);
+}
+
+/// Thirty lines, each of `edits` in place of the one of its number.
+fn rates(edits: &[(usize, &str)]) -> String {
+    let line = |at: usize| {
+        let edit = edits.iter().find(|(of, _)| *of == at);
+        edit.map_or(format!("rate {at}\n"), |(_, text)| format!("{text}\n"))
+    };
+    (1..=30).map(line).collect()
+}
+
+/// `main` of `root` takes the branch `from` by `way`, one of [`WAYS`], and is then at the commit answered.
+fn takes(root: &Path, way: &str, from: &str) -> String {
+    let way: &[&str] = match way {
+        "a squash" => return squash(root, from),
+        "a merge" => &["--no-ff", "-m", "land"],
+        _ => &["--ff-only"],
+    };
+    git_ok_with_identity(root, &[&["merge", "-q"], way, &[from]].concat());
+    git_out(root, &["rev-parse", "main"])
+}
+
+/// A project on `main` that holds [`RATES`], on which the run `first` of the clone `here` landed an
+/// account of it. That account's record.
+fn project_with_rates() -> (tempfile::TempDir, Event) {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    commits(root, "main", || put(root, RATES, &rates(&[])));
+    let first = Run::on(root, ["first", "here"], "main", judged());
+    let told = first.writes(
+        "u",
+        ("account", json!("The rates.")),
+        &[rates(&[(1, "one")])],
+    );
+    first.reaches_main();
+    (dir, told)
 }
 
 /// The result of the session `spawn`.
@@ -264,11 +368,40 @@ fn said(text: &str, record: &Event, words: &str) -> String {
 }
 
 /// How the account of `words` reads that `record` holds: called `called`, in the form `form`, and with
-/// `more` said of it.
+/// `more` said of it; the one that stands, that nothing changed its file since it landed.
 fn account(called: &str, form: &str, words: &str, record: &Event, more: &[String]) -> Vec<String> {
     let head = fill(form, &[("account", called), ("words", words)]);
     let written = said(PART_WRITTEN, record, "");
-    [&[head, written], more].concat()
+    let since = (called == PART_STANDS).then(|| changes([0, 0, 0]));
+    [&[head, written], more, since.as_slice()].concat()
+}
+
+/// How many changes reached a file since its account landed: with an answer, with none, and of which
+/// neither can be told.
+fn changes(each: [usize; 3]) -> String {
+    let [answered, unanswered, untold] = each.map(|many| many.to_string());
+    let slots = [
+        ("answered", &*answered),
+        ("unanswered", &unanswered),
+        ("untold", &untold),
+    ];
+    fill(PART_CHANGES, &slots)
+}
+
+/// `account`, one that stands, with `count` in place of what it says of the changes since.
+fn counted(mut account: Vec<String>, count: String) -> Vec<String> {
+    account.pop();
+    account.push(count);
+    account
+}
+
+/// What is read of what changed the file `path` of `root` since its account landed.
+fn changed(root: &Path, path: &str) -> Vec<String> {
+    let mut lines = read(root, path);
+    let count = [PART_CHANGES, PART_CHANGES_UNTOLD, PART_GONE]
+        .map(|text| text.split(['{', ':']).next().unwrap());
+    lines.retain(|line| count.iter().any(|of| line.starts_with(of)));
+    lines
 }
 
 /// That the judge approved it, and that the judge sent it back.
@@ -642,7 +775,7 @@ fn an_account_stands_however_its_work_reached_the_main_line() {
             account(called, PART_WHOLE, words, record, &[approved()])
         };
         let expected = [
-            of(PART_STANDS, "As v has it.", &by_v),
+            counted(of(PART_STANDS, "As v has it.", &by_v), changes([0, 1, 0])),
             of(PART_REPLACED, "As u has it.", &by_u),
             of(PART_REPLACED, "As it was.", &first),
         ]
@@ -711,10 +844,11 @@ fn a_renamed_files_answer_is_of_the_account_of_its_old_path() {
 }
 
 /// GIVEN two clones on one record, WHEN a run of the first has landed and its watch found that, THEN the
-/// second, which holds none of that run's commits, reads its account as the one that stands, beside one
+/// second, which holds none of that run's commits, reads its account as the one that stands, with no count
+/// of the changes since, beside one
 /// pending of a run whose work it has not got either, and its writer's answer is about that account; WHEN
 /// another run lands, THEN the second cannot tell their order until it fetches the main line, and then
-/// reads the later as standing.
+/// reads the later as standing, with the count once its own main line has moved there.
 #[test]
 fn a_clone_reads_the_accounts_of_runs_whose_commits_it_has_not_got() {
     let (dir, _, beside) = two_clones();
@@ -731,12 +865,12 @@ fn a_clone_reads_the_accounts_of_runs_whose_commits_it_has_not_got() {
     let of = |called: &str, words: &str, record: &Event| {
         account(called, PART_WHOLE, words, record, &[approved()])
     };
-    let expected = [
-        of(PART_STANDS, "As one has it.", &first),
-        of(PART_PENDING, "As two has it.", &second),
-    ]
-    .concat();
+    let pending = of(PART_PENDING, "As two has it.", &second);
+    let stands = of(PART_STANDS, "As one has it.", &first);
+    let expected = [&stands[..], &pending].concat();
     assert_eq!(read(root, FILE), expected, "where they ran");
+    let cannot_tell = || PART_CHANGES_UNTOLD.to_string();
+    let expected = [counted(stands, cannot_tell()), pending].concat();
     assert_eq!(read(&other, FILE), expected, "in the other clone");
 
     let theirs = Run::of(root, "theirs");
@@ -745,11 +879,9 @@ fn a_clone_reads_the_accounts_of_runs_whose_commits_it_has_not_got() {
     assert_eq!(existed(&held), [that_of(["u", "one"])]);
 
     lands(&two);
-    let later = [
-        of(PART_STANDS, "As two has it.", &second),
-        of(PART_REPLACED, "As one has it.", &first),
-    ]
-    .concat();
+    let stands = of(PART_STANDS, "As two has it.", &second);
+    let replaced = of(PART_REPLACED, "As one has it.", &first);
+    let later = [&stands[..], &replaced].concat();
     let unordered = [
         vec![PART_CANNOT_TELL.to_string()],
         of(PART_UNORDERED, "As two has it.", &second),
@@ -759,7 +891,10 @@ fn a_clone_reads_the_accounts_of_runs_whose_commits_it_has_not_got() {
     assert_eq!(read(root, FILE), later, "where they ran");
     assert_eq!(read(&other, FILE), unordered, "before the fetch");
     git_ok_with_identity(&other, &["fetch", "-q", "origin", "main"]);
-    assert_eq!(read(&other, FILE), later, "after the fetch");
+    let behind = [counted(stands, cannot_tell()), replaced].concat();
+    assert_eq!(read(&other, FILE), behind, "after the fetch");
+    git_ok_with_identity(&other, &["merge", "-q", "--ff-only", "origin/main"]);
+    assert_eq!(read(&other, FILE), later, "once its own main line is there");
 }
 
 /// GIVEN two runs whose landings a person recorded by hand, each with work git does not show, WHEN the
@@ -1039,7 +1174,7 @@ fn an_answer_is_of_the_account_that_stood_when_it_was_given() {
         &last,
         &[approved()],
     );
-    let (stands, rest) = expected.split_at(3);
+    let (stands, rest) = expected.split_at(4);
     assert_eq!(read(root, FILE), [stands, &pending, rest].concat());
 
     unaware.reaches_main();
@@ -1211,6 +1346,389 @@ stages:
     git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
     let stands = account(PART_STANDS, PART_WHOLE, words, told, &[approved()]);
     assert_eq!(read(root, "work.rs"), stands);
+}
+
+/// GIVEN a file with an account on the main line, WHEN `rigger run` drives a piece whose writer makes three
+/// commits to it and answers `holds`, and a person takes the run's branch by a squash, a merge or a
+/// fast-forward and then changes the file, THEN what the driver itself recorded reads as one change with an
+/// answer, and the person's as one with none.
+#[test]
+fn the_commits_of_a_real_runs_piece_are_one_change_with_an_answer() {
+    const WORKFLOW: &str = r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+"#;
+    const ARMS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    for line in two three four; do
+      echo "$line" >> rates.dat
+      git -c user.name=w -c user.email=w@example.com commit -q -a -m "$line" >&2
+    done
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"More rates.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"rates.dat","holds":true}]}}' >&2
+    ;;
+"#;
+    for way in WAYS {
+        let project = project_of_agents(&[("worker", "Do the unit.")], WORKFLOW);
+        let root = project.path();
+        git_ok_with_identity(root, &["branch", "-M", "main"]);
+        commits(root, "main", || put(root, RATES, &rates(&[])));
+        let first = Run::of(root, "first");
+        let says = ("account", json!("The rates."));
+        first.writes("u", says, &[rates(&[(1, "one")])]);
+        first.reaches_main();
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), ARMS);
+        assert!(ok, "the piece lands: {out}\n{err}");
+        let made = [
+            "rev-list",
+            "--count",
+            &format!("main..{NO_SPEC_ITEM}"),
+            "--",
+            RATES,
+        ];
+        assert_eq!(git_out(root, &made), "3", "premise: its commits are kept");
+        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{way}");
+
+        takes(root, way, NO_SPEC_ITEM);
+        assert_eq!(changed(root, RATES), [changes([1, 0, 0])], "{way}");
+        commits(root, "main", || put(root, RATES, "anew\n"));
+        assert_eq!(changed(root, RATES), [changes([1, 1, 0])], "{way}");
+    }
+}
+
+/// GIVEN a file whose account landed, which a run that answered `holds` then changed by one piece of three
+/// commits, a person by one commit and a run from before accounts by two, WHEN each reached the main line
+/// by a squash, a merge or a fast-forward, THEN the account says one change with an answer and two with
+/// none, and the same after `rigger reset --runs`; and WHEN another account lands, THEN it counts from there.
+#[test]
+fn an_account_says_how_many_changes_reached_its_file_since_it_landed() {
+    for way in WAYS {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let holds = Run::on(root, ["holds", "here"], "main", judged());
+        let texts = ["two", "three", "four"].map(|text| rates(&[(1, text)]));
+        holds.writes("u", ("holds", json!(true)), &texts);
+        takes(root, way, &holds.item());
+        assert_eq!(changed(root, RATES), [changes([1, 0, 0])], "{way}");
+
+        commits(root, "main", || put(root, RATES, &rates(&[(1, "five")])));
+        assert_eq!(changed(root, RATES), [changes([1, 1, 0])], "{way}");
+
+        let old = Run::from_before(root, ["old", "here"]);
+        old.lands_writing("u", &["six", "seven"].map(|text| rates(&[(1, text)])));
+        takes(root, way, &old.item());
+        assert_eq!(changed(root, RATES), [changes([1, 2, 0])], "{way}");
+        reset_runs(root, "here");
+        let after = changed(root, RATES);
+        assert_eq!(after, [changes([1, 2, 0])], "{way}, after the reset");
+
+        let anew = Run::on(root, ["anew", "here"], "main", judged());
+        let says = ("account", json!("The rates, by the year."));
+        anew.writes("u", says, &[rates(&[(1, "eight")])]);
+        takes(root, way, &anew.item());
+        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{way}");
+        commits(root, "main", || put(root, RATES, &rates(&[(1, "nine")])));
+        assert_eq!(changed(root, RATES), [changes([0, 1, 0])], "{way}");
+    }
+}
+
+/// GIVEN a file with an account on the main line and two runs of two pieces that each changed it, one piece
+/// of the first having answered `holds` and none of the second anything, WHEN each run reached the main line
+/// by a squash, by one for each piece, by a merge or by a fast-forward, THEN each run is one change.
+#[test]
+fn the_pieces_of_a_run_are_one_change_together() {
+    for way in [&WAYS[..], &["a squash a piece"]].concat() {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let reaches = |run: &Run, pieces: [String; 2]| match way {
+            "a squash a piece" => {
+                for piece in pieces {
+                    git_ok_with_identity(root, &["cherry-pick", &piece]);
+                }
+            }
+            _ => drop(takes(root, way, &run.item())),
+        };
+        let run = Run::of(root, "r");
+        run.writes(
+            "u",
+            ("holds", json!(true)),
+            &[rates(&[(1, "one"), (9, "u")])],
+        );
+        let u = git_out(root, &["rev-parse", &run.item()]);
+        let v = run.lands_writing("v", &[rates(&[(1, "one"), (9, "u"), (20, "v")])]);
+        reaches(&run, [u, v]);
+        assert_eq!(changed(root, RATES), [changes([1, 0, 0])], "{way}");
+
+        let silent = Run::of(root, "silent");
+        let u = silent.lands_writing("u", &[rates(&[(1, "one"), (9, "x"), (20, "v")])]);
+        let v = silent.lands_writing("v", &[rates(&[(1, "one"), (9, "x"), (20, "y")])]);
+        reaches(&silent, [u, v]);
+        assert_eq!(changed(root, RATES), [changes([1, 1, 0])], "{way}");
+    }
+}
+
+/// GIVEN a file with an account on the main line, WHEN a run changes it whose `holds` was given for the
+/// account before that one, or while it could not be told which existed, THEN its change counts as one
+/// with no answer, or as one that cannot be told.
+#[test]
+fn a_change_has_an_answer_only_where_that_was_of_the_account_that_stands() {
+    let (dir, _) = project_with_rates();
+    let root = dir.path();
+    let late = Run::of(root, "late");
+    let held = late.writes(
+        "u",
+        ("holds", json!(true)),
+        &[rates(&[(1, "one"), (30, "late")])],
+    );
+    assert_eq!(existed(&held), [that_of(["u", "first"])]);
+    let anew = Run::of(root, "anew");
+    let says = ("account", json!("The rates, by the year."));
+    anew.writes("u", says, &[rates(&[(1, "anew")])]);
+    anew.reaches_main();
+    late.reaches_main();
+    assert_eq!(changed(root, RATES), [changes([0, 1, 0])]);
+
+    let apart = Run::on(root, ["apart", "apart"], "release", judged());
+    apart.writes(
+        "u",
+        ("account", json!("As apart has it.")),
+        &[rates(&[(2, "x")])],
+    );
+    let unsure = Run::of(root, "unsure");
+    let text = rates(&[(1, "anew"), (15, "unsure"), (30, "late")]);
+    let held = unsure.writes("u", ("holds", json!(true)), &[text]);
+    assert_eq!(existed(&held), [UNTOLD]);
+    git_ok_with_identity(root, &["branch", "release", "main"]);
+    unsure.reaches_main();
+    assert_eq!(changed(root, RATES), [changes([0, 1, 1])]);
+}
+
+/// GIVEN a commit of a person's and then a run made on it that answered `holds` and whose change a person
+/// squashed with the lines it changed written otherwise, so that git shows no place of it, WHEN that is the
+/// one change to the file since, THEN it reads as one that cannot be told, and the commit before it as one
+/// with none, whether or not a person recorded its landing; and a commit made after that landing counts with
+/// none.
+#[test]
+fn a_run_whose_place_cannot_be_told_is_one_change_with_the_commits_that_may_be_its() {
+    for (recorded, before) in [(true, 0), (false, 0), (true, 1), (false, 1)] {
+        let case = format!("recorded: {recorded}, commits before it: {before}");
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let text = |first| match before {
+            0 => rates(&[(1, first)]),
+            _ => rates(&[(1, first), (20, "before")]),
+        };
+        if before == 1 {
+            commits(root, "main", || put(root, RATES, &text("one")));
+        }
+        let run = Run::of(root, "r");
+        let says = ("holds", json!(true));
+        run.writes("u", says, &[text("as the run has it")]);
+        let yet = changes([0, before, 0]);
+        assert_eq!(changed(root, RATES), [yet], "{case}, not there yet");
+        let altered = commits(root, "main", || {
+            put(root, RATES, &text("as a person has it"))
+        });
+        if recorded {
+            run.is_landed_by_hand(&altered);
+        }
+        assert_eq!(changed(root, RATES), [changes([0, before, 1])], "{case}");
+        if recorded {
+            commits(root, "main", || put(root, RATES, &rates(&[(1, "since")])));
+            let since = changes([0, before + 1, 1]);
+            assert_eq!(changed(root, RATES), [since], "{case}");
+        }
+    }
+}
+
+/// GIVEN a run that answered `holds` of a file it did not change, and whose change to another a person
+/// squashed with its lines written otherwise, WHEN a person then changes the file, THEN that run is no change
+/// to it and the person's counts with none, whether or not a person recorded the run's landing.
+#[test]
+fn a_run_whose_place_cannot_be_told_is_no_change_to_a_file_it_left_alone() {
+    for recorded in [true, false] {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let other = |text| commits(root, "main", || put(root, "other.dat", text));
+        other("as it was\n");
+        let run = Run::of(root, "r");
+        let spawn = "u/implementer#0";
+        run.tells(spawn, json!([{"path": RATES, "holds": true}]));
+        run.hands_back(spawn);
+        run.is_approved(spawn);
+        let before = git_out(root, &["rev-parse", "main"]);
+        let commit = commits(root, &run.item(), || {
+            put(root, "other.dat", "as the run has it\n")
+        });
+        run.records(landed_as("u", &commit, &before));
+        let altered = other("as a person has it\n");
+        if recorded {
+            run.is_landed_by_hand(&altered);
+        }
+        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{recorded}");
+        commits(root, "main", || put(root, RATES, &rates(&[(1, "since")])));
+        assert_eq!(changed(root, RATES), [changes([0, 1, 0])], "{recorded}");
+    }
+}
+
+/// GIVEN a run of two pieces, of which the first answered `holds` and the second nothing, WHEN a person takes
+/// both by one squash, or each by one, with the line of the first written otherwise, THEN git shows the place
+/// of the second alone, and the run reads as one change that cannot be told.
+#[test]
+fn a_run_of_which_the_piece_that_answered_cannot_be_placed_cannot_be_told() {
+    for apart in [false, true] {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        let says = ("holds", json!(true));
+        run.writes("u", says, &[rates(&[(1, "as the run has it")])]);
+        run.lands_writing("v", &[rates(&[(1, "as the run has it"), (20, "v")])]);
+        if apart {
+            let text = rates(&[(1, "as a person has it")]);
+            commits(root, "main", || put(root, RATES, &text));
+        }
+        let text = rates(&[(1, "as a person has it"), (20, "v")]);
+        commits(root, "main", || put(root, RATES, &text));
+        assert_eq!(changed(root, RATES), [changes([0, 0, 1])], "apart: {apart}");
+    }
+}
+
+/// GIVEN a piece that answered about a file and was handed back, WHEN a person takes its own branch into
+/// the main line, THEN its change counts with none, though another piece of its run landed.
+#[test]
+fn the_change_of_a_piece_handed_back_and_merged_by_hand_counts_with_none() {
+    for way in WAYS {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        run.builds("v", is_for("Of v."));
+        let writer = "u/implementer#0";
+        run.tells(writer, json!([{"path": RATES, "holds": true}]));
+        run.hands_back(writer);
+        run.is_sent_back(writer);
+        run.records([ev_value(TYPE_UNIT_ESCALATED, json!({"id": "u"}))]);
+        takes(root, way, &run.item());
+        let text = rates(&[(1, "as u has it")]);
+        commits(root, "rigger/unit/u", || put(root, RATES, &text));
+        takes(root, way, "rigger/unit/u");
+        assert_eq!(changed(root, RATES), [changes([0, 1, 0])], "{way}");
+    }
+}
+
+/// GIVEN a file with an account on the main line, WHEN a run renames it or a person does, THEN that account
+/// stands under the new path, where a writer's `holds` is then of it; the old path says that the file is
+/// gone, and a file written there anew has no account; and WHEN the file is deleted, THEN its account is
+/// still read at its path, which says that it is gone.
+#[test]
+fn an_account_follows_its_file_to_a_new_path_and_outlasts_it() {
+    const MOVED: &str = "data/moved.dat";
+    for by_a_run in [true, false] {
+        let case = if by_a_run { "by a run" } else { "by hand" };
+        let (dir, told) = project_with_rates();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            git_ok_with_identity(root, args);
+        };
+        let moves = || {
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            git(&["mv", RATES, MOVED]);
+        };
+        if by_a_run {
+            let run = Run::of(root, "r");
+            let before = git_out(root, &["rev-parse", "main"]);
+            let commit = commits(root, &run.item(), moves);
+            run.records(landed_as("u", &commit, &before));
+            run.reaches_main();
+        } else {
+            commits(root, "main", moves);
+        }
+        let stands = |count: [usize; 3], more: &[String]| {
+            let more = [&[approved()], more].concat();
+            let stands = account(PART_STANDS, PART_WHOLE, "The rates.", &told, &more);
+            counted(stands, changes(count))
+        };
+        let gone = |count| [stands(count, &[]), vec![PART_GONE.to_string()]].concat();
+        assert_eq!(read(root, MOVED), stands([0, 1, 0], &[]), "{case}");
+        assert_eq!(read(root, RATES), gone([0, 1, 0]), "{case}");
+
+        let next = Run::of(root, "next");
+        let held = next.tells("u/implementer#0", json!([{"path": MOVED, "holds": true}]));
+        assert_eq!(existed(&held), [that_of(["u", "first"])], "{case}");
+        next.hands_back("u/implementer#0");
+        next.is_approved("u/implementer#0");
+        let before = git_out(root, &["rev-parse", "main"]);
+        let text = rates(&[(1, "one"), (9, "nine")]);
+        let commit = commits(root, &next.item(), || put(root, MOVED, &text));
+        next.records(landed_as("u", &commit, &before));
+        next.reaches_main();
+        let confirmed = [said(PART_CONFIRMED, &held, "")];
+        assert_eq!(read(root, MOVED), stands([1, 1, 0], &confirmed), "{case}");
+
+        commits(root, "main", || put(root, RATES, "another file\n"));
+        assert_eq!(read(root, RATES), none_recorded(&[]), "{case}");
+
+        commits(root, "main", || git(&["rm", "-q", MOVED]));
+        let gone = [stands([1, 2, 0], &confirmed), vec![PART_GONE.to_string()]].concat();
+        assert_eq!(read(root, MOVED), gone, "{case}");
+    }
+}
+
+/// GIVEN a run that changed a file and answered `holds` under the path it had then, WHEN a person renames
+/// the file on the main line before that run reaches it, THEN under the new path, which git quotes, the
+/// answer confirms the account and the run's change has an answer, whatever the clone's git is set to show.
+#[test]
+fn an_answer_under_the_path_a_file_had_counts_once_the_main_line_renamed_it() {
+    const MOVED: &str = "data/r\u{e4}tes [1] \"new\".dat";
+    for way in ["a squash", "a merge"] {
+        let (dir, told) = project_with_rates();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        let text = rates(&[(1, "one"), (9, "nine")]);
+        let held = run.writes("u", ("holds", json!(true)), &[text]);
+        commits(root, "main", || {
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            git_ok_with_identity(root, &["mv", RATES, MOVED]);
+        });
+        assert_eq!(changed(root, MOVED), [changes([0, 1, 0])], "{way}");
+
+        takes(root, way, &run.item());
+        let more = [approved(), said(PART_CONFIRMED, &held, "")];
+        let stands = account(PART_STANDS, PART_WHOLE, "The rates.", &told, &more);
+        let expected = counted(stands, changes([1, 1, 0]));
+        assert_eq!(read(root, MOVED), expected, "{way}");
+        for (key, value) in [("diff.renames", "false"), ("log.showSignature", "true")] {
+            git_ok_with_identity(root, &["config", key, value]);
+        }
+        assert_eq!(read(root, MOVED), expected, "{way}, set otherwise");
+    }
+}
+
+/// GIVEN an account whose run's landing a person recorded and git does not show, WHEN its file is asked
+/// for, THEN it is given, and the count of the changes since says that it cannot tell.
+#[test]
+fn where_the_accounts_own_place_cannot_be_told_the_count_says_so_and_the_account_is_given() {
+    let (dir, start) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let told = run.builds("u", is_for("The rates we charge."));
+    run.is_landed_by_hand(&start);
+    let more = [approved()];
+    let stands = account(
+        PART_STANDS,
+        PART_WHOLE,
+        "The rates we charge.",
+        &told,
+        &more,
+    );
+    let cannot_tell = PART_CHANGES_UNTOLD.to_string();
+    assert_eq!(read(root, FILE), counted(stands, cannot_tell));
 }
 
 /// GIVEN a file with two accounts that have no order, WHEN the writer of a real run changes it and says that
