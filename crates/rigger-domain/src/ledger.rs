@@ -802,6 +802,14 @@ pub const STATUS_ANSWERED: &str = "answered";
 /// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
 /// leaves the unit's as it was.
 pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
+/// The `UnitStatus.status` token of the mark recorded before the first gate of an attempt's checks,
+/// those its review waits for, so a run that stopped before any of them gave a verdict tells they were
+/// under way. Not a [`Status`]: it leaves the unit's as it was.
+///
+/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
+/// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
+/// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
+pub const STATUS_CHECKS_START: &str = "checks-start";
 /// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
 /// before its landing. It is also the log's record that the attempt's review is over, approved,
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
