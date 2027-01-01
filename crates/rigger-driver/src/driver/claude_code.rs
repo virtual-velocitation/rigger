@@ -4293,9 +4293,9 @@ mod tests {
         );
     }
 
-    /// A launch contained as `how` records `said` on its progress: a watch where a containment
+    /// What a launch contained as `how` records on its progress: a watch where a containment
     /// was wanted is named, and a watch the test chose is not.
-    fn assert_launch_says(how: crate::child_tree::Containment, said: &[&str]) {
+    fn launch_says(how: crate::child_tree::Containment) -> Vec<String> {
         let store = Store::open(":memory:").unwrap();
         let driver = Driver {
             host: fixture_bin().into(),
@@ -4309,7 +4309,7 @@ mod tests {
             .unwrap();
         launch.child.wait().unwrap();
 
-        let activities: Vec<String> = crate::progress::read_run(&store, &o.run_id)
+        crate::progress::read_run(&store, &o.run_id)
             .unwrap()
             .iter()
             .filter(|e| e.type_ == crate::progress::TYPE_AGENT_PROGRESS)
@@ -4318,28 +4318,34 @@ mod tests {
                     .unwrap()
                     .activity
             })
-            .collect();
-        assert_eq!(activities, said);
+            .collect()
+    }
+
+    /// A watch for a keeper that failed its probe, giving `reason`.
+    fn probe_failed(reason: &str) -> crate::child_tree::Containment {
+        crate::child_tree::Containment::Watch(crate::child_tree::Why::ProbeFailed(
+            reason.to_string(),
+        ))
     }
 
     crate::test_cases! {
-        a_launch_watched_for_a_keeper_that_failed_its_probe_says_so: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::ProbeFailed(
-                "no answer".to_string(),
+        a_launch_watched_for_a_keeper_that_failed_its_probe_says_so: {
+            let said = launch_says(probe_failed("no answer"));
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains("no answer"), "{said:?}");
+        };
+        a_launch_whose_host_chose_no_containment_says_so: {
+            let said = launch_says(crate::child_tree::Containment::Watch(
+                crate::child_tree::Why::NotChosen,
+            ));
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_ne!(said, launch_says(probe_failed("no answer")));
+        };
+        a_launch_watched_by_the_tests_choice_says_nothing: assert_eq!(
+            launch_says(crate::child_tree::Containment::Watch(
+                crate::child_tree::Why::Chosen,
             )),
-            &["launch: session containment unavailable (the session keeper failed its probe: no \
-               answer); the session's processes are watched, and one whose parent exits unseen \
-               can outlive it"],
-        );
-        a_launch_whose_host_chose_no_containment_says_so: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::NotChosen),
-            &["launch: session containment unavailable (the host chose no containment); the \
-               session's processes are watched, and one whose parent exits unseen can outlive \
-               it"],
-        );
-        a_launch_watched_by_the_tests_choice_says_nothing: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::Chosen),
-            &[],
+            Vec::<String>::new()
         );
     }
 

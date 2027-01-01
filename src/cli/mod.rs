@@ -12891,7 +12891,7 @@ mod tests {
     fn format_stats_spawn_timing_reports_no_spawns_when_none_recorded() {
         let out = format_stats(&Metrics::default()).join("\n");
         assert!(
-            out.contains("spawn timing       (no recorded spawns)"),
+            out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with no spawn requests must say so plainly, not print a blank section:\n{out}"
         );
     }
@@ -12917,7 +12917,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with a real paired aggregate must not say nothing was recorded:\n{out}"
         );
         assert!(
@@ -12943,7 +12943,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "an all-unpaired run must not claim nothing was recorded:\n{out}"
         );
         assert!(

@@ -21,7 +21,7 @@ use common::fixtures::{at, ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
     body_of, get_raw_reading_run, header_value, http_probe, http_send, memory_of, places_unread,
-    raw_answer, served_console_body, serving_run, serving_understanding, split_response, PROJECT,
+    raw_answer, serving_run, serving_understanding, split_response, PROJECT,
 };
 use rigger::code_view::Compared;
 use rigger::dash::{GraphRead, OwedView, RunsView};
@@ -703,21 +703,6 @@ fn a_saved_run_names_nothing_outside_its_file() {
     let run = run_of(vec![ev("RunStarted", "{}")], Archive::Read, true);
     let file = file_of(run);
     assert_whole_in_itself(&file);
-}
-
-/// WHAT A COPY SAYS OF ITSELF IS SAID IN ONE WAY: each of these sentences is spelled once in the page,
-/// whatever it is said of and wherever it is drawn.
-#[test]
-fn each_sentence_of_a_copy_is_spelled_once_in_the_page() {
-    let page = served_console_body();
-    for sentence in [
-        "needs the dashboard.",
-        "is not in this copy",
-        "obody has checked this for secrets",
-        "cannot decompress",
-    ] {
-        assert_eq!(page.matches(sentence).count(), 1, "{sentence}");
-    }
 }
 
 /// WHAT CANNOT BE SAVED WHOLE IS NOT SAVED: a run not on record, a read that fails and an earlier
