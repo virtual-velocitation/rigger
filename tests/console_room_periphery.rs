@@ -598,7 +598,8 @@ fn the_palette_opens_the_room_and_the_courtrooms_address_is_none() {
 /// TWO SEATS ADDRESS THE AUTHOR, A THIRD HAS NOTHING TO ADD, AND THE AUTHOR DECIDES, held by the built
 /// verb. The decision names those two and their words, the request made before the first turn stands first
 /// and names nobody, and one that the spec landed is not drawn. On the page the decisions stand in a list
-/// of their own; a click on one goes to its message, and one on a seat it names to that seat's words.
+/// of their own; a click on one brings its message into view, and one on a seat it names that seat's words,
+/// as does a second click, once the reader has scrolled away, though the address stands as it was.
 #[test]
 fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
     let dir = temp_project();
@@ -658,15 +659,29 @@ fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
           ["request r-1", "what the author asked", AUTHOR + ", " + at(decided[0])],
           ["decision d-1", "the <i>first</i> widget", AUTHOR + ", " + at(decided[1])],
         ], "the decisions");
-        links(list("roomDecisions")[1])[0].click(); await answer();
+        const isInView = function(li, what){{ same(broughtIntoView === li, true, what + " is in view"); broughtIntoView = null; }};
+        // Click what `link` finds, twice: the click itself goes to the message at the place `n`, and so does
+        // the drawing its address asks for; the second changes no address and asks for nothing.
+        const goes = async function(link, n, what){{
+          broughtIntoView = null;
+          link().click(); isInView(list("roomTranscript")[n], what + ", at the click"); await answer();
+          same(marked() === list("roomTranscript")[n], true, what + " is marked"); isInView(marked(), what + ", drawn anew");
+          const requests = askedRoom.length;
+          link().click(); await settle();
+          same(askedRoom.length, requests, "a second click asks for nothing"); isInView(marked(), what + ", at a second click"); }};
+        const decision = function(){{ return links(list("roomDecisions")[1])[0]; }};
+        await goes(decision, 4, "the decision's message");
         same(location.hash, "#/room/message/" + decided[1].at + "/{SPEC_REL}", "the decision's address");
         same(texts(marked()), [AUTHOR, "decision d-1", at(decided[1]), "the <i>first</i> widget",
           "Their last words were open then:", "critic", "builder"], "its message");
         for (const [seat, words] of [["critic", {ASKS_THE_AUTHOR:?}], ["builder", {other:?}]]) {{
-          links(list("roomDecisions")[1])[0].click(); await answer();
-          links(marked()).find(function(a){{ return a.textContent === seat; }}).click(); await answer();
+          const turn = ROOM.meeting.entries.findIndex(function(entry){{ return entry.by === seat && entry.words === words; }});
+          const named = function(){{ return links(list("roomTranscript")[4]).find(function(a){{ return a.textContent === seat; }}); }};
+          await goes(named, turn, "what the " + seat + " said");
           const said = texts(marked());
           same([said[0], said[3]], [seat, words], "the words of the " + seat);
+          broughtIntoView = null;
+          links(marked())[0].click(); await settle(); isInView(marked(), "by the time of the " + seat + "'s message");
         }}
         "##,
         author = json!(author),

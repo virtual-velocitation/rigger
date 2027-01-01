@@ -221,7 +221,8 @@ fn page_elements(page: &str) -> Value {
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
-/// one written through `history` is not.
+/// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
+/// sets to null to stand for a reader who has scrolled away.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
@@ -252,11 +253,12 @@ El.prototype = {
   replaceChildren: function(){ this.kids = Array.from(arguments); this.said = ""; },
   querySelectorAll: function(){ return []; },
   focus: function(){},
-  scrollIntoView: function(){},
+  scrollIntoView: function(){ broughtIntoView = this; },
   get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
   set textContent(v){ this.said = String(v); this.kids = []; },
   set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
 };
+let broughtIntoView = null;
 const downloads = [], __files = new Map();
 const URL = {
   createObjectURL: function(file){ const url = "blob:" + __files.size; __files.set(url, file); return url; },
