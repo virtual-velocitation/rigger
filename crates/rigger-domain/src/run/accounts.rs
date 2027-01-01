@@ -36,8 +36,8 @@ use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, is_builder, recorded_lenient, spawn_id, spawn_role, turn_of, unit_of,
-    META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    attempt_of, is_builder, latest_results_lenient, recorded_lenient, spawn_id, spawn_role,
+    turn_of, unit_of, META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
@@ -502,14 +502,15 @@ fn checked(
     Checked::Nobody
 }
 
-/// Whether `since` holds the request of an adjudicator of the hand-back of the session `by`.
+/// Whether `since` holds the request of an adjudicator of the hand-back of the session `by`, or its
+/// result, which stays on the log where the request went to the archive.
 fn was_judged(since: &[Event], by: &str) -> bool {
     let of_it = |id: &String| {
         spawn_role(id) == ROLE_ADJUDICATOR
             && unit_of(id) == unit_of(by)
             && attempt_of(id) == attempt_of(by)
     };
-    recorded_lenient(since).keys().any(of_it)
+    recorded_lenient(since).keys().any(of_it) || latest_results_lenient(since).keys().any(of_it)
 }
 
 /// The agent that judges `unit`, a stage of `stages` or a unit of their fan-out template, on the
@@ -1210,7 +1211,7 @@ mod tests {
         let mine = |n: u32| closes(&format!("checkin/implementer#{n}"), "All");
         let judge = |n: u32| requested(&format!("checkin/adjudicator#{n}"));
         let ruling = |n: u32| {
-            let ruled = SpawnResult::ok(&format!("checkin/adjudicator#{n}"), "no");
+            let ruled = SpawnResult::ok(format!("checkin/adjudicator#{n}"), "no");
             ruled.to_event().unwrap()
         };
         let rejected = || failed("checkin", CAUSE_REJECT);

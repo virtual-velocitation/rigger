@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
+use crate::contextgraph::{supersedes, Superseders};
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
     self,
@@ -213,14 +214,14 @@ pub enum Label {
 }
 
 /// The evidence one read holds against its records, gathered over the whole read before
-/// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): for each id, every
-/// DecisionMade whose `supersedes` names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
+/// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): every
+/// DecisionMade whose `supersedes` names an id ([`Peer::SUPERSEDES`]); for each
 /// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
 /// the latest one ([`run::current_run_start`]), `None` when the read holds none; and the ids of the
 /// runs live on the record, none until a caller names them ([`Sidecar::beside`]).
 #[derive(Default)]
 struct Evidence {
-    superseders: HashMap<String, Vec<(Position, String)>>,
+    superseders: Superseders,
     carriers: HashMap<String, Position>,
     run_started: Option<Event>,
     live_runs: HashSet<String>,
@@ -244,7 +245,7 @@ impl Evidence {
 
     /// Gather the evidence `e` holds as a record of kind `T`. It counts only when it decodes as
     /// that kind's peer type ([`Peer::decode`]) and its own id is not empty: its position is then
-    /// its id's latest carrier, and it supersedes the id it names, if any ([`supersedes`]).
+    /// its id's latest carrier, and it supersedes the id it names, if any ([`Superseders`]).
     fn gather_kind<T: Peer>(&mut self, e: &Event) {
         let Some(record) = T::decode(e) else {
             return;
@@ -254,13 +255,9 @@ impl Evidence {
             return;
         }
         self.carriers.insert(id.to_string(), e.position);
-        let Some(named) = supersedes::<T>(id, e) else {
-            return;
-        };
-        self.superseders
-            .entry(named)
-            .or_default()
-            .push((e.position, id.to_string()));
+        if T::SUPERSEDES {
+            self.superseders.gather(id, e);
+        }
     }
 
     /// The [`Label`] of the record of kind `T` and id `id` that `record` holds, by [`Label`]'s
@@ -288,16 +285,8 @@ impl Evidence {
 
     /// The id of the earliest decision recorded after `record` that supersedes its id, `id`.
     fn superseder(&self, id: &str, record: &Event) -> Option<&str> {
-        let (_, by) = self.superseders_after(id, record.position).next()?;
+        let (_, by) = self.superseders.after(id, record.position).next()?;
         Some(by)
-    }
-
-    /// Every decision recorded after `at` that supersedes `id`, by its position and its own id, the
-    /// earliest first, as the read [`Self::gather`] took them from is.
-    fn superseders_after(&self, id: &str, at: Position) -> impl Iterator<Item = (Position, &str)> {
-        let named = self.superseders.get(id).into_iter().flatten();
-        let read = named.map(|(position, by)| (*position, by.as_str()));
-        read.filter(move |(position, _)| *position > at)
     }
 
     /// Whether `record`'s position is before the read's `RunStarted`; false when the read holds
@@ -316,18 +305,6 @@ impl Evidence {
     fn own_clone(&self) -> Option<(&str, &str)> {
         self.run_started.as_ref().and_then(clone_of)
     }
-}
-
-/// The id the record of kind `T` and id `id` that `e` holds supersedes: for a kind that supersedes
-/// ([`Peer::SUPERSEDES`]) and an `id` that is not empty, the one its `supersedes` names when that is a
-/// string [`contextgraph::superseded`] admits; any other value names nothing.
-fn supersedes<T: Peer>(id: &str, e: &Event) -> Option<String> {
-    if !T::SUPERSEDES || id.is_empty() {
-        return None;
-    }
-    let payload: serde_json::Value = e.decode()?;
-    let named = payload.get("supersedes")?.as_str();
-    named.and_then(contextgraph::superseded).map(str::to_string)
 }
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
@@ -723,12 +700,12 @@ impl Sidecar {
     /// The decisions that replaced `record`, obligations among them, on the evidence its [`Label`] reads.
     pub fn replacements(&self, record: &Remembered<'_>) -> Replacements {
         let first = (record.event.position, record.peer.id.as_str());
-        let after = |&(at, id): &(Position, &str)| self.evidence.superseders_after(id, at).next();
+        let after = |&(at, id): &(Position, &str)| self.evidence.superseders.after(id, at).next();
         // Each step is recorded after the one before it, so the steps end.
         let chain = std::iter::successors(after(&first), after);
         let steps: Vec<String> = chain.map(|(_, by)| by.to_string()).collect();
         let mut others: Vec<String> = Vec::new();
-        for (_, by) in self.evidence.superseders_after(first.1, first.0) {
+        for (_, by) in self.evidence.superseders.after(first.1, first.0) {
             if !steps.iter().chain(&others).any(|id| id == by) {
                 others.push(by.to_string());
             }
@@ -751,7 +728,9 @@ impl Sidecar {
                 id: id.to_string(),
                 listed: false,
             }),
-            replaces: supersedes::<T>((T::ID)(&record), e),
+            replaces: (T::SUPERSEDES)
+                .then(|| supersedes((T::ID)(&record), e))
+                .flatten(),
             event: e,
         })
     }

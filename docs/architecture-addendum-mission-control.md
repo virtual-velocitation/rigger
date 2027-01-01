@@ -322,8 +322,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
                                                whether that is on record, what stands of its plan,
-                                               without which neither that the run is done nor its
-                                               pieces landed of planned is said, whether it is no
+                                               without which neither that the run is done, its
+                                               pieces landed of planned nor that it ended with no
+                                               closing account is said, whether it is no
                                                clone's current run and not known to be done,
                                                whether it is its clone's latest, whether the
                                                archive was read

@@ -201,13 +201,7 @@ const GATES_SETTLED_INFIX: &str = "/gates-settled:";
 /// a compensation's `UnitFailed`; an ordinary remediation `UnitFailed` omits it.
 pub const META_COMPENSATED: &str = "compensated_commits";
 
-/// The metadata key carrying the CONTRADICTION a compensation fed back (spec 12, unit 4):
-/// the reason a later unit's review proved the integrated unit wrong (the adjudicator's
-/// verdict output), stamped on the same `UnitFailed` event so the re-entered unit's next
-/// attempt is prompted with the specific contradiction rather than blindly restarting, and
-/// so a resumed run recovers the feedback from the log. Rides existing vocabulary as
-/// metadata - no new event type.
-pub const META_CONTRADICTION: &str = "contradiction";
+pub use crate::ledger::META_CONTRADICTION;
 
 /// The metadata key naming a DURABLE compensation-QUEUED mark's target (spec 12, unit 4):
 /// the already-integrated unit a review named for rollback, stamped the MOMENT the trigger
@@ -1425,12 +1419,7 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     Some(latest.values().all(|&pass| pass))
 }
 
-/// The `commit` value a standalone review-only stage records when it reaches its
-/// DAG-terminal state (item 7). A review stage integrates NO code artifact, so
-/// rather than fabricating an integration with an empty commit hash - which reads
-/// as a dropped/missing value - it records this EXPLICIT marker, truthfully saying
-/// "this stage reviewed; it produced no artifact to commit".
-pub const REVIEW_ONLY_NO_ARTIFACT: &str = "(review-only: no integrated artifact)";
+pub use crate::ledger::REVIEW_ONLY_NO_ARTIFACT;
 
 /// The deterministic-id role token for a plan-critique planner RE-SPAWN (Unit 1, spec
 /// 10). Distinct from [`ROLE_IMPLEMENTER`] (which the plan stage's first-wave spawn
@@ -11114,7 +11103,7 @@ struct CriterionHistory<'e> {
     starts: Vec<CriterionStart<'e>>,
     /// The units, each as `(run id, unit id)`, whose integration of the criterion under the target
     /// spec stands - integrated, and not reverted by a compensation since - each with the commit it
-    /// put on its run branch ([`IntegratedProbe::branch_commit`]).
+    /// put on its run branch ([`ledger::UnitIntegrated::branch_commit`]).
     standing: HashMap<(String, String), String>,
 }
 
@@ -11133,52 +11122,19 @@ impl CriterionHistory<'_> {
     }
 }
 
-/// The fields [`criterion_history`] and [`landed_commits`] read from a
-/// [`ledger::TYPE_UNIT_INTEGRATED`] event: the unit,
-/// the commit it records and, for a unit that landed with no spawn ([`RunCtx::land_if_landed`]),
-/// the earlier commit its `landed_from` carries.
-#[derive(Deserialize)]
-struct IntegratedProbe {
-    id: String,
-    #[serde(default)]
-    commit: String,
-    #[serde(default)]
-    landed_from: Option<LandedFromProbe>,
-}
-
-/// The commit an [`IntegratedProbe`]'s `landed_from` carries.
-#[derive(Deserialize)]
-struct LandedFromProbe {
-    #[serde(default)]
-    commit: String,
-}
-
-impl IntegratedProbe {
-    /// The commit this integrate put on its run branch: its own, or, behind the no-artifact
-    /// marker, the earlier commit its `landed_from` carries - empty when it carries none, so a
-    /// unit with no real commit is never on any branch ([`on_run_branch`]).
-    fn branch_commit(self) -> String {
-        if self.commit == REVIEW_ONLY_NO_ARTIFACT {
-            self.landed_from.map(|from| from.commit).unwrap_or_default()
-        } else {
-            self.commit
-        }
-    }
-}
-
 /// The last commit a unit of the run whose events are `events` put on its run branch
-/// ([`IntegratedProbe::branch_commit`]), or `None` when none put one there.
+/// ([`ledger::UnitIntegrated::branch_commit`]), or `None` when none put one there.
 pub fn last_landed_commit(events: &[Event]) -> Option<String> {
     landed_commits(events).next()
 }
 
 /// Every commit the units of the run whose events are `events` put on its run branch
-/// ([`IntegratedProbe::branch_commit`]), the newest record's first.
+/// ([`ledger::UnitIntegrated::branch_commit`]), the newest record's first.
 pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
     (events.iter().rev())
         .filter(|e| e.type_ == ledger::TYPE_UNIT_INTEGRATED)
-        .filter_map(Event::decode::<IntegratedProbe>)
-        .map(IntegratedProbe::branch_commit)
+        .filter_map(Event::decode::<ledger::UnitIntegrated>)
+        .map(|landing| landing.branch_commit().to_string())
         .filter(|commit| !commit.is_empty())
 }
 
@@ -11238,10 +11194,10 @@ fn criterion_history<'e>(
                 }
             }
             ledger::TYPE_UNIT_INTEGRATED => {
-                if let Ok(u) = serde_json::from_slice::<IntegratedProbe>(&e.data) {
+                if let Ok(u) = serde_json::from_slice::<ledger::UnitIntegrated>(&e.data) {
                     let of = (run, u.id.clone());
                     if serves.get(&of) == Some(&true) {
-                        history.standing.insert(of, u.branch_commit());
+                        history.standing.insert(of, u.branch_commit().to_string());
                     }
                 }
             }

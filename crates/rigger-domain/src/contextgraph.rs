@@ -738,6 +738,37 @@ pub fn superseded(supersedes: &str) -> Option<&str> {
     (!supersedes.is_empty()).then_some(supersedes)
 }
 
+/// The id the decision `event` of the id `id` supersedes: the one its `supersedes` names where that is a
+/// string [`superseded`] admits. An empty `id` supersedes nothing.
+pub fn supersedes(id: &str, event: &Event) -> Option<String> {
+    let payload: serde_json::Value = event.decode().filter(|_| !id.is_empty())?;
+    superseded(payload["supersedes"].as_str()?).map(str::to_string)
+}
+
+/// WHICH DECISIONS REPLACED WHICH, the one rule of it: for each id, the decisions gathered whose
+/// `supersedes` names it, each by its position and its own id, in the order they were gathered.
+#[derive(Clone, Debug, Default)]
+pub struct Superseders(BTreeMap<String, Vec<(Position, String)>>);
+
+impl Superseders {
+    /// Gather the decision `event` of the id `id`, the next of the log.
+    pub fn gather(&mut self, id: &str, event: &Event) {
+        if let Some(named) = supersedes(id, event) {
+            let by = (event.position, id.to_string());
+            self.0.entry(named).or_default().push(by);
+        }
+    }
+
+    /// Every decision gathered that was recorded after `at` and supersedes `id`, the earliest first: the
+    /// first of them is what replaced a record of that id made at `at`, so a decision naming its own id
+    /// replaces only its earlier records.
+    pub fn after(&self, id: &str, at: Position) -> impl Iterator<Item = (Position, &str)> {
+        let named = self.0.get(id).into_iter().flatten();
+        let gathered = named.map(|(position, by)| (*position, by.as_str()));
+        gathered.filter(move |(position, _)| *position > at)
+    }
+}
+
 /// The field a payload parse error's `path` names: `None` at the payload's root, which
 /// `serde_path_to_error` prints as `.`. The one reading the fold's shape judge
 /// (`check_fold_payload`) and [`object_of`] each word their refusal around.

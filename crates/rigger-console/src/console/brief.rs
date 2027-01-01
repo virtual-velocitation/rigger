@@ -1,22 +1,22 @@
 //! A run's brief (spec 323): where the run stands and what came of it, told from its records alone, with
 //! no clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
-//! stands here as it does there. What came of it, but for who checked an account, is told from records no
-//! archive takes from the log.
+//! stands here as it does there. What came of it is told from records no archive takes from the log, but
+//! for two things its plan says: whether it ended, where it told no closing account, and, where its
+//! workflow is not on record either, which of its units plan and are no piece.
 
 use std::borrow::Cow;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use serde_json::Value;
 
 use super::next::{self, Next, Place, State, Tally};
 use super::theater::{DeclaredStage, Piece};
 use super::{unix_seconds, RunRead};
-use crate::contextgraph::{superseded, TYPE_DECISION_MADE};
+use crate::contextgraph::{Superseders, TYPE_DECISION_MADE};
 use crate::eventstore::Event;
 use crate::ledger::{
-    self, RunState, Unit, CAUSE_GATE_PREFIX, CAUSE_GIT_REFUSED, CAUSE_REJECT, CAUSE_UNKNOWN,
-    TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    self, RunState, Unit, UnitIntegrated, CAUSE_GATE_PREFIX, CAUSE_GIT_REFUSED, CAUSE_REJECT,
+    CAUSE_UNKNOWN, META_CONTRADICTION, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
 };
 use crate::messages;
 use crate::metrics;
@@ -24,7 +24,7 @@ use crate::obligations::Decision;
 use crate::progress;
 use crate::questions;
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
-use crate::run::{landing, TYPE_RUN_STARTED};
+use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
     SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
@@ -81,13 +81,16 @@ pub struct Part<T> {
     pub unread: usize,
 }
 
-/// A run's closing account as [`accounts::closing`] tells it, and who checked it.
+/// A run's closing account as [`accounts::closing`] tells it, and who checked it, or that it cannot be told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Closing {
     NotRecorded,
     NotYet,
     NotWritten,
+    /// None is on the log, and with its plan not to be read nothing says whether the run ended without one
+    /// ([`Brief::without_its_plan`]).
+    CannotTell,
     Written {
         account: RunAccount,
         checked: Checked,
@@ -120,7 +123,8 @@ pub struct Landed {
     pub unit: String,
     /// The criterion it serves, empty where its start names none.
     pub criterion: String,
-    /// The commit of its work, which is an earlier run's where that run landed it.
+    /// The commit of its work ([`UnitIntegrated::branch_commit`]), an earlier run's where that run landed it
+    /// and empty where there is none.
     pub commit: String,
     /// When, in Unix seconds, by the time the run's story gives it.
     pub at: u64,
@@ -147,7 +151,8 @@ pub struct Taken {
     pub by: Option<String>,
     /// Its summary, whole.
     pub words: String,
-    /// The first decision of the run recorded after it that replaces it.
+    /// The first record of the run made after it that replaces it ([`Superseders`]), which is none of these
+    /// decisions where it is an obligation.
     pub replaced_by: Option<String>,
 }
 
@@ -230,9 +235,13 @@ impl Brief {
     }
 
     /// This brief of a run whose plan cannot be read, which may have pieces its other records do not
-    /// name: neither that it is done nor how many landed of how many.
+    /// name: neither that it is done nor how many landed of how many, nor that it ended with no closing
+    /// account or with that of its one piece.
     pub fn without_its_plan(mut self) -> Self {
         self.tally = None;
+        if let Closing::NotWritten | Closing::OnePiece { .. } = self.closing {
+            self.closing = Closing::CannotTell;
+        }
         self.next.states.retain(|state| *state != State::Done);
         self
     }
@@ -256,14 +265,10 @@ fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Erro
     let (mut landed, mut failed) = (Vec::<Landed>::new(), Vec::<Failed>::new());
     for event in events {
         state.apply(event)?;
-        if ![TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED].contains(&event.type_.as_str()) {
-            continue;
-        }
-        let said: Value = serde_json::from_slice(&event.data)?;
-        let Some(unit) = said["id"].as_str().and_then(|id| state.units.get(id)) else {
-            continue;
-        };
         if event.type_ == TYPE_UNIT_FAILED {
+            let Some(unit) = graph_node_id(event).and_then(|id| state.units.get(&id)) else {
+                continue;
+            };
             failed.push(Failed {
                 unit: unit.id.clone(),
                 attempt: unit.at_attempt,
@@ -271,17 +276,20 @@ fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Erro
                     true => CAUSE_UNKNOWN.to_string(),
                     false => unit.cause.clone(),
                 },
-                reasons: reasons(unit),
+                reasons: reasons(unit, event.meta.get(META_CONTRADICTION)),
             });
+        }
+        if event.type_ != TYPE_UNIT_INTEGRATED {
             continue;
         }
+        let landing: UnitIntegrated = serde_json::from_slice(&event.data)?;
+        let unit = &state.units[&landing.id];
         let rejected = |of: &&Failed| of.unit == unit.id && of.cause == CAUSE_REJECT;
-        let earlier_runs = said["landed_from"]["commit"].as_str();
         landed.retain(|earlier| earlier.unit != unit.id);
         landed.push(Landed {
             unit: unit.id.clone(),
             criterion: unit.spec_criterion.clone(),
-            commit: earlier_runs.unwrap_or(&unit.commit).to_string(),
+            commit: landing.branch_commit().to_string(),
             at: unix_seconds(event.valid_from),
             rejects: failed.iter().filter(rejected).count(),
         });
@@ -291,8 +299,9 @@ fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Erro
 
 /// Why the last attempt of `unit` to fail did, chosen by its cause, since the record of one a gate failed
 /// still holds what an earlier review required: what a reject requires changed, or its words where it
-/// requires nothing; git's refusal; or the gate. None for any other cause, or where nothing is said.
-fn reasons(unit: &Unit) -> Vec<String> {
+/// requires nothing, or, of a landing taken back, the `contradiction` its record carries; git's refusal; or
+/// the gate. None for any other cause, or where nothing is said.
+fn reasons(unit: &Unit, contradiction: Option<&String>) -> Vec<String> {
     let said = |words: &String| (!words.trim().is_empty()).then(|| words.clone());
     if let Some(gate) = unit.cause.strip_prefix(CAUSE_GATE_PREFIX) {
         return vec![gate.to_string()];
@@ -302,7 +311,9 @@ fn reasons(unit: &Unit) -> Vec<String> {
             let findings = unit.required.iter().filter_map(|item| said(&item.finding));
             let findings: Vec<String> = findings.collect();
             match findings.is_empty() {
-                true => said(&unit.review_reason).into_iter().collect(),
+                true => (said(&unit.review_reason).or_else(|| said(contradiction?)))
+                    .into_iter()
+                    .collect(),
                 false => findings,
             }
         }
@@ -312,29 +323,31 @@ fn reasons(unit: &Unit) -> Vec<String> {
 }
 
 /// The decisions of the run whose records are `run`: every `DecisionMade` listed among what was decided
-/// ([`telling::is_listed`]) but a message.
+/// ([`telling::is_listed`]) but a message. What replaced one is looked for among every `DecisionMade`, as
+/// `rigger peers` looks for it, since what is not listed replaces it all the same.
 fn decisions(run: &[Event]) -> Part<Taken> {
-    let made = || (run.iter()).filter(|event| event.type_ == TYPE_DECISION_MADE);
-    let taken: Vec<(&Event, Decision)> = made()
-        .filter(|event| telling::is_listed(event) && messages::message(event).is_none())
-        .filter_map(|event| Some((event, event.decode()?)))
-        .collect();
-    let entries = taken.iter().enumerate().map(|(at, (event, decision))| {
-        let replaces = |(_, later): &&(&Event, Decision)| {
-            superseded(&later.supersedes) == Some(decision.id.as_str())
-        };
-        let replaced_by = taken[at + 1..].iter().find(replaces);
+    let made = run.iter().filter(|event| event.type_ == TYPE_DECISION_MADE);
+    let read = made.clone();
+    let read: Vec<(&Event, Decision)> = read.filter_map(|e| Some((e, e.decode()?))).collect();
+    let mut superseders = Superseders::default();
+    for (event, decision) in &read {
+        superseders.gather(&decision.id, event);
+    }
+    let unread = made.count() - read.len();
+    let taken = (read.into_iter())
+        .filter(|(event, _)| telling::is_listed(event) && messages::message(event).is_none());
+    let entries = taken.map(|(event, Decision { id, summary, .. })| {
+        let replaced_by = superseders.after(&id, event.position).next();
         Taken {
-            id: decision.id.clone(),
+            replaced_by: replaced_by.map(|(_, by)| by.to_string()),
             by: questions::recorder_of(event),
-            words: decision.summary.clone(),
-            replaced_by: replaced_by.map(|(_, by)| by.id.clone()),
+            words: summary,
+            id,
         }
     });
-    let is_unread = |event: &&Event| event.decode::<Decision>().is_none();
     Part {
         entries: entries.collect(),
-        unread: made().filter(is_unread).count(),
+        unread,
     }
 }
 
