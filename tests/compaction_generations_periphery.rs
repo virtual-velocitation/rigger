@@ -68,6 +68,7 @@ use common::cli::insert_node;
 use common::cli::keyed;
 use common::cli::live_run_refusal_line;
 use common::cli::log_and_graph_files;
+use common::cli::log_left_as_it_stands_line;
 use common::cli::lose_graph;
 use common::cli::menus_runs_prune;
 use common::cli::named_marker_age;
@@ -94,18 +95,17 @@ use common::cli::temp_store_project;
 use common::cli::unfolded_run_events;
 use common::cli::write_workflow_fixture;
 use common::cli::DriverTraces;
-use common::cli::LOG_LEFT_AS_IT_STANDS_LINE;
 use common::cli::NOTHING_TO_DELETE_LINE;
 use common::cli::REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW;
 use common::cli::SPAWN;
+use common::cli::{both_causes_rebuild_line, older_rule_rebuild_line};
 use common::cli::{
-    emit_folded_line, EMIT_FOLDED_ENDING, LOST_FOLD_REBUILD_LINE, REBUILT_LINE,
+    emit_folded_ending, emit_folded_line, lost_fold_rebuild_line, REBUILT_LINE,
     SEEDING_SKIPPED_LINE,
 };
 use common::cli::{pruned_from_the_rebuilt_graph, rebuilt_through_the_head};
 use common::cli::{rebuild_owed, setup_ok, user_version, version_and_owed};
 use common::cli::{rebuilt_for, rebuilt_for_a_lost_fold};
-use common::cli::{BOTH_CAUSES_REBUILD_LINE, OLDER_RULE_REBUILD_LINE};
 use common::fixtures::caught_up_at;
 use common::fixtures::caught_up_line;
 use common::fixtures::cleanup;
@@ -1016,7 +1016,7 @@ fn reset_derived_refuses_until_a_pre_rule_graph_db_is_rebuilt() {
         (
             true,
             true,
-            format!("{NOTHING_TO_DELETE_LINE}{LOG_LEFT_AS_IT_STANDS_LINE}")
+            format!("{NOTHING_TO_DELETE_LINE}{}", log_left_as_it_stands_line())
         ),
         "once setup has rebuilt the graph it deletes all five derived recordings, leaving the \
          derived reset none to delete; setup stdout: {rebuilt} stderr: {err}"
@@ -1356,7 +1356,7 @@ fn rigger_setup_rebuilds_a_release_era_graph_db_from_the_log_and_stamps_the_rule
     assert_eq!(
         rebuild,
         vec![
-            OLDER_RULE_REBUILD_LINE.to_string(),
+            older_rule_rebuild_line(),
             rebuilt_through_the_head(3, head),
             REBUILT_LINE.to_string(),
         ],
@@ -1423,7 +1423,7 @@ fn rigger_setup_names_the_older_rule_alone_beside_an_owed_mark_and_its_rebuild_d
         out.lines()
             .filter(|l| l.starts_with("rebuilding graph.db"))
             .collect::<Vec<_>>(),
-        vec![OLDER_RULE_REBUILD_LINE],
+        vec![older_rule_rebuild_line()],
         "setup names the older rule alone: the mark is no cause; stdout: {out}"
     );
     assert_eq!(
@@ -1634,7 +1634,7 @@ rigger::test_cases! {
         rigger_setup_refuses_a_new_rebuild_while_the_run_is_live(
             |_| {},
             (false, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             true,
             false,
             false,
@@ -1646,7 +1646,7 @@ rigger::test_cases! {
         rigger_setup_refuses_a_new_rebuild_while_the_run_is_live(
             |_| {},
             (false, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             false,
             true,
             false,
@@ -1658,7 +1658,7 @@ rigger::test_cases! {
         rigger_setup_refuses_a_new_rebuild_while_the_run_is_live(
             |_| {},
             (false, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             false,
             false,
             true,
@@ -1669,7 +1669,7 @@ rigger::test_cases! {
         rigger_setup_refuses_a_new_rebuild_while_the_run_is_live(
             |_| {},
             (false, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             true,
             true,
             true,
@@ -1685,7 +1685,7 @@ rigger::test_cases! {
                 common::fixtures::stamp_user_version(&store.graph_db, PROJECTION_VERSION - 1);
             },
             (false, true),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             true,
             false,
             false,
@@ -1700,7 +1700,7 @@ rigger::test_cases! {
                 ReleaseEraStore::as_rule_1_left(&store.shadow(), 0);
             },
             (true, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             true,
             false,
             false,
@@ -1713,7 +1713,7 @@ rigger::test_cases! {
         rigger_setup_refuses_a_new_rebuild_while_the_run_is_live(
             |store| leave_a_shadow_with_no_rebuild_state(store.root()),
             (true, false),
-            Some(OLDER_RULE_REBUILD_LINE),
+            Some(&older_rule_rebuild_line()),
             true,
             false,
             false,
@@ -1815,7 +1815,7 @@ rigger::test_cases! {
         rigger_setup_runs_beside_a_held_step_lock(
             |store| store.stop_a_rebuild_at_read(1),
             (true, false),
-            &[OLDER_RULE_REBUILD_LINE, REBUILT_LINE],
+            &[&older_rule_rebuild_line(), REBUILT_LINE],
         );
     /// A rebuild stopped after its swap: the swapped-in file owes nothing and its tail stands, so
     /// setup names no cause and finishes the tail.
@@ -2121,14 +2121,14 @@ rigger::test_cases! {
         setup_reads_the_age_of_a_hole_below_an_applied_event(
             PROJECTION_VERSION - 1,
             std::time::Duration::ZERO,
-            rebuilt_for(OLDER_RULE_REBUILD_LINE),
+            rebuilt_for(&older_rule_rebuild_line()),
         );
     /// An event older than the catch-up horizon, in a file at the fold rule before the current one.
     an_old_hole_in_a_file_at_an_older_fold_rule_owes_both_causes:
         setup_reads_the_age_of_a_hole_below_an_applied_event(
             PROJECTION_VERSION - 1,
             past_the_horizon(),
-            rebuilt_for(BOTH_CAUSES_REBUILD_LINE),
+            rebuilt_for(&both_causes_rebuild_line()),
         );
 }
 
@@ -2447,7 +2447,7 @@ rigger::test_cases! {
     setup_rebuilds_a_cursorless_graph_db_at_an_older_fold_rule_whose_log_was_removed_for_that_rule:
         setup_reads_a_cursorless_graph_db_whose_event_log_was_removed(
             PROJECTION_VERSION - 3,
-            rebuilt_for(OLDER_RULE_REBUILD_LINE),
+            rebuilt_for(&older_rule_rebuild_line()),
         );
 }
 
@@ -3209,11 +3209,11 @@ fn emit_held_until<W, R>(
 }
 
 /// Emit the decision `id` in `root` ([`emit_decision`]), which must succeed and fold it into
-/// `graph.db` ([`EMIT_FOLDED_ENDING`]).
+/// `graph.db` ([`emit_folded_ending`]).
 fn emit_folding(root: &Path, id: &str) {
     let (out, err, ok) = emit_decision(root, id);
     assert!(
-        ok && out.ends_with(EMIT_FOLDED_ENDING),
+        ok && out.ends_with(&emit_folded_ending()),
         "the emit of {id} folds into graph.db; stdout: {out} stderr: {err}"
     );
 }
@@ -4028,7 +4028,7 @@ fn the_next_setup_pays_the_missing_event(root: &Path, lost: u64) {
                 .collect::<Vec<_>>(),
             applied(&graph_db, lost)
         ),
-        (vec![LOST_FOLD_REBUILD_LINE], true),
+        (vec![lost_fold_rebuild_line().as_str()], true),
         "setup finds the event missing from the ledger, says so, and its rebuild folds it; \
          stdout: {out}"
     );
@@ -4144,7 +4144,7 @@ fn setup_rebuilds_a_graph_db_missing_an_event_another_writer_appended_to_the_ser
             &server,
         );
         assert!(
-            ok && out.ends_with(EMIT_FOLDED_ENDING),
+            ok && out.ends_with(&emit_folded_ending()),
             "the emit appends to the server and folds into the local graph.db; stdout: {out} \
              stderr: {err}"
         );
@@ -4176,7 +4176,7 @@ fn setup_rebuilds_a_graph_db_missing_an_event_another_writer_appended_to_the_ser
             (
                 true,
                 vec![
-                    LOST_FOLD_REBUILD_LINE.to_string(),
+                    lost_fold_rebuild_line(),
                     rebuilt_through_the_head(2, head),
                     REBUILT_LINE.to_string(),
                     pruned_from_the_rebuilt_graph(0, 0),
@@ -5242,7 +5242,7 @@ fn a_setup_stopped_in_its_tail_is_finished_by_the_next_setup_folding_exactly_the
             stopped_ok,
             after_rebuilt(&stopped),
             swapped_cursor,
-            emit_ok && emitted.ends_with(EMIT_FOLDED_ENDING),
+            emit_ok && emitted.ends_with(&emit_folded_ending()),
             before,
             finished,
             again_ok && !again.contains("graph.db"),
@@ -6170,7 +6170,7 @@ fn reset_derived_refuses_a_rebuild_stopped_in_its_tail_until_setup_finishes_it()
             (true, false, true),
             (
                 true,
-                format!("{NOTHING_TO_DELETE_LINE}{LOG_LEFT_AS_IT_STANDS_LINE}"),
+                format!("{NOTHING_TO_DELETE_LINE}{}", log_left_as_it_stands_line()),
             ),
         ),
         "a graph file holding the rebuild's cursor refuses the derived reset, before its debt is \

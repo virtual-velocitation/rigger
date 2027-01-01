@@ -5,7 +5,8 @@
 use rigger::eventstore::kurrentdb::Store;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use testcontainers::bollard::errors::Error as BollardError;
@@ -173,6 +174,58 @@ pub fn with_kurrentdb_container(body: impl FnOnce(&str, &str)) {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+/// How many records the server at `conn` has read from its log since it started, those a filtered read
+/// passes over included: its own count, `kurrentdb_io_events_total`. The server answers a request
+/// that follows another at once with the sample it took for that one, so it is asked until it has taken
+/// a new one, which counts every read made before this call.
+pub fn records_the_server_read(conn: &str) -> u64 {
+    let at = conn.trim_start_matches("kurrentdb://");
+    let at = at.split('?').next().unwrap();
+    // The count, and the time of the sample it is of. HTTP/1.0 is answered in one piece.
+    let sample = || {
+        let mut server = TcpStream::connect(at).expect("the server answers");
+        write!(server, "GET /metrics HTTP/1.0\r\nHost: {at}\r\n\r\n").unwrap();
+        let mut metrics = String::new();
+        server.read_to_string(&mut metrics).unwrap();
+        let counts = |line: &&str| {
+            line.starts_with("kurrentdb_io_events_total{") && line.contains(r#"activity="read""#)
+        };
+        let line = metrics.lines().find(counts);
+        let line = line.unwrap_or_else(|| panic!("the server counts no reads: {metrics}"));
+        let mut fields = line.rsplit(' ').map(|field| field.parse::<u64>().unwrap());
+        let taken = fields.next().unwrap();
+        (taken, fields.next().unwrap())
+    };
+    let (standing, _) = sample();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (taken, count) = sample();
+        if taken != standing {
+            return count;
+        }
+        assert!(Instant::now() < deadline, "the server takes no new sample");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A start as a server holds it, its data and its envelope as given: for [`put_on_a_server`].
+pub fn a_stored_start(id: uuid::Uuid, data: Vec<u8>, envelope: Vec<u8>) -> kurrentdb::EventData {
+    kurrentdb::EventData::binary(rigger::spawn::TYPE_SPAWN_REQUESTED, data.into())
+        .id(id)
+        .metadata(envelope.into())
+}
+
+/// Put `records` on the end of `stream` on the server at `conn` as they are, past the adapter: what
+/// a rigger of another age wrote there, or a record no append of this one would write.
+pub fn put_on_a_server(conn: &str, stream: String, records: Vec<kurrentdb::EventData>) {
+    container_runtime().block_on(async {
+        let server = kurrentdb::Client::new(conn.parse().unwrap()).unwrap();
+        let options = Default::default();
+        let landed = server.append_to_stream(stream, &options, records);
+        landed.await.unwrap();
+    });
 }
 
 /// The runtime [`with_kurrentdb`] starts and removes its server's container on. It runs on the

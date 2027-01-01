@@ -1,5 +1,6 @@
 use super::*;
 use rigger::code_facts::Recorded;
+use rigger::operator_lines;
 use rigger_domain::code_view::{tests_hidden_line, Tests, ViewFilter};
 use rigger_domain::prompt_surface::{fill, PART_IN};
 use rigger_domain::run::part_accounts::parts::{self, Parts};
@@ -1013,9 +1014,8 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             &tool_args,
         )?;
         println!(
-            "emitted {typ} (position {}){}",
-            emitted.position,
-            fold_clause(&emitted.fold)
+            "{}",
+            operator_lines::emitted_line(typ, emitted.position, &fold_clause(&emitted.fold))
         );
         // Whoever claims that a question holds a piece is told at once what the claim holds.
         if let Some(claim) = emitted.claim {

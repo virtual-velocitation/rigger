@@ -112,8 +112,8 @@ use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::Event;
 use crate::ledger::{
-    CAUSE_REJECT, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    CAUSE_REJECT, STATUS_ANSWERED, STATUS_CHECKS_START, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::run::accounts::settlers;
 use crate::run::live::run_of_each;
@@ -191,15 +191,6 @@ pub const META_WORKTREE_SHA: &str = "worktree_sha";
 /// records (adj-u1-verdict-reject-disjoint-attribution), so a fold keyed on that would be
 /// always-zero in production.
 pub const STATUS_SPECULATION_REJECTED: &str = "speculation-rejected";
-
-/// The `UnitStatus.status` token of the mark recorded before the first gate of an attempt's checks,
-/// those its review waits for, so a run that stopped before any of them gave a verdict tells they were
-/// under way. It is deliberately NOT a [`ledger::Status`] variant, so the ledger fold ignores it.
-///
-/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
-/// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
-/// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
-pub const STATUS_CHECKS_START: &str = "checks-start";
 
 /// The `UnitStatus.status` token of the mark that a speculation lane's meeting settled (spec 234),
 /// which approves its work with no adjudicator's verdict on record: the lane's `reviewed` waits until it

@@ -13,6 +13,7 @@
 //! `tests/spec_critique_periphery.rs`), and so is a sweep of its caches from the other.
 //! And what `rigger reset --runs` cleans up in one clone while another's driver is alive on the
 //! record, and what of the record waits on that driver (spec 224).
+//! And that a clone finds its own run with nothing before its start read (spec 242).
 //!
 //! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`),
 //! which rows a reset moves on a record two clones share (`tests/reset_two_clones_periphery.rs`),
@@ -23,20 +24,22 @@ use crate::common;
 use common::cli::{
     a_run_ended_mid_units, assert_selected_server, assert_stopped_at_the_grounder, clone_at,
     declare_default, driver_record, emit_decision, failure_line, idle_window_secs, init_event_log,
-    live_run_refusal_line, one_registration_reason, pin_identity, provenance_nodes,
+    live_run_refusal_line, one_registration_reason, pin_identity, poison, provenance_nodes,
     read_run_events, refusal_line, release_the_unit, rigger_file, run_on_arms_beside_with,
     run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
     run_stream_identity, scratch_of_another_clone, scratch_store_fence, seed_derived_duplicates,
     seed_on_the_run, served_state, setup_ok, stamps, stopping_at_the_grounder, temp_rigger_project,
-    this_host, two_at_once, unit_started, write_spec_project, write_store_conn, HOLDING_WORKER_ARM,
-    REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
+    this_host, two_at_once, unit_started, with_run_store, write_spec_project, write_store_conn,
+    HOLDING_WORKER_ARM, REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
     cleanup, closed_unit_line, commit_definitions, ev, git_ok, git_ok_with_identity, git_out,
     item_deleted_line, item_tree, linked_worktree, physical, registry_entries, run_started,
-    sorted_dir_names, stamped, temp_git_project_with_commit,
+    sorted_dir_names, stamped, temp_git_project_with_commit, types_of,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
+use rigger::conductor::STREAM;
+use rigger::eventstore::{namespace::Namespaced, sqlite::Store, Direction};
 use rigger::registry;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::worktree::SHARED_BUILD_CACHE_NAME;
@@ -348,6 +351,59 @@ fn each_clone_shows_registers_and_holds_its_own_run_on_the_record_both_name() {
     let clone = clone_at(roots[1]).0;
     assert_eq!((&*held.type_, &held.meta["clone"]), ("RunHeld", &clone));
     two.assert_none_of_their_own();
+}
+
+/// A CLONE'S OWN RUN IS FOUND WITHOUT THE RECORD BEFORE IT (spec 242): given a record an earlier run of a third
+/// clone begins, then a run `rigger run` started in each of two clones, the other's the newest, when every
+/// record before the first one's start can no longer be read, then in that clone status, a hold at the
+/// terminal and a report of an agent its run launched each still answer for its own run. The control is the
+/// readable status, which names the runs of other clones, so reads each start, and fails.
+#[test]
+fn a_clone_finds_its_own_run_with_no_record_before_it_readable() {
+    let two = Clones::naming_one_record();
+    let (ours, record) = (two.roots()[0], two.shared.path());
+    let host = this_host();
+    let earlier = ["run-earlier", "/work/gone", &host, "me"];
+    seed_on_the_run(record, stamped(run_started("run-earlier", &[]), earlier));
+    for (at, spec) in SPECS.into_iter().enumerate() {
+        assert_stopped_at_the_grounder(&two.start(at, spec), spec);
+    }
+    let (clone, name) = clone_at(ours);
+    let started = read_run_events(record).into_iter();
+    let starts: Vec<_> = started.filter(|e| e.type_ == "RunStarted").collect();
+    let clones = starts.iter().map(|start| &*start.meta["clone"]);
+    let theirs = clone_at(two.roots()[1]).0;
+    assert_eq!(clones.collect::<Vec<_>>(), ["/work/gone", &clone, &theirs]);
+    let run = &*starts[1].meta["run_id"];
+    let status = || run_rigger_ok(ours, &["status", "--line"]);
+    let before = status();
+
+    let unreadable = poison(record, &format!("revision < {}", starts[1].revision));
+    assert_eq!(unreadable as i64, starts[1].revision);
+    let (_out, _err, ok) = run_rigger(ours, &["status"]);
+    assert!(!ok, "a command that reads every start meets one it cannot");
+
+    assert_eq!(status(), before);
+    let handed = [
+        ("RIGGER_RUN", run),
+        ("RIGGER_CLONE", &clone),
+        ("RIGGER_HOST", &host),
+        ("RIGGER_ORCHESTRATOR", &name),
+    ];
+    run_rigger_envs_ok(ours, &["progress", SPAWN, "probing"], &handed);
+    let progress = Store::open(rigger_file(ours, "progress.db").to_str().unwrap()).unwrap();
+    let progress = Namespaced::new(&progress, "one-project");
+    let reports = rigger::progress::read_run(&progress, run).unwrap();
+    assert_eq!(types_of(&reports), ["AgentProgress"]);
+
+    run_rigger_ok(ours, &["hold", "--reason", "look"]);
+    let after = with_run_store(record, |store| {
+        store.read_stream(STREAM, starts[1].revision, Direction::Forward)
+    });
+    let held = after.unwrap().pop().unwrap();
+    assert_eq!(held.type_, "RunHeld");
+    let whose = [run, &clone, &host, &name].map(Some);
+    assert_eq!(stamps(&held), whose);
 }
 
 /// The lines the readable `rigger status` of the clone at `root`, no hand-over of its own to make, ends with

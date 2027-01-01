@@ -109,6 +109,7 @@ pub use rigger_domain::listening;
 pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
 pub use rigger_domain::obligations;
+pub mod operator_lines;
 pub use rigger_domain::progress;
 pub use rigger_domain::questions;
 /// The binary crate's prompt texts and [`prompt_surface::all_groups`], every crate's registry
@@ -129,6 +130,8 @@ pub use rigger_domain::spec_path;
 pub use rigger_driver::hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::liveness;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_driver::matters;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::sidecar;
 #[cfg(any(feature = "store", not(feature = "core")))]

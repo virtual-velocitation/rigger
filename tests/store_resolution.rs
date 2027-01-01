@@ -82,8 +82,9 @@ fn the_sqlite_event_log_backend_is_constructed_at_exactly_one_call_site() {
     let owner = enclosing_fn(&lines, line_no - 1);
     // The one sqlite `Store::open` lives in `open_sqlite_store`, the resolver's dedicated
     // sqlite constructor: `resolve_store` boxes it as the interface for every command, and the
-    // local identity migration - which needs the concrete `Store` for its stream renames -
-    // also constructs through it, so the backend is built at a single call site.
+    // local identity migration - which needs the concrete `Store` for its stream renames - and the
+    // dash - which asks it whether it holds an event - also construct through it, so the backend is
+    // built at a single call site.
     assert_eq!(
         owner.as_deref(),
         Some("open_sqlite_store"),

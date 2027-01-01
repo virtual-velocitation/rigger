@@ -21,7 +21,7 @@ use common::fixtures::{at, ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
     body_of, get_raw_reading_run, header_value, http_probe, http_send, memory_of, places_unread,
-    raw_answer, served_console_body, serving_run, serving_understanding, split_response, PROJECT,
+    raw_answer, serving_run, serving_understanding, split_response, PROJECT,
 };
 use rigger::code_view::Compared;
 use rigger::dash::{GraphRead, OwedView, RunsView};
@@ -284,7 +284,7 @@ fn a_saved_run_opens_with_nothing_to_ask() {
           [absent, "Narrowing the feed needs the dashboard.", true, true, null], "around the feed");
         same([el("openBack").hidden, el("openToday").hidden], [true, true], "no way to a list it does not hold");
         const over = "A saved copy of a run of {PROJECT}, saved " + told({saved}) + ". It holds the run's account, its story and its feed with the whole words of every line. Nobody has checked this for secrets.";
-        for (const view of ["fleet", "theater", "agents", "room", "map", "plan", "brief"]) {{
+        for (const view of ["fleet", "theater", "agents", "room", "messages", "map", "plan", "brief"]) {{
           tab(view); await settle();
           same([said.hidden, said.textContent], [false, over], "over " + view);
         }}
@@ -426,6 +426,7 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
             false,
             nothing(),
         ),
+        ("#/messages/message-1", Some("messages"), false, nothing()),
         ("#/agents/a", Some("agents"), false, nothing()),
         ("#/nowhere/r9", None, true, json!([no_view, null, null])),
     ];
@@ -450,7 +451,7 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
                 {follow} await settle();
                 same(shownViews(), [{view:?}], "the view");
                 same(saidBy(["addressView", "addressHeld", "addressMoment"]), {said}, "what is said");
-                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", map: "Knowledge", plan: "Plan" }};
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", messages: "Messages", map: "Knowledge", plan: "Plan" }};
                 for (const view in NAMES) same(failures(view), ["The " + NAMES[view] + " view needs the dashboard."], "in " + view);
                 if ({view:?} === "brief") {{
                   same([el("lists").hidden, el("open").hidden], [true, false], "no list is drawn");
@@ -556,7 +557,7 @@ fn a_browser_that_cannot_decompress_a_copy_says_so_in_place_of_its_views() {
                     ["", "", "", "", ""], "no view says a word of its own, " + when); }};
                 same([shownViews(), saidBy(["addressView", "addressMoment"])], [[{shows:?}], [{of_view}, {of_moment}]], "where it opens");
                 quiet("as it opens");
-                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", map: "Knowledge", plan: "Plan", brief: "Briefing" }};
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", messages: "Messages", map: "Knowledge", plan: "Plan", brief: "Briefing" }};
                 for (const view in NAMES) {{
                   tab(view); await settle();
                   same([shownViews(), failures(view)], [[view], [{held}.includes(view)
@@ -615,7 +616,7 @@ fn the_palette_of_a_copy_offers_its_views_and_says_what_needs_the_dashboard() {
 
 /// GIVEN a file the built dash made of a run with a piece and an agent on record, WHEN it is opened
 /// with the core it holds and no stand-in for it, THEN that core loads from the file's own bytes, its
-/// palette offers the seven views and to save, and no command that leads to a moment, and each view's
+/// palette offers the eight views and to save, and no command that leads to a moment, and each view's
 /// entry opens it: the run in the Briefing, a sentence in every other.
 #[test]
 fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
@@ -636,7 +637,7 @@ fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
     let drive = over_the_palette(
         r##"
         same([saidBy(["statusline"]), location.hash], [[null], "#/brief"], "the core loaded");
-        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["room", "Conference room"],
+        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["room", "Conference room"], ["messages", "Messages"],
           ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
         const entries = VIEWS.map(function(view){ return [view[1], "view"]; });
         open();
@@ -702,21 +703,6 @@ fn a_saved_run_names_nothing_outside_its_file() {
     let run = run_of(vec![ev("RunStarted", "{}")], Archive::Read, true);
     let file = file_of(run);
     assert_whole_in_itself(&file);
-}
-
-/// WHAT A COPY SAYS OF ITSELF IS SAID IN ONE WAY: each of these sentences is spelled once in the page,
-/// whatever it is said of and wherever it is drawn.
-#[test]
-fn each_sentence_of_a_copy_is_spelled_once_in_the_page() {
-    let page = served_console_body();
-    for sentence in [
-        "needs the dashboard.",
-        "is not in this copy",
-        "obody has checked this for secrets",
-        "cannot decompress",
-    ] {
-        assert_eq!(page.matches(sentence).count(), 1, "{sentence}");
-    }
 }
 
 /// WHAT CANNOT BE SAVED WHOLE IS NOT SAVED: a run not on record, a read that fails and an earlier

@@ -1,5 +1,5 @@
 //! Periphery tests for spec 300: each view of the console is one file of its own. The served page
-//! holds each of the seven files once, in the order of the tabs, with the files that stand in a
+//! holds each of the eight files once, in the order of the tabs, with the files that stand in a
 //! view's place beside it ([`INSIDE`]); and its scripts are run under
 //! node, over the stand-in browser of `console_page`, for what the frame tells a view and when, and
 //! for what a person sees when a view's script or request fails: the reason in that view's own
@@ -38,11 +38,11 @@ const INSIDE: [(&str, &str, bool); 5] = [
     ("map", "record.html", false),
 ];
 
-/// ONE FILE A VIEW: the directory holds the seven views' files and those of [`INSIDE`] and nothing
+/// ONE FILE A VIEW: the directory holds the eight views' files and those of [`INSIDE`] and nothing
 /// else; each view's own file is the one section of its view; the page holds each once, in the
 /// order of the tabs, what stands inside it in its place; and the frame holds none.
 #[test]
-fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs() {
+fn each_view_is_one_file_and_the_page_holds_the_eight_in_the_order_of_the_tabs() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rigger-dash/src");
     let entries = std::fs::read_dir(src.join("console")).expect("the views have a directory");
     let mut files: Vec<String> = entries
@@ -97,7 +97,7 @@ fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs()
     );
 }
 
-/// A VIEW THAT FAILS SAYS SO IN ITS OWN PLACE, each of the seven in turn: what its script throws at
+/// A VIEW THAT FAILS SAYS SO IN ITS OWN PLACE, each of the eight in turn: what its script throws at
 /// its start, on being shown, on the position moving, on the selection changing and on an event
 /// being recorded, and what its request fails with, each with its reason. Through all of it another
 /// view is shown and told what it follows, the slider moves and the palette runs a command; and
@@ -329,7 +329,7 @@ fn a_shown_view_is_told_what_happens_and_a_hidden_one_nothing() {
         told([map("shown", 6, false), map("moved", 6, false)], "another view, past the last event");
         same([__tick, location.hash], [null, "#/map?at=6"], "the replay ended");
 
-        tab("agents"); tab("agents"); key("5");
+        tab("agents"); tab("agents"); key("6");
         same(location.hash, "#/plan?at=6", "a digit opens its tab");
         told([agents("shown", 6, false, []), agents("shown", 6, false, [])], "a tab clicked twice, then left");
         CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "agent", id: "u3", label: "u3" }}] }}; }};

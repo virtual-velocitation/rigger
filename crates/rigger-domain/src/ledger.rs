@@ -305,9 +305,25 @@ pub struct RunState {
     pub needs: BTreeMap<String, Vec<String>>,
     /// The gates that run at the run's end, each until it passes after the last landing: the `deferred` of the same record.
     deferred: BTreeSet<String>,
-    /// How each gate last ended at the run's end, a pass or not, by its verdict ([`deferred_gate_of`])
+    /// How each gate last ended at the run's end, by its verdict ([`deferred_gate_of`])
     /// or the record of its failure, but for the outcomes a landing since left answering for nothing.
-    at_the_end: BTreeMap<String, bool>,
+    at_the_end: BTreeMap<String, AtTheEnd>,
+}
+
+/// How a gate last ended at the run's end, and when the store recorded that.
+#[derive(Clone, Copy)]
+enum AtTheEnd {
+    /// It passed: when it last did.
+    Passed(SystemTime),
+    /// It failed: when it first did since its last pass and since the last landing that left no
+    /// outcome of it.
+    Failed(SystemTime),
+}
+
+impl AtTheEnd {
+    fn passed(&self) -> bool {
+        matches!(self, AtTheEnd::Passed(_))
+    }
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -810,6 +826,14 @@ pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// evidence names the commit it landed as, `sha`, and where that branch stood before, `pre_merge`
 /// ([`crate::run::landing::merged`]). Not a [`Status`]: it leaves the unit's as it was.
 pub const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
+/// The `UnitStatus.status` token of the mark recorded before the first gate of an attempt's checks,
+/// those its review waits for, so a run that stopped before any of them gave a verdict tells they were
+/// under way. Not a [`Status`]: it leaves the unit's as it was.
+///
+/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
+/// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
+/// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
+pub const STATUS_CHECKS_START: &str = "checks-start";
 /// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
 /// before its landing. It is also the log's record that the attempt's review is over, approved,
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
@@ -1112,6 +1136,21 @@ struct ManualReview {
     id: String,
 }
 
+/// The unit the [`TYPE_MANUAL_REVIEW`] event `e` pauses: `None` of any other event, and of one that
+/// cannot be read or names no unit.
+pub fn paused_unit(e: &Event) -> Option<String> {
+    if e.type_ != TYPE_MANUAL_REVIEW {
+        return None;
+    }
+    let paused: ManualReview = e.decode()?;
+    let unit = if paused.unit.is_empty() {
+        paused.id
+    } else {
+        paused.unit
+    };
+    (!unit.is_empty()).then_some(unit)
+}
+
 impl RunState {
     pub fn new() -> Self {
         RunState::default()
@@ -1122,6 +1161,16 @@ impl RunState {
             id: id.to_string(),
             ..Unit::default()
         })
+    }
+
+    /// Fold how `gate` ended at the run's end, as the record of `at` says it.
+    fn end_gate(&mut self, gate: String, pass: bool, at: SystemTime) {
+        let ended = match (pass, self.at_the_end.get(&gate)) {
+            (true, _) => AtTheEnd::Passed(at),
+            (false, Some(AtTheEnd::Failed(first))) => AtTheEnd::Failed(*first),
+            (false, _) => AtTheEnd::Failed(at),
+        };
+        self.at_the_end.insert(gate, ended);
     }
 
     /// Fold one run event into the state.
@@ -1226,14 +1275,14 @@ impl RunState {
                 // An outcome from before this landing is of another tree. Only the failure of a gate
                 // no plan names stands, as it does on a run from before plans named them.
                 self.at_the_end
-                    .retain(|gate, passed| !*passed && !self.deferred.contains(gate));
+                    .retain(|gate, ended| !ended.passed() && !self.deferred.contains(gate));
             }
             TYPE_SPEC_DEFECT => {
                 self.spec_defect = true;
             }
             TYPE_DEFERRED_GATE_FAILED => {
                 let failed: DeferredGateFailed = e.decode().unwrap_or_default();
-                self.at_the_end.insert(failed.gate, false);
+                self.end_gate(failed.gate, false, e.recorded_at);
             }
             TYPE_DAG_RECORDED => {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
@@ -1253,7 +1302,7 @@ impl RunState {
                 // A verdict of another shape says no outcome, and never fails the whole read.
                 let verdict = e.decode::<DeferredVerdict>();
                 if let Some(verdict) = verdict.filter(|v| is_verdict_at_the_end(key, &v.gate)) {
-                    self.at_the_end.insert(verdict.gate, verdict.pass);
+                    self.end_gate(verdict.gate, verdict.pass, e.recorded_at);
                 }
             }
             _ => {}
@@ -1292,7 +1341,7 @@ impl RunState {
     /// defers that has none recorded since the run's last landing, and each no plan names whose last
     /// outcome is a failure, as in a run from before plans named them.
     pub fn gates_to_pass(&self) -> BTreeSet<&str> {
-        let passed = |gate: &String| self.at_the_end.get(gate) == Some(&true);
+        let passed = |gate: &String| self.at_the_end.get(gate).is_some_and(AtTheEnd::passed);
         let gates = self.deferred.iter().chain(self.at_the_end.keys());
         (gates.filter(|gate| !passed(gate)).map(String::as_str)).collect()
     }
@@ -1301,7 +1350,25 @@ impl RunState {
     /// failure, and no piece has landed since. The failure of a gate no plan names stands across a
     /// landing, as nothing says it is to run again.
     pub fn deferred_gate_failed(&self) -> bool {
-        self.at_the_end.values().any(|passed| !passed)
+        self.failed_at_the_end().next().is_some()
+    }
+
+    /// Each gate whose failure makes [`Self::deferred_gate_failed`] hold, by id, with when the
+    /// earliest record of that failure was made.
+    pub fn failed_at_the_end(&self) -> impl Iterator<Item = (&str, SystemTime)> {
+        (self.at_the_end.iter()).filter_map(|(gate, ended)| match ended {
+            AtTheEnd::Failed(since) => Some((gate.as_str(), *since)),
+            AtTheEnd::Passed(_) => None,
+        })
+    }
+
+    /// When a gate at the run's end last passed, of the passes that stand: `None` with none.
+    pub fn last_pass_at_the_end(&self) -> Option<SystemTime> {
+        let passes = self.at_the_end.values().filter_map(|ended| match ended {
+            AtTheEnd::Passed(at) => Some(*at),
+            AtTheEnd::Failed(_) => None,
+        });
+        passes.max()
     }
 
     /// Whether every unit the run owes or started has landed ([`RunState::unit_tally`]), and there is
@@ -1444,23 +1511,12 @@ impl RunState {
     /// This is a SECOND pass over the events, run once by [`project`] after the per-event
     /// fold, because the terminal exclusion needs the FINAL state: a unit that is
     /// manual-reviewed and later integrated (or escalated) must leave the inbox, and event
-    /// order does not guarantee the terminal transition follows the pause. The candidate id
-    /// is the event's `unit` field, falling back to `id`; empties are skipped; the result is
-    /// deduped and lexically ordered (via [`BTreeSet`]) for a stable render.
+    /// order does not guarantee the terminal transition follows the pause. Each event's unit is
+    /// [`paused_unit`]'s; the result is deduped and lexically ordered (via [`BTreeSet`]) for a
+    /// stable render.
     fn fold_manual_review_inbox(&mut self, events: &[Event]) {
-        let mut inbox: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for e in events {
-            if e.type_ != TYPE_MANUAL_REVIEW {
-                continue;
-            }
-            let Ok(p) = serde_json::from_slice::<ManualReview>(&e.data) else {
-                continue;
-            };
-            let id = if p.unit.is_empty() { p.id } else { p.unit };
-            if !id.is_empty() && !self.is_terminal(&id) {
-                inbox.insert(id);
-            }
-        }
+        let paused = events.iter().filter_map(paused_unit);
+        let inbox: BTreeSet<String> = paused.filter(|unit| !self.is_terminal(unit)).collect();
         self.manual_review = inbox.into_iter().collect();
     }
 }
@@ -1482,9 +1538,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::contextgraph::TYPE_DECISION_MADE;
+    use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
+    use crate::eventstore::META_REPLAY_KEY;
     use crate::run::current_run;
-    use crate::test_support::{asking_about, ev, ev_value, run_at, run_at_map};
+    use crate::test_support::{asking_about, at, dated, ev, ev_value, run_at, run_at_map};
 
     #[test]
     fn projects_unit_lifecycle() {
@@ -2033,6 +2090,146 @@ mod tests {
         // Every unit integrated, yet the run is not done because a deferred gate failed.
         assert!(r.units.values().all(|u| u.status == Status::Integrated));
         assert!(!r.done(), "a failing deferred gate must gate `done`");
+    }
+
+    /// EACH END-OF-RUN GATE KEEPS WHEN IT CAME TO STAND AS IT DOES: a failure since its earliest
+    /// record after the gate's last pass and the last landing, a pass since its newest. A landing
+    /// answers for a gate the plan names and for a pass, and leaves the failure of a gate no plan
+    /// names; a plan that drops a gate leaves nothing of it.
+    #[test]
+    fn an_end_of_run_gate_keeps_when_its_failure_began_and_when_it_last_passed() {
+        let verdict = |gate: &str, pass: bool, secs: u64| {
+            let said = ev_value(TYPE_GATE_VERDICT, json!({"gate": gate, "pass": pass}));
+            let key = deferred_gate_verdict_key(gate);
+            dated(said.with_meta(META_REPLAY_KEY, key), secs)
+        };
+        let plan = |gates: &[&str], secs: u64| {
+            let plan = json!({"units": ["u"], "deferred": gates});
+            dated(ev_value(TYPE_DAG_RECORDED, plan), secs)
+        };
+        let landed = |secs: u64| dated(ev(TYPE_UNIT_INTEGRATED, r#"{"id":"u"}"#), secs);
+        let told = |gate: &str, secs: u64| {
+            dated(
+                ev_value(TYPE_DEFERRED_GATE_FAILED, json!({"gate": gate})),
+                secs,
+            )
+        };
+        let both = || plan(&["e2e", "lint"], 1);
+        // (the case, the records, each failed gate and since when, when one last passed)
+        type Row = (
+            &'static str,
+            Vec<Event>,
+            Vec<(&'static str, u64)>,
+            Option<u64>,
+        );
+        let rows: [Row; 9] = [
+            ("none has run", vec![both(), landed(2)], vec![], None),
+            (
+                "a failure is told twice over, and fails again at the next start",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    told("e2e", 11),
+                    verdict("e2e", false, 20),
+                ],
+                vec![("e2e", 10)],
+                None,
+            ),
+            (
+                "a failure told with no verdict",
+                vec![both(), landed(2), told("e2e", 11)],
+                vec![("e2e", 11)],
+                None,
+            ),
+            (
+                "one fails and one passes",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("lint", true, 9),
+                    verdict("e2e", false, 10),
+                ],
+                vec![("e2e", 10)],
+                Some(9),
+            ),
+            (
+                "both fail",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("lint", false, 9),
+                    verdict("e2e", false, 10),
+                ],
+                vec![("e2e", 10), ("lint", 9)],
+                None,
+            ),
+            (
+                "one that failed passes, passes again, and the other passed between",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    verdict("e2e", true, 20),
+                    verdict("lint", true, 30),
+                    verdict("e2e", true, 40),
+                ],
+                vec![],
+                Some(40),
+            ),
+            (
+                "one that failed and passed fails again",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    verdict("e2e", true, 20),
+                    verdict("e2e", false, 30),
+                ],
+                vec![("e2e", 30)],
+                None,
+            ),
+            (
+                "a landing ends what came before it, but of a gate no plan names",
+                vec![
+                    both(),
+                    verdict("e2e", false, 10),
+                    verdict("lint", true, 11),
+                    verdict("old", false, 12),
+                    landed(20),
+                    verdict("e2e", false, 30),
+                ],
+                vec![("e2e", 30), ("old", 12)],
+                None,
+            ),
+            (
+                "the plan drops the one that failed",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    plan(&["lint"], 11),
+                ],
+                vec![],
+                None,
+            ),
+        ];
+        for (case, events, failed, passed) in rows {
+            let run = project(&events).unwrap();
+            let failed: Vec<(&str, SystemTime)> = failed
+                .into_iter()
+                .map(|(gate, secs)| (gate, at(secs)))
+                .collect();
+            assert_eq!(
+                (
+                    run.failed_at_the_end().collect::<Vec<_>>(),
+                    run.last_pass_at_the_end(),
+                    run.deferred_gate_failed(),
+                ),
+                (failed.clone(), passed.map(at), !failed.is_empty()),
+                "{case}"
+            );
+        }
     }
 
     #[test]

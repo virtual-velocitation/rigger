@@ -1,7 +1,7 @@
 //! Periphery tests for spec 236's Conference room: every spec's meeting, read whole. Meetings are held
-//! by the built `rigger critique` over the stand-in seats of its own suite, or put on the record in the
-//! shapes it leaves where a corner needs one; the built binary's dash is asked for them; and the served
-//! page's own script is run under node, over the stand-in browser of `console_page`, for what a person
+//! by the built `rigger critique` over the stand-in seats of its own suite, one that crashes among them, or
+//! put on the record in the shapes it leaves where a corner needs one; the built binary's dash is asked
+//! for them; and the served page's own script is run under node, over the stand-in browser of `console_page`, for what a person
 //! reads of a meeting, what the address opens and what stands in its place with none; for the decisions
 //! beside it, each leading to its message and that to the words it was made over; for the
 //! orchestrators' messages about the spec, sent by the built `rigger say`; and for what an open room shows
@@ -24,7 +24,9 @@ use common::fixtures::{
     answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
     ASKS_THE_AUTHOR, NOTHING, REMARK,
 };
-use common::repo::{end_critique_stub_after_each_turn, hold_critique_turns, StubEnds};
+use common::repo::{
+    critique_stub_dies, end_critique_stub_after_each_turn, hold_critique_turns, StubEnds,
+};
 use common::served::{body_of, http_probe};
 use common::workflow_probe::write_workflow;
 use rigger::eventstore::sqlite::Store;
@@ -265,6 +267,32 @@ fn a_seat_lost_in_mid_turn_shows_the_error_and_then_its_turn() {
     let said = said.as_str().unwrap().split_once(" - no remediation");
     assert_eq!(said.map(|(said, _)| said), Some(&*why));
     let lost = json!({"by": "critic", "kind": "lost", "why": null});
+    assert_eq!(told, [lost, nothing("critic"), settled()]);
+}
+
+/// A CRASHED SEAT, in the built verb's own meeting (spec 238): given a seat whose session dies in mid turn,
+/// when the call starts it again, then the room is told of the loss, with the reason the call printed, and then
+/// of the turn.
+#[test]
+fn a_seat_whose_session_crashes_shows_why_and_then_its_turn() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_dies(work.path(), "critic", &[0]);
+    let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+    assert!(ok, "the seat is started again: {out}\n{err}");
+
+    let printed = |line: &str| {
+        Some(
+            line.split_once("no turn of critic was recorded - ")?
+                .1
+                .to_string(),
+        )
+    };
+    let why = err.lines().find_map(printed).expect("the call says why");
+    let lost = json!({"by": "critic", "kind": "lost", "why": why});
+    let told = told(root, &room_of(root, Some(SPEC_REL)));
     assert_eq!(told, [lost, nothing("critic"), settled()]);
 }
 
@@ -1349,9 +1377,12 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
             const fails = async function(at){{ Date.now = function(){{ return at * 1000; }};
               same(elapse(), [3000], "asked again"); await settle();
               askedRoom[askedRoom.length - 1](false, WHY); await settle(); }};
-            const stood = drawn();
+            const stood = drawn(), room = document.getElementById("room"), said = document.getElementById("roomTranscript").kids;
+            Object.assign(room, {{ bottom: 500, scrollTop: 100 }}); said[said.length - 1].bottom = 500;
+            document.getElementById("roomFoot").top = 440;
             for (const at of [{WHEN}, {WHEN} + 3600]) {{
               await fails(at);
+              same(room.scrollTop, 160, "the last is brought above the words that stand over the end, once");
               same([drawn(), saidBy(["roomNone", "roomFailed"])], [stood, [null, "The meetings could not be read since " +
                 "Jan 1, 2026, 11:30 PM: " + WHY + ". What is shown was read before."]], "what was drawn stands");
               same(document.getElementById("roomWhole").hidden, false, "in sight");
@@ -1377,27 +1408,33 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
     drive_page("#/room", "UTC", true, &drive, "a first read that fails");
 }
 
-/// ASKED AGAIN, THE DASH READS NO EVENT IT HAS READ. Given a meeting with a decision it has told of, and
-/// then every record of the log made one that no read can take in, it answers the same when nothing was
-/// recorded since and when a decision about something else was; a turn recorded then stands after what it
+/// ASKED AGAIN, THE DASH READS NO EVENT IT HAS READ. Given a meeting with a decision and a message it has told
+/// of, and then every record of the log made one that no read can take in, it answers the room and the
+/// project's messages the same when nothing was recorded since and when a decision about something else was; a turn recorded then stands after what it
 /// held. A dash started now, which has to read them all, cannot answer.
 #[test]
 fn asked_again_the_dash_reads_no_event_of_a_meeting_it_has_read() {
     let dir = a_meeting_under_way();
     let root = dir.path();
     emit_decision(root, &deciding("d-1", "it renders once"));
+    say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], "said to all");
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
+    let messages = || json_at(&served, "/api/console/messages");
     let first = json_at(&served, ROOM);
     assert_eq!(told(root, &first).len(), 2, "the turn and the decision");
+    let said = messages();
+    assert_eq!(said["messages"][0]["text"], "said to all");
 
     let unreadable = "UPDATE events SET meta = X'ff'";
     let log = rigger_db(root, "events.db");
     assert!(log.execute(unreadable, []).unwrap() >= 3, "all of it");
     assert_eq!(json_at(&served, ROOM), first, "nothing was recorded since");
+    assert_eq!(messages(), said, "nor of the messages");
     let elsewhere = json!({"id": "d-2", "summary": "of another", "governs": [ANOTHER]});
     seed_on_the_run(root, ev_value("DecisionMade", elsewhere));
     assert_eq!(json_at(&served, ROOM), first, "a decision about another");
+    assert_eq!(messages(), said, "which is no message");
 
     seed_turn(root, of_the_pair("builder", 0), NOTHING);
     let room = json_at(&served, ROOM);
@@ -1617,6 +1654,47 @@ fn an_addressed_message_is_gone_to_once_and_not_as_the_room_is_read_again() {
     ));
     let claim = "an addressed message is gone to once";
     drive_page("#/room/message/3/specs/1-a.md", "UTC", true, &drive, claim);
+}
+
+/// A READER TAKEN FURTHER UP IS NO LONGER AT THE LAST: given one at the last message of a meeting, when they open a
+/// longer one, a message further up in it, or from its last one further up, and the view is then made smaller, then they stay where
+/// that led; at the last they are brought back to it.
+#[test]
+fn a_reader_who_opens_a_message_further_up_stays_there_as_the_room_is_made_smaller() {
+    let message = |at: u64| {
+        json!({"at": at, "when": WHEN, "by": "lens", "kind": "turn", "says": "remark",
+            "words": format!("words {at}"), "earlier_text": null, "after_the_end": false})
+    };
+    let short = a_room(json!([message(3)]));
+    let mut long = a_room(json!([message(5), message(6), message(7)]));
+    long["meeting"]["spec"] = json!("specs/2.md");
+    let drive = over_the_room(&format!(
+        r##"
+        const room = document.getElementById("room"), entries = function(){{ return list("roomTranscript"); }};
+        const last = async function(answer){{ await settle(); askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        room.bottom = 500; await last({short});
+        room.scrollTop = 100; room.fire("scroll"); broughtIntoView = null; room.resized();
+        same(broughtIntoView === entries()[0], true, "a reader at the last is brought back to it");
+
+        // From here on what has no edge of its own ends below what is in sight.
+        El.prototype.bottom = 900;
+        location.hash = "#/room/meeting/specs/2.md"; await last({long}); broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "a longer meeting is opened and nobody is taken to its end");
+        location.hash = "#/room/message/6/specs/2.md"; await last({long});
+        same(broughtIntoView === entries()[1], true, "a message further up in a longer one is opened");
+        room.scrollTop = 200; room.fire("scroll"); broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "the reader stays there");
+
+        entries()[2].bottom = 500; room.fire("scroll"); room.resized();
+        same(broughtIntoView === entries()[2], true, "at its last they are brought back");
+        entries()[2].bottom = 900; const link = function(e){{ return e.tagName === "A" ? e : e.kids.map(link).find(Boolean); }};
+        link(entries()[1]).click(); same(broughtIntoView === entries()[1], true, "its link leads there again");
+        broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "and they stay there");
+        "##
+    ));
+    let claim = "a reader further up stays there";
+    drive_page("#/room/meeting/specs/1-a.md", "UTC", true, &drive, claim);
 }
 
 /// AN ANSWER NAMES ITS MEETING IN THE ADDRESS THAT NAMED NONE, and nowhere else: one that comes before

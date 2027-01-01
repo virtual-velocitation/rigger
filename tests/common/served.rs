@@ -1,7 +1,7 @@
 //! Fixtures for suites that exercise the served dash: in-process routes, a real loopback
 //! socket, raw HTTP responses, and the served page's script run under node.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::ControlFlow;
@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 use rigger::contextgraph::part::{Found, Standing};
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
-    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RoomView, RunsView,
-    WorkflowView,
+    self, route, DashInputs, GraphRead, InstanceView, MessagesView, OwedView, Response, RoomView,
+    RunsView, WorkflowView,
 };
 use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision, Position};
 use rigger::ledger::HandOver;
 use rigger::lookup::Parts;
+use rigger::matters::Matter;
+use rigger::messages::Sought;
+use rigger::questions::Waiting;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
@@ -94,6 +97,20 @@ pub fn memory_unread() -> Result<Sidecar, String> {
 /// A provider of the specs' meetings that no request but the room's may consult.
 pub fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
     panic!("only the room's request reads the meetings")
+}
+
+/// A provider of the project's messages that no request but the messages' may consult.
+pub fn messages_unread(_: &Sought, _: Option<Position>) -> Result<MessagesView, String> {
+    panic!("only the messages' request reads the messages")
+}
+
+/// A provider of the run's matters that no request but the console stream's may consult.
+pub fn matters_unread(
+    _: &[Event],
+    _: &[Event],
+    _: &BTreeMap<String, Waiting>,
+) -> Result<Vec<Matter>, String> {
+    panic!("only the console's stream reads the run's matters")
 }
 
 /// A provider of where places stand in the code that no request but a record's may consult.
@@ -421,6 +438,8 @@ fn serving(
             memory,
             places,
             room_unread,
+            messages_unread,
+            matters_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -511,6 +530,8 @@ where
             memory_unread,
             places_unread,
             room_unread,
+            messages_unread,
+            matters_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -810,6 +831,12 @@ pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
         id,
         data: data.unwrap_or_default(),
     })
+}
+
+/// The next record the dash sends on `stream`, as its frame carries it, whatever it says between.
+pub fn next_record(stream: &mut impl BufRead) -> Frame {
+    let mut frames = std::iter::from_fn(|| read_frame(stream));
+    (frames.find(|frame| frame.event == "event")).expect("the dash streams the record")
 }
 
 /// Open a `GET /api/console/stream?since=<since>` connection and hand back a buffered reader

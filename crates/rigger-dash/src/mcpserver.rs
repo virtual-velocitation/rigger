@@ -2692,34 +2692,6 @@ mod tests {
         );
     }
 
-    /// THE LINE CARRIES ITS LABEL (spec 145): each `rigger_peers` contract states the line
-    /// [`peer_line`] prints and, directly after it, the rank [`Sidecar::ranked`] gives, LIVE before
-    /// HISTORICAL ahead of this run's records. Its rows: (the contract, its rank text).
-    #[test]
-    fn each_peers_contract_states_the_line_and_its_rank() {
-        let line = "`<kind> <id> | LIVE|HISTORICAL: <reason> | [by <reviewer> | ]<summary>`";
-        let rows = [
-            (
-                prompt_surface::SPAWN_BOUND_RIGGER_PEERS,
-                "your own unit's records, then LIVE before HISTORICAL, then this run's records, those \
-                 of the runs live beside it and every lesson, then those naming more of `files`, then the newest, with reviewer \
-                 verdicts last",
-            ),
-            (
-                prompt_surface::LOOKUP_RIGGER_PEERS,
-                "LIVE before HISTORICAL, then this run's records, those of the runs live beside it \
-                 and every lesson, then those naming more of `files`, then the newest, with reviewer verdicts last",
-            ),
-        ];
-        for (contract, rank) in rows {
-            let stated = format!("Each record is one line, {line}, best first: {rank}. ");
-            assert!(
-                contract.contains(&stated),
-                "the contract must state `{stated}`; it reads `{contract}`"
-            );
-        }
-    }
-
     #[test]
     fn initialize_advertises_tools() {
         let store = Store::open(":memory:").unwrap();

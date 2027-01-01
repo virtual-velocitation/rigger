@@ -1,7 +1,7 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
 //! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! per-spawn liveness markers, the peers side-car, the installed Claude Code hooks and the
-//! supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! per-spawn liveness markers, a run's matters, the peers side-car, the installed Claude Code hooks
+//! and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 /// The session host, which binary it is and how it is started, and the one reader of `claude
@@ -29,6 +29,10 @@ pub mod driver;
 pub mod hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod liveness;
+/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+/// becomes the owner's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod matters;
 /// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
 /// note, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
@@ -75,6 +79,10 @@ use rigger_root::{conductor, config, contextgraph, gate, worktree};
 /// paths the root facade re-exports them under.
 #[cfg(test)]
 extern crate self as rigger;
+/// The progress frame fixtures name this crate's texts as `rigger_driver::...`, its name in the
+/// root crate's tests, which this alias makes resolve here too.
+#[cfg(test)]
+extern crate self as rigger_driver;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/conductor.rs"]
@@ -91,6 +99,10 @@ mod event_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/git.rs"]
 mod git_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/progress_frames.rs"]
+mod progress_frame_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
@@ -114,6 +126,7 @@ use {
 mod test_support {
     pub use crate::conductor_fixtures::*;
     pub use crate::event_fixtures::*;
+    pub use crate::progress_frame_fixtures::*;
     pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

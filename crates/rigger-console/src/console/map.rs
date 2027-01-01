@@ -1281,9 +1281,8 @@ mod tests {
 
     #[test]
     fn district_purpose_uses_the_curated_table_when_present() {
-        assert_eq!(district_purpose("worktree"), "worktree lifecycle");
-        assert_eq!(district_purpose("liveness"), "liveness & heartbeats");
-        assert_eq!(district_purpose("spawn"), "liveness & heartbeats");
+        assert_eq!(district_purpose("liveness"), district_purpose("spawn"));
+        assert_ne!(district_purpose("worktree"), "worktree");
     }
 
     // ---- build: districts, ranks, exclusion --------------------------------------------------

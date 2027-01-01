@@ -9,8 +9,8 @@ use crate::cli::*;
 use rigger::worktree::{Error, Landing};
 use rigger_domain::run::landing::{self, Landed, Shown};
 use rigger_domain::run::RunStarted;
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 /// What decides what git shows of a run's work on its base: the run's item, the commit it was at
 /// when the run started, its tip, and the commit its base is at.
@@ -65,9 +65,9 @@ impl ItemAt {
 
 /// The last answer for each repository, and for each run looked for by its id, with where the work and
 /// the base stood when it was given, so a dashboard asked for `/api/state` over and over, or a watch,
-/// walks a base's history again only once one of them moved.
+/// walks a base's history again only once one of them moved. The threads of a dashboard's streams share it.
 #[derive(Default)]
-pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
+pub(crate) struct Landings(Mutex<HashMap<String, (ItemAt, Landing)>>);
 
 /// Whether the landing of the run whose events are `run` is on record, among its own records or, for a
 /// done run, among `decisions` ([`landing::of`]). Decisions that cannot be read are a no.
@@ -146,6 +146,12 @@ impl Landings {
             Ok(Some((Landing::NotThere, _))) => Shown::NotThere(as_of(&base)),
             Ok(Some((Landing::CannotTell, _))) | Err(_) => Shown::CannotTell(as_of(&base)),
         }
+    }
+
+    /// [`Self::shown`] with when the base was last brought up to date in the repository at `repo`.
+    pub(crate) fn shown_as_of(&self, repo: &str, run: &[Event]) -> Shown {
+        let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(repo, base).ok()?;
+        self.shown(repo, run, as_of)
     }
 
     /// What git shows on `base` of what the run whose events are `run` landed itself, with the commit
@@ -271,7 +277,8 @@ impl Landings {
         at: ItemAt,
         judge: impl FnOnce(&ItemAt) -> Result<Landing, Error>,
     ) -> Landing {
-        let mut held = self.0.borrow_mut();
+        // A judgement that panicked left what is held as it was before it.
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, landing)) = held.get(of).filter(|(stood, _)| *stood == at) {
             return *landing;
         }

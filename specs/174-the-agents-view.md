@@ -1,5 +1,7 @@
 # 174 - The Agents view
 
+Spec 324 replaces this spec. Nothing is left here to build.
+
 ## Goal
 
 A person who sees a stale or failing card on the Theater cannot open that agent. The console's

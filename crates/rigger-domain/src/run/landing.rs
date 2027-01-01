@@ -458,7 +458,7 @@ mod tests {
     use crate::run::stamp::META_ORCHESTRATOR;
     use crate::run::RunStarted;
     use crate::spawn::META_SPAWN;
-    use crate::test_support::{at, ev, ev_value, stamped, HandBuiltLog};
+    use crate::test_support::{at, dated, ev, ev_value, stamped, HandBuiltLog};
     use serde_json::{json, Value};
     use std::convert::Infallible;
 
@@ -496,12 +496,6 @@ mod tests {
     /// What says `run` landed on `main` at the commit `c`.
     fn on_main(run: &str) -> Value {
         json!({"run": run, "base": "main", "commit": "c"})
-    }
-
-    /// `event`, recorded `secs` after the epoch.
-    fn dated(mut event: Event, secs: u64) -> Event {
-        event.recorded_at = at(secs);
-        event
     }
 
     /// A landing is an object naming a run on record that keeps its landing, its base and a commit,

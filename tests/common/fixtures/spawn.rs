@@ -22,6 +22,18 @@ pub fn test_request(
     }
 }
 
+/// The request of the spawn `id`, of the unit its id names, every other field empty.
+pub fn requested_spawn(id: &str) -> Event {
+    let request = SpawnRequest {
+        id: id.to_string(),
+        unit: rigger_domain::spawn::unit_of(id)
+            .unwrap_or_default()
+            .to_string(),
+        ..SpawnRequest::default()
+    };
+    request.to_event().unwrap()
+}
+
 /// The spawn host a test's spawns carry: the one test-side spelling of the struct the production
 /// resolver `hooks::resolve_spawn_host` returns, with the grep-guard off, over a checkout holding
 /// exactly the [`OPERATOR_HELPER_COPIES`] and declaring no specs location, so its producer output
@@ -231,32 +243,6 @@ pub fn first_message_task(line: &str) -> String {
         .as_str()
         .expect("the first user message carries its task as text")
         .to_string()
-}
-
-/// The separator a process host's frame opens with, between a spawn's task and its progress line.
-pub const DRIVER_SEPARATOR: &str = "\n\n--- rigger driver ---\n";
-
-/// The frame a process host closes a spawn's task with: the [`DRIVER_SEPARATOR`], then the line
-/// naming how the spawn records a progress line on that host, `report` its verb and that verb's
-/// arguments only, since when to report is the communication built-in's.
-pub fn progress_frame(report: &str) -> String {
-    format!("{DRIVER_SEPARATOR}LIVE PROGRESS: record a progress line {report}.")
-}
-
-/// The [`progress_frame`] the cli host closes spawn `id`'s task with: the `rigger progress`
-/// command and its arguments.
-pub fn cli_progress_frame(id: &str) -> String {
-    progress_frame(&format!(
-        "by running (Bash): rigger progress '{id}' '<one line: what you just did>'"
-    ))
-}
-
-/// The [`progress_frame`] the headless host closes a launch's first user message with: the
-/// progress tool and its one argument.
-pub fn headless_progress_frame() -> String {
-    progress_frame(
-        "by calling the mcp__rigger__rigger_progress tool with that line as its activity",
-    )
 }
 
 /// The `rigger_progress` entry a spawn's own MCP server lists: what the tool records and its one

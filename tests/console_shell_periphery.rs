@@ -172,6 +172,7 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
         ("theater", "Theater"),
         ("agents", "Agents"),
         ("room", "Conference room"),
+        ("messages", "Messages"),
         ("map", "Knowledge"),
         ("plan", "Plan"),
         ("brief", "Briefing"),
@@ -210,7 +211,8 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
 /// view still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213;
 /// the Theater draws the current run, the Agents view lists the agents at work and the Fleet the
 /// live projects, spec 302; the Knowledge view draws the code as groups, spec 303; the Conference room
-/// draws the specs' meetings, spec 236), pinned to ITS OWN region (not just "the word appears somewhere on
+/// draws the specs' meetings, spec 236; the Messages view lists what agents and orchestrators say, spec
+/// 321), pinned to ITS OWN region (not just "the word appears somewhere on
 /// the page") - so a later spec that fills the wrong view, or drops the naming while filling its
 /// own, is caught here rather than by a person
 /// reading the page.

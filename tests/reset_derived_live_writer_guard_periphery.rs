@@ -107,7 +107,7 @@ fn compacted_report() -> String {
     format!(
         "{}{}",
         common::cli::NOTHING_TO_DELETE_LINE,
-        common::cli::LOG_LEFT_AS_IT_STANDS_LINE
+        common::cli::log_left_as_it_stands_line()
     )
 }
 

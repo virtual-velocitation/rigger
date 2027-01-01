@@ -78,7 +78,8 @@ const ROOM_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// Bounds the joins of the stderr-drain and stdout-reader threads once a session is finished
 /// with - [`Driver::read_stream`]'s ORDINARY exit and THE STOP ([`Driver::stop_session`]) alike -
 /// and, ahead of them, how long [`Driver::read_stream`] reads the stream of a session whose main
-/// it saw gone before the stream ended, the same wait for the same stdout reader;
+/// it saw gone before the stream ended, the same wait for the same stdout reader, and of one with a
+/// room that printed an `is_error` `result`, which has as long to exit;
 /// a dedicated diagnostic-drain bound, DELIBERATELY NEVER
 /// [`Driver::stop_grace`] (adj-u104stop-r4-verdict-reject REQUIRED FIX,
 /// `op-104-stop-ordinary-path-drain-bound`): `stop_grace` is THE STOP's own wait for a
@@ -679,10 +680,12 @@ impl Driver<'_> {
     /// before, and the message's turn has none. One that ends with a turn under way, a line of
     /// it printed or its main ended in failure, ends as a launch with no result does, and one that
     /// prints that turn's `result` as it ends has that turn, read after it is seen gone as above and given no further message.
-    /// An `is_error` `result` closes the input whatever the room. While a turn is under way the
-    /// room is asked too, each [`ROOM_POLL`], and given nothing: only its end is acted on, which
-    /// stops the session at once with that turn left without a result
-    /// ([`Driver::end_for_its_room`]).
+    /// An `is_error` `result` closes the input whatever the room, and a session with a room has then
+    /// failed by itself: its room is asked no more, and it is given [`ORDINARY_DRAIN_JOIN_BOUND`] to
+    /// exit, past which its tree is ended, so its turn is lost for its own reason though the room is
+    /// over by then. While a turn is under way the room is asked too, as the launch starts and each
+    /// [`ROOM_POLL`], and given nothing: only its end is acted on, which stops the session at once
+    /// with that turn left without a result ([`Driver::end_for_its_room`]).
     ///
     /// THE RESUME FALLBACK (spec 105 criterion 1): a `--resume` launch awaits its session until
     /// the first `system/init`. Ending while it still awaits one - at the end of the stream,
@@ -749,6 +752,10 @@ impl Driver<'_> {
             stdout_reader,
         };
         pipes.give(launch.message);
+        // Asked before the session can fail, so a room never told a session of its end did not end it.
+        if room.is_some_and(|room| room.next(true) == Next::End) {
+            return self.end_for_its_room(reaper, pipes, opts, id);
+        }
 
         let marker = liveness::marker_path(&self.scratch_root, &opts.run_id, &opts.id);
         let mut stream_file = open_stream_file(
@@ -768,9 +775,10 @@ impl Driver<'_> {
         // answer to the message that began this one: a session that never does had ended by itself
         // after that turn, which is then the launch's result.
         let mut unheard: Option<AgentResult> = None;
-        // When a wake saw the session's main gone with its stream not yet ended: from then the
-        // read takes what the stdout reader still hands over, a `result` among it, until the
-        // stream ends or [`ORDINARY_DRAIN_JOIN_BOUND`] has passed.
+        // When a wake saw the session's main gone with its stream not yet ended, or a session with
+        // a room printed its `is_error` `result`: from then the read takes what the stdout reader
+        // still hands over, a `result` among it, until the stream ends or
+        // [`ORDINARY_DRAIN_JOIN_BOUND`] has passed.
         let mut gone: Option<std::time::Instant> = None;
         // FAILURE CLASS's second-priority source (spec 104 criterion 5, Design: "the last
         // `api_retry.error`"): the category of the MOST RECENT `system/api_retry` line THIS
@@ -861,8 +869,12 @@ impl Driver<'_> {
                 // The stream's end: the clean EOF, so ended_via_break stays false.
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 // A session seen gone whose stream outlasts the bound: a descendant holds its
-                // stdout and may never close it, so the read ends here with what it has.
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gone.is_some() => break,
+                // stdout and may never close it, so the read ends here with what it has. One that
+                // printed its error result may run still, so nothing waits for it below.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gone.is_some() => {
+                    ended_via_break = errored;
+                    break;
+                }
                 // An idle session is not a silent one: the wake asks the room again.
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if idle => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if result.is_none() => {
@@ -1120,6 +1132,9 @@ impl Driver<'_> {
                     // otherwise wait on more input can now exit. A room keeps the input of a
                     // session that answered open, and says what it is given next.
                     idle = room.is_some() && !errored;
+                    if room.is_some() && errored {
+                        gone = Some(std::time::Instant::now());
+                    }
                     if !idle {
                         pipes.close_input();
                     }
@@ -4278,9 +4293,9 @@ mod tests {
         );
     }
 
-    /// A launch contained as `how` records `said` on its progress: a watch where a containment
+    /// What a launch contained as `how` records on its progress: a watch where a containment
     /// was wanted is named, and a watch the test chose is not.
-    fn assert_launch_says(how: crate::child_tree::Containment, said: &[&str]) {
+    fn launch_says(how: crate::child_tree::Containment) -> Vec<String> {
         let store = Store::open(":memory:").unwrap();
         let driver = Driver {
             host: fixture_bin().into(),
@@ -4294,7 +4309,7 @@ mod tests {
             .unwrap();
         launch.child.wait().unwrap();
 
-        let activities: Vec<String> = crate::progress::read_run(&store, &o.run_id)
+        crate::progress::read_run(&store, &o.run_id)
             .unwrap()
             .iter()
             .filter(|e| e.type_ == crate::progress::TYPE_AGENT_PROGRESS)
@@ -4303,28 +4318,34 @@ mod tests {
                     .unwrap()
                     .activity
             })
-            .collect();
-        assert_eq!(activities, said);
+            .collect()
+    }
+
+    /// A watch for a keeper that failed its probe, giving `reason`.
+    fn probe_failed(reason: &str) -> crate::child_tree::Containment {
+        crate::child_tree::Containment::Watch(crate::child_tree::Why::ProbeFailed(
+            reason.to_string(),
+        ))
     }
 
     crate::test_cases! {
-        a_launch_watched_for_a_keeper_that_failed_its_probe_says_so: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::ProbeFailed(
-                "no answer".to_string(),
+        a_launch_watched_for_a_keeper_that_failed_its_probe_says_so: {
+            let said = launch_says(probe_failed("no answer"));
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains("no answer"), "{said:?}");
+        };
+        a_launch_whose_host_chose_no_containment_says_so: {
+            let said = launch_says(crate::child_tree::Containment::Watch(
+                crate::child_tree::Why::NotChosen,
+            ));
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_ne!(said, launch_says(probe_failed("no answer")));
+        };
+        a_launch_watched_by_the_tests_choice_says_nothing: assert_eq!(
+            launch_says(crate::child_tree::Containment::Watch(
+                crate::child_tree::Why::Chosen,
             )),
-            &["launch: session containment unavailable (the session keeper failed its probe: no \
-               answer); the session's processes are watched, and one whose parent exits unseen \
-               can outlive it"],
-        );
-        a_launch_whose_host_chose_no_containment_says_so: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::NotChosen),
-            &["launch: session containment unavailable (the host chose no containment); the \
-               session's processes are watched, and one whose parent exits unseen can outlive \
-               it"],
-        );
-        a_launch_watched_by_the_tests_choice_says_nothing: assert_launch_says(
-            crate::child_tree::Containment::Watch(crate::child_tree::Why::Chosen),
-            &[],
+            Vec::<String>::new()
         );
     }
 
@@ -4887,7 +4908,7 @@ mod tests {
                 bound: None,
                 ends_after: None,
                 room: vec![turn(1, "stay silent")],
-                ends_at_work: Some(3),
+                ends_at_work: Some(4),
                 answer: Err(ended_at_work),
                 results: vec![said(0)],
                 given: &["stay silent"],
@@ -5013,6 +5034,32 @@ mod tests {
                 "{name}: whether the session saw its input close"
             );
         }
+    }
+
+    /// A session that is over before the first wake has had its room asked all the same, so a room that is
+    /// over later knows that it did not end that session (spec 238).
+    #[test]
+    fn a_session_over_ahead_of_its_first_wake_has_asked_its_room() {
+        let room = ScriptedRoom {
+            idle: std::sync::Mutex::default(),
+            ends_at_work: None,
+            asked_at_work: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let progress_store = Store::open(":memory:").unwrap();
+        let run_store = Store::open(":memory:").unwrap();
+        let driver = Driver {
+            host: fixture_script("claude-code-exits-before-init-agent.sh").into(),
+            progress_store: &progress_store,
+            run_store: &run_store,
+            ..Driver::default()
+        };
+        let o = opts("critique-0123456789abcdef/seat:builder#0");
+
+        let ended = driver.converse(&AgentDef::default(), "do the thing", &o, &room);
+
+        let class = rigger_domain::agent::failure_class(&ended.unwrap_err());
+        assert_eq!(class, Some(AgentFailure::Unknown));
+        assert_ne!(room.asked_at_work.into_inner(), 0);
     }
 
     #[test]

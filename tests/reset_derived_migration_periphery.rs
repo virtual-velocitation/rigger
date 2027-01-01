@@ -11,8 +11,8 @@
 use crate::common;
 
 use common::cli::{
-    applied_positions, deleted_line, emit, log_and_graph_files, pre_ledger_batch, rigger_file,
-    run_rigger, stream_shape, temp_rigger_project, LOG_LEFT_AS_IT_STANDS_LINE,
+    applied_positions, deleted_line, emit, log_and_graph_files, log_left_as_it_stands_line,
+    pre_ledger_batch, rigger_file, run_rigger, stream_shape, temp_rigger_project,
 };
 use rigger::contextgraph::{TYPE_CODE_ENTITY_EXTRACTED, TYPE_DECISION_MADE, TYPE_EDGE_INFERRED};
 use std::path::Path;
@@ -87,7 +87,11 @@ fn the_append_after_a_delete_that_emptied_the_stream_lands_above_it_and_folds() 
     let (out, err, ok) = run_rigger(root, &["reset", "--derived"]);
     assert_eq!(
         (ok, out, stream_shape(root)),
-        (true, deleted_line(2) + LOG_LEFT_AS_IT_STANDS_LINE, vec![],),
+        (
+            true,
+            deleted_line(2) + &log_left_as_it_stands_line(),
+            vec![],
+        ),
         "premise: the delete emptied the stream; its stderr: {err}"
     );
 

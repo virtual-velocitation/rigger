@@ -36,6 +36,19 @@
 //! its newest member. No link
 //! reaches a caller: every read and subscription skips a record whose type is a system (`$`) type.
 //!
+//! ## Type streams
+//!
+//! A read of named types ([`EventStore::read_stream_typed`], spec 243) is answered from one TYPE STREAM
+//! per type of a stream (`rigger-type/<stream>/<type>`), holding a link to each record of the type, in
+//! order, and from the stream itself past its MARK: the revision up to which every record has its link,
+//! which the newest link of `rigger-typed/<stream>` names. That link, and one for every [`PAGE`] records
+//! in `rigger-type-pages/<stream>`, also say how many links each type has up to there ([`Page`]), so a
+//! read from a later revision asks each type for the links it hands back and no other. No append writes
+//! any of them. A read that passes over [`LINKED_AFTER`] records or more past the mark links them
+//! ([`ByType`]), so a record an older rigger wrote is read, and then linked, like any other. The lookup of
+//! a type's newest record ([`EventStore::last_position`]) is answered from the same two places, and links
+//! as a read does.
+//!
 //! ## Boundary normalization
 //!
 //! The [`EventStore`] trait fixes the `from` boundary convention (see its doc):
@@ -45,7 +58,8 @@
 //! position is exclusive - so this adapter normalizes both onto the trait
 //! convention rather than leaking KurrentDB's raw semantics.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -55,7 +69,7 @@ use kurrentdb::{
     AppendToStreamOptions, Client, ClientSettings, CurrentRevision, EventData,
     Position as KdbPosition, ReadAllOptions, ReadStream, ReadStreamOptions, RecordedEvent,
     ResolvedEvent, StreamPosition, StreamState, SubscribeToAllOptions, SubscribeToStreamOptions,
-    SubscriptionFilter,
+    SubscriptionFilter, WriteResult,
 };
 use rigger_domain::run::stamp::Stamp;
 use rigger_domain::spawn::TYPE_SPAWN_REQUESTED;
@@ -93,10 +107,23 @@ enum RecordedAt {
     AsItWas,
 }
 
+/// How many records a read of named types, or a lookup of a type's newest, passes over after the mark
+/// before it links them, so that none after it passes over them again.
+const LINKED_AFTER: usize = 100;
+
+/// How many records are linked at most before the mark moves past them, so that a linking ended halfway
+/// loses no more than these.
+const LINKED_AT_ONCE: Revision = 1_000;
+
+/// How many records a [`Page`] covers. A read from a later revision reads one page, however many.
+const PAGE: Revision = 100;
+
 /// Store is the KurrentDB-backed EventStore.
 pub struct Store {
     client: Client,
     rt: tokio::runtime::Runtime,
+    /// [`LINKED_AFTER`], but in this adapter's own tests.
+    links_after: usize,
 }
 
 impl Store {
@@ -127,7 +154,11 @@ impl Store {
                 Client::new(settings.clone())
                     .map_err(|e| backend(format!("kurrentdb: client {conn_string}: {e}")))?
             };
-            let store = Store { client, rt };
+            let store = Store {
+                client,
+                rt,
+                links_after: LINKED_AFTER,
+            };
             // Fail fast on an unreachable server (§8): a read of the log's last record forces the
             // lazy gRPC channel to connect now, not on the first append, whatever the log holds.
             Ok(store.head().map(|_| store))
@@ -339,78 +370,51 @@ fn event_of(ev: &ResolvedEvent, filter: &Filter) -> Result<Option<Event>, kurren
     original(ev).map_or(Ok(None), |rec| to_event(rec, filter))
 }
 
-/// The server-side `$all` event-type filter a typed read hands the server (spec 101): `Only`
-/// matches exactly the named types, `Except` every type but the named ones and never a system
-/// (`$`) type, so a refused event - a derived one, or a link or metadata record - never leaves
-/// the server. Rigger's type names are plain identifiers, so each matches only itself.
-fn typed_read_filter(selection: TypeSelection) -> String {
-    match selection {
-        TypeSelection::Only(types) => format!("^(?:{})$", types.join("|")),
-        TypeSelection::Except(types) => format!("^(?!\\$)(?!(?:{})$)", types.join("|")),
-    }
-}
-
-/// The `$all` read a typed read drives from `start`: forward, filtered by the server on event
-/// type ([`typed_read_filter`]).
-fn typed_read_options(
-    start: StreamPosition<KdbPosition>,
-    selection: TypeSelection,
-) -> ReadAllOptions {
-    ReadAllOptions::default()
-        .position(start)
-        .forwards()
-        .filter(SubscriptionFilter::on_event_type().regex(typed_read_filter(selection)))
-}
-
-/// Where a typed read from revision `from` starts in `$all`: the log's start for a `from` of 0 (or
-/// below), else the position of the event at that revision, which `anchor` reads back (one event)
-/// - `None` when the stream holds no such event, so the read has nothing to hand back.
-fn typed_read_start(
-    from: Revision,
-    anchor: impl FnOnce() -> Result<Option<Position>, Error>,
-) -> Result<Option<StreamPosition<KdbPosition>>, Error> {
-    if from > 0 {
-        Ok(anchor()?.map(all_position))
-    } else {
-        Ok(Some(StreamPosition::Start))
-    }
-}
-
-/// The events of `stream` among a typed read's `(stream id, record)` pulls, in pull order: a
-/// record of another stream is refused on its stream id BEFORE `decode` ever sees it, and a pull
-/// the server failed, or a record that does not decode, ends the read in that failure.
-fn records_of<R>(
-    pulls: impl IntoIterator<Item = Result<(String, R), kurrentdb::Error>>,
-    stream: &str,
-    decode: impl Fn(&R) -> Result<Option<Event>, kurrentdb::Error>,
-) -> Result<Vec<Event>, Error> {
-    let mut out = Vec::new();
-    for pull in pulls {
-        let (id, record) = pull.map_err(|e| failed("read typed", e))?;
-        if id == stream {
-            out.extend(decode(&record).map_err(|e| failed("read typed", e))?);
-        }
-    }
-    Ok(out)
-}
-
 /// The group stream holding `group`'s links for `stream` (spec 101).
 fn group_stream(stream: &str, group: &str) -> String {
     format!("rigger-group/{stream}/{group}")
 }
 
+/// The type stream holding the links to `stream`'s records of type `type_` (spec 243).
+fn type_stream(stream: &str, type_: &str) -> String {
+    format!("rigger-type/{stream}/{type_}")
+}
+
+/// The stream whose newest link names `stream`'s mark (spec 243).
+fn mark_stream(stream: &str) -> String {
+    format!("rigger-typed/{stream}")
+}
+
+/// The stream of the links that say where the links of each type of `stream` stand, one link for each
+/// whole [`Page`], in order (spec 243).
+fn pages_stream(stream: &str) -> String {
+    format!("rigger-type-pages/{stream}")
+}
+
 /// The metadata key under which a group link carries the id of the event it reserves.
 const META_LINKED_ID: &str = "linked-id";
 
-/// The link event naming the event at `revision` of `stream`: the server's own `$>` link, whose
-/// data is `<revision>@<stream>`, carrying the `id` of the event it reserves that revision for.
+/// The link naming the event at `revision` of `stream`: the server's own `$>` link, whose data is
+/// `<revision>@<stream>`.
+fn link_to(stream: &str, revision: Revision) -> Event {
+    Event::new("$>", format!("{revision}@{stream}").into_bytes())
+}
+
+/// The link of a group stream: the one naming the event at `revision` of `stream` ([`link_to`]),
+/// carrying the `id` of the event it reserves that revision for.
 fn link_event(stream: &str, revision: Revision, id: &str) -> Event {
-    Event::new("$>", format!("{revision}@{stream}").into_bytes()).with_meta(META_LINKED_ID, id)
+    link_to(stream, revision).with_meta(META_LINKED_ID, id)
 }
 
 /// The id a group link reserved, read from the link record's custom metadata.
 fn linked_id(custom_metadata: &[u8]) -> Option<String> {
     envelope(custom_metadata).meta.remove(META_LINKED_ID)
+}
+
+/// The revision a link's data names ([`link_to`]), if `link` is one.
+fn linked_revision(link: Record) -> Option<Revision> {
+    let (revision, _) = std::str::from_utf8(link.data).ok()?.split_once('@')?;
+    revision.parse().ok()
 }
 
 /// The uuid an event with id `id` is written under: its own when `id` is one, a fresh one
@@ -583,6 +587,382 @@ fn group_past(
     Ok(members)
 }
 
+/// Where the links of each type of a stream stand once every record up to the revision `end` has one: for
+/// each type, how many of them stand before the page `end` is in, a page being [`PAGE`] records, and the
+/// revisions of the records of that page they name. A stream's mark is one, and so is each link of its
+/// [`pages_stream`]. What it says is true of the stream's records alone, whatever is linked.
+#[derive(Clone)]
+struct Page {
+    end: Revision,
+    types: BTreeMap<String, (Revision, Vec<Revision>)>,
+}
+
+impl Page {
+    /// Of a stream with no record linked: the mark before its first record.
+    fn none() -> Self {
+        Page {
+            end: NO_STREAM,
+            types: BTreeMap::new(),
+        }
+    }
+
+    /// Take in the stream's next record, of type `type_` at `revision`.
+    fn add(&mut self, type_: &str, revision: Revision) {
+        if revision % PAGE == 0 {
+            for (before, here) in self.types.values_mut() {
+                *before += here.len() as Revision;
+                here.clear();
+            }
+        }
+        let (_, here) = self.types.entry(type_.to_string()).or_default();
+        here.push(revision);
+        self.end = revision;
+    }
+
+    /// How many links of `type_` name a record before `revision`, one of this page or the next after it.
+    fn links_before(&self, type_: &str, revision: Revision) -> Revision {
+        self.types.get(type_).map_or(0, |(before, here)| {
+            before + here.iter().filter(|at| **at < revision).count() as Revision
+        })
+    }
+
+    /// It as a link to the record at its end of `stream`, saying of each type how many links stand before
+    /// the page and then the revisions in it.
+    fn link(&self, stream: &str) -> Event {
+        let types = self.types.iter();
+        types.fold(
+            link_to(stream, self.end),
+            |link, (type_, (before, here))| {
+                let numbers = [before].into_iter().chain(here);
+                let numbers: Vec<_> = numbers.map(Revision::to_string).collect();
+                link.with_meta(type_, numbers.join(" "))
+            },
+        )
+    }
+
+    /// What [`Page::link`] wrote, and nothing for a link that does not account for every record up to its
+    /// end: a read that believed it would leave records out.
+    fn of(link: Record) -> Option<Self> {
+        let types = envelope(link.custom_metadata).meta.into_iter();
+        let types = types.map(|(type_, numbers)| {
+            let numbers = numbers.split(' ').map(|number| number.parse().ok());
+            let mut numbers = numbers.collect::<Option<Vec<Revision>>>()?;
+            Some((type_, (numbers.remove(0), numbers)))
+        });
+        let page = Page {
+            types: types.collect::<Option<_>>()?,
+            end: linked_revision(link)?,
+        };
+        let types = page.types.values();
+        let held: Revision = types.map(|(n, here)| n + here.len() as Revision).sum();
+        (held == page.end + 1).then_some(page)
+    }
+}
+
+/// The calls a read of named types, a lookup of a type's newest record and their linking ([`ByType`])
+/// make of a server, so that each holds without one.
+trait Streams {
+    /// A record as the server holds it.
+    type Stored;
+
+    /// The one record of `stream` at `at`, a link as it stands.
+    fn one(
+        &self,
+        stream: &str,
+        at: StreamPosition<u64>,
+    ) -> Result<Option<Self::Stored>, kurrentdb::Error>;
+
+    /// The records of `stream` from revision `from` (inclusive) on; none of a stream that does not
+    /// exist.
+    fn forward(
+        &self,
+        stream: &str,
+        from: Revision,
+    ) -> impl Iterator<Item = Result<Self::Stored, kurrentdb::Error>>;
+
+    /// The records that `count` links of `stream` name, from the one at revision `first` of it on.
+    fn linked(
+        &self,
+        stream: &str,
+        first: Revision,
+        count: Revision,
+    ) -> impl Iterator<Item = Result<Self::Stored, kurrentdb::Error>>;
+
+    /// Make each append, its stream, the end expected of it and the events, in no order: an error where
+    /// one of them fails, once all have ended.
+    fn append_each(
+        &self,
+        appends: Vec<(String, ExpectedRevision, Vec<Event>)>,
+    ) -> Result<(), Error>;
+}
+
+/// A STREAM'S RECORDS BY TYPE (spec 243): the read of named types, the lookup of a type's newest record, and
+/// the linking either does on the way.
+///
+/// The links of a type stand in the order of the log, and its newest one says that every earlier record
+/// of the type has one; so do the links of the pages. Two rules keep that so, whoever links and wherever
+/// a linking ends: a linking starts right after the mark, wherever its read or lookup began, and
+/// it appends to a stream of links only those past the newest one there, on the condition that it still
+/// is the newest. The mark moves once every link up to it has landed, so it says no more than is true.
+struct ByType<'a, S> {
+    server: &'a S,
+    stream: &'a str,
+    /// How many records a read or a lookup passes over after the mark before it links them.
+    links_after: usize,
+}
+
+/// What a linking holds from one record to the next.
+struct Linking {
+    /// The mark it goes on from, and then the last one it made.
+    marked: Revision,
+    /// Where the links stand once the records passed over are linked.
+    page: Page,
+    /// The links not appended yet: for each its stream, the revision it names and itself.
+    waiting: Vec<(String, Revision, Event)>,
+    /// Where each stream of links met so far ends: the revision of its newest link, and the one that link
+    /// names.
+    ends: BTreeMap<String, (Revision, Revision)>,
+    /// Whether it ended early: another reader was quicker, or a call failed.
+    stopped: bool,
+}
+
+impl Linking {
+    /// One that goes on from `mark`.
+    fn from(mark: Page) -> Self {
+        Linking {
+            marked: mark.end,
+            page: mark,
+            waiting: Vec::new(),
+            ends: BTreeMap::new(),
+            stopped: false,
+        }
+    }
+}
+
+impl<S: Streams> ByType<'_, S>
+where
+    for<'r> &'r S::Stored: Into<Record<'r>>,
+{
+    /// The page the link of `links` at `at` is ([`Page::of`]).
+    fn page(&self, links: &str, at: StreamPosition<u64>) -> Result<Option<Page>, kurrentdb::Error> {
+        let link = self.server.one(links, at)?;
+        Ok(link.and_then(|link| Page::of((&link).into())))
+    }
+
+    /// The mark: the revision up to which every record has its link, and where the links stand there.
+    fn mark(&self) -> Result<Page, kurrentdb::Error> {
+        let mark = self.page(&mark_stream(self.stream), StreamPosition::End)?;
+        Ok(mark.unwrap_or_else(Page::none))
+    }
+
+    /// The page that holds the revision `from`, at or before `mark`, nothing where no page is kept for it.
+    fn page_of(&self, from: Revision, mark: &Page) -> Result<Option<Page>, kurrentdb::Error> {
+        let number = from / PAGE;
+        if from == 0 {
+            return Ok(Some(Page::none()));
+        }
+        if number == mark.end / PAGE {
+            return Ok(Some(mark.clone()));
+        }
+        let at = StreamPosition::Position(number as u64);
+        let page = self.page(&pages_stream(self.stream), at)?;
+        Ok(page.filter(|page| page.end == (number + 1) * PAGE - 1))
+    }
+
+    /// The events of `types` from revision `from` (inclusive) on, in order: those up to the mark from
+    /// their types' links, and those past it from the stream itself. The mark is read first, so one that
+    /// moves meanwhile hides no record. A linking that fails leaves the answer as it is, and only a record
+    /// handed over is opened.
+    fn read(&self, from: Revision, types: &[&str]) -> Result<Vec<Event>, kurrentdb::Error> {
+        let from = from.max(0);
+        let mut mark = self.mark()?;
+        let mut linked = Vec::new();
+        if from <= mark.end {
+            if let Some(page) = self.page_of(from, &mark)? {
+                for type_ in BTreeSet::from_iter(types) {
+                    let first = page.links_before(type_, from);
+                    let count = mark.links_before(type_, mark.end + 1) - first;
+                    if count > 0 {
+                        let links = type_stream(self.stream, type_);
+                        for record in self.server.linked(&links, first, count) {
+                            linked.push(record?);
+                        }
+                    }
+                }
+            } else {
+                mark = Page::none();
+            }
+        }
+        linked.sort_by_key(|record| Into::<Record>::into(record).revision);
+        let opened = |record: &S::Stored| to_event(record, &Filter::default());
+        let mut events = (linked.iter().map(opened))
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let start = from.max(mark.end + 1);
+        let from_the_mark = start == mark.end + 1;
+        let (mut linking, mut passed) = (Linking::from(mark.clone()), 0);
+        let pulled = self.server.forward(self.stream, start).map(|pulled| {
+            let stored = pulled?;
+            passed += 1;
+            let record: Record = (&stored).into();
+            let asked = types.contains(&record.event_type);
+            if from_the_mark {
+                self.pass(&mut linking, record);
+            }
+            if asked {
+                opened(&stored)
+            } else {
+                Ok(None)
+            }
+        });
+        let past = pulled
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>, _>>();
+        if passed >= self.links_after {
+            if from_the_mark {
+                self.link(&mut linking);
+            } else {
+                self.link_after(mark);
+            }
+        }
+        events.extend(past?);
+        Ok(events)
+    }
+
+    /// The revision of the newest record of type `type_`: the last one past the mark, or else the one that
+    /// the type's last link at the mark names. Where the type is none of the newest records, one fewer than
+    /// it links after, and more stand past the mark, it links them all before it looks at the rest, so a
+    /// lookup that is stopped has moved the mark, and one whose linking failed has its answer all the same.
+    /// No record is opened.
+    fn newest(&self, type_: &str) -> Result<Option<Revision>, kurrentdb::Error> {
+        let mut mark = self.mark()?;
+        let Some(last) = self.server.one(self.stream, StreamPosition::End)? else {
+            return Ok(None);
+        };
+        let last = Into::<Record>::into(&last).revision as Revision;
+        let near = mark.end.max(last - (self.links_after as Revision - 1));
+        let mut newest = self.newest_past(near, type_)?;
+        if newest.is_none() && near > mark.end {
+            self.link_after(mark);
+            mark = self.mark()?;
+            newest = self.newest_past(mark.end, type_)?;
+        }
+        let links = mark.links_before(type_, mark.end + 1);
+        if newest.is_some() || links == 0 {
+            return Ok(newest);
+        }
+        let at = StreamPosition::Position(links as u64 - 1);
+        let link = self.server.one(&type_stream(self.stream, type_), at)?;
+        Ok(link.and_then(|link| linked_revision((&link).into())))
+    }
+
+    /// The revision of the newest record of type `type_` past the revision `after`. They are read forward,
+    /// since a server reads a newest-first read in batches, and so past the last record asked for.
+    fn newest_past(
+        &self,
+        after: Revision,
+        type_: &str,
+    ) -> Result<Option<Revision>, kurrentdb::Error> {
+        let mut newest = None;
+        for stored in self.server.forward(self.stream, after + 1) {
+            let stored = stored?;
+            let record: Record = (&stored).into();
+            if record.event_type == type_ {
+                newest = Some(record.revision as Revision);
+            }
+        }
+        Ok(newest)
+    }
+
+    /// Link every record past `mark`, the stream's mark: a pass of its own, for a read that began later and
+    /// for a lookup.
+    fn link_after(&self, mark: Page) {
+        let after = mark.end + 1;
+        let mut linking = Linking::from(mark);
+        for record in self.server.forward(self.stream, after) {
+            match record {
+                Ok(record) if !linking.stopped => self.pass(&mut linking, (&record).into()),
+                _ => return,
+            }
+        }
+        self.link(&mut linking);
+    }
+
+    /// Take `record`, the next one of the stream, into `linking`, which links once it has passed
+    /// [`LINKED_AT_ONCE`] of them since its mark.
+    fn pass(&self, linking: &mut Linking, record: Record) {
+        if linking.stopped {
+            return;
+        }
+        let (type_, at) = (record.event_type, record.revision as Revision);
+        linking.page.add(type_, at);
+        let link = link_to(self.stream, at);
+        let links = type_stream(self.stream, type_);
+        linking.waiting.push((links, at, link));
+        if (at + 1) % PAGE == 0 {
+            let page = linking.page.link(self.stream);
+            let pages = pages_stream(self.stream);
+            linking.waiting.push((pages, at, page));
+        }
+        if at - linking.marked == LINKED_AT_ONCE {
+            self.link(linking);
+        }
+    }
+
+    /// Append the links that wait in `linking` and then the mark, unless it stopped before; where a call
+    /// fails, it stops here.
+    fn link(&self, linking: &mut Linking) {
+        if !linking.stopped && !linking.waiting.is_empty() {
+            linking.stopped = self.link_all(linking).is_err();
+            linking.marked = linking.page.end;
+        }
+    }
+
+    /// Append the links that wait to their streams, where each ends as `linking` holds or, for one not met
+    /// before, as the server says; then the mark, whatever mark stands.
+    fn link_all(&self, linking: &mut Linking) -> Result<(), Error> {
+        let mut waiting = std::mem::take(&mut linking.waiting);
+        // A stable sort, so the links of a stream keep their order.
+        waiting.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        let mut appends = Vec::new();
+        for links in waiting.chunk_by(|(a, ..), (b, ..)| a == b) {
+            let stream = &links[0].0;
+            let (end, newest) = match linking.ends.get(stream) {
+                Some(ends) => *ends,
+                None => {
+                    let last = self.server.one(stream, StreamPosition::End);
+                    let last = last.map_err(|e| failed("link", e))?;
+                    last.and_then(|last| {
+                        let last = Into::<Record>::into(&last);
+                        Some((last.revision as Revision, linked_revision(last)?))
+                    })
+                    .unwrap_or((NO_STREAM, NO_STREAM))
+                }
+            };
+            let missing = links.iter().filter(|(_, names, _)| *names > newest);
+            let missing: Vec<Event> = missing.map(|(.., link)| link.clone()).collect();
+            if let Some((_, last, _)) = links.last().filter(|_| !missing.is_empty()) {
+                let ends = (end + missing.len() as Revision, *last);
+                linking.ends.insert(stream.clone(), ends);
+                appends.push((stream.clone(), ExpectedRevision::after(end), missing));
+            }
+        }
+        self.server.append_each(appends)?;
+        let mark = vec![linking.page.link(self.stream)];
+        let marks = mark_stream(self.stream);
+        self.server
+            .append_each(vec![(marks, ExpectedRevision::Any, mark)])
+    }
+}
+
+/// A read of a stream backward from its end.
+fn from_the_end() -> ReadStreamOptions {
+    ReadStreamOptions::default()
+        .position(StreamPosition::End)
+        .backwards()
+}
+
 /// The revision of a newest-first read's first record (each its revision, `None` for a record
 /// carrying none), or [`NO_STREAM`] for a stream with none.
 fn newest_revision(
@@ -609,8 +989,8 @@ impl Store {
     }
 
     /// `stream` read as `opts` say, through the one puller ([`Store::pulled`]). The newest-first
-    /// read and the forward read are this pull with their own options ([`Store::newest_first`],
-    /// [`Store::forward_records`]).
+    /// read, the read of the last record alone and the forward read are this pull with their own options
+    /// ([`Store::newest_first`], [`Store::last_record`], [`Store::forward_records`]).
     fn pull(
         &self,
         stream: &str,
@@ -620,7 +1000,7 @@ impl Store {
     }
 
     /// `$all` read as `opts` say, through the one puller ([`Store::pulled`]): the global read, its
-    /// page, the log's head and a typed read are this pull with their own options.
+    /// page and the log's head are this pull with their own options.
     fn pull_all(
         &self,
         opts: &ReadAllOptions,
@@ -640,20 +1020,23 @@ impl Store {
         })
     }
 
-    /// THE NEWEST-FIRST READ: `stream` read backward from its end with links resolved (a stream
-    /// holding none reads as it is), through the one puller ([`Store::pull`]), so a scan that
-    /// stops at its first match reads nothing past it.
+    /// THE NEWEST-FIRST READ of a stream of links: `stream` read backward from its end with each link
+    /// resolved, through the one puller ([`Store::pull`]), so a scan that stops at its first match pulls
+    /// nothing past it.
     fn newest_first(
         &self,
         stream: &str,
     ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
-        self.pull(
-            stream,
-            ReadStreamOptions::default()
-                .position(StreamPosition::End)
-                .backwards()
-                .resolve_link_tos(),
-        )
+        self.pull(stream, from_the_end().resolve_link_tos())
+    }
+
+    /// The last record of `stream` alone. It is asked for by count, since a server reads some hundred
+    /// records ahead of a newest-first read that stops at its first.
+    fn last_record(
+        &self,
+        stream: &str,
+    ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
+        self.pull(stream, from_the_end().max_count(1))
     }
 
     /// The links of `group`'s group stream for `stream`, newest first ([`Store::newest_first`]), each
@@ -677,37 +1060,54 @@ impl Store {
             })
     }
 
-    /// The revision of `stream`'s last event ([`newest_revision`] over the newest-first read), or
+    /// `stream`'s records by type, as this store reads and links them.
+    fn by_type<'a>(&'a self, stream: &'a str) -> ByType<'a, Self> {
+        ByType {
+            server: self,
+            stream,
+            links_after: self.links_after,
+        }
+    }
+
+    /// The revision of `stream`'s last event ([`newest_revision`] over [`Store::last_record`]), or
     /// [`NO_STREAM`] for a stream that does not exist.
     fn last_revision(&self, stream: &str) -> Result<Revision, Error> {
         newest_revision(
-            self.newest_first(stream)
+            self.last_record(stream)
                 .map(|pulled| pulled.map(|ev| original(&ev).map(|rec| rec.revision))),
         )
     }
 
     /// THE FORWARD READ: the ONE forward read of a stream this adapter drives - `stream`'s
     /// records from revision `from` (inclusive) on, through the one puller ([`Store::pull`]), so a
-    /// consumer holds no more than it keeps: the events of the interface's `read_stream` and
-    /// `read_stream_batched` ([`Store::forward_events`]), and the positions of `read_stream_positions`,
-    /// of the append's read-back and of a typed read's anchor ([`Store::forward_positions`]). A stream the
-    /// server does not know, at the open or mid-stream, reads as ending there; any other failure is
-    /// the read's error.
-    fn forward_records(
+    /// consumer holds no more than it keeps: a typed read takes them as they are, and the rest
+    /// through [`Store::forward_records`]. A stream the server does not know,
+    /// at the open or mid-stream, reads as ending there.
+    fn forward_pulls(
         &self,
         stream: &str,
         from: Revision,
-    ) -> impl Iterator<Item = Result<ResolvedEvent, Error>> + '_ {
+    ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
         self.pull(
             stream,
             ReadStreamOptions::default()
                 .position(stream_position(from))
                 .forwards(),
         )
-        .map_while(|pulled| match pulled {
-            Err(kurrentdb::Error::ResourceNotFound) => None,
-            pulled => Some(pulled.map_err(|e| failed("read stream", e))),
-        })
+        .take_while(|pulled| !matches!(pulled, Err(kurrentdb::Error::ResourceNotFound)))
+    }
+
+    /// The forward read ([`Store::forward_pulls`]) with its failure named `read stream`: the events
+    /// of the interface's `read_stream` and `read_stream_batched` ([`Store::forward_events`]), and the
+    /// positions of `read_stream_positions` and of the append's read-back
+    /// ([`Store::forward_positions`]).
+    fn forward_records(
+        &self,
+        stream: &str,
+        from: Revision,
+    ) -> impl Iterator<Item = Result<ResolvedEvent, Error>> + '_ {
+        self.forward_pulls(stream, from)
+            .map(|pulled| pulled.map_err(|e| failed("read stream", e)))
     }
 
     /// The events of `stream` from revision `from` (inclusive) on, each built from its record as
@@ -895,19 +1295,16 @@ impl Store {
         }
     }
 
-    /// Write `events` to `stream` under `expected`, at the time `recorded` says, each with the data it
-    /// was handed with, a start's as a frame ([`super::frame::framed`]), reporting the positions the server
-    /// issued: the one write every append - and every group link - goes through.
-    fn append_raw(
+    /// The write of `events` to `stream` under `expected`, at the time `recorded` says, each with the
+    /// data it was handed with, a start's as a frame ([`super::frame::framed`]): the one write this adapter
+    /// makes, through [`Store::append_raw`] or several at once ([`Streams::append_each`]).
+    fn write(
         &self,
         stream: &str,
         expected: ExpectedRevision,
         events: &[Event],
         recorded: RecordedAt,
-    ) -> Result<Appended, Error> {
-        if events.is_empty() {
-            return Ok(Appended::default());
-        }
+    ) -> Result<impl Future<Output = Result<WriteResult, Error>> + Send + 'static, Error> {
         let data = events
             .iter()
             .map(|e| {
@@ -933,62 +1330,137 @@ impl Store {
             .collect::<std::io::Result<Vec<EventData>>>()
             .map_err(|e| Error::Backend(format!("kurrentdb: append: compress a start: {e}")))?;
         let opts = AppendToStreamOptions::default().stream_state(to_stream_state(expected));
-        match self
-            .rt
-            .block_on(self.client.append_to_stream(stream, &opts, data))
-        {
-            // This backend recognises nothing as already recorded, so it APPENDS THROUGH: every handed event is written
-            // and reported written, which is the fail-safe direction (it can only ever
-            // write more, never drop). Only the HONESTY half of the interface is owed here,
-            // and it is owed in full: each reported position must be one the server
-            // ISSUED for that event.
-            //
-            // A single-event append can take that from the write's own commit position,
-            // but ONLY when the server actually issued one. The client renders an
-            // absent position as a ZERO commit (its `NoPosition` case maps to the start
-            // of the log), so a zero is the server saying it issued none - not a
-            // location. Reporting it would hand the projection position 0, which its
-            // applied ledger then marks applied forever, swallowing the genuine event
-            // recorded there. So a zero is not answered here at all: it is READ BACK
-            // from the revision the ack names, exactly as a batch's positions are. That
-            // is also what keeps the first append to a fresh log - whose commit position
-            // genuinely is 0 - from failing for having succeeded.
-            //
-            // A multi-event append cannot use the commit position at all: KurrentDB's
-            // `$all` position is a byte offset, so the earlier events' positions are
-            // not derivable from the last one by any arithmetic. They are READ BACK
-            // from the stream - the batch occupies the `n` revisions ending at
-            // `next_expected_version` - never invented. That arithmetic has the same
-            // absent-value hazard: an ack carrying no stream revision renders as zero,
-            // which for a batch computes a NEGATIVE first revision, and a negative
-            // `from` is the stream's start to the forward read ([`stream_position`]) - so the
-            // read-back would return the stream's FIRST n events and report another
-            // append's placements as this one's. A first revision below zero is
-            // therefore refused rather than read.
-            Ok(w) => {
-                match placement_of_ack(
+        let (client, stream) = (self.client.clone(), stream.to_string());
+        Ok(async move {
+            let written = client.append_to_stream(stream.as_str(), &opts, data).await;
+            written.map_err(|e| match e {
+                // The server already reports the stream's authoritative current
+                // revision in the conflict payload; use it directly rather than
+                // racing a second network read that could observe a newer (or, on a
+                // delete, vanished) revision than the one the append conflicted with.
+                kurrentdb::Error::WrongExpectedVersion { current, .. } => Error::Conflict {
                     stream,
-                    events.len(),
-                    w.position.commit,
-                    w.next_expected_version,
-                )? {
-                    AckPlacement::Issued(position) => Ok(Appended::all(vec![position])),
-                    AckPlacement::ReadBackFrom(first) => Ok(Appended::all(
-                        self.read_back_positions(stream, first, events.len())?,
-                    )),
-                }
-            }
-            // The server already reports the stream's authoritative current
-            // revision in the conflict payload; use it directly rather than
-            // racing a second network read that could observe a newer (or, on a
-            // delete, vanished) revision than the one the append conflicted with.
-            Err(kurrentdb::Error::WrongExpectedVersion { current, .. }) => Err(Error::Conflict {
-                stream: stream.to_string(),
-                expected,
-                actual: current_revision_to_actual(current),
-            }),
-            Err(e) => Err(Error::Backend(format!("kurrentdb: append: {e}"))),
+                    expected,
+                    actual: current_revision_to_actual(current),
+                },
+                e => Error::Backend(format!("kurrentdb: append: {e}")),
+            })
+        })
+    }
+
+    /// Write `events` to `stream` ([`Store::write`]), reporting the positions the server issued: what
+    /// every append - and every group link - goes through.
+    fn append_raw(
+        &self,
+        stream: &str,
+        expected: ExpectedRevision,
+        events: &[Event],
+        recorded: RecordedAt,
+    ) -> Result<Appended, Error> {
+        if events.is_empty() {
+            return Ok(Appended::default());
         }
+        let written = self.write(stream, expected, events, recorded)?;
+        let w = self.rt.block_on(written)?;
+        // This backend recognises nothing as already recorded, so it APPENDS THROUGH: every handed event is written
+        // and reported written, which is the fail-safe direction (it can only ever
+        // write more, never drop). Only the HONESTY half of the interface is owed here,
+        // and it is owed in full: each reported position must be one the server
+        // ISSUED for that event.
+        //
+        // A single-event append can take that from the write's own commit position,
+        // but ONLY when the server actually issued one. The client renders an
+        // absent position as a ZERO commit (its `NoPosition` case maps to the start
+        // of the log), so a zero is the server saying it issued none - not a
+        // location. Reporting it would hand the projection position 0, which its
+        // applied ledger then marks applied forever, swallowing the genuine event
+        // recorded there. So a zero is not answered here at all: it is READ BACK
+        // from the revision the ack names, exactly as a batch's positions are. That
+        // is also what keeps the first append to a fresh log - whose commit position
+        // genuinely is 0 - from failing for having succeeded.
+        //
+        // A multi-event append cannot use the commit position at all: KurrentDB's
+        // `$all` position is a byte offset, so the earlier events' positions are
+        // not derivable from the last one by any arithmetic. They are READ BACK
+        // from the stream - the batch occupies the `n` revisions ending at
+        // `next_expected_version` - never invented. That arithmetic has the same
+        // absent-value hazard: an ack carrying no stream revision renders as zero,
+        // which for a batch computes a NEGATIVE first revision, and a negative
+        // `from` is the stream's start to the forward read ([`stream_position`]) - so the
+        // read-back would return the stream's FIRST n events and report another
+        // append's placements as this one's. A first revision below zero is
+        // therefore refused rather than read.
+        match placement_of_ack(
+            stream,
+            events.len(),
+            w.position.commit,
+            w.next_expected_version,
+        )? {
+            AckPlacement::Issued(position) => Ok(Appended::all(vec![position])),
+            AckPlacement::ReadBackFrom(first) => Ok(Appended::all(self.read_back_positions(
+                stream,
+                first,
+                events.len(),
+            )?)),
+        }
+    }
+}
+
+impl Streams for Store {
+    type Stored = RecordedEvent;
+
+    fn one(
+        &self,
+        stream: &str,
+        at: StreamPosition<u64>,
+    ) -> Result<Option<RecordedEvent>, kurrentdb::Error> {
+        let asked = from_the_end().position(at).max_count(1);
+        first_picked(self.pull(stream, asked), |ev| ev.event)
+    }
+
+    fn forward(
+        &self,
+        stream: &str,
+        from: Revision,
+    ) -> impl Iterator<Item = Result<RecordedEvent, kurrentdb::Error>> {
+        self.forward_pulls(stream, from)
+            .filter_map(|pulled| pulled.map(|ev| ev.event).transpose())
+    }
+
+    fn linked(
+        &self,
+        stream: &str,
+        first: Revision,
+        count: Revision,
+    ) -> impl Iterator<Item = Result<RecordedEvent, kurrentdb::Error>> {
+        let asked = ReadStreamOptions::default()
+            .position(stream_position(first))
+            .forwards()
+            .resolve_link_tos()
+            .max_count(count as usize);
+        self.pull(stream, asked)
+            .filter_map(|pulled| pulled.map(|ev| ev.event).transpose())
+    }
+
+    /// Every append is on its way at once, since a call to the server takes far longer than its work
+    /// there. The positions the server issued for links are of no use, so none is read back.
+    fn append_each(
+        &self,
+        appends: Vec<(String, ExpectedRevision, Vec<Event>)>,
+    ) -> Result<(), Error> {
+        let sent = (appends.iter())
+            .map(|(stream, expected, events)| {
+                let written = self.write(stream, *expected, events, RecordedAt::Now)?;
+                Ok(self.rt.spawn(written))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let ended: Vec<_> = (sent.into_iter())
+            .map(|written| self.rt.block_on(written))
+            .collect();
+        ended.into_iter().try_for_each(|written| {
+            written.map_err(|e| Error::Backend(format!("kurrentdb: append: {e}")))??;
+            Ok(())
+        })
     }
 }
 
@@ -1131,43 +1603,35 @@ impl EventStore for Store {
         Ok(Subscription::new(rx, err, stop, handle))
     }
 
-    /// The newest-first read ([`Store::newest_first`]) scanned for the first event of
-    /// `event_type` ([`newest_of_type`]): the server has no index over event types, so the bound
-    /// is that first match, and only the events after it are ever read.
+    /// The newest record of the type past the stream's mark, or else the one its last link there names
+    /// ([`ByType::newest`]).
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
-        let records = self.newest_first(stream).filter_map(|pulled| {
-            pulled
-                .map(|ev| original(&ev).map(|rec| (rec.event_type.clone(), rec.revision)))
-                .transpose()
-        });
-        newest_of_type(records, event_type)
+        let newest = self.by_type(stream).newest(event_type);
+        newest.map_err(|e| failed("last position", e))
     }
 
-    /// A `$all` read the SERVER filters on event type ([`typed_read_filter`]), so a type the
-    /// selection refuses never leaves it, started at the `$all` position of the event at
-    /// revision `from` ([`typed_read_start`]) so the read is anchored on that event; another
-    /// stream's record is refused on its stream id before it is decoded ([`records_of`]).
+    /// Every type except some is read off the stream itself from revision `from`
+    /// ([`Store::forward_pulls`]), since it hands back nearly all it passes over; a refused record is
+    /// dropped on its type name, never opened. Named types are read from their links up to the mark, and
+    /// off the stream past it ([`ByType::read`]).
     fn read_stream_typed(
         &self,
         stream: &str,
         from: Revision,
         selection: TypeSelection,
     ) -> Result<Vec<Event>, Error> {
-        let anchor = || self.forward_positions(stream, from).next().transpose();
-        let Some(start) = typed_read_start(from, anchor)? else {
-            return Ok(Vec::new());
+        let read = if let TypeSelection::Only(types) = selection {
+            self.by_type(stream).read(from, types)
+        } else {
+            let admitted = |ev: ResolvedEvent| match original(&ev) {
+                Some(rec) if selection.admits(&rec.event_type) => event_of(&ev, &Filter::default()),
+                _ => Ok(None),
+            };
+            (self.forward_pulls(stream, from))
+                .filter_map(|pulled| pulled.and_then(admitted).transpose())
+                .collect()
         };
-        let opts = typed_read_options(start, selection);
-        let pulls = self.pull_all(&opts).filter_map(|pulled| {
-            pulled
-                .map(|ev| {
-                    original(&ev)
-                        .map(|rec| rec.stream_id().to_string())
-                        .map(|id| (id, ev))
-                })
-                .transpose()
-        });
-        records_of(pulls, stream, |ev| event_of(ev, &Filter::default()))
+        read.map_err(|e| failed("read typed", e))
     }
 
     /// The positions of the whole stream ([`Store::forward_positions`]). The server's read protocol
@@ -1182,10 +1646,9 @@ impl EventStore for Store {
         super::in_batches(self.forward_positions(stream, 0), batch, sink)
     }
 
-    /// The stream's head is its newest event's position, read newest-first and stopping at the
-    /// first; then the forward read from `from` ([`Store::forward_events`]), each record pulled
-    /// from the server only as the batch needs it, so no more than one batch of events is ever
-    /// held.
+    /// The stream's head is the position of its last record ([`Store::last_record`]); then the forward
+    /// read from `from` ([`Store::forward_events`]), each record pulled from the server only as the batch
+    /// needs it, so no more than one batch of events is ever held.
     fn read_stream_batched(
         &self,
         stream: &str,
@@ -1194,7 +1657,7 @@ impl EventStore for Store {
         sink: &mut EventBatchSink,
     ) -> Result<(), Error> {
         let head = first_match(
-            self.newest_first(stream)
+            self.last_record(stream)
                 .map(|pulled| pulled.map(|ev| original(&ev).map(|rec| rec.position.commit))),
             "stream head",
             |position| position,
@@ -1238,18 +1701,6 @@ impl EventStore for Store {
     fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
         group_past(self.group_links(stream, group), after)
     }
-}
-
-/// The boundary scan over a newest-first read's `(event type, revision)` records: the revision
-/// of the FIRST record of `event_type`, pulling nothing past it. A stream the server does not
-/// know - at the open or mid-read - has no boundary; any other server failure is an error.
-fn newest_of_type<I>(records: I, event_type: &str) -> Result<Option<Revision>, Error>
-where
-    I: IntoIterator<Item = Result<(String, u64), kurrentdb::Error>>,
-{
-    first_match(records, "last position", |(t, revision)| {
-        (t == event_type).then_some(revision as Revision)
-    })
 }
 
 fn current_thread_rt(err: &Arc<Mutex<Option<String>>>) -> Option<tokio::runtime::Runtime> {
@@ -1362,91 +1813,6 @@ mod ack {
     }
 }
 
-/// The server-side filter a typed read hands KurrentDB is pinned WITHOUT a server: the exact
-/// pattern for each selection shape, since the server - never this adapter - applies it.
-#[cfg(test)]
-mod typed_filter {
-    use super::*;
-
-    crate::test_cases! {
-        only_matches_exactly_the_named_types: assert_eq!(
-            typed_read_filter(TypeSelection::Only(&["DecisionMade", "LessonLearned"])),
-            "^(?:DecisionMade|LessonLearned)$"
-        );
-        except_refuses_the_named_types_and_every_system_type: assert_eq!(
-            typed_read_filter(TypeSelection::Except(&["EdgeInferred", "DocLinkExtracted"])),
-            "^(?!\\$)(?!(?:EdgeInferred|DocLinkExtracted)$)"
-        );
-    }
-
-    /// A read from revision 0 (or below) starts at the log's start without reading any anchor;
-    /// a later revision starts at its event's `$all` position, and a revision the stream never
-    /// reached starts nowhere.
-    #[test]
-    fn a_typed_read_starts_at_the_log_start_or_at_its_anchor_event() {
-        let unread = || -> Result<Option<Position>, Error> {
-            panic!("a read from the stream's start reads no anchor")
-        };
-        assert_eq!(
-            typed_read_start(0, unread).unwrap(),
-            Some(StreamPosition::Start)
-        );
-        assert_eq!(
-            typed_read_start(-1, unread).unwrap(),
-            Some(StreamPosition::Start)
-        );
-        assert_eq!(
-            typed_read_start(3, || Ok(Some(4096))).unwrap(),
-            Some(StreamPosition::Position(KdbPosition {
-                commit: 4096,
-                prepare: 4096
-            }))
-        );
-        assert_eq!(typed_read_start(3, || Ok(None)).unwrap(), None);
-        assert!(typed_read_start(3, || Err(Error::Backend("down".into()))).is_err());
-    }
-
-    /// Only the named stream's records are decoded and kept, in pull order; another stream's
-    /// record never reaches the decoder, and a failed pull ends the read in that failure.
-    #[test]
-    fn a_typed_read_decodes_only_the_named_streams_records() {
-        let pull = |stream: &str, n: u8| -> Result<(String, u8), kurrentdb::Error> {
-            Ok((stream.to_string(), n))
-        };
-        let decode = |n: &u8| -> Result<Option<Event>, kurrentdb::Error> {
-            assert_ne!(*n, 9, "another stream's record reached the decoder");
-            Ok(Some(Event::new("E", vec![*n])))
-        };
-        let kept = records_of(
-            vec![
-                pull("s", 1),
-                pull("other", 9),
-                pull("s", 2),
-                pull("s-longer", 9),
-            ],
-            "s",
-            decode,
-        )
-        .unwrap();
-        assert_eq!(
-            kept.iter().map(|e| e.data.clone()).collect::<Vec<_>>(),
-            [vec![1], vec![2]]
-        );
-        let failed = records_of(
-            vec![pull("s", 1), Err(kurrentdb::Error::ResourceNotFound)],
-            "s",
-            decode,
-        );
-        assert!(
-            failed
-                .unwrap_err()
-                .to_string()
-                .contains("kurrentdb: read typed"),
-            "the failure names the typed read"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1495,20 +1861,169 @@ mod tests {
             let store = Store::open(conn).expect("open the ready server");
             wait_ready(&store);
             crate::eventstore::contract::assert_contract(&store);
-            the_server_hands_a_typed_read_only_the_selected_types(&store);
             a_link_whose_revision_holds_another_event_is_skipped(&store);
             a_record_appended_as_recorded_keeps_the_time_it_had(&store);
             // The last, since it leaves a record on the server that no read of the log opens.
-            a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(&store);
+            a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(&store, conn);
         });
+    }
+
+    /// The contract again, on a server of its own, over a store that links from the first record a read
+    /// of named types or a lookup of a type's newest passes over, since the contract's streams are shorter than a store lets go unlinked.
+    #[test]
+    fn passes_the_contract_linking_from_the_first_record() {
+        crate::test_support::with_kurrentdb(|conn| {
+            let mut store = Store::open(conn).expect("open the ready server");
+            store.links_after = 1;
+            wait_ready(&store);
+            crate::eventstore::contract::assert_contract(&store);
+            a_read_from_a_later_revision_passes_over_next_to_nothing_in_vain(&store, conn);
+            a_link_the_server_refuses_is_an_error_and_the_others_land(&store);
+            a_damaged_start_is_linked_and_fails_the_reads_that_reach_it_alone(&store, conn);
+            a_damaged_start_is_found_at_its_revision_before_and_once_it_is_linked(&store, conn);
+        });
+    }
+
+    /// A READ FROM A LATER REVISION costs what it hands back, however many types it names (spec 243): on a
+    /// linked log of 15 types, by the server's own count, every read of one, three, ten or all of them
+    /// hands back what the stream holds of them from there on, whole, and passes over those records, their
+    /// links and two more at most, where the criterion allows fewer than 100 in vain.
+    fn a_read_from_a_later_revision_passes_over_next_to_nothing_in_vain(store: &Store, conn: &str) {
+        use crate::test_support::{ev, records_the_server_read};
+        let stream = "k-many-types";
+        let types: Vec<String> = (0..15).map(|n| format!("KType{n}")).collect();
+        let types: Vec<&str> = types.iter().map(String::as_str).collect();
+        let mut events: Vec<Event> = (0..1_000).map(|n| ev(types[n % 15], "{}")).collect();
+        events.extend((0..250).map(|_| ev("KWork", "{}")));
+        for batch in events.chunks(1_000) {
+            store.append(stream, ExpectedRevision::Any, batch).unwrap();
+        }
+        let whole = store.read_stream(stream, 0, Direction::Forward).unwrap();
+        let read = |from, types| {
+            let only = TypeSelection::Only(types);
+            store.read_stream_typed(stream, from, only).unwrap()
+        };
+        assert_eq!(read(0, &["KWork"]).len(), 250, "the read that links them");
+        for asked in [&types[..1], &types[..3], &types[..10], &types] {
+            // Among the newest, past the last of these types, at their last, and at the edges of a page.
+            for from in [1_249, 1_210, 1_000, 999, 900, 899, 850, 1, 0] {
+                let case = format!("{} types from {from}", asked.len());
+                let before = records_the_server_read(conn);
+                let read = read(from, asked);
+                let passed = records_the_server_read(conn) - before;
+                let wanted = |e: &&Event| e.revision >= from && asked.contains(&&e.type_[..]);
+                let cut: Vec<Event> = whole.iter().filter(wanted).cloned().collect();
+                assert_eq!(read, cut, "{case}");
+                let in_vain = passed - 2 * read.len() as u64;
+                assert!(in_vain <= 2, "{case}: {in_vain} in vain");
+            }
+        }
+    }
+
+    /// A LINK THE SERVER REFUSES is an error of the appends made at once with it, naming what it met, and
+    /// each other one lands (spec 243): the mark moves only where there is none.
+    fn a_link_the_server_refuses_is_an_error_and_the_others_land(store: &Store) {
+        let link = |stream: &str| {
+            let link = Event::new("$>", b"0@k-refused".to_vec());
+            (stream.to_string(), ExpectedRevision::NoStream, vec![link])
+        };
+        store.append_each(vec![link("k-held")]).unwrap();
+        let ended = store.append_each(vec![link("k-held"), link("k-free")]);
+        assert!(
+            matches!(&ended, Err(Error::Conflict { stream, actual: 0, .. }) if stream == "k-held"),
+            "{ended:?}"
+        );
+        for stream in ["k-held", "k-free"] {
+            assert_eq!(store.last_revision(stream).unwrap(), 0, "{stream}");
+        }
+    }
+
+    /// A DAMAGED START THAT IS LINKED (spec 243): a read of another type links past it and succeeds, and
+    /// of the reads of starts after that, answered from the links, each that reaches it fails, naming it,
+    /// and one from the revision right after it hands back the sound start there.
+    fn a_damaged_start_is_linked_and_fails_the_reads_that_reach_it_alone(
+        store: &Store,
+        conn: &str,
+    ) {
+        use crate::eventstore::contract::a_long_start;
+        use crate::test_support::{a_stored_start, ev, put_on_a_server};
+        let stream = "k-linked-starts";
+        let append = |events: &[Event]| {
+            store.append(stream, ExpectedRevision::Any, events).unwrap();
+        };
+        append(&[ev("KWork", "{}"), a_long_start("implementer", 0)]);
+        // Bytes that are no frame, though the envelope says they are.
+        let id = Uuid::new_v4();
+        let damaged = a_stored_start(id, b"{}".to_vec(), br#"{"zstd":true}"#.to_vec());
+        put_on_a_server(conn, stream.to_string(), vec![damaged]);
+        let sound = a_long_start("implementer", 1);
+        append(&[sound.clone(), ev("KWork", "{}")]);
+
+        let read = |from, type_| -> Result<Vec<(Revision, Vec<u8>)>, Error> {
+            let read = store.read_stream_typed(stream, from, TypeSelection::Only(&[type_]))?;
+            Ok(read.into_iter().map(|e| (e.revision, e.data)).collect())
+        };
+        let work = [(0, b"{}".to_vec()), (4, b"{}".to_vec())];
+        assert_eq!(read(0, "KWork").unwrap(), work);
+        let ends = |stream: String| -> Option<(Revision, Revision)> {
+            let last = store.one(&stream, StreamPosition::End).unwrap()?;
+            Some((last.revision as Revision, linked_revision((&last).into())?))
+        };
+        assert_eq!(ends(mark_stream(stream)), Some((0, 4)), "one mark, past it");
+        let starts = type_stream(stream, TYPE_SPAWN_REQUESTED);
+        assert_eq!(
+            ends(starts),
+            Some((2, 3)),
+            "three links, the sound one's last"
+        );
+
+        for from in [0, 1, 2] {
+            let Err(Error::Backend(said)) = read(from, TYPE_SPAWN_REQUESTED) else {
+                panic!("the read from {from} must fail on the damaged start")
+            };
+            let named = format!(
+                "kurrentdb: read typed: Internal parsing error: the SpawnRequested {id} at \
+                 revision 2 of \"k-linked-starts\" does not open: "
+            );
+            assert!(said.starts_with(&named), "from {from}: {said}");
+        }
+        assert_eq!(read(3, TYPE_SPAWN_REQUESTED).unwrap(), [(3, sound.data)]);
+        assert_eq!(read(4, TYPE_SPAWN_REQUESTED).unwrap(), []);
+    }
+
+    /// A DAMAGED START IS FOUND (spec 243): a lookup of the newest start answers its revision, the first
+    /// time, when it links the start itself, and after that, from the link. None opens it.
+    fn a_damaged_start_is_found_at_its_revision_before_and_once_it_is_linked(
+        store: &Store,
+        conn: &str,
+    ) {
+        use crate::test_support::{a_stored_start, ev, put_on_a_server};
+        let stream = "k-newest-start";
+        let any = ExpectedRevision::Any;
+        store.append(stream, any, &[ev("KWork", "{}")]).unwrap();
+        // Bytes that are no frame, though the envelope says they are.
+        let envelope = br#"{"zstd":true}"#.to_vec();
+        let damaged = a_stored_start(Uuid::new_v4(), b"{}".to_vec(), envelope);
+        put_on_a_server(conn, stream.to_string(), vec![damaged]);
+        for lookup in ["the one that links it", "one from its link"] {
+            let newest = store.last_position(stream, TYPE_SPAWN_REQUESTED);
+            assert_eq!(newest.unwrap(), Some(1), "{lookup}");
+            let marks = store.forward_pulls(&mark_stream(stream), 0);
+            let marks = marks.map(|mark| linked_revision(original(&mark.unwrap()).unwrap().into()));
+            assert_eq!(marks.collect::<Vec<_>>(), [Some(1)], "{lookup}");
+        }
     }
 
     /// A START ON A SERVER (spec 237): it takes under half its bytes in the stream, whichever append
     /// wrote it, and what is stored is no start to a rigger that hands it on as it is. One written
     /// with its data as it was reads the same beside it. One whose stored bytes are damaged fails each
     /// read that reaches it, naming the record, and no read that does not.
-    fn a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(store: &Store) {
+    fn a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(
+        store: &Store,
+        conn: &str,
+    ) {
         use crate::eventstore::contract::a_long_start;
+        use crate::test_support::{a_stored_start, put_on_a_server};
         use rigger_domain::spawn::{SpawnEvent, SpawnRequest, TYPE_SPAWN_REQUESTED};
         let stream = "k-starts";
         let starts = [0, 1, 2].map(|attempt| a_long_start("implementer", attempt));
@@ -1542,13 +2057,9 @@ mod tests {
         }
 
         // Put a start on the stream as its bytes are, past the adapter.
-        let put = |id: &str, data: Vec<u8>, envelope: Vec<u8>| {
-            let record = EventData::binary(TYPE_SPAWN_REQUESTED, data.into())
-                .id(event_id(id))
-                .metadata(envelope.into());
-            let opts = AppendToStreamOptions::default();
-            let put = store.client.append_to_stream(stream, &opts, record);
-            store.rt.block_on(put).unwrap();
+        let put = |id: &str, data, envelope| {
+            let start = a_stored_start(event_id(id), data, envelope);
+            put_on_a_server(conn, stream.to_string(), vec![start]);
         };
         let older = br#"{"meta":{},"valid_from_nanos":7000}"#;
         put(&starts[2].id, starts[2].data.clone(), older.to_vec());
@@ -1639,9 +2150,9 @@ mod tests {
         assert_eq!(store.read_all(at, forward, &filter).unwrap(), []);
         assert_eq!(store.read_all_page(at, &filter, 9).unwrap(), []);
         let elsewhere = Filter {
-            stream_prefix: Some("k-handed".to_string()),
+            stream_prefix: Some("k-as-recorded".to_string()),
         };
-        assert_eq!(store.read_all(0, forward, &elsewhere).unwrap().len(), 7);
+        assert_eq!(store.read_all(0, forward, &elsewhere).unwrap().len(), 3);
     }
 
     /// Spec 217, WHEN A RECORD WAS MADE: records appended as recorded, one of them in a group, read
@@ -1694,151 +2205,196 @@ mod tests {
         assert_eq!(newest.meta, copied[1].meta, "the group's newest member");
     }
 
-    /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read drives is filtered by
-    /// the SERVER, so every record that leaves it - on any stream - is of a type the selection
-    /// admits and never a system (`$`) type; the refused types never cross the wire, and the
-    /// adapter then keeps only the named stream's share.
-    fn the_server_hands_a_typed_read_only_the_selected_types(store: &Store) {
-        let at = |t: &str| Event::new(t, b"{}".to_vec());
-        store
-            .append(
-                "k-handed",
-                ExpectedRevision::Any,
-                &[at("KLesson"), at("KDerived"), at("KWork"), at("KDerived")],
-            )
-            .unwrap();
-        store
-            .append(
-                "k-handed-sibling",
-                ExpectedRevision::Any,
-                &[at("KWork"), at("KDerived"), at("KLesson")],
-            )
-            .unwrap();
-        let handed_over = |selection: TypeSelection| -> Vec<(String, String)> {
-            store.rt.block_on(async {
-                let mut rs = store
-                    .client
-                    .read_all(&typed_read_options(StreamPosition::Start, selection))
-                    .await
-                    .unwrap();
-                let mut out = Vec::new();
-                while let Some(ev) = rs.next().await.unwrap() {
-                    let rec = original(&ev).unwrap();
-                    if rec.stream_id().starts_with("k-handed") {
-                        out.push((rec.stream_id().to_string(), rec.event_type.clone()));
-                    }
-                    assert!(
-                        !rec.event_type.starts_with('$'),
-                        "no system record leaves the server: {}",
-                        rec.event_type
-                    );
-                }
-                out
-            })
-        };
-        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
-            v.iter()
-                .map(|(s, t)| (s.to_string(), t.to_string()))
-                .collect()
-        };
-        assert_eq!(
-            handed_over(TypeSelection::Only(&["KLesson", "KWork"])),
-            pairs(&[
-                ("k-handed", "KLesson"),
-                ("k-handed", "KWork"),
-                ("k-handed-sibling", "KWork"),
-                ("k-handed-sibling", "KLesson"),
-            ]),
-            "Only: the server hands over the named types alone"
-        );
-        let except = handed_over(TypeSelection::Except(&["KDerived"]));
-        assert_eq!(
-            except,
-            pairs(&[
-                ("k-handed", "KLesson"),
-                ("k-handed", "KWork"),
-                ("k-handed-sibling", "KWork"),
-                ("k-handed-sibling", "KLesson"),
-            ]),
-            "Except: the server never hands over a refused type"
-        );
-        let kept: Vec<String> = store
-            .read_stream_typed("k-handed", 1, TypeSelection::Except(&["KDerived"]))
-            .unwrap()
-            .into_iter()
-            .map(|e| e.type_)
-            .collect();
-        assert_eq!(
-            kept,
-            ["KWork"],
-            "the adapter keeps the named stream's share from the anchor event on"
-        );
-    }
-
-    /// The records a backward read hands back, newest first, as `(event type, revision)`.
-    fn newest_first<'a>(
-        records: &'a [(&'a str, u64)],
-    ) -> impl Iterator<Item = Result<(String, u64), kurrentdb::Error>> + 'a {
-        records.iter().map(|(t, r)| Ok((t.to_string(), *r)))
-    }
-
-    /// Spec 101 criterion 1, the KurrentDB half: the boundary scan answers the FIRST match of the
-    /// newest-first read and pulls nothing past it - a record after the match panics - so the
-    /// server read it drives stops there instead of walking the stream.
+    /// A READ OF EVERY TYPE EXCEPT SOME (spec 243) passes over the project's own stream from the
+    /// revision asked and nothing else, by the server's own count of the records it read; past the
+    /// stream's end and on no stream it reads empty, and a refused record is never opened.
     #[test]
-    fn the_boundary_scan_answers_the_first_match_and_pulls_nothing_past_it() {
-        let read = newest_first(&[("Work", 7), ("Work", 6), ("RunStarted", 5)]).chain(
-            std::iter::from_fn(|| -> Option<Result<(String, u64), kurrentdb::Error>> {
-                panic!("the scan pulled a record past the first match")
-            }),
-        );
-        assert_eq!(newest_of_type(read, "RunStarted").unwrap(), Some(5));
-        assert_eq!(
-            newest_of_type(newest_first(&[("RunStarted", 9)]), "RunStarted").unwrap(),
-            Some(9),
-            "the newest record itself is a match"
-        );
-        assert_eq!(
-            newest_of_type(
-                newest_first(&[("Work", 4), ("RunStarted", 3), ("RunStarted", 0)]),
-                "Work"
-            )
-            .unwrap(),
-            Some(4),
-            "any type answers its own newest revision"
-        );
-    }
-
-    /// A stream that never recorded the type, an empty stream, and a stream the server does not
-    /// know (at the open or mid-read) all have no boundary; any other server failure is an error
-    /// naming the lookup, never a fabricated boundary.
-    #[test]
-    fn the_boundary_scan_answers_none_for_an_absent_type_or_stream_and_errors_on_a_failure() {
-        assert_eq!(
-            newest_of_type(newest_first(&[("Work", 1), ("Work", 0)]), "RunStarted").unwrap(),
-            None
-        );
-        assert_eq!(
-            newest_of_type(newest_first(&[]), "RunStarted").unwrap(),
-            None
-        );
-        assert_eq!(
-            newest_of_type([Err(kurrentdb::Error::ResourceNotFound)], "RunStarted").unwrap(),
-            None
-        );
-        let mid_read_gone = newest_first(&[("Work", 3)])
-            .chain([Err(kurrentdb::Error::ResourceNotFound)])
-            .chain(newest_first(&[("RunStarted", 1)]));
-        assert_eq!(newest_of_type(mid_read_gone, "RunStarted").unwrap(), None);
-        let failed = newest_first(&[("Work", 3)])
-            .chain([Err(kurrentdb::Error::AccessDenied)])
-            .chain(newest_first(&[("RunStarted", 1)]));
-        match newest_of_type(failed, "RunStarted") {
-            Err(Error::Backend(msg)) => {
-                assert_eq!(msg, "kurrentdb: last position: Access denied error")
+    fn a_read_of_every_type_except_some_passes_over_its_own_stream_from_the_revision_alone() {
+        use crate::test_support::{
+            a_stored_start, put_on_a_server, records_the_server_read, with_kurrentdb,
+        };
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let any = ExpectedRevision::Any;
+            let of = |type_: &str| Event::new(type_, b"{}".to_vec());
+            store.append("k-own", any, &[of("KWork")]).unwrap();
+            for _ in 0..20 {
+                let batch = vec![of("KWork"); 1000];
+                store.append("k-other", any, &batch).unwrap();
             }
-            other => panic!("a server failure must be a backend error, got {other:?}"),
-        }
+            let three = [of("KWork"), of("KLesson"), of("KWork")];
+            store.append("k-own", any, &three).unwrap();
+            let read = |stream: &str, from, refused: &str| -> Vec<(Revision, String)> {
+                let refused = [refused];
+                let except = TypeSelection::Except(&refused);
+                let events = store.read_stream_typed(stream, from, except).unwrap();
+                events.into_iter().map(|e| (e.revision, e.type_)).collect()
+            };
+            let handed = |records: &[(Revision, &str)]| -> Vec<(Revision, String)> {
+                let owned = records.iter().map(|(r, t)| (*r, t.to_string()));
+                owned.collect()
+            };
+
+            let four = [(0, "KWork"), (1, "KWork"), (2, "KLesson"), (3, "KWork")];
+            for (stream, from, records) in [
+                ("k-own", 0, &four[..]),
+                // The other project's last record, 19,999 of its stream before it.
+                ("k-other", 19_999, &[(19_999, "KWork")]),
+            ] {
+                let before = records_the_server_read(conn);
+                for _ in 0..20 {
+                    assert_eq!(read(stream, from, "KDerived"), handed(records));
+                }
+                let passed = records_the_server_read(conn) - before;
+                assert!(
+                    passed < 20_000,
+                    "20 reads of {stream} from {from} passed over {passed} records"
+                );
+            }
+
+            for (stream, from) in [("k-own", 4), ("k-own", 100), ("k-none", 0), ("k-none", 3)] {
+                assert_eq!(read(stream, from, "KDerived"), [], "{stream} from {from}");
+            }
+
+            // A start whose stored bytes are no frame, though its envelope says they are.
+            store.append("k-damaged", any, &[of("KWork")]).unwrap();
+            let envelope = br#"{"zstd":true}"#.to_vec();
+            let damaged = a_stored_start(Uuid::new_v4(), b"{}".to_vec(), envelope);
+            put_on_a_server(conn, "k-damaged".to_string(), vec![damaged]);
+            store.append("k-damaged", any, &[of("KWork")]).unwrap();
+            assert_eq!(
+                read("k-damaged", 0, TYPE_SPAWN_REQUESTED),
+                handed(&[(0, "KWork"), (2, "KWork")])
+            );
+        });
+    }
+
+    /// A READ OF NAMED TYPES (spec 243) costs what it hands back, by the server's own count of the
+    /// records it read: on a log an older rigger wrote, once one read has linked it, whichever way it is
+    /// asked; and once that log has grown, from a revision past the mark, by the one read that links what
+    /// it grew by. Each read hands back its own stream's records of those types, whole.
+    #[test]
+    fn a_read_of_named_types_passes_over_the_log_once_and_then_only_what_it_hands_back() {
+        use crate::test_support::{ev, records_the_server_read, with_kurrentdb};
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let append = |stream: &str, events: &[Event]| {
+                for batch in events.chunks(1000) {
+                    store.append(stream, ExpectedRevision::Any, batch).unwrap();
+                }
+            };
+            let others = |count| -> Vec<Event> { (0..count).map(|_| ev("KWork", "{}")).collect() };
+            append(
+                "k-own",
+                &[
+                    ev("KWork", "{}"),
+                    ev("KRare", r#"{"id":"r1"}"#),
+                    ev("KLesson", r#"{"id":"l1"}"#),
+                    ev("KWork", "{}"),
+                    ev("KLesson", r#"{"id":"l2"}"#),
+                    ev("KRare", r#"{"id":"r2"}"#),
+                    ev("KRare", r#"{"id":"r1"}"#),
+                ],
+            );
+            append("k-own", &others(9_998));
+            append("k-other", &[ev("KRare", r#"{"id":"r1"}"#)]);
+            append("k-other", &others(9_999));
+            // What 20 reads, each through a store opened for it, have the server read.
+            let passed_by = |read: &dyn Fn(&Store, usize)| {
+                let before = records_the_server_read(conn);
+                for turn in 0..20 {
+                    read(&Store::open(conn).unwrap(), turn);
+                }
+                records_the_server_read(conn) - before
+            };
+
+            let whole = store.read_stream("k-own", 0, Direction::Forward).unwrap();
+            let at = |revisions: &[usize]| -> Vec<Event> {
+                revisions.iter().map(|&r| whole[r].clone()).collect()
+            };
+            let typed = |store: &Store, types: &[&str]| {
+                let only = TypeSelection::Only(types);
+                store.read_stream_typed("k-own", 0, only).unwrap()
+            };
+            assert_eq!(typed(&store, &["KRare"]), at(&[1, 5, 6]), "the first read");
+            let passed = passed_by(&|store, turn| match turn % 4 {
+                0 => assert_eq!(typed(store, &["KRare"]), at(&[1, 5, 6])),
+                1 => assert_eq!(typed(store, &["KRare", "KLesson"]), at(&[1, 2, 4, 5, 6])),
+                2 => assert_eq!(typed(store, &["KNever"]), []),
+                _ => {
+                    let held = store.read_by_record_id("k-own", &["KRare", "KLesson"], "r1");
+                    assert_eq!(held.unwrap(), at(&[1, 6]));
+                }
+            });
+            assert!(passed < 20_000, "20 reads passed over {passed} records");
+
+            append("k-own", &others(5_000));
+            append("k-own", &[ev("KRare", r#"{"id":"r3"}"#)]);
+            append("k-own", &others(5_000));
+            // The newest record linked is the last of `whole`.
+            let from = whole.len() as Revision - 1 + 1_000;
+            let rare = store.read_stream("k-own", 15_005, Direction::Forward);
+            let rare = &rare.unwrap()[..1];
+            assert_eq!((&rare[0].type_[..], rare[0].revision), ("KRare", 15_005));
+            let only = TypeSelection::Only(&["KRare"]);
+            let passed = passed_by(&|store, _| {
+                let read = store.read_stream_typed("k-own", from, only).unwrap();
+                assert_eq!(read, rare);
+            });
+            assert!(
+                passed < 50_000,
+                "20 reads from a revision past the mark passed over {passed} records"
+            );
+        });
+    }
+
+    /// A LOOKUP OF A TYPE'S NEWEST RECORD (spec 243), by the server's own count of the records it read:
+    /// once a linked log has grown, the first lookup links what it grew by and no other passes over it
+    /// again, whether the type is old or was never recorded; and with 99 records past the mark, one
+    /// fewer than it links, a lookup has the server read those, the mark and the stream's last record.
+    #[test]
+    fn a_lookup_of_a_types_newest_record_passes_over_what_a_log_grew_by_once() {
+        use crate::test_support::{ev, records_the_server_read, with_kurrentdb};
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let grow = |count: usize| {
+                let work: Vec<Event> = (0..count).map(|_| ev("KWork", "{}")).collect();
+                for batch in work.chunks(1000) {
+                    store.append("k-own", ExpectedRevision::Any, batch).unwrap();
+                }
+            };
+            let start = [ev("KWork", "{}"), ev("KRare", "{}")];
+            store
+                .append("k-own", ExpectedRevision::NoStream, &start)
+                .unwrap();
+            grow(98);
+            let only = TypeSelection::Only(&["KRare"]);
+            let linked = store.read_stream_typed("k-own", 0, only).unwrap();
+            assert_eq!(linked.len(), 1, "the read that links the start");
+
+            grow(10_000);
+            let before = records_the_server_read(conn);
+            for turn in 0..40 {
+                let (type_, newest) = [("KRare", Some(1)), ("KNever", None)][turn % 2];
+                let store = Store::open(conn).unwrap();
+                assert_eq!(store.last_position("k-own", type_).unwrap(), newest);
+            }
+            let passed = records_the_server_read(conn) - before;
+            assert!(passed < 50_000, "40 lookups passed over {passed} records");
+
+            grow(99);
+            for (type_, newest, most) in [
+                ("KNever", None, 101),
+                // Its link too.
+                ("KRare", Some(1), 102),
+                ("KWork", Some(10_198), 101),
+            ] {
+                let before = records_the_server_read(conn);
+                assert_eq!(store.last_position("k-own", type_).unwrap(), newest);
+                let passed = records_the_server_read(conn) - before;
+                assert!(passed <= most, "{type_}: {passed} records, {most} at most");
+            }
+        });
     }
 
     /// The records a forward `$all` read hands back, oldest first, as `(commit, the type of the
@@ -1948,7 +2504,11 @@ mod tests {
             let _guard = rt.enter();
             Client::new(settings).unwrap()
         };
-        Store { client, rt }
+        Store {
+            client,
+            rt,
+            links_after: LINKED_AFTER,
+        }
     }
 
     /// `result` is the backend error an unreachable server surfaces, naming `step`.
@@ -1971,6 +2531,21 @@ mod tests {
             unreachable_store().last_position("run", "RunStarted"),
             "kurrentdb: last position: ",
         );
+    }
+
+    /// A typed read that the server fails names the typed read, whichever types it asks for and from the
+    /// stream's start and a later revision alike.
+    #[test]
+    fn a_typed_read_reports_an_unreachable_server_as_a_typed_read() {
+        for selection in [TypeSelection::Only(&["E"]), TypeSelection::Except(&["E"])] {
+            for from in [0, 3] {
+                assert_names_step(
+                    &format!("the read of {selection:?} from {from}"),
+                    unreachable_store().read_stream_typed("run", from, selection),
+                    "kurrentdb: read typed: ",
+                );
+            }
+        }
     }
 
     /// What a stand-in server does with one connection made to it.
@@ -2928,5 +3503,852 @@ mod group_links {
             (head.position, head.meta.get("gen").map(String::as_str)),
             (109, Some("h2"))
         );
+    }
+}
+
+/// The steps of a read of named types, of a lookup of a type's newest record and of the linking ([`ByType`])
+/// are pinned WITHOUT a server (spec 243): what each answers whatever part of the log is linked, when and
+/// from where it links, and that no order of two readers' calls, and no end a linking comes to, leaves a link twice, out of order
+/// or missing below the mark.
+#[cfg(test)]
+mod type_links {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::ops::Range;
+    use std::sync::Condvar;
+
+    /// The project's stream.
+    const OWN: &str = "proj-a-run";
+
+    /// A record as the in-memory server holds it.
+    #[derive(Clone)]
+    struct Stored {
+        stream: String,
+        id: Uuid,
+        event_type: String,
+        data: Vec<u8>,
+        custom_metadata: Vec<u8>,
+        commit: u64,
+        revision: u64,
+    }
+
+    impl<'a> From<&'a Stored> for Record<'a> {
+        fn from(stored: &'a Stored) -> Self {
+            Record {
+                stream: &stored.stream,
+                id: stored.id,
+                event_type: &stored.event_type,
+                data: &stored.data,
+                custom_metadata: &stored.custom_metadata,
+                created: SystemTime::UNIX_EPOCH,
+                commit: stored.commit,
+                revision: stored.revision,
+            }
+        }
+    }
+
+    /// The streams of an in-memory server, and what it was asked for.
+    #[derive(Clone, Default)]
+    struct Log {
+        streams: BTreeMap<String, Vec<Stored>>,
+        /// How many records it holds, each at the commit this was when it came.
+        held: u64,
+        /// How many records the forward reads of a project's stream passed over.
+        passed: usize,
+        /// How many appends it was asked for.
+        appends: usize,
+        /// Which of them, counted from 0, it refuses.
+        refuses: Range<usize>,
+        /// How many of them met another end than the one they expected.
+        conflicts: usize,
+        /// Whose call it takes next, where two readers share it ([`Reader::call`]).
+        order: VecDeque<usize>,
+        /// The readers that are done.
+        done: Vec<usize>,
+        /// The revision of the project's stream at which a forward read of it fails, if any does.
+        breaks: Option<u64>,
+    }
+
+    impl Log {
+        /// A log whose own stream holds a record of each of `types`, in order, as an older rigger wrote it.
+        fn of<'t>(types: impl IntoIterator<Item = &'t str>) -> Self {
+            let mut log = Log::default();
+            log.grow(OWN, types);
+            log
+        }
+
+        /// A record of each of `types` lands on `stream`, in order, and no link.
+        fn grow<'t>(&mut self, stream: &str, types: impl IntoIterator<Item = &'t str>) {
+            for type_ in types {
+                let data = format!(r#"{{"n":{}}}"#, self.held).into_bytes();
+                self.put(stream, type_, Uuid::new_v4(), data, Envelope::default());
+            }
+        }
+
+        fn put(&mut self, stream: &str, type_: &str, id: Uuid, data: Vec<u8>, envelope: Envelope) {
+            let records = self.streams.entry(stream.to_string()).or_default();
+            records.push(Stored {
+                stream: stream.to_string(),
+                id,
+                event_type: type_.to_string(),
+                data,
+                custom_metadata: serde_json::to_vec(&envelope).unwrap(),
+                commit: self.held,
+                revision: records.len() as u64,
+            });
+            self.held += 1;
+        }
+
+        fn records(&self, stream: &str) -> &[Stored] {
+            self.streams.get(stream).map_or(&[], Vec::as_slice)
+        }
+
+        /// One append as a server takes it: all of it, or none where it is refused or the stream ends
+        /// elsewhere than expected.
+        fn append(
+            &mut self,
+            stream: &str,
+            expected: ExpectedRevision,
+            events: &[Event],
+        ) -> Result<(), Error> {
+            self.appends += 1;
+            if self.refuses.contains(&(self.appends - 1)) {
+                return Err(Error::Backend("refused".into()));
+            }
+            let actual = self.records(stream).len() as Revision - 1;
+            if !expected.admits(actual) {
+                self.conflicts += 1;
+                return Err(Error::Conflict {
+                    stream: stream.to_string(),
+                    expected,
+                    actual,
+                });
+            }
+            for event in events {
+                let envelope = Envelope {
+                    meta: event.meta.clone(),
+                    ..Default::default()
+                };
+                let (id, data) = (event_id(&event.id), event.data.clone());
+                self.put(stream, &event.type_, id, data, envelope);
+            }
+            Ok(())
+        }
+
+        /// What a read of `types` from `from` answers: the project's stream cut to them.
+        fn cut(&self, from: Revision, types: &[&str]) -> Vec<Event> {
+            let asked = self.records(OWN).iter().filter(|stored| {
+                stored.revision as Revision >= from && types.contains(&&stored.event_type[..])
+            });
+            let events = asked.map(|stored| to_event(stored, &Filter::default()).unwrap());
+            events.map(Option::unwrap).collect()
+        }
+
+        /// The revisions the links of `stream` name, in order.
+        fn named(&self, stream: &str) -> Vec<Revision> {
+            let links = self.records(stream).iter();
+            links.map(|l| linked_revision(l.into()).unwrap()).collect()
+        }
+
+        /// The mark, once what it says is held true: the links of each type name its first records, each
+        /// once and in order, and every one up to the mark; those of the pages name the last record of each
+        /// page so; the mark and each page say how many links name a record before any revision of theirs;
+        /// and no other stream is a type's.
+        fn mark(&self, case: &str) -> Revision {
+            let marks = self.records(&mark_stream(OWN)).iter();
+            let pages = self.records(&pages_stream(OWN)).iter();
+            let says = |link: &Stored| Page::of(link.into()).expect("a page");
+            let mark = marks.last().map_or_else(Page::none, says);
+            let mut of_links: BTreeMap<String, Vec<Revision>> = BTreeMap::new();
+            for stored in self.records(OWN) {
+                let at = stored.revision as Revision;
+                let links = type_stream(OWN, &stored.event_type);
+                of_links.entry(links).or_default().push(at);
+                if (at + 1) % PAGE == 0 {
+                    of_links.entry(pages_stream(OWN)).or_default().push(at);
+                }
+            }
+            for page in pages.map(says).chain([mark.clone()]) {
+                for (type_, at) in self
+                    .records(OWN)
+                    .iter()
+                    .map(|r| (&r.event_type, r.revision))
+                {
+                    let at = at as Revision;
+                    if (page.end.max(0) / PAGE * PAGE..=page.end).contains(&at) {
+                        for from in [at, at + 1] {
+                            let records = of_links[&type_stream(OWN, type_)].iter();
+                            let before = records.filter(|named| **named < from).count() as Revision;
+                            assert_eq!(page.links_before(type_, from), before, "{case}: {type_}");
+                        }
+                    }
+                }
+            }
+            let linked = |stream: &&String| stream.starts_with(&type_stream(OWN, ""));
+            for links in self.streams.keys().filter(linked) {
+                assert!(of_links.contains_key(links), "{case}: {links}");
+            }
+            for (links, records) in of_links {
+                let held = self.named(&links);
+                assert!(records.starts_with(&held), "{case}: {links}: {held:?}");
+                let marked = records.iter().filter(|at| **at <= mark.end);
+                assert!(
+                    marked.count() <= held.len(),
+                    "{case}: {links} below the mark"
+                );
+            }
+            mark.end
+        }
+    }
+
+    /// An in-memory server that two readers may share, each call of theirs taken in the log's `order`.
+    struct Server {
+        log: Mutex<Log>,
+        taken: Condvar,
+    }
+
+    /// One reader of a server.
+    struct Reader<'a> {
+        server: &'a Server,
+        me: usize,
+    }
+
+    impl Reader<'_> {
+        /// `asks` of the log, once every call ordered before this reader's next one was taken: a reader
+        /// that is done has none left.
+        fn call<T>(&self, asks: impl FnOnce(&mut Log) -> T) -> T {
+            let mut log = self.server.log.lock().unwrap();
+            while let Some(&next) = log.order.front() {
+                if next == self.me {
+                    log.order.pop_front();
+                    break;
+                }
+                if log.done.contains(&next) {
+                    log.order.pop_front();
+                } else {
+                    log = self.server.taken.wait(log).unwrap();
+                }
+            }
+            let answer = asks(&mut log);
+            self.server.taken.notify_all();
+            answer
+        }
+    }
+
+    impl Streams for Reader<'_> {
+        type Stored = Stored;
+
+        fn one(
+            &self,
+            stream: &str,
+            at: StreamPosition<u64>,
+        ) -> Result<Option<Stored>, kurrentdb::Error> {
+            Ok(self.call(|log| {
+                let records = log.records(stream);
+                let record = match at {
+                    StreamPosition::Start => records.first(),
+                    StreamPosition::Position(at) => records.get(at as usize),
+                    StreamPosition::End => records.last(),
+                };
+                record.cloned()
+            }))
+        }
+
+        fn forward(
+            &self,
+            stream: &str,
+            from: Revision,
+        ) -> impl Iterator<Item = Result<Stored, kurrentdb::Error>> {
+            let records = self.call(|log| log.records(stream).to_vec());
+            let records = records.into_iter().skip(from.max(0) as usize);
+            records.map(|stored| {
+                let mut log = self.server.log.lock().unwrap();
+                log.passed += 1;
+                if log.breaks == Some(stored.revision) {
+                    return Err(kurrentdb::Error::AccessDenied);
+                }
+                Ok(stored)
+            })
+        }
+
+        fn linked(
+            &self,
+            stream: &str,
+            first: Revision,
+            count: Revision,
+        ) -> impl Iterator<Item = Result<Stored, kurrentdb::Error>> {
+            let named = self.call(|log| {
+                let links = log.named(stream);
+                let asked = &links[first as usize..(first + count) as usize];
+                let records = asked
+                    .iter()
+                    .map(|at| log.records(OWN)[*at as usize].clone());
+                records.collect::<Vec<_>>()
+            });
+            named.into_iter().map(Ok)
+        }
+
+        fn append_each(
+            &self,
+            appends: Vec<(String, ExpectedRevision, Vec<Event>)>,
+        ) -> Result<(), Error> {
+            let landed: Vec<_> = (appends.iter())
+                .map(|(stream, expected, events)| {
+                    self.call(|log| log.append(stream, *expected, events))
+                })
+                .collect();
+            landed.into_iter().collect()
+        }
+    }
+
+    impl Server {
+        fn holding(log: Log) -> Self {
+            Server {
+                log: Mutex::new(log),
+                taken: Condvar::new(),
+            }
+        }
+
+        /// What the steps `asks` takes answer the reader `me`, which links once it has passed over
+        /// `links_after` records.
+        fn asked_by<T>(
+            &self,
+            me: usize,
+            links_after: usize,
+            asks: impl FnOnce(&ByType<Reader>) -> T,
+        ) -> T {
+            asks(&ByType {
+                server: &Reader { server: self, me },
+                stream: OWN,
+                links_after,
+            })
+        }
+
+        /// What that reader is handed of `types` from `from`.
+        fn read_by(
+            &self,
+            me: usize,
+            links_after: usize,
+            from: Revision,
+            types: &[&str],
+        ) -> Result<Vec<Event>, kurrentdb::Error> {
+            self.asked_by(me, links_after, |by_type| by_type.read(from, types))
+        }
+    }
+
+    impl Log {
+        /// What the steps `asks` takes answer one reader, and how many records of the project's stream it
+        /// passed over outside its links; the log is then as the reader left it.
+        fn asked<T>(
+            &mut self,
+            links_after: usize,
+            asks: impl FnOnce(&ByType<Reader>) -> T,
+        ) -> (T, usize) {
+            self.passed = 0;
+            let server = Server::holding(std::mem::take(self));
+            let answer = server.asked_by(0, links_after, asks);
+            *self = server.log.into_inner().unwrap();
+            (answer, self.passed)
+        }
+
+        /// [`Log::asked`] of one read of `types` from `from`.
+        fn read(
+            &mut self,
+            links_after: usize,
+            from: Revision,
+            types: &[&str],
+        ) -> (Result<Vec<Event>, String>, usize) {
+            let (read, passed) = self.asked(links_after, |by_type| by_type.read(from, types));
+            (read.map_err(|e| e.to_string()), passed)
+        }
+
+        /// [`Log::asked`] of one lookup of the newest record of `type_`.
+        fn look_up(&mut self, links_after: usize, type_: &str) -> (Option<Revision>, usize) {
+            let (newest, passed) = self.asked(links_after, |by_type| by_type.newest(type_));
+            (newest.unwrap(), passed)
+        }
+
+        /// What a lookup of `type_` answers: the revision of the last record of it in the project's stream.
+        fn newest(&self, type_: &str) -> Option<Revision> {
+            self.cut(0, &[type_]).last().map(|event| event.revision)
+        }
+
+        /// The log once its records are linked, in as many appends as the server takes before it refuses.
+        fn linked_by(mut self, appends: usize) -> Self {
+            self.refuses = self.appends + appends..usize::MAX;
+            self.read(1, 0, &["A"]).0.unwrap();
+            self.refuses = 0..0;
+            self
+        }
+    }
+
+    /// `count` records, mostly of type A, each third one a B.
+    fn grown(count: usize) -> impl Iterator<Item = &'static str> {
+        (0..count).map(|n| if n % 3 == 2 { "B" } else { "A" })
+    }
+
+    #[test]
+    fn a_types_links_the_mark_and_the_pages_stand_in_streams_named_for_the_projects() {
+        let own = "proj-x-rigger";
+        assert_eq!(
+            type_stream(own, "DecisionMade"),
+            "rigger-type/proj-x-rigger/DecisionMade"
+        );
+        assert_eq!(mark_stream(own), "rigger-typed/proj-x-rigger");
+        assert_eq!(pages_stream(own), "rigger-type-pages/proj-x-rigger");
+    }
+
+    /// WHEN A READ LINKS: once it has passed over 100 records after the mark, all of them from right
+    /// after it, and a read after it passes over none. Each row is how many records stand after the mark,
+    /// how far past the mark the read is asked from and whether it links, where one that does not appends
+    /// nothing; over a log with no mark, whose mark is before its first record, and over one whose mark
+    /// stands a few records before a thousand, and over each again once it has linked.
+    #[test]
+    fn a_read_links_the_stretch_after_the_mark_once_it_has_passed_over_a_hundred_records() {
+        for (after, past, links) in [
+            (99, 0, false),
+            (99, 1, false),
+            (100, -1, true),
+            (100, 0, true),
+            (100, 1, true),
+            (100, 2, false),
+            (101, 2, true),
+            (101, 3, false),
+        ] {
+            for standing in [0, 950] {
+                let mut log = Log::of(grown(standing));
+                log.read(1, 0, &["B"]).0.unwrap();
+                for before in [standing, standing + after] {
+                    let case = format!("{after} after {before}, from {past} past the mark");
+                    log.grow(OWN, grown(after));
+                    let mark = before as Revision - 1;
+                    assert_eq!(log.mark(&case), mark, "{case}: premise");
+                    let appends = log.appends;
+                    let from = mark + past;
+                    let asked = after - (past.max(1) - 1) as usize;
+                    let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
+                    assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
+                    // One from later than right after the mark reads on from the mark itself.
+                    let again = if links && past > 1 { after } else { 0 };
+                    assert_eq!(passed, asked + again, "{case}");
+                    assert_eq!(log.appends > appends, links, "{case}");
+
+                    let marked = if links {
+                        mark + after as Revision
+                    } else {
+                        mark
+                    };
+                    assert_eq!(log.mark(&case), marked, "{case}");
+                    let appends = log.appends;
+                    let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
+                    assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
+                    assert_eq!(passed, if links { 0 } else { asked }, "{case}");
+                    assert_eq!(log.appends, appends, "{case}");
+                    if !links {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A linking goes 1,000 records at a time, counted from the mark it goes on from, moving the mark after
+    /// each, and the rest at its end. Each row is how many records are linked before, how many stand after
+    /// them, and the marks.
+    #[test]
+    fn a_log_is_linked_a_thousand_records_at_a_time() {
+        for (before, after, marks) in [
+            (0, 1_000, &[999][..]),
+            (0, 1_001, &[999, 1_000]),
+            (0, 2_500, &[999, 1_999, 2_499]),
+            (950, 1_000, &[949, 1_949]),
+            (950, 1_100, &[949, 1_949, 2_049]),
+        ] {
+            let mut log = Log::of(grown(before));
+            log.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+            log.grow(OWN, grown(after));
+            let (_, passed) = log.read(LINKED_AFTER, 0, &["A"]);
+            assert_eq!(passed, after, "one pass over what stands after the mark");
+            assert_eq!(log.named(&mark_stream(OWN)), marks);
+            assert_eq!(log.mark("linked"), (before + after) as Revision - 1);
+        }
+    }
+
+    /// The short logs every answer is the same on: each with the mark it has and what part of it is linked.
+    fn logs() -> Vec<(Log, Revision, &'static str)> {
+        let types = ["A", "B", "A", "C", "B", "A"];
+        let linked = || Log::of(types).linked_by(4);
+        let with = |mut log: Log, stream: &str| {
+            log.grow(stream, types);
+            log
+        };
+        let mut shared = Log::default();
+        for stream in ["proj-b-run", OWN, "proj-b-run", OWN] {
+            shared.grow(stream, types);
+        }
+        // The mark of a slower reader, moved back after a quicker one's.
+        let mut moved_back = with(linked(), OWN).linked_by(4);
+        let back = moved_back.records(&mark_stream(OWN))[0].clone();
+        let (id, meta) = (Uuid::new_v4(), envelope(&back.custom_metadata));
+        moved_back.put(&mark_stream(OWN), "$>", id, back.data, meta);
+        let logs = vec![
+            (Log::default(), -1, "an empty log"),
+            (Log::of(types), -1, "one with no links"),
+            (linked(), 5, "one linked whole"),
+            (with(linked(), OWN), 5, "one linked in part"),
+            (Log::of(types).linked_by(2), -1, "links and no mark yet"),
+            (
+                with(with(linked(), OWN).linked_by(1), OWN),
+                5,
+                "links past the mark, and an older rigger's records after them",
+            ),
+            (moved_back, 5, "a mark that says less than is true"),
+            (shared.clone(), -1, "two projects, none linked"),
+            (with(shared.linked_by(4), OWN), 11, "two, one linked"),
+        ];
+        for (log, mark, case) in &logs {
+            assert_eq!(log.mark(case), *mark, "{case}: premise");
+        }
+        logs
+    }
+
+    /// THE SAME ANSWERS: whatever part of a log is linked, a read from each revision hands back the
+    /// project's stream from there cut to the types asked, whole, whether or not it links, and so does
+    /// the read after it.
+    #[test]
+    fn a_read_hands_back_the_stream_from_its_revision_cut_to_its_types_whatever_is_linked() {
+        for (log, mark, case) in logs() {
+            let end = log.records(OWN).len() as Revision;
+            for links_after in [1, 4, LINKED_AFTER] {
+                for from in -1..=end + 1 {
+                    for asked in [&["A"][..], &["B", "C"], &["C", "A", "C"], &["Never"], &[]] {
+                        let case = format!("{case}: {asked:?} from {from}, linking {links_after}");
+                        let mut log = log.clone();
+                        for read in ["first", "second"] {
+                            let (handed, _) = log.read(links_after, from, asked);
+                            assert_eq!(handed.unwrap(), log.cut(from, asked), "{read}, {case}");
+                            assert!(log.mark(&case) >= mark, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// So a lookup answers a type's newest record, before the mark or after it, and where its link stands
+    /// past a mark not yet moved, as each type's does under the mark that says less than is true; and so
+    /// does the lookup after it, the first one having linked or not.
+    #[test]
+    fn a_lookup_answers_the_newest_record_of_its_type_whatever_is_linked() {
+        for (log, mark, case) in logs() {
+            for links_after in [1, 4, LINKED_AFTER] {
+                for asked in ["A", "B", "C", "Never"] {
+                    let case = format!("{case}: {asked}, linking {links_after}");
+                    let mut log = log.clone();
+                    for lookup in ["first", "second"] {
+                        let (newest, _) = log.look_up(links_after, asked);
+                        assert_eq!(newest, log.newest(asked), "{lookup}, {case}");
+                        assert!(log.mark(&case) >= mark, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// WHEN A LOOKUP LINKS: where the type is none of the 99 newest records and more stand after the mark,
+    /// and then whole from the mark, so a lookup after it passes over none; else it appends nothing and
+    /// passes over those alone. Each row is how many records stand after the mark, which of them, counted
+    /// from the newest, is the newest of the type, if any is, how many the lookup passes over and whether
+    /// it links; over a log with no mark, and over one whose mark stands past two pages and
+    /// that holds the type at its start.
+    #[test]
+    fn a_lookup_links_the_stretch_after_the_mark_where_it_would_pass_over_a_hundred_records() {
+        for (after, at, passed, links) in [
+            (0, None, 0, false),
+            (1, None, 1, false),
+            (1, Some(1), 1, false),
+            (99, None, 99, false),
+            (99, Some(99), 99, false),
+            (100, Some(1), 99, false),
+            (100, Some(99), 99, false),
+            (100, Some(100), 99 + 100, true),
+            (100, None, 99 + 100, true),
+            (1_250, Some(50), 99, false),
+            (1_250, Some(700), 99 + 1_250, true),
+            (1_250, None, 99 + 1_250, true),
+        ] {
+            for standing in [0, 250] {
+                let case = format!("{after} after {standing}, the newest at {at:?}");
+                let start = (0..standing).map(|n| if n == 0 { "Rare" } else { "A" });
+                let mut log = Log::of(start);
+                log.read(1, 0, &["A"]).0.unwrap();
+                let rare = |n| if Some(after - n) == at { "Rare" } else { "A" };
+                log.grow(OWN, (0..after).map(rare));
+                let mark = standing as Revision - 1;
+                assert_eq!(log.mark(&case), mark, "{case}: premise");
+
+                let newest = match at {
+                    Some(at) => Some((standing + after - at) as Revision),
+                    None => (standing > 0).then_some(0),
+                };
+                let appends = log.appends;
+                assert_eq!(
+                    log.look_up(LINKED_AFTER, "Rare"),
+                    (newest, passed),
+                    "{case}"
+                );
+                assert_eq!(log.appends > appends, links, "{case}");
+                let marked = if links {
+                    mark + after as Revision
+                } else {
+                    mark
+                };
+                assert_eq!(log.mark(&case), marked, "{case}");
+
+                let appends = log.appends;
+                let passed = if links { 0 } else { passed };
+                assert_eq!(
+                    log.look_up(LINKED_AFTER, "Rare"),
+                    (newest, passed),
+                    "{case}"
+                );
+                assert_eq!(log.appends, appends, "{case}");
+            }
+        }
+    }
+
+    /// A lookup whose read of the stream fails on the way is that failure, never an older record it had
+    /// met, whether or not it would have linked first.
+    #[test]
+    fn a_lookup_whose_read_fails_on_the_way_is_an_error_and_no_older_record() {
+        for links_after in [1, LINKED_AFTER] {
+            let mut log = Log::of(["A", "B", "A"]);
+            log.breaks = Some(1);
+            let (newest, _) = log.asked(links_after, |by_type| by_type.newest("A"));
+            let said = newest.unwrap_err().to_string();
+            assert_eq!(said, "Access denied error", "linking {links_after}");
+        }
+    }
+
+    /// The same over three pages, two of them whole, and a tail past the mark: a read from each revision,
+    /// whichever page it is in, is handed the links of its types from there on and passes over no record of
+    /// the stream but the tail. So it is for one of a type recorded in the first page alone.
+    #[test]
+    fn a_read_from_any_page_is_handed_its_types_links_from_there_on_and_passes_over_the_tail_alone()
+    {
+        let types = (0..240).map(|n| match n {
+            n if n < 60 && n % 20 == 7 => "Early",
+            n if n % 3 == 2 => "B",
+            _ => "A",
+        });
+        let mut log = Log::of(types);
+        log.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+        log.grow(OWN, ["A", "Late", "B"]);
+        assert_eq!(log.mark("premise"), 239);
+        assert_eq!(log.named(&pages_stream(OWN)), [99, 199]);
+        for from in 0..=244 {
+            for asked in [&["A"][..], &["Early", "B"], &["Late", "Never", "Early"]] {
+                let (handed, passed) = log.read(LINKED_AFTER, from, asked);
+                assert_eq!(
+                    handed.unwrap(),
+                    log.cut(from, asked),
+                    "{asked:?} from {from}"
+                );
+                let tail = 243 - from.max(240);
+                assert_eq!(passed as Revision, tail.max(0), "{asked:?} from {from}");
+            }
+        }
+        assert_eq!(log.appends, 5, "the pages, A, B, Early and the mark");
+    }
+
+    /// AN INDEX THAT DOES NOT ADD UP IS NOT USED: where the mark, or the page a read needs, says less than
+    /// every record up to its revision or nothing that reads, or another page stands in its place, the
+    /// read is answered from the stream, and hands back every record. So is a lookup of a type's newest.
+    #[test]
+    fn a_mark_or_a_page_that_does_not_account_for_each_record_costs_a_read_no_record() {
+        let mut whole = Log::of(grown(250));
+        whole.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+        let (marks, pages) = (mark_stream(OWN), pages_stream(OWN));
+        for (stream, at) in [(&marks, 0), (&pages, 0), (&pages, 1)] {
+            let link = whole.records(stream)[at].clone();
+            let saying = |says: &dyn Fn(&mut BTreeMap<String, String>)| {
+                let mut envelope = envelope(&link.custom_metadata);
+                says(&mut envelope.meta);
+                let custom_metadata = serde_json::to_vec(&envelope).unwrap();
+                Stored {
+                    custom_metadata,
+                    ..link.clone()
+                }
+            };
+            let other = whole.records(&pages)[1 - at].clone();
+            for (damage, link) in [
+                ("short", saying(&|types| drop(types.remove("B")))),
+                (
+                    "unreadable",
+                    saying(&|types| drop(types.insert("B".into(), "33 x".into()))),
+                ),
+                ("silent", saying(&BTreeMap::clear)),
+                ("another", other),
+            ] {
+                let mut log = whole.clone();
+                log.streams.get_mut(stream).unwrap()[at] = link;
+                for from in [0, 1, 99, 100, 101, 199, 200, 249, 250] {
+                    for asked in [&["A"][..], &["B", "A"]] {
+                        let case = format!("{damage} at {at} of {stream}: {asked:?} from {from}");
+                        let (handed, _) = log.clone().read(LINKED_AFTER, from, asked);
+                        assert_eq!(handed.unwrap(), log.cut(from, asked), "{case}");
+                    }
+                }
+                for asked in ["A", "B", "Never"] {
+                    let case = format!("{damage} at {at} of {stream}: the newest {asked}");
+                    let (newest, _) = log.clone().look_up(LINKED_AFTER, asked);
+                    assert_eq!(newest, log.newest(asked), "{case}");
+                }
+            }
+        }
+    }
+
+    /// A LINKING THAT ENDS ANYWHERE: with the appends from any one on refused, as where the reader was
+    /// stopped there, or any one of them alone, the read answers as it does, the record reads the same,
+    /// and the next read links the rest. So for a read from before the mark's place, for one from later,
+    /// and for a lookup of a type's newest record, in each part the linking may have reached.
+    #[test]
+    fn a_linking_stopped_after_any_append_leaves_the_record_as_it_reads_and_the_next_finishes_it() {
+        // A type met at each step, one at each but the last, and one in the middle alone.
+        let types = (0..2_100).map(|n| match n {
+            1_500 => "C",
+            n if n % 3 == 2 && n < 2_000 => "B",
+            _ => "A",
+        });
+        let whole = Log::of(types);
+        // The pages, A, B and the mark; the pages, A, B, C and the mark; the pages, A and the mark.
+        const APPENDS: usize = 12;
+        let asked = ["B", "C"];
+        let reads = [0, 1_200].map(Ok);
+        for links in reads.into_iter().chain(["B", "C", "Never"].map(Err)) {
+            let alone = (0..APPENDS).map(|at| at..at + 1);
+            for refuses in (0..=APPENDS).map(|at| at..usize::MAX).chain(alone) {
+                let case = format!("{links:?}, refusing {refuses:?}");
+                let mut log = whole.clone();
+                log.refuses = refuses.clone();
+                match links {
+                    Ok(from) => {
+                        let (read, _) = log.read(LINKED_AFTER, from, &asked);
+                        assert_eq!(read.unwrap(), log.cut(from, &asked), "{case}");
+                    }
+                    Err(type_) => {
+                        let (newest, _) = log.look_up(LINKED_AFTER, type_);
+                        assert_eq!(newest, log.newest(type_), "{case}");
+                    }
+                }
+                let mark = match refuses.start {
+                    0..4 => NO_STREAM,
+                    4..9 => 999,
+                    9..12 => 1_999,
+                    _ => 2_099,
+                };
+                assert_eq!(log.mark(&case), mark, "{case}");
+
+                log.refuses = 0..0;
+                let (read, _) = log.read(LINKED_AFTER, 0, &asked);
+                assert_eq!(read.unwrap(), log.cut(0, &asked), "{case}");
+                assert_eq!(log.mark(&case), 2_099, "{case}");
+                let linked = type_stream(OWN, "A");
+                assert_eq!(log.records(&linked).len(), log.cut(0, &["A"]).len());
+            }
+        }
+    }
+
+    /// TWO READERS AT ONCE, one of them from a later revision, each linking the same records, with their
+    /// calls taken in every order there is: both answer rightly, no link stands twice or out of order,
+    /// and the next read finds every record linked or links it.
+    #[test]
+    fn two_readers_that_link_at_once_answer_rightly_and_leave_each_link_once_in_every_order() {
+        two_readers_link_in_every_order(Log::of(["A", "B", "B", "A"]), 0);
+        // One type, and a page that ends among the records both link.
+        let mut paged = Log::of(vec!["B"; 98]).linked_by(2);
+        paged.grow(OWN, vec!["B"; 4]);
+        two_readers_link_in_every_order(paged, 98);
+    }
+
+    /// Two readers of `log`, one from `start`, right after its mark, and one from two records later, with
+    /// their calls taken in every order there is.
+    fn two_readers_link_in_every_order(log: Log, start: Revision) {
+        // Each reads the mark and the stream, where the two streams of links end, and appends to both and
+        // then the mark; the later one reads the stream again, from the mark.
+        let readers = [(start, 7), (start + 2, 8)];
+        for (me, (from, calls)) in readers.into_iter().enumerate() {
+            let mut alone = log.clone();
+            alone.order = VecDeque::from(vec![me; 99]);
+            let server = Server::holding(alone);
+            server.read_by(me, 1, from, &["B"]).unwrap();
+            let order = &server.log.lock().unwrap().order;
+            assert_eq!(99 - order.len(), calls, "premise: the calls of reader {me}");
+        }
+        let calls = readers.map(|(_, calls)| calls).iter().sum::<usize>();
+        let orders =
+            (0..1_u32 << calls).filter(|order| order.count_ones() as usize == readers[1].1);
+        let mut conflicts = 0;
+        for order in orders {
+            let mut log = log.clone();
+            log.order = (0..calls)
+                .map(|call| (order >> call & 1) as usize)
+                .collect();
+            let case = format!("{:?}", log.order);
+            let server = Server::holding(log);
+            let read = |me: usize| {
+                let read = server.read_by(me, 1, readers[me].0, &["B"]);
+                server.log.lock().unwrap().done.push(me);
+                server.taken.notify_all();
+                read.unwrap()
+            };
+            let (first, later) = std::thread::scope(|scope| {
+                let later = scope.spawn(|| read(1));
+                (read(0), later.join().unwrap())
+            });
+            let mut log = server.log.into_inner().unwrap();
+            assert_eq!(first, log.cut(start, &["B"]), "{case}");
+            assert_eq!(later, log.cut(start + 2, &["B"]), "{case}");
+            log.mark(&case);
+            conflicts += log.conflicts;
+            log.order.clear();
+            assert_eq!(log.read(1, start, &["B"]).0.unwrap(), first, "{case}");
+            assert_eq!(log.mark(&case), start + 3, "{case}");
+        }
+        assert!(conflicts > 0, "premise: in some order one was quicker");
+    }
+
+    /// A RECORD THAT DOES NOT OPEN fails the reads that hand it over, naming the first of them, and no
+    /// other: one pulled only to be linked, or to find where a read of links ends, is not opened. What
+    /// such a read passed over before it failed is linked all the same.
+    #[test]
+    fn a_damaged_record_is_linked_unopened_and_fails_the_reads_that_hand_it_over_alone() {
+        let start = TYPE_SPAWN_REQUESTED;
+        let mut log = Log::of(grown(120));
+        for id in [1, 2] {
+            let envelope = Envelope {
+                zstd: true,
+                ..Default::default()
+            };
+            let id = Uuid::from_u128(id);
+            log.put(OWN, start, id, b"{}".to_vec(), envelope);
+            log.grow(OWN, ["A", start]);
+        }
+        let fails = |log: &mut Log, from, id, at| {
+            let (read, _) = log.read(LINKED_AFTER, from, &[start, "B"]);
+            let said = read.unwrap_err();
+            let named = format!("the {start} {} at revision {at} of", Uuid::from_u128(id));
+            assert!(said.contains(&named), "{said}");
+        };
+        fails(&mut log, 0, 1, 120);
+        assert_eq!(log.mark("passed over by the read that failed"), 120);
+        let (read, _) = log.read(1, 0, &["A"]);
+        assert_eq!(read.unwrap(), log.cut(0, &["A"]));
+        assert_eq!(log.mark("linked by the read of another type"), 125);
+        for (from, id, at) in [(0, 1, 120), (120, 1, 120), (121, 2, 123), (123, 2, 123)] {
+            fails(&mut log, from, id, at);
+        }
+        let (read, _) = log.read(LINKED_AFTER, 124, &[start]);
+        assert_eq!(read.unwrap(), log.cut(124, &[start]));
     }
 }

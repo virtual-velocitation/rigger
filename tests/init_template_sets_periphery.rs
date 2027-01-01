@@ -32,6 +32,7 @@ use common::fixtures::{build_declaring, RUST_SET_ENV, RUST_SET_ENV_WRITTEN};
 use common::fixtures::{
     env_written_named, overlong_name_refusal, set_env_line_named, LONGEST_PLAIN_KEY,
 };
+use common::fixtures::{rust_set, rust_set_implementer};
 use common::repo::{collect_files, repo_root};
 use rigger::config::ReviewStep;
 use std::path::Path;
@@ -68,22 +69,6 @@ fn gate_runs(cfg: &rigger::config::Config) -> Vec<(&str, &str)> {
         .iter()
         .map(|(id, gate)| (id.as_str(), gate.run.as_str()))
         .collect()
-}
-
-/// The repository's `scaffold/rust/set.yml`, the Rust set `--template <repository root>` loads.
-fn rust_set() -> serde_yaml::Value {
-    serde_yaml::from_str(
-        &std::fs::read_to_string(repo_root().join("scaffold/rust/set.yml")).unwrap(),
-    )
-    .unwrap()
-}
-
-/// The persona the repository's Rust set carries under `implementer:`.
-fn rust_set_implementer() -> String {
-    rust_set()["implementer"]
-        .as_str()
-        .expect("the Rust set's implementer")
-        .to_string()
 }
 
 /// This repository's root, as the `--template` argument naming it.

@@ -25,7 +25,7 @@ use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
 use crate::ledger::{
-    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX,
+    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
     STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
 };
 use crate::liveness;
@@ -294,8 +294,8 @@ const STATUS_SPECULATION_CANCELLED: &str = "speculation-cancelled";
 /// winner's alone to record.
 const STATUS_LANE_HAND_BACK: &str = "lane-hand-back";
 
+use crate::metrics::STATUS_MEETING_SETTLED;
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
-use crate::metrics::{STATUS_CHECKS_START, STATUS_MEETING_SETTLED};
 
 use crate::ledger::STATUS_REVIEW_TIER;
 /// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103,
@@ -3788,7 +3788,7 @@ enum GateEnd {
 /// branch and the main checkout hold two texts of it, then start the run again, which begins a new
 /// run since a stopped run is never adopted by spec). The one home of the text: the stop's records,
 /// the step's halt and every needs-you surface read it from the stop's escalation.
-fn spec_defect_halt(spec: &str, run_branch: Option<&str>, upheld: &[String]) -> String {
+pub fn spec_defect_halt(spec: &str, run_branch: Option<&str>, upheld: &[String]) -> String {
     let spec = if spec.is_empty() { "the spec" } else { spec };
     let upheld = if upheld.is_empty() {
         "none upheld".to_string()

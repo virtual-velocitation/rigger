@@ -497,7 +497,8 @@ pub(crate) fn stderr_line(line: &str) {
 /// Open the embedded sqlite event log at `path`. This is the ONE sqlite event-log constructor
 /// (§48, the single authority): [`resolve_store`] boxes it as the interface for every command, and
 /// the local identity migration - which needs the concrete [`Store`] for its stream-rename
-/// maintenance - constructs through here too, so the sqlite backend is built at exactly one
+/// maintenance - and the dash, which asks the log whether it still holds what was read of it
+/// ([`dashboard`]), construct through here too, so the sqlite backend is built at exactly one
 /// call site. The structural test in `tests/store_resolution.rs` pins that.
 fn open_sqlite_store(path: &str) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(Store::open(path)?)
@@ -946,8 +947,9 @@ fn store_selection_in(
 /// Construct the selected event-log backend as a boxed interface (§48, "one resolution authority").
 /// This is the ONLY place a concrete event-log backend is handed to a command: every command
 /// routes its backend through here (the isolated replay store and the local identity migration
-/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, and the move of a record
-/// onto a server opens the server it is given), so store selection
+/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, the move of a record
+/// onto a server opens the server it is given, and the dash opens the local log it holds messages and
+/// meetings of under the selection made here), so store selection
 /// is uniform. `sqlite_path` is where the embedded sqlite log lives when sqlite is selected; it
 /// is ignored for the server backend, whose entire address is its connection string.
 fn resolve_store(
@@ -1914,8 +1916,9 @@ impl StoreLocation {
 }
 
 /// The shared `defaults.workdir`/`defaults.max_retries` resolver EVERY production reader of
-/// those two fields delegates to (spec 83 criterion 2), but for [`watch_poll`], which reads
-/// [`workflow_defaults`] itself for the obligation age bound too: [`cmd_status`],
+/// those two fields delegates to (spec 83 criterion 2), but for three that read [`workflow_defaults`]
+/// itself: [`watch_poll`], for the obligation age bound too, [`matters_of`], for the allowed times
+/// too, and [`cmd_status`] in every form but `--line`. Those that delegate: `rigger status --line`,
 /// [`reclaim_spawn_scratch`] and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -
@@ -2368,9 +2371,10 @@ fn over_the_backend<T>(
 type OpenStore =
     dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
 
-/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
-/// first look, where the look before failed, and where the clone's record is another by now, and is kept
-/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
+/// A store as a reader that asks it again and again opens it, a loop of a `rigger watch` look after look
+/// and the dash request after request: a server's is opened at the first look, where the look before
+/// failed, and where the clone's record is another by now, and is kept open otherwise. A local file is
+/// opened for each look, since a reset may put another in its place.
 struct KeptStore {
     open: Box<OpenStore>,
     /// The server's store the last look read, with the selection it was opened by.
@@ -2394,11 +2398,46 @@ impl KeptStore {
         selection: &StoreSelection,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
+        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, act);
+        self.over_backend(selection, &loc.record(), over)
+    }
+
+    /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
+    /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
+    /// which would otherwise create the file and mask a never-run project as an empty one. A read of the
+    /// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
+    /// a whole stream names nobody.
+    fn over_project<T>(
+        &mut self,
+        path: &str,
+        project: &str,
+        sel: &StoreSelection,
+        whose: Option<Stamp>,
+        read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
+    ) -> Result<Option<T>, Box<dyn std::error::Error>> {
+        if sel.log_absent(path) {
+            return Ok(None);
+        }
+        let over = |backend: &dyn EventStore| {
+            let store = Namespaced::new(backend, project).stamped(whose);
+            Ok(Some(read(&store)?))
+        };
+        self.over_backend(sel, path, over)
+    }
+
+    /// `act`, one look, over the whole store [`resolve_store`] answers for `selection` and the log file at
+    /// `path`.
+    fn over_backend<T>(
+        &mut self,
+        selection: &StoreSelection,
+        path: &str,
+        act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let backend = match self.kept.take().filter(|(of, _)| of == selection) {
             Some((_, backend)) => backend,
-            None => (self.open)(selection, &loc.record())?,
+            None => (self.open)(selection, path)?,
         };
-        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        let read = act(backend.as_ref())?;
         if !selection.is_sqlite() {
             self.kept = Some((selection.clone(), backend));
         }
@@ -2965,11 +3004,7 @@ fn archive_not_this_logs(archive: &Path) -> String {
     )
 }
 
-/// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
-/// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
-/// which would otherwise create the file and mask a never-run project as an empty one. A read of the
-/// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
-/// a whole stream names nobody.
+/// [`KeptStore::over_project`] for one read, which keeps no store open past it.
 fn with_project_store<T>(
     path: &str,
     project: &str,
@@ -2977,12 +3012,7 @@ fn with_project_store<T>(
     whose: Option<Stamp>,
     read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
 ) -> Result<Option<T>, Box<dyn std::error::Error>> {
-    if sel.log_absent(path) {
-        return Ok(None);
-    }
-    let backend = resolve_store(sel, path)?;
-    let store = Namespaced::new(backend.as_ref(), project).stamped(whose);
-    Ok(Some(read(&store)?))
+    KeptStore::default().over_project(path, project, sel, whose, read)
 }
 
 /// A START REFUSES WHILE THE SHARED RUN BRANCH EXISTS (spec 164): every run once drove
@@ -3473,6 +3503,9 @@ fn format_stats(m: &Metrics) -> Vec<String> {
     lines
 }
 
+/// The spawn timing line of a run with no recorded spawn request.
+const NO_RECORDED_SPAWNS_LINE: &str = "  spawn timing       (no recorded spawns)";
+
 /// Render the spec-61 SPAWN TIMING panel: per-agent (spawn-role) wall-clock duration
 /// aggregates - count, total, and mean - derived from pairing each recorded spawn request
 /// with its result by `(run, spawn id)`, plus how many recorded requests were
@@ -3481,7 +3514,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
 /// every aggregate above and reported here as its own count.
 fn append_spawn_timing(lines: &mut Vec<String>, m: &Metrics) {
     if m.spawn_timing.is_empty() && m.unpaired_spawns == 0 {
-        lines.push("  spawn timing       (no recorded spawns)".to_string());
+        lines.push(NO_RECORDED_SPAWNS_LINE.to_string());
         return;
     }
     lines.push("  spawn timing per agent (mean / count / total):".to_string());
@@ -6745,9 +6778,11 @@ mod tests {
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
 
-    /// A store kept by a watch's loop over stand-ins that each answer `calls` calls and fail every later
-    /// one, with what it opened so far.
-    fn kept_over_stand_ins(calls: usize) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
+    /// A store kept open over stand-ins that each answer `calls` calls and fail every later one, with how
+    /// many of them it opened so far.
+    pub(super) fn kept_over_stand_ins(
+        calls: usize,
+    ) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
         let count = opened.clone();
         let kept = KeptStore {
@@ -12891,7 +12926,7 @@ mod tests {
     fn format_stats_spawn_timing_reports_no_spawns_when_none_recorded() {
         let out = format_stats(&Metrics::default()).join("\n");
         assert!(
-            out.contains("spawn timing       (no recorded spawns)"),
+            out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with no spawn requests must say so plainly, not print a blank section:\n{out}"
         );
     }
@@ -12917,7 +12952,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with a real paired aggregate must not say nothing was recorded:\n{out}"
         );
         assert!(
@@ -12943,7 +12978,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "an all-unpaired run must not claim nothing was recorded:\n{out}"
         );
         assert!(

@@ -1,5 +1,7 @@
 # 189 - The Briefing
 
+Spec 323 replaces this spec's two criteria. Nothing is left here to build.
+
 ## Goal
 
 A person who was away from a run has no page to read about it. The dock says what comes next and the

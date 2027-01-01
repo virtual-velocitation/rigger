@@ -337,6 +337,21 @@ asking.
   meetings as they stood then and nothing later. Each meeting and each
   message has an address I can keep. Where it is not on record who made a message, the room says so, and
   it says that a meeting from before turns were recorded is not listed.
+- The Messages view is where I read what agents and orchestrators say to each other outside a meeting, and
+  in one. Every message on the record is there in the order it was sent, whole, with who sent it, what it
+  is about and when. I can tell an orchestrator's, an agent's, rigger's own and my own word that was passed
+  on apart without reading what they say, and what rigger said several times over takes one row until I
+  open it. From an ask I get to its answer and back, and one that nobody answered, that was withdrawn or
+  that a decision closed says so. One that was said in a spec's meeting leads to its place there. Every
+  question that was asked stands among them where it was first asked, an agent's with its role, its piece and
+  its run, in the words and with the choices it was last stated in, and so does each answer to it, with who gave
+  it. A question leads to its answers, names the one that stands or says that it is open, and leads to its place
+  in each meeting it stands in; an answer leads to its question. Each has an address I can keep. Where there are more than are shown, I am told how many lie on either side and can
+  go on to them. What is said while I read the newest appears by itself: at the last message I am kept there,
+  and further up I am not moved and am told that there is more. At an older message I opened by its address I
+  am left alone, and only the count of newer ones grows. An ask I can see changes as it is answered, withdrawn
+  or closed, and a question as it is stated again or answered and as a meeting on its spec begins. When the
+  record cannot be read, what I was reading stays, with since when and why. Stepped back to a moment, the view shows what had been said by then and nothing later.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, what the piece cost, and what each agent put on record: what it was asked, what it
@@ -389,7 +404,8 @@ asking.
   quota, when the quota came back and nothing resumed, and for work not found on the main line, when
   that could first be told. When the time is up the matter is mine. rigger's own retries restart
   nothing: they are bounded by the attempt limit, and a piece that runs out of attempts is "nobody
-  yet" with its time, not mine at once.
+  yet" with its time, not mine at once. A gate failed at a run's end is a matter of its run, as a
+  piece out of attempts is.
 - The orchestrator takes a matter by saying what it is waiting for and by when, and I read that:
   "the orchestrator, waiting on checks, expects it by 17:00". If it gives no time, the allowed time
   applies. Only an act about that matter renews the claim, and a renewal says what is different this

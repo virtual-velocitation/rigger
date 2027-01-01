@@ -74,7 +74,8 @@ pub use crate::contextgraph::query::{
     CONCEPTS_LENS_UNDERIVED, DEFAULT_GRAPH_DEPTH, GOD_NODE_DEGREE_THRESHOLD, MAX_GRAPH_DEPTH,
     REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT, WHOLE_GRAPH_FILES_UNRESOLVED,
 };
-use crate::eventstore::{Event, Position};
+use crate::eventstore::{utc, Event, Position};
+use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
@@ -83,6 +84,7 @@ use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
+use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
@@ -146,19 +148,23 @@ const GROUPS_ROUTE: &str = "/api/console/groups";
 /// The route that answers the specs' meetings ([`RoomView`]).
 const ROOM_ROUTE: &str = "/api/console/room";
 
+/// The route that answers the project's messages a page at a time (spec 321), in no saved copy.
+const MESSAGES_ROUTE: &str = "/api/console/messages";
+
 /// The route that says whether the dash can read its project's record ([`Response::liveness`]).
 const LIVENESS_ROUTE: &str = "/liveness";
 
 /// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
 const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
 
-/// The seven views, in the order of the tabs, each one file holding its own markup, style and
+/// The eight views, in the order of the tabs, each one file holding its own markup, style and
 /// script (spec 300).
-const CONSOLE_VIEWS: [&str; 7] = [
+const CONSOLE_VIEWS: [&str; 8] = [
     include_str!("console/fleet.html"),
     include_str!("console/theater.html"),
     include_str!("console/agents.html"),
     include_str!("console/room.html"),
+    include_str!("console/messages.html"),
     CONSOLE_MAP,
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),
@@ -1911,6 +1917,168 @@ impl From<Entry> for EntryView {
             of: entry.of,
         }
     }
+}
+
+/// The `/api/console/messages` body (spec 321): a page of the project's messages, with the questions asked and
+/// their answers among them, oldest first, beside how many there are, how many stand before the first answered
+/// and how many after the last ([`Page`]).
+#[derive(Debug, Serialize)]
+pub struct MessagesView {
+    pub held: usize,
+    pub older: usize,
+    pub newer: usize,
+    /// The id asked for, where no row has it.
+    pub missing: Option<String>,
+    pub messages: Vec<RowView>,
+    /// Of a page asked for after a place, each row at or before it that a record after it changed, as it now
+    /// reads.
+    pub changed: Vec<RowView>,
+}
+
+/// One row of [`MessagesView`].
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum RowView {
+    Message(MessageView),
+    Stated(Box<StatedView>),
+}
+
+/// One message as `rigger say --read --json` gives it ([`messages::view`]), `place` its place on the record,
+/// whose words it holds, what closed it where it is an ask that is open no more, and each spec in whose
+/// meeting it stands.
+#[derive(Debug, Serialize)]
+pub struct MessageView {
+    pub place: Position,
+    pub from: messages::Sender,
+    pub closed: Option<Closed>,
+    pub meetings: Vec<String>,
+    #[serde(flatten)]
+    pub message: serde_json::Value,
+}
+
+/// One question, or one answer to one: its place on the record, when that was recorded, and who asked or
+/// answered, `None` where nothing says, by the `agent` of a run, its run, its role and its piece, or at a
+/// terminal.
+#[derive(Debug, Serialize)]
+pub struct StatedView {
+    pub place: Position,
+    pub id: String,
+    pub at: String,
+    pub from: serde_json::Value,
+    pub by: Option<String>,
+    pub agent: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub stated: Stated,
+}
+
+/// Who a [`StatedView`] is from where no agent asked or answered.
+const TERMINAL: &str = "terminal";
+
+/// What a [`StatedView`] asks or answers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stated {
+    /// A question, its words and choices, the ids of the `answers` given to it and of the one that `stands`,
+    /// and where it stands in the specs' meetings.
+    Question {
+        summary: String,
+        #[serde(flatten)]
+        asks: questions::Question,
+        answers: Vec<String>,
+        stands: Option<String>,
+        meetings: Stands,
+    },
+    /// An answer to the question of this id, and what it says, `None` for an "I don't know".
+    Answer {
+        question: String,
+        says: Option<String>,
+    },
+}
+
+impl From<messages::Row<'_>> for RowView {
+    fn from(row: messages::Row) -> Self {
+        let messages::Row {
+            place,
+            said,
+            stands: meetings,
+        } = row;
+        match said {
+            Spoken::Message { message, closed } => RowView::Message(MessageView {
+                place,
+                from: message.sender(),
+                closed,
+                meetings: meetings.into_keys().collect(),
+                message: messages::view(message),
+            }),
+            Spoken::Question {
+                asked,
+                by,
+                is_agents,
+            } => RowView::Stated(Box::new(StatedView {
+                place,
+                from: match is_agents {
+                    true => serde_json::json!(messages::Sender::Agent),
+                    false => TERMINAL.into(),
+                },
+                agent: is_agents.then(|| {
+                    let [run, role, piece] = [&asked.run, &by, &asked.piece].map(Option::as_deref);
+                    messages::agent_view(run, role, piece)
+                }),
+                by,
+                at: utc(asked.at),
+                stated: Stated::Question {
+                    answers: asked.answers.iter().map(|one| one.id.clone()).collect(),
+                    stands: asked.standing().map(|answer| answer.id.clone()),
+                    summary: asked.summary,
+                    asks: asked.question,
+                    meetings,
+                },
+                id: asked.id,
+            })),
+            Spoken::Answer {
+                question,
+                answer,
+                by,
+            } => RowView::Stated(Box::new(StatedView {
+                place,
+                from: TERMINAL.into(),
+                agent: None,
+                by,
+                at: utc(answer.at),
+                stated: Stated::Answer {
+                    question,
+                    says: answer.says,
+                },
+                id: answer.id,
+            })),
+        }
+    }
+}
+
+impl From<Page<'_>> for MessagesView {
+    fn from(read: Page) -> Self {
+        MessagesView {
+            held: read.held,
+            older: read.older,
+            newer: read.newer,
+            missing: read.missing,
+            messages: read.rows.into_iter().map(RowView::from).collect(),
+            changed: read.changed.into_iter().map(RowView::from).collect(),
+        }
+    }
+}
+
+/// What the query of `target` asks of the messages: which page, by the first of `id`, `after` and `before` it
+/// gives, the newest where it gives none, and the place on the log the record is read as of; or why a place
+/// it gives is none.
+fn messages_asked(target: &str) -> Result<(Sought, Option<Position>), String> {
+    let id = query_param(target, "id").map(percent_decode);
+    let after = place_param(target, "after")?;
+    let before = place_param(target, "before")?;
+    let sought = (id.map(Sought::EndingWith))
+        .or(after.map(Sought::After))
+        .or(before.map(Sought::Before));
+    Ok((sought.unwrap_or(Sought::Newest), place_param(target, "at")?))
 }
 
 /// What a request asks of the memory's list (spec 304).
@@ -4906,6 +5074,12 @@ fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+/// The place on the log that query parameter `key` of `target` gives, or why what it gives is none.
+fn place_param(target: &str, key: &str) -> Result<Option<Position>, String> {
+    let place = query_param(target, key).map(str::parse).transpose();
+    place.map_err(|_| format!("dash: `{key}` names a place on the log by its number"))
+}
+
 /// Parse the method and target out of an HTTP request line (`GET /path HTTP/1.1`).
 /// Returns `None` for a malformed line, which the server answers with `400`.
 fn parse_request_line(line: &str) -> Option<(String, String)> {
@@ -5077,6 +5251,11 @@ fn report_error(
 /// none can be told, consulted ONLY on that last request. `room_provider` reads every spec's meeting on
 /// that project's record (spec 236), open at the spec it is handed, where one is, and as they stood at the
 /// place on the log it is handed, where one is, consulted ONLY on a `/api/console/room` request.
+/// `messages_provider` reads the page it is handed of that project's messages (spec 321), as they stood at
+/// the place on the log it is handed, where one is, consulted ONLY on a `/api/console/messages` request.
+/// `matters_provider` answers the matters of that project's current run (spec 322) from the run's
+/// records, its progress and what its pieces wait on, which it is handed, consulted ONLY by the
+/// console's stream ([`serve_console_stream`]), on that stream's thread.
 ///
 /// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
@@ -5092,7 +5271,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, V, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -5109,6 +5288,8 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, V, I, C, B>(
     memory_provider: E,
     places_provider: A,
     room_provider: N,
+    messages_provider: J,
+    matters_provider: U,
     record_provider: V,
     configured_max_retries: u32,
     run_branch: B,
@@ -5131,6 +5312,11 @@ where
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
     V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -5148,6 +5334,7 @@ where
     let owed_provider = Arc::new(owed_provider);
     let memory_provider = Arc::new(memory_provider);
     let places_provider = Arc::new(places_provider);
+    let matters_provider = Arc::new(matters_provider);
     let record = RecordRead::new(record_provider);
     let (requests, taken) = channel();
     std::thread::spawn(move || accept_on(&listener, &record, &requests));
@@ -5169,6 +5356,8 @@ where
             &memory_provider,
             &places_provider,
             &room_provider,
+            &messages_provider,
+            &matters_provider,
             configured_max_retries,
             &run_branch,
             base,
@@ -5329,12 +5518,13 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
 /// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
-/// `memory_provider` and `places_provider` alone, `/api/console/room` from `room_provider` alone, and
+/// `memory_provider` and `places_provider` alone, `/api/console/room` from `room_provider` alone,
+/// `/api/console/messages` from `messages_provider` alone, and
 /// `/api/console/groups` from `graph_provider` alone,
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
-/// its code, its memory, the records of one part, the records of one id, its specs' meetings, and its
-/// code as groups,
+/// its code, its memory, the records of one part, the records of one id, its specs' meetings, its
+/// messages, and its code as groups,
 /// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
 /// [`serve_on`] names. `/liveness` never comes here: [`take_conn`] answers it.
 ///
@@ -5343,7 +5533,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -5360,6 +5550,8 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, I, C, B>(
     memory_provider: &Arc<E>,
     places_provider: &Arc<A>,
     room_provider: &N,
+    messages_provider: &J,
+    matters_provider: &Arc<U>,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -5381,6 +5573,11 @@ where
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5421,10 +5618,12 @@ where
                 .map(percent_decode)
                 .filter(|s| !s.is_empty());
             let provider = Arc::clone(provider);
+            let matters_provider = Arc::clone(matters_provider);
             std::thread::spawn(move || {
                 serve_console_stream(
                     stream,
                     provider.as_ref(),
+                    matters_provider.as_ref(),
                     instance.as_deref(),
                     since,
                     progress_since,
@@ -5542,11 +5741,14 @@ where
                 Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
             } else if method == "GET" && path == ROOM_ROUTE {
                 let spec = query_param(&target, "spec").map(percent_decode);
-                match query_param(&target, "at").map(str::parse).transpose() {
+                match place_param(&target, "at") {
                     Ok(at) => Response::listed(room_provider(spec.as_deref(), at)),
-                    Err(_) => {
-                        Response::text(400, "dash: `at` names a place on the log by its number")
-                    }
+                    Err(why) => Response::text(400, &why),
+                }
+            } else if method == "GET" && path == MESSAGES_ROUTE {
+                match messages_asked(&target) {
+                    Ok((sought, at)) => Response::listed(messages_provider(&sought, at)),
+                    Err(why) => Response::text(400, &why),
                 }
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
@@ -5705,7 +5907,7 @@ where
 /// for the same "real cadence in production, fast in tests" shape.
 const DASH_STREAM_POLL_MS_ENV: &str = "RIGGER_DASH_STREAM_POLL_MS";
 /// Env override for the `liveness` frame's cadence (milliseconds), matching Design's "every
-/// 5 s while any spawn is live".
+/// 5 s while any spawn is live", and for how often the run's matters are asked for (spec 322).
 const DASH_STREAM_LIVENESS_MS_ENV: &str = "RIGGER_DASH_STREAM_LIVENESS_MS";
 /// Env override for the `heartbeat` frame's cadence (milliseconds), matching Design's
 /// "every 15 s".
@@ -5732,7 +5934,7 @@ fn env_duration_ms(key: &str, default_ms: u64) -> Duration {
 /// current, so its native reconnect sends a meaningful `Last-Event-ID` request header
 /// (`handle_conn` reads it back) instead of replaying from whatever `since=` the URL was
 /// constructed with at page-load, which a browser's automatic retry never re-evaluates.
-/// `progress`/`liveness`/`heartbeat` carry no `id:` - `progress` in particular lives in a
+/// `progress`/`liveness`/`matters`/`heartbeat` carry no `id:` - `progress` in particular lives in a
 /// SEPARATE position space from `since=`'s (its own `progress_since` cursor already resumes
 /// it), and stamping it here would corrupt `Last-Event-ID`'s meaning for the event feed.
 fn write_sse(
@@ -5779,22 +5981,28 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// to observe, or a line recorded between the snapshot fetch and that first poll would be
 /// silently and permanently lost, in neither the snapshot (already fetched) nor the stream
 /// (floored away)), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
-/// any spawn is live), and `heartbeat` (every [`DASH_STREAM_HEARTBEAT_MS_ENV`]
-/// unconditionally). One comment line comes with the headers, since a browser says that the
+/// any spawn is live), `matters` (the matters of the run as `matters_provider` answers them, spec 322,
+/// from the run's records, its progress and what its pieces wait on as this poll read them: as the page
+/// connects, though there are none, and whenever the answer differs from the one last sent, asked once
+/// in that same period and never for a stream that names an `instance`), and `heartbeat` (every
+/// [`DASH_STREAM_HEARTBEAT_MS_ENV`] unconditionally). One comment line comes with the headers, since a browser says that the
 /// stream opened only at the first byte of its body. A `provider` failure degrades to a silent retry on the next poll - the
 /// same best-effort discipline every other `/api/*` route keeps, never a torn-down
 /// connection with no explanation (the client's own health strip reads staleness from the
-/// frame cadence, not from a socket close). BEFORE any of that: the retained-window guard
+/// frame cadence, not from a socket close) - and so does a failure of `matters_provider`, asked again a
+/// period later. BEFORE any of that: the retained-window guard
 /// documented on its own `if` below, which may answer `410` and return without ever
 /// writing the `200`/`text/event-stream` header at all.
-fn serve_console_stream<F>(
+fn serve_console_stream<F, U>(
     mut stream: TcpStream,
     provider: &F,
+    matters_provider: &U,
     instance: Option<&str>,
     since: Position,
     progress_since: Position,
 ) where
     F: Fn(Option<&str>) -> Result<DashInputs, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>,
 {
     // THE STREAM's retained-window guard (spec 94 criterion 3's own CONSTRAINTS WALK,
     // "Stream drop": "a gap beyond the server's retained window triggers a snapshot
@@ -5854,6 +6062,9 @@ fn serve_console_stream<F>(
     let mut last_liveness = Instant::now()
         .checked_sub(liveness_every)
         .unwrap_or_else(Instant::now);
+    // When the run's matters were last asked for, and the answer last sent, `None` until one was.
+    let mut matters_asked = last_liveness;
+    let mut matters_sent: Option<Vec<Matter>> = None;
     let mut last_heartbeat = Instant::now();
 
     loop {
@@ -5896,6 +6107,19 @@ fn serve_console_stream<F>(
                     return;
                 }
                 last_liveness = Instant::now();
+            }
+
+            if instance.is_none() && matters_asked.elapsed() >= liveness_every {
+                matters_asked = Instant::now();
+                let told = matters_provider(&events, &progress_events, &questions.waiting).ok();
+                if let Some(matters) = told.filter(|told| matters_sent.as_ref() != Some(told)) {
+                    let told: Vec<_> = matters.iter().map(Matter::json).collect();
+                    let v = serde_json::json!({ "matters": told });
+                    if write_sse(&mut stream, "matters", None, &v).is_err() {
+                        return;
+                    }
+                    matters_sent = Some(matters);
+                }
             }
         }
 
@@ -6197,7 +6421,7 @@ mod tests {
     }
 
     /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the console page
-    /// carries every named region (header, tab bar, health strip, the seven views, dock,
+    /// carries every named region (header, tab bar, health strip, the eight views, dock,
     /// scrubber, statusline) with the mock's own class names, plus the light-theme tokens
     /// on bare `:root` and the dark-theme tokens verbatim under BOTH the system media
     /// query and an explicit `[data-theme="dark"]` override (so a person's own choice
@@ -6222,7 +6446,9 @@ mod tests {
                 "missing shell region {region:?}: {body}"
             );
         }
-        for view in ["fleet", "theater", "agents", "room", "map", "plan", "brief"] {
+        for view in [
+            "fleet", "theater", "agents", "room", "messages", "map", "plan", "brief",
+        ] {
             assert!(
                 body.contains(&format!("data-view=\"{view}\"")),
                 "missing the {view:?} view region: {body}"
@@ -6571,6 +6797,8 @@ mod tests {
                 memory_unread,
                 places_unread,
                 room_unread,
+                messages_unread,
+                matters_unread,
                 record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -10612,6 +10840,36 @@ mod tests {
         assert_eq!(query_param("/api/events", "since"), None);
     }
 
+    /// WHAT A REQUEST ASKS OF THE MESSAGES (spec 321): the page its one parameter names, the newest with none,
+    /// and of several the first of an id, a place to read after and one to read before; beside any of them the
+    /// place the record is read as of. A place that is no number is refused whichever page is answered,
+    /// naming its parameter.
+    #[test]
+    fn a_request_for_the_messages_names_a_page_and_a_moment() {
+        let ending = |id: &str| Sought::EndingWith(id.to_string());
+        let refused = |key: &str| {
+            Err(format!(
+                "dash: `{key}` names a place on the log by its number"
+            ))
+        };
+        for (query, asks) in [
+            ("", Ok((Sought::Newest, None))),
+            ("?at=0", Ok((Sought::Newest, Some(0)))),
+            ("?before=7", Ok((Sought::Before(7), None))),
+            ("?after=7&at=9", Ok((Sought::After(7), Some(9)))),
+            ("?id=message-%41", Ok((ending("message-A"), None))),
+            ("?before=1&after=2", Ok((Sought::After(2), None))),
+            ("?before=1&after=2&id=m&at=3", Ok((ending("m"), Some(3)))),
+            ("?before=", refused("before")),
+            ("?after=1.5", refused("after")),
+            ("?at=-1", refused("at")),
+            ("?id=m&before=x", refused("before")),
+        ] {
+            let target = format!("{MESSAGES_ROUTE}{query}");
+            assert_eq!(messages_asked(&target), asks, "{query}");
+        }
+    }
+
     /// The whole HTTP stack, end to end, against a REAL seeded sqlite store: seed a run,
     /// bind the hand-rolled server on an ephemeral loopback port, drive a real GET over a
     /// TCP socket, and assert the projected JSON comes back. Exercises [`handle_conn`], the
@@ -10685,6 +10943,8 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -10766,6 +11026,20 @@ mod tests {
     /// A provider of the specs' meetings that no request but the room's may consult.
     fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
         panic!("only the room's request reads the meetings")
+    }
+
+    // A provider of the project's messages that no request but the messages' may consult.
+    fn messages_unread(_: &Sought, _: Option<Position>) -> Result<MessagesView, String> {
+        panic!("only the messages' request reads the messages")
+    }
+
+    /// A provider of the run's matters that no request but the console stream's may consult.
+    fn matters_unread(
+        _: &[Event],
+        _: &[Event],
+        _: &BTreeMap<String, questions::Waiting>,
+    ) -> Result<Vec<Matter>, String> {
+        panic!("only the console's stream reads the run's matters")
     }
 
     /// A provider of whether the record can be read that no request but the liveness's may consult.
@@ -11176,6 +11450,8 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11277,6 +11553,8 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11365,6 +11643,8 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11501,6 +11781,8 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11608,6 +11890,8 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11709,6 +11993,8 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11808,6 +12094,8 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11956,6 +12244,8 @@ mod tests {
                         &Arc::new(memory_unread),
                         &Arc::new(places_unread),
                         &room_unread,
+                        &messages_unread,
+                        &Arc::new(matters_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12040,6 +12330,10 @@ mod tests {
             &Arc::new(memory_unread),
             &Arc::new(places_unread),
             &room_unread,
+            &messages_unread,
+            &Arc::new(
+                |_: &[Event], _: &[Event], _: &BTreeMap<String, questions::Waiting>| Ok(vec![]),
+            ),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

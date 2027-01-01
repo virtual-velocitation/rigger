@@ -88,8 +88,8 @@ impl Filter {
 }
 
 /// Which event types a [`EventStore::read_stream_typed`] hands back (spec 101): `Only` the named
-/// types, or every type `Except` the named ones. The store answers either from its type index, so
-/// an event the selection refuses is never materialized.
+/// types, or every type `Except` the named ones. An event the selection refuses is never handed to
+/// the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeSelection<'a> {
     Only(&'a [&'a str]),
@@ -912,8 +912,8 @@ pub trait EventStore: Send + Sync {
     /// `from` [`read_stream`](EventStore::read_stream) takes, so a read from it starts AT that
     /// event: with `RunStarted` it is the newest run's boundary (spec 101).
     ///
-    /// A backend answers from its own index, or by a backward read that stops at the first
-    /// match - never by reading the stream forward, and never by materializing it.
+    /// A backend answers from its own index, which it may bring up to date on the way, or by a
+    /// backward read that stops at the first match - never by materializing the stream.
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error>;
 
     /// Read one stream forward from the event at per-stream revision `from` (**inclusive**),
@@ -921,9 +921,9 @@ pub trait EventStore: Send + Sync {
     /// read is anchored on that EVENT: it hands back the event and everything the log recorded
     /// on this stream after it, which on a well-formed stream is exactly the events at revision
     /// `from` and above; a `from` of 0 (or below) reads from the stream's start, and a `from`
-    /// past the stream's last revision reads nothing. A backend answers the selection from its
-    /// own type index or server-side filter, so a refused event is never materialized for the
-    /// caller.
+    /// past the stream's last revision reads nothing. A backend is free in how it finds the
+    /// admitted events, and never hands a refused one to the caller: whether it opens a refused
+    /// record on the way is the backend's own.
     fn read_stream_typed(
         &self,
         stream: &str,
@@ -1093,6 +1093,21 @@ pub fn record_read_by_types(
     let mut events = store.read_stream_typed(stream, 0, TypeSelection::Only(types))?;
     events.retain(|e| record_id_of(&e.data).as_deref() == Some(id));
     Ok(events)
+}
+
+/// The newest event of the group `group` on `stream`, whole, `None` where no event is in it:
+/// [`EventStore::latest_in_group`] says where it stands and [`EventStore::read_group`] hands it back, or a
+/// newer one that landed between the two.
+pub fn newest_of_group(
+    store: &dyn EventStore,
+    stream: &str,
+    group: &str,
+) -> Result<Option<Event>, Error> {
+    let Some(head) = store.latest_in_group(stream, group)? else {
+        return Ok(None);
+    };
+    let from = head.position.saturating_sub(1);
+    Ok(store.read_group(stream, group, from)?.pop())
 }
 
 #[cfg(test)]
@@ -1478,6 +1493,9 @@ mod alias_history_tests {
     }
 }
 
+/// Where an event stands on a record: its position there, and its id.
+pub type Place = (Position, String);
+
 /// What a caller that reads a log again only once it has grown has seen: the newest event of one type
 /// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
 #[derive(Clone, Default)]
@@ -1512,6 +1530,8 @@ pub struct Kept {
     events: Vec<Event>,
     /// The revision the next read begins at: the one after the last event read, kept or not.
     next: Revision,
+    /// Where that event stands.
+    last: Option<Place>,
 }
 
 impl Kept {
@@ -1528,7 +1548,14 @@ impl Kept {
             keeps,
             events: Vec::new(),
             next: 0,
+            last: None,
         }
+    }
+
+    /// Where the last event read stands, kept or not, `None` before the first. A record that no longer holds
+    /// it there is not the one it was read from, or was put back to an earlier copy.
+    pub fn last(&self) -> Option<&Place> {
+        self.last.as_ref()
     }
 
     /// Every event kept so far, in log order.
@@ -1547,7 +1574,10 @@ impl Kept {
         if has_moved {
             let types = TypeSelection::Only(self.types);
             let since = store.read_stream_typed(self.stream, self.next, types)?;
-            self.next = since.last().map_or(self.next, |last| last.revision + 1);
+            if let Some(last) = since.last() {
+                self.next = last.revision + 1;
+                self.last = Some((last.position, last.id.clone()));
+            }
             self.events.extend(since.into_iter().filter(self.keeps));
         }
         self.watches = watches;
@@ -1636,5 +1666,23 @@ mod watch_tests {
             });
             assert_eq!(reads, read, "asking {n}");
         }
+    }
+
+    /// THE LAST EVENT READ is named by its place and its id whether it is kept or not, and none is before one
+    /// is read.
+    #[test]
+    fn the_last_event_read_is_named_kept_or_not() {
+        let mut kept = Kept::new("run", &["A"], |event| event.position != 3);
+        let all: Vec<Event> = ["C", "A", "A", "C"]
+            .iter()
+            .map(|type_| ev_value(type_, serde_json::json!({})))
+            .collect();
+        for (n, last) in [(1, None), (2, Some(2)), (3, Some(3)), (4, Some(3))] {
+            kept.read(&HandBuiltLog::new("run", all[..n].to_vec()))
+                .unwrap();
+            let last = last.map(|at: usize| (at as Position, all[at - 1].id.clone()));
+            assert_eq!(kept.last(), last.as_ref(), "of {n}");
+        }
+        assert_eq!(kept.events().len(), 1, "the last is not kept");
     }
 }

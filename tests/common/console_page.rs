@@ -2,17 +2,16 @@
 //! markup, and the built binary's dash it is served by: what the suites of the console's views
 //! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
 
-use crate::common::cli::rigger_command;
+pub use crate::common::cli::{dash_over, json_at};
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, get_raw, header_value, http_probe, node_harness_claims_on, page_blocks,
-    served_console_body, split_response, started_dash, EPHEMERAL_DASH,
+    get_raw, header_value, node_harness_claims_on, page_blocks, served_console_body, split_response,
 };
 use crate::vm_harness::vm_harness;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
-use rigger::dash::{GraphLabel, ReapedChild};
+use rigger::dash::GraphLabel;
 use rigger::eventstore::{Event, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
@@ -20,19 +19,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// The built binary's dash over `root`, with the `host:port` it serves at.
-pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
-    let mut dash = rigger_command(root, &EPHEMERAL_DASH, &[], state);
-    dash.env_remove("RIGGER_NO_DASH");
-    started_dash(dash)
-}
-
-/// The JSON the dash at `served` answers the request `target` with.
-pub fn json_at(served: &str, target: &str) -> Value {
-    let answer = http_probe(served, target).expect("the dash answers");
-    serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
-}
 
 /// What the page `page` holds as a saved copy, as it stands in the page: `null` for the served one.
 fn copy_as_held(page: &str) -> Value {
@@ -215,7 +201,8 @@ fn page_elements(page: &str) -> Value {
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
 /// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
-/// for the specs' meetings in `askedRoom` with its `url` and each
+/// for the specs' meetings in `askedRoom` with its `url`, each for the project's messages in
+/// `askedMessages` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
 /// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
@@ -223,7 +210,9 @@ fn page_elements(page: &str) -> Value {
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
-/// its lower edge stands on the screen, 0 until then.
+/// its lower edge stands on the screen, 0 until then, and the `top` its upper one, below everything until
+/// then. `document.fonts` is told by a driver that fonts have come, and
+/// an element whose size the page watches, by its `resized`, that it has another.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
@@ -259,7 +248,7 @@ El.prototype = {
   querySelectorAll: function(){ return []; },
   focus: function(){},
   scrollIntoView: function(){ broughtIntoView = this; },
-  getBoundingClientRect: function(){ return { bottom: this.bottom || 0 }; },
+  getBoundingClientRect: function(){ return { bottom: this.bottom || 0, top: "top" in this ? this.top : Infinity }; },
   get lastElementChild(){ return this.kids[this.kids.length - 1] || null; },
   get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
   set textContent(v){ this.said = String(v); this.kids = []; },
@@ -278,7 +267,7 @@ const __ALL = __PAGE__.map(function(e){
 const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
 const __KEYS = new El("document");
 const document = {
-  documentElement: new El("html"), activeElement: null,
+  documentElement: new El("html"), activeElement: null, fonts: new El("fonts"),
   createElement: function(tag){ return new El(tag); },
   getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
   querySelector: function(sel){
@@ -300,6 +289,7 @@ const location = { at: "__HASH__", get hash(){ return this.at; },
   replace: function(hash){ replaced.push(hash); this.hash = hash; } };
 const replaced = [];
 const history = { replaceState: function(a, b, hash){ location.at = hash; } };
+class ResizeObserver { constructor(told){ this.told = told; } observe(e){ e.resized = this.told; } }
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
@@ -326,7 +316,7 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -351,6 +341,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (/^\/api\/console\/memory(\?|$)/.test(url)) askedMemory.push(answer);
   else if (url.startsWith("/api/console/memory/record?")) askedRecord.push(answer);
   else if (/^\/api\/console\/room(\?|$)/.test(url)) askedRoom.push(answer);
+  else if (/^\/api\/console\/messages(\?|$)/.test(url)) askedMessages.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);

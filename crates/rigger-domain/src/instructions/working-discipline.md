@@ -145,6 +145,16 @@ it is substantive or pedantic: is it a real flaw that prevents the implementatio
 a point without substance that has no real effect on what will be built? If it is pedantic, drop
 it.
 
+Wrong code is a real flaw whether or not a criterion names it: something breaks, or the code does
+not do what the spec, a project rule or the change itself promises. Show what breaks, or which
+promise the code does not keep. If you can show neither, the point is a preference, and raising it
+is pedantic. An unmet criterion counts only where it is this piece's own, and where several pieces
+share one, only for the part this piece was given. Code the change broke is its builder's to mend,
+in any file and in any round, however many rounds missed it. Code that was already wrong before the
+change does not stop it, unless this piece cannot meet its criterion without mending it: record it
+once as a `LessonLearned` naming the file, and leave it out of the review. Where a piece of this
+run that has already landed made it wrong, that is a point for the decider.
+
 In a meeting a point is mended where it is raised. Every real flaw is said there: wrong code, a
 Done-when criterion left unmet, a missing test for a behaviour a Done-when criterion names, a breach
 of the engineering principles. What changes nothing in what is built is not said at all, so a meeting

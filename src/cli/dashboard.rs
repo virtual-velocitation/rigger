@@ -1,16 +1,22 @@
 use super::*;
 use rigger::claude_push::ClaudePush;
 use rigger::eventstore::{connected_at_once, redact_conn};
-use rigger::messages::{notice, HostPush};
+use rigger::matters::Matter;
+use rigger::message_store::HeldMessages;
+use rigger::messages::{notice, Conversation, HostPush, Sought};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
-use rigger_domain::review::Meetings;
+use rigger_domain::review::{MeetingShown, Meetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
+use rigger_domain::run::read::HeldRun;
 use rigger_process::host::clone_is_gone;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
 /// and its production default. The crate's own integration test sets the env small so the
@@ -36,8 +42,9 @@ const DASH_REAP_STALE_ENV: &str = "RIGGER_DASH_REAP_STALE_SECS";
 ///
 /// Composition mirrors the sibling operator reads (`stats`, `graph`): it reads the root's
 /// `events.db` + `graph.db`, resolved as every reader resolves its store ([`store_to_read_in`]),
-/// and re-reads them on EACH request, so the page reflects the run
-/// as it advances. An ABSENT `events.db` reads as an empty run (guarded BEFORE
+/// and answers each request as they stand then, so the page reflects the run
+/// as it advances: it holds the run it read, and reads what was recorded since ([`HeldRead`]).
+/// An ABSENT `events.db` reads as an empty run (guarded BEFORE
 /// [`Store::open`], which would otherwise create it), so an operator can launch the dash
 /// first and watch the run populate it. The context graph is best-effort: a grep-only run
 /// never builds one, and an absent or unreadable `graph.db` yields an empty graph rather
@@ -175,7 +182,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // (`dash_read_whole_graph`), NOT the records around `graph_seeds(events)` the state
     // graph provider draws, so the overview and the seeded neighborhood reach any node the
     // projection holds - fixing the never-built-repo dead-end where an empty run-seed set collapsed
-    // the graph to `Graph::default()`. Read-only and per-request-open like the polled provider: the
+    // the graph to `Graph::default()`. Read-only, and opened anew for each request: the
     // dash still starts before the store exists, and an absent/empty graph degrades to an empty
     // result, never an error. Its own clones of the db path + identity, captured before the state
     // graph and polled providers below move the originals.
@@ -291,25 +298,36 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // How a done run's work is landed (spec 231), or none once it has (specs 206 and 311), judged in
-    // the selected instance's own repository and record, never the dash's; asked only of a run ready
-    // to merge.
-    let to_land_provider = {
+    // How a done run of the dash's own project is landed (spec 231), or none once it has (specs 206 and
+    // 311), judged in its repository and record; asked only of a run ready to merge.
+    let landings = Arc::new(Landings::default());
+    let own_to_land = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
-        let registry_dir = registry_dir.clone();
         let root = loc.repo_root();
-        let landings = Landings::default();
-        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
+        let landings = Arc::clone(&landings);
+        Arc::new(move |events: &[Event], base: &str| {
             let decisions = decisions_since_the_start(events);
+            landings.to_land(&root, events, base, || {
+                on_record(events, || {
+                    dash_read_decisions(&events_db, &identity, &decisions)
+                })
+            })
+        })
+    };
+
+    // The same of a run of the selected instance, judged in that one's repository and record.
+    let to_land_provider = {
+        let registry_dir = registry_dir.clone();
+        let (landings, own_to_land) = (Arc::clone(&landings), Arc::clone(&own_to_land));
+        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => landings.to_land(&root, events, base, || {
-                    on_record(events, || {
-                        dash_read_decisions(&events_db, &identity, &decisions)
+                DashAttach::Local => own_to_land(events, base),
+                DashAttach::Instance(inst) => {
+                    let decisions = decisions_since_the_start(events);
+                    landings.to_land(&inst.root, events, base, || {
+                        on_record(events, || dash_attach_read(&inst, &decisions))
                     })
-                }),
-                DashAttach::Instance(inst) => landings.to_land(&inst.root, events, base, || {
-                    on_record(events, || dash_attach_read(&inst, &decisions))
-                }),
+                }
                 DashAttach::Empty => Some(HandOver::PullRequest),
             }
         }
@@ -355,13 +373,39 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
 
     // The meetings held on that project's specs (spec 236), read only when the console shows them, and
     // held from one asking to the next, which reads what was recorded since.
+    let held = Rc::new(RefCell::new(HeldMeetings::default()));
     let room_provider = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
-        let root = loc.repo_root();
-        let held = RefCell::new(HeldMeetings::default());
+        let (root, held) = (loc.repo_root(), Rc::clone(&held));
         move |spec: Option<&str>, at: Option<Position>| {
             let (root, held) = (Path::new(&root), &mut held.borrow_mut());
             dash_read_room(&events_db, &identity, root, held, spec, at).map_err(|e| e.to_string())
+        }
+    };
+
+    // What that project's agents and orchestrators said to each other (spec 321), read only when the console
+    // asks for it, and held beside the meetings as they are.
+    let messages_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
+        let root = loc.repo_root();
+        move |sought: &Sought, at: Option<Position>| {
+            let (root, held) = (Path::new(&root), &mut held.borrow_mut());
+            dash_read_messages(&events_db, &identity, root, held, sought, at)
+                .map_err(|e| e.to_string())
+        }
+    };
+
+    // The matters of that project's current run (spec 322), as `rigger status` lists them, over the run
+    // the console's stream read: git, the record of its landing, its agents' markers, the workflow and
+    // the step lock's file are read only when the stream asks.
+    let matters_provider = {
+        let (loc, base) = (loc.clone(), release_base.clone());
+        move |events: &[Event],
+              progress: &[Event],
+              waiting: &BTreeMap<String, rigger::questions::Waiting>| {
+            let to_land = |base: &str| own_to_land(events, base);
+            dash_matters(&loc, &landings, &base, events, progress, waiting, to_land)
+                .map_err(|e| e.to_string())
         }
     };
 
@@ -382,19 +426,25 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // Fresh projection inputs on every request. Reading (not holding an open handle) is
-    // what lets the dash start before the store exists and pick the run up once it does. The
-    // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
-    // dash's own project by default, an attached instance's stores when one is selected, or an
-    // empty state for a since-gone selector (an empty store renders empty, never an error).
+    // The projection inputs as they stand at every request. The selected instance (spec 50,
+    // criterion 3) chooses WHICH store is read: the dash's own project by default, whose run is held
+    // from one request to the next, so each reads what was recorded since (spec 242), an attached
+    // instance's stores, read whole, when one is selected, or an empty state for a since-gone selector
+    // (an empty store renders empty, never an error). The dash starts before the store exists and picks
+    // the run up once it does, since an absent log is asked for again at each request.
     let provider = {
         let registry_dir = registry_dir.clone();
         let clone = clone_stamp(&loc);
+        let held = Mutex::new(HeldRead::default());
         move |instance: Option<&str>| -> Result<dash::DashInputs, String> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
                 DashAttach::Local => {
-                    let read =
-                        dash_read_run(&events_db, &identity, &clone).map_err(|e| e.to_string())?;
+                    // A request that panicked left what is held as it was before it.
+                    let read = {
+                        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                        dash_read_run(&events_db, &identity, &clone, &mut held)
+                            .map_err(|e| e.to_string())?
+                    };
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
@@ -517,6 +567,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 memory_provider,
                 places_provider,
                 room_provider,
+                messages_provider,
+                matters_provider,
                 record_provider,
                 max_retries,
                 run_branch_at,
@@ -687,15 +739,42 @@ fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     }
 }
 
-/// Read the run of the clone `clone` names, the one the dash was started from, from `events_db` under
-/// `identity`, whichever other clone's run is newer (spec 215), with the questions of every other run
-/// ([`runscope::read::read_run_with_questions`], spec 206) and none of those runs' other records. An
-/// absent db is an empty run and NO file is created (the guard precedes [`Store::open`], which would
-/// otherwise fabricate one).
+/// The run the dash answers a page's stream, its snapshot and its list of agents from, held from one
+/// request to the next with the store it is read from (spec 242): one for all its pages.
+#[derive(Default)]
+struct HeldRead {
+    store: KeptStore,
+    run: HeldRun,
+}
+
+impl HeldRead {
+    /// The run of the clone `clone` names, the one the dash was started from, from the log `sel` selects,
+    /// a local one at `events_db`, under `identity`, whichever other clone's run is newer (spec 215), with
+    /// the questions of every other run and none of those runs' other records ([`HeldRun::read`]). An
+    /// absent log holds nothing and no file is created ([`KeptStore::over_project`]). A request that fails
+    /// leaves what is held, and the next reads what it missed.
+    fn read(
+        &mut self,
+        sel: &StoreSelection,
+        events_db: &str,
+        identity: &str,
+        clone: &Stamp,
+    ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+        let run = &mut self.run;
+        let read = |store: &dyn EventStore| Ok(run.read(store, conductor::STREAM)?.to_vec());
+        let whose = Some(clone.clone());
+        let held = (self.store).over_project(events_db, identity, sel, whose, read)?;
+        Ok(held.unwrap_or_default())
+    }
+}
+
+/// What `held` answers of the dash's own project ([`HeldRead::read`]), from the store its configuration
+/// selects at this request.
 fn dash_read_run(
     events_db: &str,
     identity: &str,
     clone: &Stamp,
+    held: &mut HeldRead,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     // Resolve WHICH backend through the one authority, and SURFACE a genuine selection failure
     // (an unreadable `.rigger/store.conn`, an unreadable/malformed `workflow.yml`, an invalid
@@ -705,12 +784,7 @@ fn dash_read_run(
     // different-user / permission edge §48 contemplates), so the dashboard read reports an empty run
     // against a live server (d-u2rr-observer-selection-loud, spec-19c loud-failure-surfacing).
     let sel = store_selection(None, None)?;
-    let read =
-        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
-    Ok(
-        with_project_store(events_db, identity, &sel, Some(clone.clone()), read)?
-            .unwrap_or_default(),
-    )
+    held.read(&sel, events_db, identity, clone)
 }
 
 /// The read of the decisions recorded since the run of `run` started, where a landing of it recorded
@@ -720,6 +794,33 @@ fn decisions_since_the_start(
 ) -> impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error> {
     let from = runscope::current_run_start(run).map_or(0, |start| start.revision);
     move |store| runscope::read_decisions_from(store, conductor::STREAM, from)
+}
+
+/// The matters, now, of the run whose records are `events`, the current one of the dash's own project,
+/// whose store is at `loc` ([`matters_of`]): its `progress` and what its pieces wait on are `waiting`.
+/// Once it is done it is handed over as `rigger status` hands it over, on the base it recorded or else
+/// `base`, by the way `to_land` answers for that base, or not at all where it answers none.
+fn dash_matters(
+    loc: &StoreLocation,
+    landings: &Landings,
+    base: &str,
+    events: &[Event],
+    progress: &[Event],
+    waiting: &BTreeMap<String, rigger::questions::Waiting>,
+    to_land: impl FnOnce(&str) -> Option<HandOver>,
+) -> Result<Vec<Matter>, serde_json::Error> {
+    let root = loc.repo_root();
+    let base = runscope::current_run_base(events).unwrap_or_else(|| base.to_string());
+    let release = ledger::project(events)?.release_ready(
+        &run_branch_at(Some(&root), events),
+        &base,
+        || to_land(&base),
+        // No matter says what is open about the run's spec.
+        || None,
+    );
+    let shown = release.map(|release| (release, landings.shown_as_of(&root, events)));
+    let shown = shown.as_ref().map(|(release, shown)| (release, shown));
+    matters_of(loc, events, progress, waiting, shown, SystemTime::now())
 }
 
 /// `read` over the log at `events_db` under `identity`, of the dash's own project. An absent log
@@ -777,19 +878,74 @@ fn dash_read_opened_run(
     }))
 }
 
-/// The specs' meetings as the dash holds them between one asking and the next, and the store they were read
-/// from, `None` before the first.
+/// The project's messages and its specs' meetings as the dash holds them between one asking and the next, and
+/// the store they were read from, `None` before the first.
 #[derive(Default)]
 struct HeldMeetings {
     of: Option<StoreSelection>,
+    messages: HeldMessages,
     meetings: Meetings,
 }
 
+impl HeldMeetings {
+    /// The store to read on from, of the log at `events_db`; `None` for an absent log, of which no file is
+    /// created. What was read of it before it was gone, or of another store, is let go: one under another
+    /// selection, or another record put at the same path, an earlier copy of the one read among them
+    /// ([`Self::is_of`]).
+    fn store_at(
+        &mut self,
+        events_db: &str,
+    ) -> Result<Option<Box<dyn EventStore>>, Box<dyn std::error::Error>> {
+        let sel = store_selection(None, None)?;
+        let nothing_read = || HeldMeetings {
+            of: Some(sel.clone()),
+            ..HeldMeetings::default()
+        };
+        let is_absent = sel.log_absent(events_db);
+        if is_absent || self.of.as_ref() != Some(&sel) {
+            *self = nothing_read();
+        }
+        if is_absent {
+            return Ok(None);
+        }
+        if !sel.is_sqlite() {
+            return resolve_store(&sel, events_db).map(Some);
+        }
+        let log = open_sqlite_store(events_db)?;
+        if !self.is_of(&log)? {
+            *self = nothing_read();
+        }
+        Ok(Some(Box::new(log)))
+    }
+
+    /// Whether what is held was read of `log`: it holds the last event read of each stream where that stood
+    /// ([`Store::holds_event`]), and so each before it. It reads no event.
+    fn is_of(&self, log: &Store) -> Result<bool, rigger::eventstore::Error> {
+        for last in self.messages.last().into_iter().chain(self.meetings.last()) {
+            if !log.holds_event(last)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Every meeting held on a spec of the project at `root`, read from the critique's own stream and the project's
+/// record under `identity`, both in `backend`, as far as `held` does not hold them yet ([`Meetings::read`]).
+fn read_meetings<'a>(
+    held: &'a mut Meetings,
+    backend: &dyn EventStore,
+    identity: &str,
+    root: &Path,
+) -> Result<&'a [MeetingShown], rigger::eventstore::Error> {
+    let critiques = critique_store(backend, identity);
+    let project = Namespaced::new(backend, identity);
+    held.read(&critiques, &project, root)
+}
+
 /// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's, open at the one on
-/// `spec` and as they stood at the place `at` of the log, where either is given: read from the critique's own
-/// stream and the project's record under `identity`, both in the log at `events_db`, as far as `held` does
-/// not hold them yet ([`Meetings::read`]). An absent log holds none, and no file is created; what was read
-/// of it before it was gone, or of another store, is let go.
+/// `spec` and as they stood at the place `at` of the log, where either is given ([`read_meetings`]), of the
+/// log at `events_db`. An absent log holds none ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
     identity: &str,
@@ -798,25 +954,40 @@ fn dash_read_room(
     spec: Option<&str>,
     at: Option<Position>,
 ) -> Result<dash::RoomView, Box<dyn std::error::Error>> {
-    let sel = store_selection(None, None)?;
-    let is_absent = sel.log_absent(events_db);
-    if is_absent || held.of.as_ref() != Some(&sel) {
-        *held = HeldMeetings {
-            of: Some(sel.clone()),
-            meetings: Meetings::default(),
-        };
-    }
-    if is_absent {
+    let Some(backend) = held.store_at(events_db)? else {
         return Ok(dash::RoomView::of(&[], spec));
-    }
-    let backend = resolve_store(&sel, events_db)?;
-    let critiques = critique_store(backend.as_ref(), identity);
-    let project = Namespaced::new(backend.as_ref(), identity);
-    let now = held.meetings.read(&critiques, &project, root)?;
+    };
+    let now = read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
     Ok(match at {
         None => dash::RoomView::of(now, spec),
         Some(at) => dash::RoomView::of(&held.meetings.at(at), spec),
     })
+}
+
+/// The page `sought` of what the agents and orchestrators of the project at `root` said to each other (spec
+/// 321), the questions asked and their answers among it, whichever clone's, as it stood at the place `at` of
+/// the log where one is given, each message and question with the meetings it stands in: read from the
+/// project's record under `identity`, in the log at `events_db`, as far as `held` does not hold it yet
+/// ([`HeldMessages::read`]), and then the meetings, so each that one read stands in is known. An absent log
+/// holds no message ([`HeldMeetings::store_at`]).
+fn dash_read_messages(
+    events_db: &str,
+    identity: &str,
+    root: &Path,
+    held: &mut HeldMeetings,
+    sought: &Sought,
+    at: Option<Position>,
+) -> Result<dash::MessagesView, Box<dyn std::error::Error>> {
+    let Some(backend) = held.store_at(events_db)? else {
+        let none = Conversation::default();
+        return Ok(none.page(sought, at, |_| Default::default()).into());
+    };
+    let messages = held
+        .messages
+        .read(&Namespaced::new(backend.as_ref(), identity))?;
+    read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    let page = messages.page(sought, at, |place| held.meetings.standing_at(place));
+    Ok(page.into())
 }
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`
@@ -1440,7 +1611,14 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::kept_over_stand_ins;
     use super::*;
+    use crate::test_support::{
+        a_shared_log, asking_about, ev, ev_value, insert_aged_rows, of_run, run_started,
+        CountedRead, PreLedgerStore, ReadCountingStore,
+    };
+    use rigger::eventstore::ExpectedRevision;
+    use rigger::retention::TYPE_GENERATION_INGESTED;
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
     /// projection directly, not the records around `graph_seeds(events)`. So on an
@@ -1768,5 +1946,283 @@ mod tests {
             !Path::new(graph_db).exists(),
             "the composed provider must NOT create the db either (read-only provider)"
         );
+    }
+
+    /// The stamp of the clone at `/work/<name>` on this suite's one machine, which has started a run or none.
+    fn clone_named(name: &str) -> Stamp {
+        Stamp::of_clone(&format!("/work/{name}"), "host", None)
+    }
+
+    /// `event` as the clone `/work/<name>` records it, `name` the first letter of the run `run`.
+    fn of(run: &str, event: Event) -> Event {
+        of_run(event, run, &format!("/work/{}", &run[..1]))
+    }
+
+    /// [`a_shared_log`] of the clones `a` and `b`, as [`clone_named`] names them.
+    fn of_a_and_b(grouped: bool) -> Vec<Event> {
+        a_shared_log(["/work/a", "/work/b"], "host", grouped)
+    }
+
+    /// Record `events` on the run stream of the project `p` in the log at `db`, one of perception as a store
+    /// took it before it refused them.
+    fn record(db: &Path, events: &[Event]) {
+        let backend = Store::open(db.to_str().unwrap()).unwrap();
+        let inner = PreLedgerStore {
+            db,
+            inner: &backend,
+        };
+        Namespaced::new(&inner, "p")
+            .append(conductor::STREAM, ExpectedRevision::Any, events)
+            .unwrap();
+    }
+
+    /// What a dash started now reads of the run of `clone` from `backend`.
+    fn a_first_read(backend: &dyn EventStore, clone: &Stamp) -> Vec<Event> {
+        let store = Namespaced::new(backend, "p").stamped(Some(clone.clone()));
+        runscope::read::read_run_with_questions(&store, conductor::STREAM).unwrap()
+    }
+
+    /// AT EVERY RECORD WHAT IS HELD IS WHAT A FIRST READ GIVES: given [`of_a_and_b`]'s log as it grows a record
+    /// at a time, and for each of its two clones, and one that starts no run, a dash first asked at each of
+    /// its lengths, when each is asked again at every later one, a request failing at each call it makes
+    /// before one succeeds, then each answers what a dash started then reads.
+    #[test]
+    fn at_every_record_what_is_held_is_what_a_first_read_gives() {
+        for grouped in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let backend = Store::open(db.to_str().unwrap()).unwrap();
+            let events = of_a_and_b(grouped);
+            let mut dashes: Vec<(usize, Stamp, HeldRun)> = Vec::new();
+            for length in 0..=events.len() {
+                record(&db, &events[length.saturating_sub(1)..length]);
+                let begun = ["a", "b", "c"].map(clone_named);
+                dashes.extend(begun.map(|clone| (length, clone, HeldRun::default())));
+                for (first_asked, clone, held) in &mut dashes {
+                    let store = Namespaced::new(&backend, "p").stamped(Some(clone.clone()));
+                    let answered = (0..20).find_map(|calls| {
+                        let failing = ReadCountingStore::new(&store).capped(calls);
+                        let answer = held.read(&failing, conductor::STREAM);
+                        answer.ok().map(<[Event]>::to_vec)
+                    });
+                    assert_eq!(
+                        answered,
+                        Some(a_first_read(&backend, clone)),
+                        "{clone:?}, first asked at {first_asked} of {length}, grouped: {grouped}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// PUT BACK TO AN EARLIER COPY OF ITSELF, whichever, the log is answered as a dash started then reads it,
+    /// and so is it once it grows again by other records; while it is gone it holds nothing, and no file is
+    /// made.
+    #[test]
+    fn a_log_put_back_to_an_earlier_copy_is_answered_as_it_stands() {
+        let (log, dir) = (of_a_and_b(true), tempfile::tempdir().unwrap());
+        let at = |name: &str| dir.path().join(name);
+        let (db, whole) = (at("events.db"), at("whole"));
+        let path = db.to_str().unwrap();
+        for length in 0..=log.len() {
+            record(&whole, &log[length.saturating_sub(1)..length]);
+            std::fs::copy(&whole, at(&length.to_string())).unwrap();
+        }
+        for length in 0..=log.len() {
+            for clone in ["a", "b", "c"].map(clone_named) {
+                let mut held = HeldRead::default();
+                let mut ask = || {
+                    held.read(&StoreSelection::Sqlite, path, "p", &clone)
+                        .unwrap()
+                };
+                let now = || a_first_read(&Store::open(path).unwrap(), &clone);
+                std::fs::copy(&whole, &db).unwrap();
+                assert_eq!(ask(), now(), "{clone:?}");
+                std::fs::remove_file(&db).unwrap();
+                assert_eq!(ask(), [], "{clone:?}, no log");
+                assert!(!db.exists(), "the read makes no log");
+                std::fs::copy(at(&length.to_string()), &db).unwrap();
+                assert_eq!(ask(), now(), "{clone:?}, put back to {length}");
+                record(&db, &of_a_and_b(false)[2..5]);
+                assert_eq!(ask(), now(), "{clone:?}, grown again from {length}");
+            }
+        }
+    }
+
+    /// A REQUEST HANDS BACK THE LAST RECORD READ AND WHAT FOLLOWS IT, and no other read is made for it,
+    /// however many records of the run and decisions of other runs stand before them: none of another run's,
+    /// which a page does not keep, is handed back twice, nor one of perception.
+    #[test]
+    fn a_request_after_the_first_hands_back_only_what_is_new() {
+        for before in [3, 300] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let backend = Store::open(db.to_str().unwrap()).unwrap();
+            let theirs = || of("b-1", ev("DecisionMade", r#"{"id":"d-b"}"#));
+            let note = || of("a-1", ev("RunNote", "{}"));
+            let perceived = || ev(TYPE_GENERATION_INGESTED, "{}");
+            let mut log = vec![theirs(); before];
+            log.push(of("a-1", run_started("a-1", &[])));
+            log.extend(vec![note(); before]);
+            let mut last_read = log.len() - 1;
+            log.extend([perceived(), perceived()]);
+            for event in &mut log {
+                event.id = Event::new("", Vec::new()).id;
+            }
+            record(&db, &log);
+
+            let store = Namespaced::new(&backend, "p").stamped(Some(clone_named("a")));
+            let counting = ReadCountingStore::new(&store);
+            let mut held = HeldRun::default();
+            held.read(&counting, conductor::STREAM).unwrap();
+            // (what lands, how many records the next request hands back in each batch)
+            let requests = [
+                (vec![], vec![3]),
+                (vec![], vec![1]),
+                (vec![], vec![1]),
+                (vec![note(), note(), note()], vec![4]),
+                (vec![], vec![1]),
+                (vec![theirs()], vec![2]),
+                (vec![], vec![1]),
+                (vec![perceived(), note(), perceived()], vec![4]),
+                (vec![], vec![1]),
+                ((0..600).map(|_| note()).collect(), vec![500, 101]),
+                (vec![], vec![1]),
+            ];
+            for (request, (lands, batches)) in requests.into_iter().enumerate() {
+                record(&db, &lands);
+                let asked = counting.reads().len();
+                held.read(&counting, conductor::STREAM).unwrap();
+                let read = CountedRead::StreamBatched {
+                    stream: conductor::STREAM.to_string(),
+                    from: last_read as i64,
+                    batches: batches.clone(),
+                };
+                assert_eq!(
+                    counting.reads()[asked..],
+                    [read],
+                    "request {request}, {before} before"
+                );
+                last_read += batches.iter().sum::<usize>() - 1;
+            }
+            let answer = held.read(&counting, conductor::STREAM).unwrap();
+            assert_eq!(answer, a_first_read(&backend, &clone_named("a")));
+        }
+    }
+
+    /// WHAT LANDS WHILE A FIRST READ IS MADE IS IN THE NEXT ANSWER: given a clone with no run, when a
+    /// question and then a start, another clone's or its own first, land behind each call of its first read,
+    /// then the next answer is what a first read gives then, the question in it, whether or not the first
+    /// answer had it; and where the log is put back to the copy from before they landed, neither is.
+    #[test]
+    fn what_lands_between_the_calls_of_a_first_read_is_in_the_next_answer() {
+        let (reader, dir) = (clone_named("c"), tempfile::tempdir().unwrap());
+        let [db, copy] = ["events.db", "copy"].map(|name| dir.path().join(name));
+        let of_b = [run_started("b-1", &[]), ev("RunNote", "{}")].map(|event| of("b-1", event));
+        record(&copy, &of_b);
+        for (starts, is_put_back) in [("b-2", false), ("c-1", false), ("b-2", true), ("c-1", true)]
+        {
+            let missed = (0..5).filter(|call| {
+                std::fs::copy(&copy, &db).unwrap();
+                let open = || Store::open(db.to_str().unwrap()).unwrap();
+                let asked = ev_value("DecisionMade", asking_about("q-b", "specs/x.md"));
+                let asked = of_run(asked, "", "/work/b");
+                let id = asked.id.clone();
+                let has_it = |answer: &[Event]| answer.iter().any(|event| event.id == id);
+                let mut held = HeldRun::default();
+                let mut ask = |backend: &dyn EventStore| {
+                    let store = Namespaced::new(backend, "p").stamped(Some(reader.clone()));
+                    held.read(&store, conductor::STREAM).unwrap().to_vec()
+                };
+
+                let first = {
+                    let backend = open();
+                    let lands = vec![asked, of(starts, run_started(starts, &[]))];
+                    let stream = Namespaced::scoped_name("p", conductor::STREAM);
+                    let busy = ReadCountingStore::new(&backend).interleaving(*call, &stream, lands);
+                    has_it(&ask(&busy))
+                };
+                if is_put_back {
+                    std::fs::copy(&copy, &db).unwrap();
+                }
+                let case = format!("{starts}, behind call {call}, put back: {is_put_back}");
+                let next = ask(&open());
+                assert_eq!(next, a_first_read(&open(), &reader), "{case}");
+                assert_eq!(has_it(&next), !is_put_back, "{case}");
+                !first
+            });
+            assert_eq!(missed.collect::<Vec<_>>(), [2, 3, 4], "{starts}");
+        }
+    }
+
+    /// A RECORD A READ BY REVISION DOES NOT REACH is answered all the same: one a stale writer recorded last,
+    /// at a revision below the last one read.
+    #[test]
+    fn a_record_standing_last_at_a_lower_revision_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("events.db");
+        let backend = Store::open(db.to_str().unwrap()).unwrap();
+        let row = |revision| [(revision, "RunNote", "{}".to_string(), 0)];
+        let stream = Namespaced::scoped_name("p", conductor::STREAM);
+        let store = Namespaced::new(&backend, "p").stamped(Some(clone_named("a")));
+        let mut held = HeldRun::default();
+        // (the revision recorded next, the revisions answered, in the order recorded)
+        for (revision, answered) in [(5, &[5][..]), (2, &[5, 2]), (3, &[5, 2, 3])] {
+            insert_aged_rows(&db, &stream, &row(revision));
+            for asking in ["as it lands", "once more"] {
+                let answer = held.read(&store, conductor::STREAM).unwrap();
+                let revisions: Vec<_> = answer.iter().map(|event| event.revision).collect();
+                assert_eq!(revisions, answered, "{asking}");
+            }
+        }
+    }
+
+    /// THE DASH KEEPS ONE CONNECTION: a hundred requests open a server's record once, the one after a failed
+    /// request opens it once more, and another record is opened, and read, in its place.
+    #[test]
+    fn a_servers_record_is_opened_once_and_again_only_after_a_failed_request() {
+        let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
+        let clone = clone_named("a");
+        // A server with no record answers a first read by three calls, and each later one by one.
+        let (store, opened) = kept_over_stand_ins(3 + 99);
+        let mut held = HeldRead {
+            store,
+            run: HeldRun::default(),
+        };
+        for request in 0..=101 {
+            let answer = held.read(&server("a"), "events.db", "p", &clone);
+            let answer = answer.map_err(|e| e.to_string());
+            assert_eq!(
+                answer.is_ok(),
+                request != 100,
+                "request {request}: {answer:?}"
+            );
+            let opens = if request > 100 { 2 } else { 1 };
+            assert_eq!(*opened.lock().unwrap(), opens, "request {request}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let [theirs, ours] = [true, false].map(of_a_and_b);
+        let records = [("a", &theirs[..]), ("b", &ours[..12])];
+        for (host, log) in records {
+            record(&dir.path().join(host), log);
+        }
+        let at = dir.path().to_path_buf();
+        let record_of = move |host: &str| Store::open(at.join(host).to_str().unwrap()).unwrap();
+        let opens = record_of.clone();
+        let mut held = HeldRead {
+            store: KeptStore {
+                open: Box::new(move |selection, _| match selection {
+                    StoreSelection::Server(conn) => Ok(Box::new(opens(&conn[12..13]))),
+                    StoreSelection::Sqlite => Err("no local record is read".into()),
+                }),
+                kept: None,
+            },
+            run: HeldRun::default(),
+        };
+        for host in ["a", "b", "b", "a"] {
+            let answer = held.read(&server(host), "events.db", "p", &clone).unwrap();
+            assert_eq!(answer, a_first_read(&record_of(host), &clone), "{host}");
+        }
     }
 }

@@ -42,7 +42,7 @@
 >   deterministic intent layer into an agent's prompt and serves the large reference bulk on
 >   demand through a real graph query tool, removing a measured push-truncation defect.
 > - [Mission Control](architecture-addendum-mission-control.md) - the console a person keeps
->   open while rigger runs: seven views folded from the event log at any position in time, the
+>   open while rigger runs: eight views folded from the event log at any position in time, the
 >   fold and the graph engine running in the page as WebAssembly built from the library's own
 >   projection code, a fleet board for every project on the machine, and two guarded actions;
 >   it is the page the dashboard serves (section 7), and its Knowledge tab takes the graph
@@ -1137,7 +1137,9 @@ decision channel*. The two are orthogonal - the insight that makes live awarenes
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
 recorded since it began, once (`telling::due`), and records on the log which session was told which
-(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing. The
+(`telling::entry`). The same entry holds, apart from what was told, each answer a look left out (one
+about another spec, or replaced), so no later call of that session reads the questions for it. `rigger
+peers` and `rigger prime` leave that entry out: it rules nothing. The
 governing decisions that stood as a session was launched are in the prompt it began with
 (`telling::at_launch`), so each reaches a session once, from one or the other.
 
@@ -1235,6 +1237,17 @@ record was put back to an earlier copy and the group is read from its start. Wha
 is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
 clone that changes its record or whose record is put back is given none twice.
 
+The dash answers every message on the record, and among them every question and each answer to one, a page
+at a time (`GET /api/console/messages`), from
+what it holds between one asking and the next (`message_store::HeldMessages`): each asking reads what
+was recorded since the last, and where a local log no longer holds the last event read at its place
+(`Store::holds_event`), another record or an earlier copy was put there, and it is read from its start.
+`messages::Conversation` picks the page and says what closed each ask, from
+`obligations::Ledger`, the fold `obligations::open` answers from, and how each question reads, from
+`questions::asked` over what was recorded by the moment shown; and `review::Meetings::standing_at` says
+where a message or a question stands in the specs' meetings. Of a page after a place it also answers each
+earlier row that reads otherwise now than it did there.
+
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:
@@ -1326,8 +1339,12 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   the session's silence from the message last given, and closes its launch once, when the session
   ends. A host that keeps no session open inherits the default, one `spawn` a turn, and the meeting
   starts a new session, handed the record, for every turn. A seat whose session is lost in mid turn is
-  started again so; lost twice with no turn between, it ends the call with that error. The meeting that
-  reviews a unit (section 3.2) is held by the same loop (`crates/rigger-conductor/src/room.rs`), and
+  started again so; lost twice with no turn between, it ends the call with that error. Each turn lost is on
+  the critique's stream as a failed result with the reason the call prints, and so is the turn of every other
+  session that had failed by itself before such an error ended the call, one that has printed its error
+  result and not exited among them, which the host gives two seconds and then ends; a turn the call itself
+  ended has no result. The meeting that reviews a unit (section 3.2) is held by the same loop
+  (`crates/rigger-conductor/src/room.rs`), and
   there a second loss running is an outage of the attempt, uncharged, whose rerun goes on with the same
   meeting from the record. A call holds one
   lock file a spec, `critique-<hash of the spec's path>.lock` in the clone's `.rigger/`, for its life:

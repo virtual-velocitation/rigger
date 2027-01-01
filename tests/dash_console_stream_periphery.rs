@@ -28,10 +28,18 @@
 //! two tests racing with different overrides in the SAME test binary would corrupt each
 //! other's timing assumptions, so this file trades a little wall-clock time for that
 //! guarantee rather than risk a flaky cross-test interaction.
+//!
+//! THE RUN'S MATTERS (spec 322) are driven over a provider of their own, which answers what a test
+//! hands it: what the stream sends of them and how often it asks.
+//!
+//! THE RUN THE DASH HOLDS from one request to the next (spec 242) is proven by the last tests here,
+//! over the built binary's own dash and a real log, a local one and one on a server: a page's
+//! snapshot, its stream and its list of agents are those a dash started then gives, and are answered
+//! from what was recorded since the last one.
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -39,15 +47,31 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serial_test::serial;
 
-use common::fixtures::ev;
-use common::served::{
-    open_stream, open_stream_with_progress_since, open_stream_with_query,
-    open_stream_with_query_and_headers, read_frame, send_stream_request,
+use common::cli::{
+    a_silent_agent, clone_at, corrupt_the_store, dash_with, json_at, poison, rigger_db,
+    rigger_file, run_stream_identity, seed_on_the_run, seed_pre_ledger_events, temp_rigger_project,
+    this_host, write_store_conn,
 };
+use common::fixtures::{
+    a_shared_log, ev, put_on_a_server, records_the_server_read, run_started, stamped, wait_until,
+    with_kurrentdb,
+};
+use common::served::{
+    http_answer, open_stream, open_stream_with_progress_since, open_stream_with_query,
+    open_stream_with_query_and_headers, read_frame, send_stream_request, Frame,
+};
+use rigger::conductor::STREAM;
 use rigger::contextgraph::{CallGraph, Direction, Graph};
-use rigger::dash::{self, DashInputs, InstanceView};
-use rigger::eventstore::Event;
+use rigger::dash::{self, DashInputs, InstanceView, ReapedChild};
+use rigger::eventstore::kurrentdb::Store as Server;
+use rigger::eventstore::namespace::Namespaced;
+use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+use rigger::matters::Matter;
+use rigger::questions::Waiting;
+use rigger::retention::TYPE_GENERATION_INGESTED;
 use rigger::run::{META_BASE, META_RUN_ID};
+use serde_json::{json, Value};
+use std::path::Path;
 
 /// A fake store the test can append to between reads: `events`/`progress`/`liveness` are
 /// shared with the `provider` closure `serve_test_dash` builds, so pushing onto them is
@@ -77,9 +101,23 @@ fn append_at_next_position(log: &Mutex<Vec<Event>>, mut e: Event) {
 /// re-implementing it - flagged as near-duplicate by this project's own duplication audit
 /// before this fix consolidated them. Never joined: `serve_on` loops for the life of the
 /// process, like every other real-socket dash test in this tree.
+///
+/// Nothing can be told of its run's matters, so no stream of it carries any.
 fn serve_dash_with_provider<F>(provider: F) -> std::net::SocketAddr
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+{
+    serve_dash_with_matters(provider, |_, _, _| Err("not told here".to_string()))
+}
+
+/// [`serve_dash_with_provider`] whose run has the matters `matters` answers.
+fn serve_dash_with_matters<F, U>(provider: F, matters: U) -> std::net::SocketAddr
+where
+    F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral loopback port");
     let addr = listener.local_addr().expect("learn the bound port");
@@ -111,6 +149,8 @@ where
             common::served::memory_unread,
             common::served::places_unread,
             common::served::room_unread,
+            common::served::messages_unread,
+            matters,
             common::served::record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -1024,6 +1064,129 @@ fn with_no_activity_the_stream_emits_only_prompt_heartbeats_never_a_liveness_fra
     );
 }
 
+/// WHAT THE STREAM SAYS OF THE RUN'S MATTERS (spec 322), over a dash whose liveness period is 200 ms and
+/// whose reads each answer the next of `answers` and then its last again: what a page that connects is
+/// sent of them, `count` frames, and how long after it set out to connect each was read.
+/// A read is handed what the stream's own read of the run answered.
+fn matters_streamed(
+    query: &str,
+    answers: Vec<Result<Vec<Matter>, String>>,
+    count: usize,
+) -> (Vec<Frame>, Vec<Duration>) {
+    let _poll = EnvGuard::set("RIGGER_DASH_STREAM_POLL_MS", "5");
+    let _liveness = EnvGuard::set("RIGGER_DASH_STREAM_LIVENESS_MS", "200");
+    let _heartbeat = EnvGuard::set("RIGGER_DASH_STREAM_HEARTBEAT_MS", "100");
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let reads = Arc::clone(&read);
+    let store = FakeStore::default();
+    append_at_next_position(&store.events, ev("UnitStarted", r#"{"id":"u1"}"#));
+    append_at_next_position(&store.progress, ev("SupervisorBeat", "{}"));
+    let provider = move |_: Option<&str>| -> Result<DashInputs, String> {
+        let (events, progress) = (store.events.lock().unwrap(), store.progress.lock().unwrap());
+        let held = Waiting {
+            questions: vec![],
+            left: vec![],
+            answered: vec![],
+            going: false,
+        };
+        let waiting = BTreeMap::from([("u1".to_string(), held)]);
+        let questions = dash::Questions {
+            waiting,
+            ..dash::Questions::none()
+        };
+        Ok((
+            events.clone(),
+            progress.clone(),
+            HashMap::new(),
+            questions,
+            None,
+        ))
+    };
+    let set_out = Instant::now();
+    let matters = move |events: &[Event], beats: &[Event], waiting: &BTreeMap<String, Waiting>| {
+        let handed = [
+            &events[0].type_,
+            &beats[0].type_,
+            &waiting.keys().next().unwrap()[..],
+        ];
+        assert_eq!(handed, ["UnitStarted", "SupervisorBeat", "u1"]);
+        let mut reads = reads.lock().unwrap();
+        reads.push(set_out.elapsed());
+        answers[(reads.len() - 1).min(answers.len() - 1)].clone()
+    };
+    let addr = serve_dash_with_matters(provider, matters);
+    let mut stream = open_stream_with_query(addr, query);
+    let mut sent = Vec::new();
+    // Three periods more than the last of them takes, which one too many would come in.
+    let mut until = Instant::now() + Duration::from_secs(if count == 0 { 1 } else { 30 });
+    while Instant::now() < until {
+        let frame = read_frame(&mut stream).expect("the stream goes on");
+        if frame.event == "matters" {
+            sent.push(frame);
+            if sent.len() == count {
+                until = Instant::now() + Duration::from_millis(600);
+            }
+        }
+    }
+    assert_eq!(sent.len(), count, "{sent:?}");
+    let read = read.lock().unwrap().clone();
+    (sent, read)
+}
+
+/// THE RUN'S MATTERS ARE SENT AS A PAGE CONNECTS AND WHEN THEY CHANGE (spec 322): given a run that has
+/// none, then one, the same again, the same once it is the owner's, a time nothing can be told of them, and none
+/// again, a page that connects is sent each answer that differs from the one before, the first though it
+/// is empty, and nothing for the others; AND they are read no more often than once a liveness period.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn the_runs_matters_are_sent_on_connect_and_again_only_when_they_differ() {
+    let at = common::fixtures::at;
+    let silent =
+        |is_owners| a_silent_agent("u1/implementer#0", at(60), at(120), is_owners, "go".into());
+    let untold = || Err("not told".to_string());
+    let answers = vec![
+        Ok(vec![]),
+        Ok(vec![silent(false)]),
+        Ok(vec![silent(false)]),
+        Ok(vec![silent(true)]),
+        untold(),
+        Ok(vec![]),
+    ];
+    let (sent, read) = matters_streamed("since=0", answers, 4);
+    let sent = sent.iter().map(|frame| {
+        assert_eq!(frame.id, None, "it moves no cursor: {frame:?}");
+        serde_json::from_str::<Value>(&frame.data).unwrap()
+    });
+    assert_eq!(
+        sent.collect::<Vec<_>>(),
+        [
+            json!({"matters": []}),
+            json!({"matters": [silent(false).json()]}),
+            json!({"matters": [silent(true).json()]}),
+            json!({"matters": []}),
+        ]
+    );
+    // By the time since the page set out, since a read comes a little later than the stream asks for it.
+    for (nth, &after) in (0..).zip(&read) {
+        assert!(after >= Duration::from_millis(200) * nth, "{read:?}");
+    }
+
+    // The first answer that can be told is the one a page is sent, when none could be as it connected.
+    let (sent, _) = matters_streamed("since=0", vec![untold(), Ok(vec![])], 1);
+    assert_eq!(sent[0].data, r#"{"matters":[]}"#);
+}
+
+/// A STREAM OF ANOTHER PROJECT CARRIES NO MATTERS (spec 322): one asked with `?instance=` is sent none
+/// and none is read, while one that names no project in it is the dash's own.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_asked_for_another_project_carries_no_matters() {
+    for (query, count) in [("since=0&instance=other", 0), ("since=0&instance=", 1)] {
+        let (_, read) = matters_streamed(query, vec![Ok(vec![])], count);
+        assert_eq!(read.is_empty(), count == 0, "{query}");
+    }
+}
+
 // --- Spec 94, criterion 3's own round-2 fix: THE STREAM's retained-window guard
 // (adj-u94c3-r2-verdict-reject-retained-window-gap-refetch) ---
 
@@ -1126,4 +1289,320 @@ fn reconnecting_from_scratch_above_a_gap_delivers_exactly_the_surviving_console_
         data["position"], 4,
         "the fold must land on the console event's real position, not a renumbered one"
     );
+}
+
+/// The built binary's dash over `root`, with the address it serves at: its streams look at the log every
+/// 5 ms and say every 50 ms that they are open.
+fn quick_dash(root: &Path, state: &Path) -> (ReapedChild, String) {
+    let cadence = [
+        ("RIGGER_DASH_STREAM_POLL_MS", "5"),
+        ("RIGGER_DASH_STREAM_HEARTBEAT_MS", "50"),
+    ];
+    dash_with(root, state, &cadence)
+}
+
+/// The position, the type and the id each of `frames` says its record has, the record's own or its run's.
+fn recorded_in(frames: &[Frame]) -> Vec<(u64, String, String)> {
+    let of = |frame: &Frame| {
+        let record: Value = serde_json::from_str(&frame.data).unwrap();
+        let data = &record["data"];
+        let id = data["id"].as_str().or(data["run"].as_str());
+        let said = (record["position"].as_u64(), record["type"].as_str(), id);
+        (
+            said.0.unwrap(),
+            said.1.unwrap().into(),
+            said.2.unwrap().into(),
+        )
+    };
+    frames.iter().map(of).collect()
+}
+
+/// The frames of records that come over `stream` before it next says that it is open.
+fn until_a_heartbeat(stream: &mut impl BufRead) -> Vec<Frame> {
+    let frames = std::iter::from_fn(|| read_frame(stream));
+    let frames = frames.take_while(|f| f.event != "heartbeat");
+    frames.filter(|f| f.event == "event").collect()
+}
+
+/// The list of agents the dash at `served` gives, without what the time of asking puts in it.
+fn agents_at(served: &str) -> Value {
+    let mut agents = json_at(served, "/api/console/agents")["agents"].take();
+    for agent in agents.as_array_mut().unwrap() {
+        let agent = agent.as_object_mut().unwrap();
+        agent.retain(|part, _| !part.ends_with("_age_s"));
+    }
+    agents
+}
+
+/// What a page that opens now is given by the dash at `served`: its snapshot, the records that come over
+/// its stream from the log's start, and its list of agents.
+fn page_at(served: &str) -> (Value, Vec<String>, Value) {
+    let snapshot = json_at(served, "/api/console/snapshot");
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let frames = until_a_heartbeat(&mut stream);
+    let streamed = frames.into_iter().map(|frame| frame.data).collect();
+    (snapshot, streamed, agents_at(served))
+}
+
+/// Put the log at `from` in the place of `root`'s, once no connection to that one is open.
+fn put_back(root: &Path, from: &Path) {
+    let [db, wal, next] = ["events.db", "events.db-wal", "next"].map(|f| rigger_file(root, f));
+    assert!(wait_until(|| !wal.exists()), "the log is still read");
+    std::fs::copy(from, &next).unwrap();
+    std::fs::rename(&next, &db).unwrap();
+}
+
+/// What a dash over `root` started now gives a page, which each of `dashes` must give too.
+fn given_as_by_a_dash_started_now(
+    root: &Path,
+    state: &Path,
+    dashes: &[(ReapedChild, String)],
+    case: &str,
+) -> (Value, Vec<String>, Value) {
+    let (_dash, now) = quick_dash(root, state);
+    let now = page_at(&now);
+    for (dash, (_, served)) in dashes.iter().enumerate() {
+        assert_eq!(page_at(served), now, "dash {dash}, {case}");
+    }
+    now
+}
+
+/// A PAGE IS GIVEN WHAT A DASH STARTED THEN GIVES: given a log of two clones and an older rigger, a
+/// question another clone asked before the run and its answer since among its records, that grows a
+/// record at a time, when a dash of the clone that began the first run, asked from the beginning, and
+/// one first asked while a start that names no clone is the newest, are asked at each step, then the
+/// snapshot, the stream and the list of agents of each are those of a dash started then. So they are
+/// after a request that failed, and after the log was put back to an earlier copy of itself.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn at_each_step_of_a_growing_log_a_page_is_given_what_a_dash_started_then_gives() {
+    for grouped in [true, false] {
+        let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        let log = a_shared_log([&clone_at(root).0, "/work/b"], &this_host(), grouped);
+        let unnamed = (log.iter()).position(|e| e.type_ == "RunStarted" && e.meta.is_empty());
+        let unnamed = unnamed.unwrap() + 1;
+        let copy = state.path().join("copy");
+        let mut dashes = Vec::new();
+        let given_as_now = |dashes: &[(ReapedChild, String)], case: &str| {
+            let case = format!("{case}, grouped: {grouped}");
+            given_as_by_a_dash_started_now(root, state.path(), dashes, &case)
+        };
+        for length in 0..=log.len() {
+            if let Some(last) = length.checked_sub(1) {
+                seed_pre_ledger_events(root, &log[last..length]);
+            }
+            if [0, unnamed].contains(&length) {
+                dashes.push(quick_dash(root, state.path()));
+            }
+            let (_, streamed, _) = given_as_now(&dashes, &format!("{length} records"));
+            assert_eq!(streamed.is_empty(), length == 0, "premise: {streamed:?}");
+            if length == unnamed {
+                let kept = copy.to_str().unwrap();
+                (rigger_db(root, "events.db").execute("VACUUM INTO ?1", [kept])).unwrap();
+            }
+        }
+        assert_eq!(dashes.len(), 2);
+
+        let whole = state.path().join("whole");
+        let kept = whole.to_str().unwrap();
+        (rigger_db(root, "events.db").execute("VACUUM INTO ?1", [kept])).unwrap();
+        corrupt_the_store(root);
+        for (_, served) in &dashes {
+            let answer = http_answer(served, "/api/console/snapshot").unwrap();
+            assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+        }
+        put_back(root, &whole);
+        seed_on_the_run(root, log[log.len() - 2].clone());
+        given_as_now(&dashes, "after a request that failed");
+        put_back(root, &copy);
+        given_as_now(&dashes, "put back to an earlier copy");
+        seed_on_the_run(root, log[log.len() - 2].clone());
+        given_as_now(&dashes, "grown again from it");
+    }
+}
+
+/// TWO PAGES ARE SERVED FROM ONE HELD READ: given a dash a page was answered by, when no record of the log
+/// but the last can be read any more and a second page opens, then it is given the run whole, and each
+/// record that lands from then on reaches both.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_second_page_is_served_from_what_the_first_ones_requests_read() {
+    let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+    let root = project.path();
+    let whose = ["r1", &clone_at(root).0, &this_host(), "engine"];
+    let unit = |id: &str| stamped(ev("UnitStarted", &json!({"id": id}).to_string()), whose);
+    seed_on_the_run(root, stamped(run_started("r1", &[]), whose));
+    seed_on_the_run(root, unit("u1"));
+    seed_on_the_run(root, unit("u2"));
+    let (_dash, served) = quick_dash(root, state.path());
+    let mut first = open_stream(served.parse().unwrap(), 0);
+    let of = |position, type_: &str, id: &str| (position, type_.to_string(), id.to_string());
+    let whole = [
+        of(1, "RunStarted", "r1"),
+        of(2, "UnitStarted", "u1"),
+        of(3, "UnitStarted", "u2"),
+    ];
+    assert_eq!(recorded_in(&until_a_heartbeat(&mut first)), whole);
+
+    let before = page_at(&served);
+    assert_eq!(poison(root, "position < 3"), 2);
+    let mut second = open_stream(served.parse().unwrap(), 0);
+    assert_eq!(recorded_in(&until_a_heartbeat(&mut second)), whole);
+    assert_eq!(page_at(&served), before);
+    seed_on_the_run(root, unit("u3"));
+    for page in [&mut first, &mut second] {
+        let next = std::iter::from_fn(|| read_frame(page)).find(|f| f.event == "event");
+        let next = recorded_in(&[next.expect("the record comes")]);
+        assert_eq!(next, [of(4, "UnitStarted", "u3")]);
+    }
+}
+
+/// A PAGE OPENED BEFORE ITS CLONE BEGAN A RUN SHOWS THE RUN AS IT STARTS, and goes over to the next as that
+/// begins: given a page over no log, when a run starts, works and ends and another starts, then each
+/// record reaches the page as it lands, and what it is given by then is of the run that started last.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_page_opened_before_a_run_shows_it_as_it_starts_and_goes_over_to_the_next() {
+    let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+    let root = project.path();
+    let (_dash, served) = quick_dash(root, state.path());
+    let mut page = open_stream(served.parse().unwrap(), 0);
+    assert_eq!(recorded_in(&until_a_heartbeat(&mut page)), []);
+    assert!(!rigger_file(root, "events.db").exists(), "no log is made");
+
+    let (clone, host) = (clone_at(root).0, this_host());
+    let steps = [
+        ("r1", "RunStarted", "r1", 1),
+        ("r1", "UnitStarted", "u1", 2),
+        ("r1", "UnitIntegrated", "u1", 3),
+        ("r2", "RunStarted", "r2", 1),
+        ("r2", "UnitStarted", "u1", 2),
+    ];
+    for (position, (run, type_, id, of_it)) in (1..).zip(steps) {
+        let event = match type_ {
+            "RunStarted" => run_started(id, &[]),
+            _ => ev(type_, &json!({"id": id, "commit": "c1"}).to_string()),
+        };
+        seed_on_the_run(root, stamped(event, [run, &clone, &host, "engine"]));
+        let next = std::iter::from_fn(|| read_frame(&mut page)).find(|f| f.event == "event");
+        let next = recorded_in(&[next.expect("the record comes")]);
+        assert_eq!(next, [(position, type_.to_string(), id.to_string())]);
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let events = snapshot["events"].as_array().unwrap().len();
+        assert_eq!((&snapshot["run_id"], events), (&json!(run), of_it));
+    }
+}
+
+/// Put `count` records of perception on the run stream of the project `project` on the server at `conn`,
+/// as a rigger before the store refused them did.
+fn perceive_on_a_server(conn: &str, project: &str, count: usize) {
+    let stream = Namespaced::scoped_name(project, STREAM);
+    let record = || {
+        kurrentdb::EventData::binary(TYPE_GENERATION_INGESTED, b"{}".to_vec().into())
+            .metadata(br#"{"meta":{},"valid_from_nanos":1}"#.to_vec().into())
+    };
+    let records: Vec<_> = (0..count).map(|_| record()).collect();
+    put_on_a_server(conn, stream, records);
+}
+
+/// A REQUEST THAT FINDS NOTHING NEW HAS A SERVER READ NEXT TO NOTHING: given a dash that holds a read of a
+/// run on a server, when 5,000 records land, half on another project's stream and half of perception on
+/// this one, and one request has read past them, then 50 more have the server read fewer records than
+/// landed, and each is given the run as it was. It needs a container runtime, and is skipped with a
+/// notice where there is none.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn requests_that_find_nothing_new_have_a_server_read_fewer_records_than_landed_before() {
+    const LANDED: usize = 5_000;
+    with_kurrentdb(|conn| {
+        let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        write_store_conn(root, conn);
+        let identity = run_stream_identity(root);
+        let server = Server::open(conn).unwrap();
+        let record = |project: &str, events: &[Event]| {
+            let log = Namespaced::new(&server, project);
+            log.append(STREAM, ExpectedRevision::Any, events).unwrap();
+        };
+        let whose = ["r1", &clone_at(root).0, &this_host(), "engine"];
+        let run = [run_started("r1", &[]), ev("UnitStarted", r#"{"id":"u1"}"#)];
+        record(&identity, &run.map(|event| stamped(event, whose)));
+        let (_dash, served) = quick_dash(root, state.path());
+        let ask = || {
+            (
+                json_at(&served, "/api/console/snapshot"),
+                agents_at(&served),
+            )
+        };
+        let (held, at_work) = ask();
+        let events = held["events"].as_array().unwrap().len();
+        assert_eq!((&held["run_id"], events), (&json!("r1"), 2));
+
+        let theirs: Vec<Event> = (0..LANDED / 2).map(|_| ev("RunNote", "{}")).collect();
+        record("another", &theirs);
+        perceive_on_a_server(conn, &identity, LANDED / 2);
+        let head =
+            Namespaced::new(&server, &identity).last_position(STREAM, TYPE_GENERATION_INGESTED);
+        assert_eq!(head.unwrap(), Some(1 + LANDED as i64 / 2), "premise");
+        json_at(&served, "/api/console/snapshot");
+
+        let before = records_the_server_read(conn);
+        for _ in 0..25 {
+            assert_eq!(ask(), (held.clone(), at_work.clone()));
+        }
+        let read = records_the_server_read(conn) - before;
+        assert!(
+            read < LANDED as u64,
+            "50 requests had the server read {read} records"
+        );
+    });
+}
+
+/// OVER A SERVER TOO A PAGE IS GIVEN WHAT A DASH STARTED THEN GIVES: given the log of two clones and an older
+/// rigger on a server, where positions leave gaps and another project's records stand between, when a dash
+/// asked from the beginning is asked at each step, then its snapshot, stream and list of agents are those
+/// of a dash started then. So they are after requests that failed while the server was out of reach, with
+/// what landed meanwhile. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn at_each_step_of_a_log_on_a_server_a_page_is_given_what_a_dash_started_then_gives() {
+    with_kurrentdb(|conn| {
+        let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        write_store_conn(root, conn);
+        let identity = run_stream_identity(root);
+        let server = Server::open(conn).unwrap();
+        let record = |project: &str, event: &Event| {
+            let log = Namespaced::new(&server, project);
+            log.append(STREAM, ExpectedRevision::Any, std::slice::from_ref(event))
+                .unwrap();
+        };
+        let land = |event: &Event| {
+            record("another", &ev("RunNote", "{}"));
+            match event.type_ == TYPE_GENERATION_INGESTED {
+                true => perceive_on_a_server(conn, &identity, 1),
+                false => record(&identity, event),
+            }
+        };
+        let log = a_shared_log([&clone_at(root).0, "/work/b"], &this_host(), true);
+        let (grows, missed) = log.split_at(log.len() - 2);
+        let dashes = [quick_dash(root, state.path())];
+        let given_as_now =
+            |case: &str| given_as_by_a_dash_started_now(root, state.path(), &dashes, case);
+        let (_, streamed, _) = given_as_now("no record");
+        assert_eq!(streamed, [""; 0], "premise");
+        for (before, event) in grows.iter().enumerate() {
+            land(event);
+            let (_, streamed, _) = given_as_now(&format!("{} records", before + 1));
+            assert!(!streamed.is_empty(), "premise: {before} records before");
+        }
+
+        write_store_conn(root, "kurrentdb://127.0.0.1:1?tls=false");
+        let answer = http_answer(&dashes[0].1, "/api/console/snapshot").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+        missed.iter().for_each(land);
+        write_store_conn(root, conn);
+        given_as_now("after a request that failed");
+    });
 }
