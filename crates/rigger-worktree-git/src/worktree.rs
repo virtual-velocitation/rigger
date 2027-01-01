@@ -5463,7 +5463,8 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         return Ok(there(tip != start));
     }
     let merge_base = |commit: &str| -> Result<String, Error> {
-        Ok(git(dir, &["merge-base", commit, base])?.trim().to_string())
+        let met = merge_bases(dir, commit, base)?.into_iter().next();
+        met.ok_or_else(|| git_failed(&["merge-base", commit, base], ""))
     };
     let (fork, begun) = (merge_base(tip)?, merge_base(start)?);
     let whole = Work::between(dir, &fork, tip, None)?;
@@ -5659,15 +5660,11 @@ fn is_a_commit_of(
     for (_, commit, parent) in line {
         paths.extend(changed_between(dir, parent.unwrap_or(&nothing), commit)?);
     }
-    // What `base` lacks of what it last took from the item: a file it took by a merge commit that
-    // renamed it is in no commit of its own.
-    let mut lost = std::collections::HashSet::new();
-    if let Some(fork) = merge_base_of(dir, tip, base)? {
-        paths.extend(changed_between(dir, &fork, tip)?);
-        lost = changed_as(dir, "D", &fork, base)?;
+    for met in merge_bases(dir, tip, base)? {
+        paths.extend(changed_between(dir, &met, tip)?);
     }
     let since = format!("{tip}..{base}");
-    // For each commit that has a parent, `<seconds> <commit> <tree>`, then each path it changes
+    // For each commit that has a parent, `<seconds> <commit> <tree> <parents>`, then each path it changes
     // against its first parent after that change's letter, every one of them ended by a NUL.
     let log = git(
         dir,
@@ -5679,7 +5676,7 @@ fn is_a_commit_of(
             "--min-parents=1",
             "--reverse",
             "--no-show-signature",
-            "--format=%ct %H %T",
+            "--format=%ct %H %T %P",
             "--name-status",
             "--no-renames",
             NO_SUBMODULE_IGNORED,
@@ -5689,22 +5686,27 @@ fn is_a_commit_of(
         ],
     )?;
     let mut fields = log.split('\0').filter(|field| !field.is_empty()).peekable();
-    let mut moves = Moves::default();
-    moves.taken_away.extend(lost.iter().map(String::as_str));
+    let mut commits = Vec::new();
     while let Some(commit) = fields.next() {
         let (at, commit) = dated(commit);
-        let (commit, tree) = commit.split_once(' ').unwrap_or_default();
+        let mut ids = commit.split(' ');
+        let mut id = || ids.next().unwrap_or_default();
+        let (commit, tree, parent) = (id(), id(), id());
         let mut changes = Vec::new();
         while let Some(change) = fields.next_if(|field| !field.contains(' ')) {
             changes.push((change.trim_start(), fields.next().unwrap_or_default()));
         }
-        if at > *made {
-            let parent = format!("{commit}^");
-            if moves.hold(dir, tip, &parent, &paths, &changes)? {
-                let merge = merged_over(dir, None, tip, &parent, Conflicts::Kept)?;
-                if merge.is_some_and(|merge| merge.clean && merge.tree == tree) {
-                    return Ok(true);
-                }
+        commits.push((at, commit, tree, parent, changes));
+    }
+    let parents: Vec<&str> = commits.iter().map(|(_, _, _, parent, _)| *parent).collect();
+    let (met, lost) = met_along(dir, tip, &parents)?;
+    let mut moves = Moves::default();
+    moves.taken_away.extend(lost.iter().map(String::as_str));
+    for ((at, commit, tree, parent, changes), met) in commits.into_iter().zip(&met) {
+        if at > *made && moves.hold(dir, met, parent, &paths, &changes)? {
+            let merge = merged_over(dir, None, tip, &format!("{commit}^"), Conflicts::Kept)?;
+            if merge.is_some_and(|merge| merge.clean && merge.tree == tree) {
+                return Ok(true);
             }
         }
         for (change, path) in changes {
@@ -5718,17 +5720,55 @@ fn is_a_commit_of(
     Ok(false)
 }
 
-/// The one commit git names as the merge base of `one` and `other`, or `None` where their histories
-/// share none.
-fn merge_base_of(dir: &str, one: &str, other: &str) -> Result<Option<String>, Error> {
-    let args = ["merge-base", one, other];
-    finish_git_query(start_git(dir, &args))
-        .map(|found| found.map(|commit| String::from_utf8_lossy(&commit).trim().to_string()))
-        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
+/// Every commit git names as a merge base of `one` and `other`, the one it names alone first: none
+/// where their histories share none, and more than one where each had merged an earlier state of the
+/// other.
+fn merge_bases(dir: &str, one: &str, other: &str) -> Result<Vec<String>, Error> {
+    let args = ["merge-base", "--all", one, other];
+    let found = finish_git_query(start_git(dir, &args))
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))?;
+    let found = found.unwrap_or_default();
+    let found = String::from_utf8_lossy(&found);
+    Ok(found.lines().map(str::to_string).collect())
+}
+
+/// The merge bases of the item at `tip` and each of `parents`, a base's first-parent line oldest
+/// first; and the files of those that the base lacked at the commit by which it took them, as it does
+/// one it took by a merge commit that renamed it, which no commit of its own takes out.
+///
+/// They are the same at each commit from the one by which the base last took a state of the item's on,
+/// so git is asked once for each such state, the last first, and not once for each commit.
+fn met_along(
+    dir: &str,
+    tip: &str,
+    parents: &[&str],
+) -> Result<(Vec<Vec<String>>, std::collections::HashSet<String>), Error> {
+    let mut met = vec![Vec::new(); parents.len()];
+    let mut lost = std::collections::HashSet::new();
+    let mut left = parents.len();
+    while let Some(last) = left.checked_sub(1) {
+        let states = merge_bases(dir, tip, parents[last])?;
+        let mut took = 0;
+        for state in &states {
+            let since = format!("{state}..{}", parents[last]);
+            let holding = git(dir, &["rev-list", "--ancestry-path", &since])?;
+            let holding: std::collections::HashSet<&str> = holding.lines().collect();
+            let first = parents
+                .iter()
+                .position(|at| at == state || holding.contains(at));
+            took = took.max(first.unwrap_or_default());
+        }
+        for state in &states {
+            lost.extend(changed_as(dir, "D", state, parents[took])?);
+        }
+        met[took..left].fill(states);
+        left = took;
+    }
+    Ok((met, lost))
 }
 
 /// What a file or a directory a base renamed is among, over however many commits: the files it added by
-/// a commit of its own, and those it took away by one or lacks of what it last took from the item.
+/// a commit of its own, and those it took away by one or as it took a state of the item's ([`met_along`]).
 #[derive(Default)]
 struct Moves<'a> {
     added: std::collections::HashSet<&'a str>,
@@ -5736,8 +5776,8 @@ struct Moves<'a> {
 }
 
 impl<'a> Moves<'a> {
-    /// Whether git's merge of the item at `tip` into the base's commit `parent` may make `changes`, those
-    /// of the commit made on it as letter and path, where the item changed `paths`.
+    /// Whether git's merge of the item into the base's commit `parent`, whose merge bases are `met`, may
+    /// make `changes`, those of the commit made on it as letter and path, where the item changed `paths`.
     ///
     /// It never changes a file the base held all along and the item left as it was. Else it may where
     /// the commit changes a path of the item's, and where each path it changes may be one of the
@@ -5745,12 +5785,12 @@ impl<'a> Moves<'a> {
     /// that file's new name, which the base added, and a file the item added in a directory the base
     /// renamed in that directory's new place, so the commit adds one named alike. Git is then asked
     /// whether the base renamed any, as its merge tells it: by what the base holds at `parent` against
-    /// the merge base, and of those files and directories alone. A commit that only moves files the base
+    /// each merge base, and of those files and directories alone. A commit that only moves files the base
     /// added into a directory the item renamed changes no path of the item's, so it is none of these.
     fn hold(
         &self,
         dir: &str,
-        tip: &str,
+        met: &[String],
         parent: &str,
         paths: &std::collections::HashSet<String>,
         changes: &[(&str, &str)],
@@ -5788,21 +5828,23 @@ impl<'a> Moves<'a> {
         if asked.is_empty() {
             return Ok(false);
         }
-        let Some(met) = merge_base_of(dir, tip, parent)? else {
-            return Ok(false);
-        };
         let asked: Vec<String> = asked.into_iter().map(top_pathspec).collect();
-        let mut args = vec![
-            "diff-tree",
-            "-r",
-            "-M",
-            "-l0",
-            "--diff-filter=R",
-            "--name-only",
-        ];
-        args.extend([NO_SUBMODULE_IGNORED, &met, parent, "--"]);
-        args.extend(asked.iter().map(String::as_str));
-        Ok(!git(dir, &args)?.is_empty())
+        for met in met {
+            let mut args = vec![
+                "diff-tree",
+                "-r",
+                "-M",
+                "-l0",
+                "--diff-filter=R",
+                "--name-only",
+            ];
+            args.extend([NO_SUBMODULE_IGNORED, met, parent, "--"]);
+            args.extend(asked.iter().map(String::as_str));
+            if !git(dir, &args)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The directory the item's file `own` lies in and the one `path` does, each cut back to where the
