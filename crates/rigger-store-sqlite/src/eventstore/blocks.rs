@@ -194,12 +194,8 @@ fn still_holds(
     row: &Event,
 ) -> Result<(), Error> {
     let at = row.position;
-    let types = [row.type_.as_str()];
-    let may_hold = |block: &Block| {
-        block.first <= at && block.may_hold(Some(named_run(row)), TypeSelection::Only(&types))
-    };
     standing.retain(|(block, _)| block.last >= at);
-    for (block, opened) in standing.iter_mut().filter(|(block, _)| may_hold(block)) {
+    for (block, opened) in standing.iter_mut().filter(|(block, _)| block.first <= at) {
         opened.get_or_insert_with(|| records(archive, block));
     }
     let held = standing.iter().find_map(|(block, opened)| {
@@ -213,8 +209,7 @@ fn still_holds(
             "block {id} does not hold the record at {at} as the log does"
         ))),
         None => {
-            let mut asked = standing.drain(..).filter(|(block, _)| may_hold(block));
-            let unread = asked.find_map(|(_, opened)| opened?.err());
+            let unread = standing.drain(..).find_map(|(_, opened)| opened?.err());
             Err(unread.unwrap_or_else(|| be(format!("no block holds the record sealed at {at}"))))
         }
     }
