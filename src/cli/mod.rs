@@ -5178,10 +5178,13 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 /// `desk`, and fold to a done run ([`run_done`]). Then a landing of that run a person recorded by
 /// hand ([`runscope::landing::recorded`]) speaks for the whole item as it stood when it was recorded
 /// (spec 311), so the item is landed where it gained no commit since
-/// ([`rigger::worktree::gained_since`]). Of any other item git is asked: its tip must be on that base
-/// ([`rigger::worktree::on_the_base`]). A landing rigger found speaks for what the run's pieces
-/// landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in git's
-/// words.
+/// ([`rigger::worktree::gained_since`]). Of any other item git alone is asked, of its tip and the one
+/// commit that base resolved to ([`rigger::worktree::item_on_base`]): a commit of the base made after
+/// the tip must be the item, and the base must hold nothing the item took back. An item kept says
+/// which of the two failed, or that git cannot tell of the second; one that gained commits after a
+/// landing recorded by hand says that instead. A landing rigger found speaks for what the run's
+/// pieces landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in
+/// git's words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
     let (run, records) = item_last_run(item, events)?;
     let base = runscope::current_run_base(&records)
@@ -5203,15 +5206,21 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
             return Ok(tip);
         }
     }
-    if rigger::worktree::on_the_base(desk, &tip, &base_commit).map_err(words)? {
-        return Ok(tip);
-    }
-    Err(match by_hand {
-        Some(_) => {
+    use rigger::worktree::OnBase;
+    let kept = match rigger::worktree::item_on_base(desk, &tip, &base_commit).map_err(words)? {
+        OnBase::Landed => return Ok(tip),
+        _ if by_hand.is_some() => {
             format!("it holds commits made after the landing of run {run} was recorded")
         }
-        None => format!("not on {base}"),
-    })
+        OnBase::NoCommitIsIt => {
+            format!("no commit of the base {base} made after its tip is the item")
+        }
+        OnBase::TookBack => format!("the base {base} holds work the item took back"),
+        OnBase::CannotTell => {
+            format!("git cannot tell whether the base {base} holds work the item took back")
+        }
+    };
+    Err(kept)
 }
 
 /// Whether `event` is among the records the items of the clone `clone` names are judged over

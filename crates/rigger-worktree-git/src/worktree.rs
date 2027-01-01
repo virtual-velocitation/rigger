@@ -5110,39 +5110,6 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
     git_affirms(dir, &["merge-base", "--is-ancestor", ancestor, descendant])
 }
 
-/// Whether the work of commit `tip` is on `base` in the repository at `dir`: `true` when `base`'s
-/// history holds `tip` ([`in_history`]: a zero-commit item, a fast-forward landing), or when `git
-/// merge-tree --write-tree <base> <tip>` merges cleanly to `base`'s own tree (a squash landing).
-/// A conflict is `false`, and so is a clean merge to another tree, so a squash landing a later
-/// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
-/// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
-pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
-    Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
-}
-
-/// What git shows of an item on its base ([`item_on_base`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OnBase {
-    /// The base's history holds the item's tip, or a commit of it is the item and the base holds
-    /// nothing the item took back.
-    Landed,
-    /// No commit of the base made after the item's tip is the item.
-    NoCommitIsIt,
-    /// A commit of the base is the item, and the base holds work the item took back.
-    TookBack,
-    /// A commit of the base is the item, and git cannot tell whether the base holds work the item
-    /// took back.
-    CannotTell,
-}
-
-/// What git shows of the item at commit `tip` on `base` in the repository at `dir`.
-pub fn item_on_base(dir: &str, tip: &str, base: &str) -> Result<OnBase, Error> {
-    Ok(match on_the_base(dir, tip, base)? {
-        true => OnBase::Landed,
-        false => OnBase::NoCommitIsIt,
-    })
-}
-
 /// Whether a commit came onto local branch `branch` of the repository at `dir`, whose tip is `tip`,
 /// in the second of `at` or later. Git keeps whole seconds, so a move in that very second counts:
 /// the caller deletes the branch on a no. The branch's own log of its moves tells, whenever the
@@ -5201,6 +5168,16 @@ struct Merge {
     paths: std::collections::HashSet<String>,
 }
 
+/// What [`merged_over`] does where the two sides changed one place of a file.
+#[derive(Clone, Copy, PartialEq)]
+enum Conflicts {
+    /// It is a conflict of the merge.
+    Kept,
+    /// The base's side is taken. What no side can be taken of, a file one changed and the other
+    /// deleted, is a conflict all the same.
+    ToTheBase,
+}
+
 /// What `git merge-tree --write-tree <base> <tip>` would change of `base`, or `None` when it merges
 /// cleanly to `base`'s own tree; `over` names the commit to take as their merge base in place of
 /// git's own.
@@ -5209,9 +5186,13 @@ fn merged_over(
     over: Option<&str>,
     tip: &str,
     base: &str,
+    conflicts: Conflicts,
 ) -> Result<Option<Merge>, Error> {
     let over = over.map(|over| format!("--merge-base={over}"));
     let mut args = vec!["merge-tree", "--write-tree"];
+    if conflicts == Conflicts::ToTheBase {
+        args.extend(["-X", "ours"]);
+    }
     args.extend(over.as_deref());
     args.extend([base, tip]);
     let (clean, written) = finish_git_answer(start_git(dir, &args))
@@ -5383,7 +5364,7 @@ impl<'a> Work<'a> {
     /// of the work and left its places as they were, and what it takes out cleanly is the part
     /// `commit` holds. Only where that conflicts are the places read, line by line.
     fn altered_in(&self, dir: &str, commit: &str) -> Result<bool, Error> {
-        match merged_over(dir, Some(self.to), self.from, commit)? {
+        match merged_over(dir, Some(self.to), self.from, commit, Conflicts::Kept)? {
             None => return Ok(false),
             Some(undoing) if undoing.clean => return Ok(true),
             Some(_) => {}
@@ -5420,11 +5401,11 @@ pub enum Landing {
 ///
 /// When `base`'s history holds `tip` ([`in_history`]: a merge commit, a fast-forward landing), it
 /// was when `tip` is not `start`: an item at its start holds no commit of its run's to have landed.
-/// Otherwise it was when it was on `base` ([`on_the_base`]) at a first-parent commit made since the
-/// item last took `base` in (their merge base, the fork) - a squash landing, later rewritten or
-/// undone included, and one that also carried a merge of `base` - or is on it now. That git merges
-/// the work there and changes nothing is the only sign of it: no likeness of lines is one. An item
-/// that changed no path landed nothing.
+/// Otherwise it was when git's merge of the work changed nothing at a first-parent commit of `base`
+/// made since the item last took `base` in (their merge base, the fork) - a squash landing, later
+/// rewritten or undone included, and one that also carried a merge of `base` - or changes nothing on
+/// it now. That is the only sign of it: no likeness of lines is one. An item that changed no path
+/// landed nothing.
 ///
 /// Where the fork lacks what the item held at `start`, earlier work of the item's may have landed
 /// alone since, and a run that only undoes part of it leaves an item that is on `base` all the same.
@@ -5471,7 +5452,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     let whole = Work::between(dir, &fork, tip, None)?;
     let as_the_fork = whole.paths.is_empty();
     // What the run was made on, where the fork lacks what the item held at `start`.
-    let made_on = match merged_over(dir, None, start, &fork)? {
+    let made_on = match merged_over(dir, None, start, &fork, Conflicts::Kept)? {
         None if as_the_fork => {
             // The fork holds all the item does: work it took back from `base`, if it ever had any.
             return Ok(there(!changed_between(dir, &begun, tip)?.is_empty()));
@@ -5499,7 +5480,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     let commits: Vec<(Option<u64>, &str)> = touching.lines().map(dated).collect();
     let lacks = |commit: &str, works: &[Work]| {
         for work in works {
-            if let Some(merge) = merged_over(dir, work.over, work.to, commit)? {
+            if let Some(merge) = merged_over(dir, work.over, work.to, commit, Conflicts::Kept)? {
                 return Ok(Some(merge.paths));
             }
         }
@@ -5558,6 +5539,177 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         }
     }
     Ok(Landing::NotThere)
+}
+
+/// What git shows of an item on its base ([`item_on_base`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBase {
+    /// The base's history holds the item's tip, or a commit of it is the item and the base holds
+    /// nothing the item took back.
+    Landed,
+    /// No commit of the base made after the item's tip is the item.
+    NoCommitIsIt,
+    /// A commit of the base is the item, and the base holds work the item took back.
+    TookBack,
+    /// A commit of the base is the item, and git cannot tell whether the base holds work the item
+    /// took back.
+    CannotTell,
+}
+
+/// What git shows of the item at commit `tip` on `base` in the repository at `dir` (spec 317), whatever
+/// `base` did to its lines since. It is asked of the item and the base alone: no start of a run and
+/// no record of a landing.
+///
+/// The item has landed where `base`'s history holds `tip` ([`in_history`]), or where a commit of
+/// `base` made after `tip` is the item ([`is_a_commit_of`]) and `base`, as it stands, holds nothing the
+/// item took back. What it took back is read off its own line: the first-parent commits of `tip` back
+/// to the first on `base`'s own first-parent line, whether or not `base`'s history holds them, since a
+/// base that took an earlier state by a merge commit does. Each is merged into `tip` over that first
+/// one, `tip`'s side taken where the two conflict inside a file. Where that gives another tree than
+/// `tip`'s, it holds work the item took back, and `base` holds none of it where git's merge of `tip`
+/// over that tree, the merge [`Work::altered_in`] begins with, changes nothing there. Where that
+/// merge conflicts git cannot tell, unless another commit of the line shows that `base` does hold
+/// some. An item whose own line never meets the base's has nothing to be merged over, so git cannot
+/// tell of it either. A read or a merge git refuses is an error in git's words.
+pub fn item_on_base(dir: &str, tip: &str, base: &str) -> Result<OnBase, Error> {
+    if in_history(dir, tip, base)? {
+        return Ok(OnBase::Landed);
+    }
+    let not_the_base = format!("^{base}");
+    let line = git(
+        dir,
+        &[
+            "rev-list",
+            "--timestamp",
+            "--parents",
+            "--first-parent",
+            "--exclude-first-parent-only",
+            tip,
+            &not_the_base,
+        ],
+    )?;
+    // Newest first, `tip` itself the first: each commit's time, its id and its first parent's, none
+    // of a root.
+    let line: Vec<(Option<u64>, &str, Option<&str>)> = line
+        .lines()
+        .map(|line| {
+            let (made, commits) = dated(line);
+            let mut commits = commits.split(' ');
+            (made, commits.next().unwrap_or_default(), commits.next())
+        })
+        .collect();
+    if !is_a_commit_of(dir, &line, base)? {
+        return Ok(OnBase::NoCommitIsIt);
+    }
+    let Some((.., Some(met))) = line.last() else {
+        return Ok(OnBase::CannotTell);
+    };
+    let mut shown = OnBase::Landed;
+    for (_, commit, _) in line.iter().skip(1) {
+        let with_it = match merged_over(dir, Some(met), commit, tip, Conflicts::ToTheBase)? {
+            Some(merge) if !merge.paths.is_empty() => commit_of(dir, &merge.tree)?,
+            _ => continue,
+        };
+        match merged_over(dir, Some(&with_it), tip, base, Conflicts::Kept)? {
+            None => {}
+            Some(undoing) if undoing.clean => return Ok(OnBase::TookBack),
+            Some(_) => shown = OnBase::CannotTell,
+        }
+    }
+    Ok(shown)
+}
+
+/// Whether a first-parent commit of `base`, made after the item whose own `line` this is
+/// ([`item_on_base`]) and not in its history, is the item: git's merge of the item into that commit's
+/// first parent has no conflict and gives the commit's own tree, which is not that parent's. They
+/// are asked oldest first, up to the first that is. One dated in the second of the item's tip, as git
+/// keeps no less, is not made after it.
+///
+/// A merge is made only at a commit that may be the item, so what `base` gained elsewhere asks for
+/// none. Such a commit changes a path the item changed: in any
+/// commit of its own line, since one changed and put back differs at neither end, or against what it
+/// last took from `base`, since a merge of `base` may leave out a file of the base's. Or it changes
+/// that path under the name `base` gave it since. Git's merge tells a rename by all `base` holds at
+/// that commit, not commit by commit, so none is looked for here: once `base` took away a file of the
+/// item's, each commit that changes a file `base` added since is asked, and once it took any file
+/// away, each that adds a file named as one of the item's is, which may lie in a renamed directory.
+fn is_a_commit_of(
+    dir: &str,
+    line: &[(Option<u64>, &str, Option<&str>)],
+    base: &str,
+) -> Result<bool, Error> {
+    use std::{collections::HashSet, path::Path};
+    let Some((made, tip, _)) = line.first() else {
+        return Ok(false);
+    };
+    let mut paths = HashSet::new();
+    let nothing = empty_tree(dir);
+    for (_, commit, parent) in line {
+        paths.extend(changed_between(dir, parent.unwrap_or(&nothing), commit)?);
+    }
+    let fork = ["merge-base", tip, base];
+    let fork = finish_git_query(start_git(dir, &fork))
+        .map_err(|out| git_failed(&fork, String::from_utf8_lossy(&out).trim()))?;
+    if let Some(fork) = fork {
+        let fork = String::from_utf8_lossy(&fork);
+        paths.extend(changed_between(dir, fork.trim(), tip)?);
+    }
+    let names: HashSet<_> = paths
+        .iter()
+        .map(|path| Path::new(path).file_name())
+        .collect();
+    let since = format!("{tip}..{base}");
+    // For each commit that has a parent, `<seconds> <commit> <tree>`, then each path it changes
+    // against its first parent after that change's letter, every one of them ended by a NUL.
+    let log = git(
+        dir,
+        &[
+            "log",
+            "-z",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--min-parents=1",
+            "--reverse",
+            "--no-show-signature",
+            "--format=%ct %H %T",
+            "--name-status",
+            "--no-renames",
+            &since,
+            "--",
+        ],
+    )?;
+    let mut fields = log.split('\0').filter(|field| !field.is_empty()).peekable();
+    let (mut added, mut taken_away) = (HashSet::new(), HashSet::new());
+    while let Some(commit) = fields.next() {
+        let (at, commit) = dated(commit);
+        let (commit, tree) = commit.split_once(' ').unwrap_or_default();
+        let mut changes = Vec::new();
+        while let Some(change) = fields.next_if(|field| !field.contains(' ')) {
+            changes.push((change.trim_start(), fields.next().unwrap_or_default()));
+        }
+        let renamed = taken_away.iter().any(|path: &&str| paths.contains(*path));
+        let may_be = changes.iter().any(|(change, path)| {
+            paths.contains(*path)
+                || match *change {
+                    "A" => !taken_away.is_empty() && names.contains(&Path::new(path).file_name()),
+                    _ => renamed && added.contains(path),
+                }
+        });
+        if may_be && at > *made {
+            let merge = merged_over(dir, None, tip, &format!("{commit}^"), Conflicts::Kept)?;
+            if merge.is_some_and(|merge| merge.clean && merge.tree == tree) {
+                return Ok(true);
+            }
+        }
+        for (change, path) in changes {
+            match change {
+                "A" => drop(added.insert(path)),
+                "D" => drop(taken_away.insert(path)),
+                _ => {}
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A line of `git rev-list --timestamp`: a commit's committer time, `None` where that is no number of
@@ -12564,21 +12716,19 @@ mod tests {
         }
     }
 
-    /// ON THE BASE, AND EVER LANDED ON IT: an item's tip is on a base whose history holds it (a
-    /// zero-commit item, a fast-forward landing) or whose merge with it writes the base's own tree
-    /// (a squash landing); a commit the base never took, and a squash landing the base then rewrote
-    /// or undid, are not; an object the repository lacks is git's error. The item has landed since
-    /// its start when the base's history ever held its work, a landing the base then rewrote or
-    /// undid included, and not when it holds no commit of its own or its commits change nothing. A
+    /// EVER LANDED: an item has landed since its start when the base's history ever held its work (a
+    /// fast-forward landing, a merge commit, a squash), a landing the base then rewrote or undid
+    /// included, and not when it holds no commit of its own or its commits change nothing. A
     /// run on an item whose earlier work landed is judged by its own change, so one that only undoes
     /// that work has landed once the base undid it too; and what the base held before it took that
     /// work, or before the run started, is no landing of the run's, however like its item it was. A
     /// squash that also carried a merge of the base is a landing where git merges the work into it
     /// and changes nothing, whether the item or the pull request alone took the base in. Git cannot
     /// tell of one that kept part of the work alone, a line without its file's mode or a file emptied
-    /// and not deleted among them, or that changed the lines the run did.
+    /// and not deleted among them, or that changed the lines the run did. An object the repository lacks
+    /// is git's error.
     #[test]
-    fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
+    fn landed_since_reads_all_the_base_was_since_the_item_left() {
         let repo = init_repo();
         let p = repo.path().to_str().unwrap();
         // The second every commit below is made in, so none is dated apart from another by chance.
@@ -12851,18 +13001,15 @@ mod tests {
             &["merge-base", "--is-ancestor", missing, &base],
             format!("fatal: Not a valid commit name {missing}"),
         );
-        // Each row: the item, the commit its run started at, its tip, the base, and what
-        // `on_the_base` and `landed_since` answer.
+        // Each row: the item, the commit its run started at, its tip, the base, and the answer.
         use Landing::{CannotTell, NotThere, There};
-        type On = Result<bool, String>;
         type Answer = Result<Landing, String>;
-        let rows: [(&str, &str, &str, &str, On, Answer); 84] = [
+        let rows: [(&str, &str, &str, &str, Answer); 84] = [
             (
                 "a zero-commit item",
                 &base,
                 &base,
                 &base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -12870,7 +13017,6 @@ mod tests {
                 &base,
                 &base,
                 &squash_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -12878,7 +13024,6 @@ mod tests {
                 &base,
                 &ff,
                 &ff_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12886,7 +13031,6 @@ mod tests {
                 &base,
                 &squashed,
                 &squash_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12894,7 +13038,6 @@ mod tests {
                 &base,
                 &unlanded,
                 &squash_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -12902,7 +13045,6 @@ mod tests {
                 &base,
                 &rewritten,
                 &rewrite_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -12910,7 +13052,6 @@ mod tests {
                 &rewritten,
                 &rewritten,
                 &rewrite_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -12918,7 +13059,6 @@ mod tests {
                 &rewritten,
                 &resumed,
                 &rewrite_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -12926,7 +13066,6 @@ mod tests {
                 &base,
                 &undone,
                 &undo_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -12934,7 +13073,6 @@ mod tests {
                 &named,
                 &edited,
                 &moved_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12942,7 +13080,6 @@ mod tests {
                 &first,
                 &dropped,
                 &first_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -12950,7 +13087,6 @@ mod tests {
                 &first,
                 &dropped,
                 &drop_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12958,7 +13094,6 @@ mod tests {
                 &first,
                 &dropped,
                 &drop_readded,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12966,7 +13101,6 @@ mod tests {
                 &first,
                 &swapped,
                 &swapped_kept,
-                Ok(true),
                 Ok(CannotTell),
             ),
             (
@@ -12974,7 +13108,6 @@ mod tests {
                 &first,
                 &restored,
                 &first_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -12982,7 +13115,6 @@ mod tests {
                 &first,
                 &restored,
                 &restore_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -12990,7 +13122,6 @@ mod tests {
                 &first,
                 &all_undone,
                 &first_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -12998,7 +13129,6 @@ mod tests {
                 &first,
                 &all_undone,
                 &all_undone_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13006,7 +13136,6 @@ mod tests {
                 &first,
                 &all_undone,
                 &neither_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13014,7 +13143,6 @@ mod tests {
                 &first,
                 &dropped,
                 &both_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13022,7 +13150,6 @@ mod tests {
                 &named,
                 &first,
                 &altered_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13030,7 +13157,6 @@ mod tests {
                 &named,
                 &first,
                 &righted_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13038,7 +13164,6 @@ mod tests {
                 &first,
                 &synced,
                 &synced_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13046,7 +13171,6 @@ mod tests {
                 &first,
                 &synced_drop,
                 &first_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13054,7 +13178,6 @@ mod tests {
                 &first,
                 &synced_drop,
                 &drop_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13062,7 +13185,6 @@ mod tests {
                 &first,
                 &synced_drop,
                 &drop_readded,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13070,7 +13192,6 @@ mod tests {
                 &filed,
                 &unfiled,
                 &filed_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13078,7 +13199,6 @@ mod tests {
                 &filed,
                 &unfiled,
                 &unfiled_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13086,7 +13206,6 @@ mod tests {
                 &lined,
                 &unlined,
                 &lined_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13094,7 +13213,6 @@ mod tests {
                 &lined,
                 &unlined,
                 &unlined_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13102,7 +13220,6 @@ mod tests {
                 &first,
                 &filed,
                 &added_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13110,7 +13227,6 @@ mod tests {
                 &first,
                 &caught_up,
                 &caught_up_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13118,7 +13234,6 @@ mod tests {
                 &first,
                 &filed,
                 &file_only,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13126,7 +13241,6 @@ mod tests {
                 &lined,
                 &unlined,
                 &merged_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13134,7 +13248,6 @@ mod tests {
                 &lined,
                 &unlined,
                 &merged_changed,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13142,7 +13255,6 @@ mod tests {
                 &retracted,
                 &readded,
                 &retract_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13150,7 +13262,6 @@ mod tests {
                 &retracted,
                 &readded,
                 &undo_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13158,7 +13269,6 @@ mod tests {
                 &retracted,
                 &readded,
                 &readd_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13166,7 +13276,6 @@ mod tests {
                 &late,
                 &unlate,
                 &late_base,
-                Ok(true),
                 Ok(CannotTell),
             ),
             (
@@ -13174,7 +13283,6 @@ mod tests {
                 &part,
                 &rest,
                 &part_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13182,7 +13290,6 @@ mod tests {
                 &part,
                 &rest,
                 &rest_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13190,7 +13297,6 @@ mod tests {
                 &base,
                 &empty,
                 &squash_base,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13198,7 +13304,6 @@ mod tests {
                 &named,
                 &first,
                 &beside,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13206,7 +13311,6 @@ mod tests {
                 &named,
                 &first,
                 &carried,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13214,7 +13318,6 @@ mod tests {
                 &named,
                 &first,
                 &carried_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13222,7 +13325,6 @@ mod tests {
                 &first,
                 &dropped,
                 &carried,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13230,7 +13332,6 @@ mod tests {
                 &first,
                 &dropped,
                 &carried_drop,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13238,7 +13339,6 @@ mod tests {
                 &first,
                 &all_undone,
                 &carried,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13246,7 +13346,6 @@ mod tests {
                 &first,
                 &all_undone,
                 &carried_none,
-                Ok(true),
                 Ok(CannotTell),
             ),
             (
@@ -13254,7 +13353,6 @@ mod tests {
                 &undoing,
                 &undoing_done,
                 &carried_none,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13262,7 +13360,6 @@ mod tests {
                 &first,
                 &retaken,
                 &retaken_ahead,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13270,7 +13367,6 @@ mod tests {
                 &first,
                 &retaken,
                 &retaken_base,
-                Ok(true),
                 Ok(CannotTell),
             ),
             (
@@ -13278,7 +13374,6 @@ mod tests {
                 &first,
                 &caught_up,
                 &far_moved,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13286,7 +13381,6 @@ mod tests {
                 &first,
                 &caught_up,
                 &far_landed,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13294,7 +13388,6 @@ mod tests {
                 &first,
                 &caught_up,
                 &gone_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13302,7 +13395,6 @@ mod tests {
                 &named,
                 &first,
                 &left_out,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13310,7 +13402,6 @@ mod tests {
                 &named,
                 &first,
                 &early,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13318,7 +13409,6 @@ mod tests {
                 &named,
                 &first,
                 &altered_undone,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13326,7 +13416,6 @@ mod tests {
                 &added,
                 &first,
                 &altered_alone,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13334,7 +13423,6 @@ mod tests {
                 &binary,
                 &binary_run,
                 &binary_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13342,7 +13430,6 @@ mod tests {
                 &binary,
                 &binary_alone,
                 &binary_other,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13350,7 +13437,6 @@ mod tests {
                 &named,
                 &edited,
                 &renamed,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13358,7 +13444,6 @@ mod tests {
                 &named,
                 &edited,
                 &renamed_beside,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13366,7 +13451,6 @@ mod tests {
                 &named,
                 &executable,
                 &neither_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13374,7 +13458,6 @@ mod tests {
                 &begun,
                 &began,
                 &early,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13382,7 +13465,6 @@ mod tests {
                 &begun,
                 &began,
                 &early_since,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13390,7 +13472,6 @@ mod tests {
                 &first,
                 &only_synced,
                 &far_moved,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13398,7 +13479,6 @@ mod tests {
                 &first,
                 &only_synced,
                 &only_synced_base,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13406,7 +13486,6 @@ mod tests {
                 &first,
                 &only_synced,
                 &only_altered,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13414,7 +13493,6 @@ mod tests {
                 &first,
                 &kept,
                 &kept_landed,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13422,7 +13500,6 @@ mod tests {
                 &first,
                 &dropped,
                 &neither_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13430,7 +13507,6 @@ mod tests {
                 &first,
                 &undone_filed,
                 &drop_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13438,7 +13514,6 @@ mod tests {
                 &named,
                 &first,
                 &joined_base,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13446,7 +13521,6 @@ mod tests {
                 &named,
                 &first,
                 &joined_rewritten,
-                Ok(false),
                 Ok(There),
             ),
             (
@@ -13454,7 +13528,6 @@ mod tests {
                 &named,
                 &twice,
                 &moved_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13462,7 +13535,6 @@ mod tests {
                 &named,
                 &line_and_mode,
                 &line_alone,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13470,7 +13542,6 @@ mod tests {
                 &named,
                 &line_and_mode,
                 &mode_alone,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13478,7 +13549,6 @@ mod tests {
                 &named,
                 &cleared,
                 &emptied,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13486,7 +13556,6 @@ mod tests {
                 &named,
                 &filed,
                 &altered_base,
-                Ok(false),
                 Ok(CannotTell),
             ),
             (
@@ -13494,7 +13563,6 @@ mod tests {
                 &binary,
                 &two_files,
                 &two_files_base,
-                Ok(false),
                 Ok(NotThere),
             ),
             (
@@ -13502,7 +13570,6 @@ mod tests {
                 &ends_first,
                 &ends_back,
                 &ends_landed,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13510,7 +13577,6 @@ mod tests {
                 &ends_first,
                 &ends_back,
                 &ends_undone,
-                Ok(true),
                 Ok(There),
             ),
             (
@@ -13518,7 +13584,6 @@ mod tests {
                 &apart_first,
                 &apart_back,
                 &apart_landed,
-                Ok(true),
                 Ok(NotThere),
             ),
             (
@@ -13526,17 +13591,15 @@ mod tests {
                 &base,
                 missing,
                 &base,
-                Err(lacks.0.clone()),
                 Err(lacks.0),
             ),
         ];
         // A project below the top of its repository reads the same.
         let below = repo.path().join("below");
         std::fs::create_dir(&below).unwrap();
-        for (row, start, tip, on, on_it, landed) in rows {
-            assert_eq!(on_the_base(p, tip, on).map_err(|e| e.0), on_it, "{row}");
+        for (row, start, tip, on, landed) in rows {
             let ever = landed_since(below.to_str().unwrap(), start, tip, on).map_err(|e| e.0);
-            assert_eq!(ever, landed, "{row}, since its start");
+            assert_eq!(ever, landed, "{row}");
         }
     }
 

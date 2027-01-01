@@ -439,7 +439,11 @@ made on the pull request alone, an orchestrator records the same `landed` by han
 (`run::landing::refuse_emit`). One recorded by hand speaks for the run's whole item as its branch stood
 then: `rigger reset --runs`, and a run's start before it deletes an earlier run's branch, count that item
 landed (`item_landed`), unless a commit came onto it since (`gained_since`), when git is asked as it is of
-an item with no such record. `run::landing::of` is the one read of it, for the terminal and the console
+an item with no such record. That item has landed where the base's history holds its tip, or where a commit
+of the base made after the tip is the item, git's merge of the item into that commit's parent giving that
+very commit, and the base as it stands holds nothing the item took back (`item_on_base`), whatever the base
+did to its lines since. Any other item is kept, and the line says which of these failed or that git cannot
+tell. `run::landing::of` is the one read of a landing, for the terminal and the console
 alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
 found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
 or that there was nothing to land. A base that names an item is never looked on, and a run from before
