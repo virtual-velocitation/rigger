@@ -359,9 +359,8 @@ impl RunCtx<'_> {
             return Ok(0);
         }
         let marks = self.recorded(&[ledger::TYPE_UNIT_STATUS])?;
-        let changes = unit_status_marks(&marks, &st.name, &[STATUS_CHECKS_START]);
-        let of_it = changes.filter(|(_, at, _)| *at == u64::from(attempt));
-        Ok(of_it.last().map_or(0, |(_, _, mark)| mark.position))
+        let changed = last_mark(&marks, &st.name, attempt, &[STATUS_CHECKS_START]);
+        Ok(changed.map_or(0, |(_, mark)| mark.position))
     }
 
     /// Settle the gate battery `scope` (a unit, or `deferred`) just completed (signed verdicts):

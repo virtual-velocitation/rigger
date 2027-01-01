@@ -90,9 +90,8 @@ impl<'m> UnitMeeting<'m, '_> {
         let left = worktree::head_sha_of(dir);
         let marks = run.recorded(&[ledger::TYPE_UNIT_STATUS])?;
         let statuses = [STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START];
-        let marks = unit_status_marks(&marks, unit, &statuses);
-        let judged = marks.filter(|(_, at, _)| *at == u64::from(attempt)).last();
-        let sha = judged.and_then(|(_, _, mark)| mark.meta.get(META_WORKTREE_SHA));
+        let judged = last_mark(&marks, unit, attempt, &statuses);
+        let sha = judged.and_then(|(_, mark)| mark.meta.get(META_WORKTREE_SHA));
         let is_changed = sha.map_or("", String::as_str) != left;
         let mark = |status: &str, sha: &str| {
             let key = turn_mark_key(unit, status, attempt, turn);
@@ -101,7 +100,7 @@ impl<'m> UnitMeeting<'m, '_> {
         if is_changed {
             mark(STATUS_CHECKS_START, &left)?;
         }
-        if is_changed || judged.is_some_and(|(status, _, _)| status == STATUS_CHECKS_START) {
+        if is_changed || judged.is_some_and(|(status, _)| status == STATUS_CHECKS_START) {
             let gates = run.gates_past_outages(unit, attempt, self.infra, |ordinal| {
                 run.run_gates_at(st, dir, attempt, ordinal, GateSelection::Exhaustive)
             })?;
@@ -560,19 +559,23 @@ impl RunCtx<'_> {
 
     /// The turn the builder of `st`'s unit was last asked for in its meeting at `attempt` (spec 234),
     /// while what it left in the unit's tree is not taken in ([`UnitMeeting::take_in`]); `None` at any
-    /// other time. Until then the tree is the builder's, and what it holds is its work.
+    /// other time. Until then the tree is the builder's, and what it holds is its work. The run's record
+    /// says which, never [`replayed_keys`](RunCtx::replayed_keys), which hold the key of a mark whose
+    /// write failed too.
     fn builders_turn(&self, st: &Stage, attempt: u32) -> Result<Option<u32>, Error> {
         if !self.meets(st) {
             return Ok(None);
         }
         let unit = &*st.name;
-        let run = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED])?;
+        let run = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED, ledger::TYPE_UNIT_STATUS])?;
         let of_the_builder = turns_of_the_meeting(&run, unit, attempt)
-            .filter(|id| spawn::spawn_role(id) == ROLE_IMPLEMENTER);
-        let last = of_the_builder.filter_map(|id| spawn::turn_of(&id)).max();
+            .filter(|(id, _)| spawn::spawn_role(id) == ROLE_IMPLEMENTER);
+        let last = of_the_builder
+            .filter_map(|(id, _)| spawn::turn_of(&id))
+            .max();
         let is_taken_in = |turn: &u32| {
             let mark = turn_mark_key(unit, STATUS_REVIEW_ROUND_START, attempt, *turn);
-            self.replayed_keys.contains(&mark)
+            logged_under(&run, &mark).is_some()
         };
         Ok(last.filter(|turn| !is_taken_in(turn)))
     }
@@ -638,8 +641,8 @@ impl RunCtx<'_> {
     /// `attempt` (a first round has no delta: the whole unit is new), when that round judged
     /// a sha this worktree's branch never passed through (a sibling speculation lane's tip),
     /// when the unit has no worktree, or when the delta cannot be read: every reader then
-    /// treats the round as a first one, reviewed whole. `base` is [`round_delta_base`]'s
-    /// round-start sha; `paths` are the direct two-dot diff from it
+    /// treats the round as a first one, reviewed whole. `base` is [`round_delta_base`]'s;
+    /// `paths` are the direct two-dot diff from it
     /// ([`crate::worktree::DiffMode::Direct`]: `base` is in this branch's history) plus
     /// whatever the worktree holds uncommitted, so a delta read at the build seam, before the
     /// pre-gate commit, still sees the implementer's edits.
@@ -2586,7 +2589,8 @@ pub(super) fn approve_reused(key: &str, sha: &str) -> String {
 /// `round` reviews from, when that round approved the very tree this one judges. Every
 /// condition must hold, so reuse fails closed: the tree this round judges is the tree of the
 /// round's base (`same_tree`), so it is the one the earlier round judged; that round's approve
-/// records its start sha as the sha it judged; it recorded the review tier `tier` this round
+/// records that base as the sha it judged, which a decider's of a change no reviewer of its meeting was
+/// asked on does not (spec 234); it recorded the review tier `tier` this round
 /// routes to (`None` for both with no depth policy); and what sent the unit back since is one
 /// or more merges the post-merge gates blocked ([`CAUSE_INTEGRATE_CONFLICT`]), never a reject
 /// or a red gate, which condemns the approve; and the account the unit's writer recorded for this

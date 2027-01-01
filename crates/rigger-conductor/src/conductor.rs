@@ -2835,17 +2835,19 @@ fn unstamped_round_authors(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<
         .collect()
 }
 
-/// The id of each turn `run` requested in the meeting on `unit` at `attempt` (spec 234), in log order.
+/// The id of each turn `run` requested in the meeting on `unit` at `attempt` (spec 234), with where its
+/// request stands, in log order.
 fn turns_of_the_meeting<'a>(
     run: &'a [Event],
     unit: &'a str,
     attempt: u32,
-) -> impl Iterator<Item = String> + 'a {
+) -> impl Iterator<Item = (String, Position)> + 'a {
     let requested = run
         .iter()
         .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED);
-    let requested = requested.filter_map(Event::decode::<spawn::SpawnRequest>);
-    requested.map(|request| request.id).filter(move |id| {
+    let requested =
+        requested.filter_map(|e| Some((e.decode::<spawn::SpawnRequest>()?.id, e.position)));
+    requested.filter(move |(id, _)| {
         spawn::turn_of(id).is_some()
             && spawn::unit_of(id) == Some(unit)
             && spawn::attempt_of(id) == attempt
@@ -2857,7 +2859,9 @@ fn turns_of_the_meeting<'a>(
 /// finding, so [`round_findings_block`] never calls it silent.
 fn seats_of_the_meeting(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<String> {
     let turns = turns_of_the_meeting(run, unit, attempt);
-    turns.map(|id| spawn::spawn_role(&id).to_string()).collect()
+    turns
+        .map(|(id, _)| spawn::spawn_role(&id).to_string())
+        .collect()
 }
 
 /// The block a review spawn's task closes on over its round's `findings`: for a unit's
@@ -9829,7 +9833,8 @@ fn red_gates_block(events: &[Event], st: &Stage) -> String {
     format!("{RED_GATES_HEADER}{rows}{RED_GATES_CLOSING}")
 }
 
-/// A LATER REVIEW ROUND: an earlier round judged the unit at `base` and sent it back, its
+/// A LATER REVIEW ROUND: an earlier round's reviewers last judged the unit at `base` and it was sent
+/// back ([`round_delta_base`]), its
 /// worktree has since changed `delta` ([`RunCtx::round_delta`]), and `required` is the
 /// REQUIRED list that round left open - the one this attempt's implementer was handed. A
 /// round no earlier round of the same branch preceded is a first round and has none.
@@ -9915,8 +9920,8 @@ const PACKET_ROWS_BYTES: usize = 8 * 1024;
 /// ([`RunCtx::review_packet`]), and in a meeting as each seat is given it and again once the builder
 /// changed the unit (spec 234), so no reviewer spends a read fetching it.
 struct ReviewPacket {
-    /// Where the commits and the hunks start: the unit's fork point on a first round, the
-    /// round-start sha of the round that sent the unit back on a later one.
+    /// Where the commits and the hunks start: on a first round the unit's fork point, on a later one the
+    /// commit that the reviewers of the round that sent the unit back were last asked on.
     base: String,
     /// The round-start sha: the commit the round judges and the one an approve lands.
     head: String,
@@ -11561,9 +11566,21 @@ fn unit_status_marks<'a>(
 /// unit's builder's last change in its meeting that every gate is green on (spec 234). `None` when
 /// this exact `(unit, attempt)` was never stamped.
 fn recorded_review_round_start_sha(events: &[Event], unit: &str, attempt: u32) -> Option<String> {
-    let starts = review_round_starts(events, unit);
-    let of_it = starts.filter(|(stamped, _, _)| *stamped == u64::from(attempt));
-    of_it.last().map(|(_, sha, _)| sha)
+    let (_, mark) = last_mark(events, unit, attempt, &[STATUS_REVIEW_ROUND_START])?;
+    mark.meta.get(META_WORKTREE_SHA).cloned()
+}
+
+/// The mark in force of those `unit` recorded at `attempt` with one of `statuses`, beside its status: the
+/// last of them.
+fn last_mark<'a>(
+    events: &'a [Event],
+    unit: &'a str,
+    attempt: u32,
+    statuses: &'a [&'a str],
+) -> Option<(&'a str, &'a Event)> {
+    let marks = unit_status_marks(events, unit, statuses);
+    let of_it = marks.filter(|(_, at, _)| *at == u64::from(attempt));
+    of_it.last().map(|(status, _, mark)| (status, mark))
 }
 
 /// The session `role`'s latest spawn on `unit` at an attempt before `attempt` ran as, read
@@ -11596,8 +11613,9 @@ fn recorded_session(
         .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
 }
 
-/// The base of `unit`'s ROUND DELTA at `attempt` (see [`RunCtx::round_delta`]): the
-/// round-start sha of its latest review round at an EARLIER attempt - the round whose
+/// The base of `unit`'s ROUND DELTA at `attempt` (see [`RunCtx::round_delta`]): the commit the
+/// reviewers of its latest review round at an EARLIER attempt were last asked on
+/// ([`prior_review_round`]) - the round whose
 /// verdict sent the unit back to build again. `None` when no review round judged the unit
 /// before `attempt`, or the latest one recorded no sha (a repo-less unit).
 fn round_delta_base(events: &[Event], unit: &str, attempt: u32) -> Option<String> {
@@ -11607,7 +11625,10 @@ fn round_delta_base(events: &[Event], unit: &str, attempt: u32) -> Option<String
 }
 
 /// The latest review round that judged `unit` at an attempt before `attempt` - the round whose
-/// verdict sent the unit back to build again - as its [`review_round_starts`] entry. A round from
+/// verdict sent the unit back to build again - as the [`review_round_starts`] entry its reviewers were last
+/// asked on: the round's one mark, or in a meeting (spec 234) the last before the last turn a reviewer was
+/// asked for. What the builder changed there once they had no ask left is then in the next round's delta,
+/// though the meeting's decider ruled on it ([`recorded_review_round_start_sha`]). A round from
 /// before the unit's latest attempt that followed an answer ([`ledger::STATUS_ANSWERED`]) sent it
 /// back to none: an answer may make right work wrong, so the review after it is a first one.
 fn prior_review_round<'a>(
@@ -11619,13 +11640,23 @@ fn prior_review_round<'a>(
         .map(|(_, given, _)| given)
         .max()
         .unwrap_or(0);
-    review_round_starts(events, unit)
-        .filter(|(stamped, _, _)| (answered..u64::from(attempt)).contains(stamped))
-        .max_by_key(|(stamped, _, _)| *stamped)
+    let rounds = review_round_starts(events, unit).map(|(stamped, _, _)| stamped);
+    let earlier = rounds.filter(|stamped| (answered..u64::from(attempt)).contains(stamped));
+    let at = earlier.max()?;
+    let round = u32::try_from(at).ok()?;
+    let turns = turns_of_the_meeting(events, unit, round);
+    let of_a_reviewer = turns.filter(|(id, _)| spawn::spawn_role(id) != ROLE_IMPLEMENTER);
+    let asked = of_a_reviewer.map(|(_, asked)| asked).last();
+    let until = asked.map_or(events.len(), |asked| {
+        events.partition_point(|e| e.position < asked)
+    });
+    let (_, mark) = last_mark(&events[..until], unit, round, &[STATUS_REVIEW_ROUND_START])?;
+    Some((at, mark.meta.get(META_WORKTREE_SHA).cloned()?, mark))
 }
 
 /// The earlier review round a later `round` of `unit` at `attempt` reviews from, as its attempt
-/// and start mark: the [`prior_review_round`], when its start sha is `round`'s base.
+/// and the mark its reviewers were last asked on: the [`prior_review_round`], when that mark's sha is
+/// `round`'s base.
 fn round_reviewed_from<'a>(
     events: &'a [Event],
     unit: &'a str,
@@ -11736,7 +11767,7 @@ fn is_documentation_only(paths: &[String]) -> bool {
 }
 
 /// The task a RESUMED sdet-author is sent on a later attempt, naming what sent the unit back:
-/// the review round's `delta` (the round-start `base` it was judged at and the paths changed
+/// the review round's `delta` (the `base` its reviewers last judged it at and the paths changed
 /// since, each escaped by [`escaped_list`]), the `gate_evidence` of the gates the previous
 /// attempt failed, and git's `refusal` of a step on that attempt's work. Empty when none names
 /// anything - a first attempt - so the spawn stays fresh. Its session already holds the
