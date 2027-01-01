@@ -40,6 +40,10 @@ use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
 /// The key a [`TYPE_DECISION_MADE`] carries what a session was told under.
 const TOLD_KEY: &str = "told";
+/// What an [`entry`]'s summary says ahead of the records its session was told.
+pub const TOLD_SUMMARY: &str = "Told";
+/// What an [`entry`]'s summary says ahead of the answers its session's look left out.
+pub const LEFT_OUT_SUMMARY: &str = "Left out for";
 
 /// What an [`entry`] says a session was told: the session, and each record.
 #[derive(Serialize, Deserialize)]
@@ -375,7 +379,7 @@ pub fn entry(due: &[Due], spawn: &str, at: &AtWork) -> Option<Event> {
     };
     let data = json!({
         "id": format!("told-{session}-{}", last.position),
-        "summary": format!("Told session {session} of {spawn}, at work: {}", named.join(", ")),
+        "summary": format!("{TOLD_SUMMARY} session {session} of {spawn}, at work: {}", named.join(", ")),
         TOLD_KEY: told,
     });
     let entry = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());

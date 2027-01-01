@@ -1563,7 +1563,8 @@ mod tests {
         decision(serde_json::json!({"id": id, "governs": ["specs/run.md"]}))
     }
 
-    /// A CALL WITH NOTHING DUE READS LITTLE AND RECORDS NOTHING (spec 211): the decisions since the
+    /// A CALL WITH NOTHING DUE READS LITTLE (spec 211) AND RECORDS NOTHING BUT THE ANSWER IT LEAVES OUT (spec
+    /// 242): the decisions since the
     /// session began, none older, with the questions' records only beside an answer it was not told,
     /// here one about another spec, and in a run of no spec not then, and never the run; a message about another
     /// file, or a decision of an agent of its own piece, never told, costs no more than any decision (spec
@@ -1583,24 +1584,32 @@ mod tests {
         };
         const RUNS: &str = "specs/run.md";
         let answer = || Some(decision(answering("a", "q", "wait")));
-        // (the spec of the run, the decision recorded since the session began, the reads of one call)
+        // (the spec of the run, the decision recorded since the session began, the reads of one call,
+        // whether it enters an answer left out)
         let rows = [
-            (RUNS, None, vec![decisions(1)]),
+            (RUNS, None, vec![decisions(1)], false),
             (
                 RUNS,
                 Some(decision(serde_json::json!({"id": "d"}))),
                 vec![decisions(2)],
+                false,
             ),
-            (RUNS, Some(message_about("b.rs").1), vec![decisions(2)]),
+            (
+                RUNS,
+                Some(message_about("b.rs").1),
+                vec![decisions(2)],
+                false,
+            ),
             (
                 RUNS,
                 Some(decision_of("r", "u/reviewer#0")),
                 vec![decisions(2)],
+                false,
             ),
-            (RUNS, answer(), vec![decisions(2), questions]),
-            ("", answer(), vec![decisions(2)]),
+            (RUNS, answer(), vec![decisions(2), questions], true),
+            ("", answer(), vec![decisions(2)], false),
         ];
-        for (spec, since, reads) in rows {
+        for (spec, since, reads, enters) in rows {
             let asked = decision(asking_about("q", "specs/other.md"));
             let inner = run_holding(vec![asked, ruling("d-old")]);
             if let Some(since) = &since {
@@ -1611,7 +1620,126 @@ mod tests {
             let due = told_on(spec, &store, &working_since(2));
             assert_eq!(due, Vec::<String>::new(), "{spec} {since:?}");
             assert_eq!(store.reads(), reads, "{spec} {since:?}");
-            assert_eq!(stream(&inner), before, "{since:?}");
+            let mut recorded = stream(&inner);
+            if enters {
+                let entry = recorded.pop().unwrap();
+                assert!(telling::is_a_telling(&entry), "{since:?}");
+            }
+            assert_eq!(recorded, before, "{since:?}");
+        }
+    }
+
+    /// AN ANSWER A LOOK LEAVES OUT IS DEALT WITH (spec 242): the session's entry holds it apart from what
+    /// it was told, its summary too, and no later look of that session reads the log from before it began
+    /// for it. The session is still told each answer about its run's spec once, and another is told its own.
+    #[test]
+    fn an_answer_a_look_leaves_out_is_entered_and_costs_no_later_look_a_read_of_the_log() {
+        // (what is recorded after the launch, what the first look tells, what it leaves out, what another
+        // session is then told)
+        type Ids = &'static [&'static str];
+        let rows: [(Vec<Event>, Ids, Ids, Ids); 2] = [
+            (
+                vec![decision(answering("a-other", "q-other", "wait"))],
+                &[],
+                &["a-other"],
+                &[],
+            ),
+            (
+                vec![
+                    decision(answering("a-old", "q", "wait")),
+                    decision(answering("a-new", "q", "go on")),
+                ],
+                &["a-new"],
+                &["a-old"],
+                &["a-new"],
+            ),
+        ];
+        for (answers, tells, leaves_out, another_is_told) in rows {
+            let case = format!("{leaves_out:?} left out");
+            let asked = [
+                decision(asking_about("q-other", "specs/other.md")),
+                decision(asking_about("q", "specs/run.md")),
+            ];
+            let inner = run_holding(asked.to_vec());
+            inner
+                .append(STREAM, ExpectedRevision::Any, &answers)
+                .unwrap();
+            let named = |ids: &[&str]| -> Vec<serde_json::Value> {
+                let log = stream(&inner);
+                let at = |id: &str| {
+                    log.iter()
+                        .find(|e| crate::run::graph_node_id(e).as_deref() == Some(id))
+                };
+                ids.iter()
+                    .map(|id| serde_json::json!({"id": id, "position": at(id).unwrap().position}))
+                    .collect()
+            };
+            let (at, other) = (
+                working_since(2),
+                AtWork {
+                    session: "t".to_string(),
+                    sessions: vec!["t".to_string()],
+                    ..working_since(2)
+                },
+            );
+            let questions = |store: &ReadCountingStore| {
+                let reads = store.reads();
+                let whole =
+                    |read: &&CountedRead| matches!(read, CountedRead::QuestionRecords { .. });
+                reads.iter().filter(whole).count()
+            };
+            let since_it_began = |store: &ReadCountingStore| {
+                let reads = store.reads();
+                matches!(&reads[..], [CountedRead::Typed { from: 2, .. }])
+            };
+
+            let first = ReadCountingStore::new(&inner);
+            assert_eq!(told(&first, &at), tells, "{case}");
+            assert_eq!(questions(&first), 1, "{case}: {:?}", first.reads());
+            let entry = stream(&inner).pop().unwrap();
+            assert!(telling::is_a_telling(&entry), "{case}");
+            assert!(!telling::is_listed(&entry), "{case}");
+            let data: serde_json::Value = entry.decode().unwrap();
+            let holds = serde_json::json!({
+                "session": "s", "records": named(tells), "left_out": named(leaves_out),
+            });
+            assert_eq!(data["told"], holds, "{case}");
+            let summary = data["summary"].as_str().unwrap();
+            let (said_told, said_left) = summary.split_once(telling::LEFT_OUT_SUMMARY).unwrap();
+            assert_eq!(
+                said_told.contains(telling::TOLD_SUMMARY),
+                !tells.is_empty(),
+                "{summary}"
+            );
+            for id in leaves_out {
+                assert!(
+                    said_left.contains(id) && !said_told.contains(id),
+                    "{summary}"
+                );
+                assert!(!said_left.contains(telling::TOLD_SUMMARY), "{summary}");
+            }
+            for id in tells {
+                assert!(
+                    said_told.contains(id) && !said_left.contains(id),
+                    "{summary}"
+                );
+            }
+
+            let second = ReadCountingStore::new(&inner);
+            assert_eq!(told(&second, &at), Vec::<String>::new(), "{case}");
+            assert!(since_it_began(&second), "{case}: {:?}", second.reads());
+
+            assert_eq!(
+                told(&inner, &other),
+                another_is_told,
+                "{case}: another session"
+            );
+            let later = decision(answering("a-later", "q", "done"));
+            inner
+                .append(STREAM, ExpectedRevision::Any, &[later])
+                .unwrap();
+            assert_eq!(told(&inner, &at), ["a-later"], "{case}");
+            assert_eq!(told(&inner, &at), Vec::<String>::new(), "{case}: told once");
         }
     }
 
