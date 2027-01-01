@@ -14065,7 +14065,7 @@ mod tests {
         const TWO: &[Made] = &[(Some(0), 1), (Some(1), 2)];
         const THREE: &[Made] = &[(Some(0), 1), (Some(1), 2), (Some(2), 3)];
         type Row<'a> = (&'a str, &'a str, &'a [Made], &'a [Option<&'a str>]);
-        let rows: [Row; 34] = [
+        let rows: [Row; 42] = [
             ("item a=1; base o=1", "base", ONE, &[None]),
             (
                 "item a=1; item b=1; squash; base o=1",
@@ -14217,6 +14217,61 @@ mod tests {
                 "base",
                 THREE,
                 &[None, None, Some("base b=1")],
+            ),
+            // The third rewrote the first's line, and the base took the third alone before the rest.
+            (
+                "item a=1; item b=1; item a=2; base a=2; base b=1",
+                "base",
+                THREE,
+                &[Some("base a=2"), Some("base b=1"), Some("base a=2")],
+            ),
+            (
+                "item a=1; item b=1; item a=2; base a=2; base o=1; squash",
+                "base",
+                THREE,
+                &[Some("base a=2"), Some("squash"), Some("base a=2")],
+            ),
+            // So where each rewrote the one before it; where the base took a part of the first's work no
+            // later one rewrote; and where it did not.
+            (
+                "item c=1; item a=1; item a=2; item a=3; base a=3",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=3"); 3],
+            ),
+            (
+                "item c=1; item a=1 b=1; item a=2; base b=1; base a=2",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("base a=2"); 2],
+            ),
+            (
+                "item a=1 b=1; item a=2; base a=2",
+                "base",
+                TWO,
+                &[None, Some("base a=2")],
+            ),
+            // A piece that is not asked of was taken back before the base had the item: one that landed
+            // before a piece and the one that rewrote it, and one that landed between them, in their file.
+            (
+                "item a=1; item b=1; item b=2; item a-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("squash"); 2],
+            ),
+            (
+                "base f=a.b.c.d.e; item f=A.b.c.d.e; item f=A.b.c.d.E; item f=X.b.c.d.E; \
+                 item f=X.b.c.d.e; squash",
+                "base",
+                &[(Some(0), 1), (Some(2), 3)],
+                &[Some("squash"); 2],
+            ),
+            // The base changed the line of an earlier run's piece it had taken, and then took this run's.
+            (
+                "item a=1; squash 1; base a=2; item b=1; item b=2; base b=2",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("base b=2"); 2],
             ),
             // A base that altered the piece's own line on its way in.
             (
