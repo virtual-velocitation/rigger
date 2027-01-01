@@ -619,14 +619,14 @@ pub const REVIEW_ANSWER_UNTOLD: &str = "  which account that is could not be tol
 /// FRAMING: what a reviewer of work whose writer recorded an account is told of the parts of the project
 /// (spec 221), after [`REVIEW_ANSWERS`]: to look for an account that is owed, what the writer said of any,
 /// one [`REVIEW_PART`] each in `{written}`, and what is on record of the system and of the groups and the
-/// concepts the files it changed are in, or were before it deleted them, one [`FILE_ON_RECORD`] each in
-/// `{parts}`; [`REVIEW_PARTS_NONE`] in place of none of either.
+/// concepts the files it changed are in, one [`FILE_ON_RECORD`] each in `{parts}`; [`REVIEW_PARTS_NONE`] in
+/// place of none of either.
 pub const REVIEW_PARTS: &str = "\nWHAT THE PARTS OF THE PROJECT ARE FOR. Whoever changes what a group of \
      the code, a concept or the system as a whole is for writes what it is for now. Nothing was refused \
      here for want of one, so look for one that is owed: where the change makes an account below untrue, \
      or gives one of these parts another purpose, and no account of that part was written with it, that \
      is a finding like any other.\nWritten with the change:\n{written}On record of the system, and of \
-     the groups and concepts the files it changed are in, or were before it deleted them:\n{parts}";
+     the groups and concepts the files it changed are in:\n{parts}";
 
 /// FRAMING: one account of a part in [`REVIEW_PARTS`]: the piece that wrote it in `{unit}`, the part in
 /// `{part}` and its words in `{words}`.
