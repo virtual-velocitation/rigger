@@ -14,6 +14,10 @@
 //! hand-built in-memory `Event`s; this file proves the OTHER half - that the real compiled
 //! `rigger status`, reading a real on-disk store, prints exactly what that fold computes,
 //! through a real `argv` -> `main()` -> `cmd_status` dispatch and a real SQLite round trip.
+//!
+//! It also drives where `rigger status` and its `--json` form show the run's matters (spec 322), each
+//! line and value compared with what the matter's own functions answer. NOT OWNED HERE: when each kind
+//! of matter stands (`rigger-driver`'s `matters.rs` tests and `tests/matters_periphery.rs`).
 
 use crate::common;
 
@@ -25,14 +29,27 @@ use common::cli::run_rigger;
 use common::cli::seed_run_events;
 use common::cli::temp_store_project;
 use common::cli::{
-    backdate_store_file_by, held_line_parts, seed_a_run, seed_a_supervisor_beat, seed_on_the_run,
+    backdate_store_file_by, current_run_progress_events, held_line_parts, plant_marker,
+    run_rigger_ok, seed_a_run, seed_a_supervisor_beat, seed_on_the_run, seed_store,
 };
-use common::fixtures::{dated_ago, hold_naming, run_held_event};
-use rigger::ledger::{AttentionEntry, ATTENTION_HELD, ATTENTION_RELEASED};
-use rigger::run::HOLD_BY_HOST;
+use common::fixtures::{
+    dated_ago, ev, git_ok_with_identity, git_out, hold_naming, landed_run, requested_spawn,
+    run_held_event, temp_git_project_with_commit, write_file,
+};
+use rigger::ledger::{self, AttentionEntry, HandOver, ATTENTION_HELD, ATTENTION_RELEASED};
+use rigger::liveness;
+use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
+use rigger::operator_lines::{a_start_sets_it_going, NOT_YOURS_YET};
+use rigger::progress::TYPE_SUPERVISOR_BEAT;
+use rigger::run::{RunStarted, HOLD_BY_HOST};
+use serde_json::Value;
 
 /// The reason the operator holds a run with in this file.
 const REASON: &str = "a deploy is landing";
+
+/// What `rigger status` lists under `needs you:` where nothing does.
+const NOTHING_NEEDS_YOU: &str =
+    "  Nothing needs a human right now. Walk away - you will be tapped.";
 
 /// The operator's `rigger hold` on the current run, for [`REASON`].
 const HOLD: &[&str] = &["hold", "--reason", REASON];
@@ -225,9 +242,8 @@ fn rigger_status_reports_nothing_needs_you_on_a_clean_run() {
     );
 }
 
-/// `--json` is unaffected by this criterion: the console's needs-you/statusline surface is
-/// human-table-only, so the machine-readable array shape (spec 10/14's liveness contract) stays
-/// exactly what it was.
+/// The console's needs-you/statusline surface is human-table-only: `--json` carries none of its text,
+/// and its top level stays a bare array (spec 10/14's liveness contract).
 #[test]
 fn rigger_status_json_is_unaffected_by_the_console_surface() {
     let proj = temp_store_project();
@@ -508,9 +524,7 @@ fn rigger_status_shows_a_person_the_hold_in_its_held_line_statusline_and_needs_y
         expected.push(case.statusline.to_string());
         expected.push("needs you:".to_string());
         if case.needs_you.is_empty() {
-            expected.push(
-                "  Nothing needs a human right now. Walk away - you will be tapped.".to_string(),
-            );
+            expected.push(NOTHING_NEEDS_YOU.to_string());
         }
         expected.extend(case.needs_you.iter().map(|line| format!("  {line}")));
         if !want.blockers.is_empty() {
@@ -569,4 +583,181 @@ fn hold_attention_folds_what_the_hold_verbs_write_into_one_held_and_one_released
             released(held_for[1])
         ])
     );
+}
+
+/// What plain `rigger status` prints of `root`'s run from its needs-you list on.
+fn from_needs_you(root: &Path) -> Vec<String> {
+    let status = run_rigger_ok(root, &["status"]);
+    let (_, after) = status.split_once("needs you:\n").expect("a needs-you list");
+    after.lines().map(str::to_string).collect()
+}
+
+/// What `rigger status --json` appends to the agents it lists for `root`.
+fn beside_the_agents(root: &Path) -> Vec<Value> {
+    let printed = run_rigger_ok(root, &["status", "--json"]);
+    let printed: Vec<Value> = serde_json::from_str(printed.trim()).unwrap();
+    let entries = printed.into_iter();
+    entries
+        .skip_while(|entry| entry.get("id").is_some())
+        .collect()
+}
+
+/// `lines`, each indented as `rigger status` lists one.
+fn listed(lines: Vec<String>) -> Vec<String> {
+    lines.iter().map(|line| format!("  {line}")).collect()
+}
+
+/// GIVEN a run with an agent at work whose driver left no record and whose last sign is a beat or its
+/// agent's marker, in a project that sets `allowed_time` and not to rigger's own number, WHEN the
+/// operator reads `rigger status` before that time has run out since that sign, THEN the matter is in a
+/// section of its own and nothing needs him; AND once it has, the matter is under `needs you:`, after
+/// what the dock lists, with no word that nothing needs him and no other section; AND each time
+/// `--json` holds its values beside the agents.
+#[test]
+fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_you() {
+    const AGENT: &str = "u/implementer#0";
+    const SPEC: &str = "specs/x.md";
+    let allowed = Duration::from_secs(600);
+    // (the case, how long ago the last beat was, how long ago the marker was touched where there is
+    // one, whether a piece escalated, whether the matter is the owner's)
+    let rows = [
+        ("younger than its time", 300, None, false, false),
+        ("older than its time", 900, None, false, true),
+        ("older, beside what the dock lists", 900, None, true, true),
+        (
+            "younger by its agent's marker",
+            900,
+            Some(300),
+            false,
+            false,
+        ),
+    ];
+    for (case, beaten, touched, escalated, is_owners) in rows {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let workflow = format!("defaults:\n  allowed_time: {}\n", allowed.as_secs());
+        write_file(&root.join(".rigger/workflow.yml"), workflow.as_bytes());
+        let start = RunStarted {
+            run: "r1".to_string(),
+            spec: SPEC.to_string(),
+            ..Default::default()
+        };
+        seed_on_the_run(root, start.to_event().unwrap());
+        if escalated {
+            seed_on_the_run(root, ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u-esc"}"#));
+        }
+        seed_on_the_run(root, ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#));
+        seed_on_the_run(root, requested_spawn(AGENT));
+        seed_a_supervisor_beat(root);
+        backdate_store_file_by(root, "events.db", Duration::from_secs(beaten + 60));
+        backdate_store_file_by(root, "progress.db", Duration::from_secs(beaten));
+        let scratch = common::default_scratch_root(root);
+        let marker = liveness::marker_path(scratch.to_str().unwrap(), "r1", AGENT).unwrap();
+        if let Some(ago) = touched {
+            plant_marker(&marker, ago);
+        }
+
+        let beats = current_run_progress_events(root, TYPE_SUPERVISOR_BEAT);
+        let last_beat = *liveness::beat_times(&beats).last().unwrap();
+        let since = match touched {
+            Some(_) => std::fs::metadata(&marker).unwrap().modified().unwrap(),
+            None => last_beat,
+        };
+        let matter = Matter {
+            kind: Kind::NoSignOfLife,
+            about: About::Agents(vec![AGENT.to_string()]),
+            since,
+            who: Who::NobodyYet,
+            due: Due {
+                at: since + allowed,
+                length: Length::Short,
+                of_project: true,
+                is_owners,
+            },
+            commands: vec![a_start_sets_it_going(SPEC)],
+            caution: None,
+        };
+
+        let console = rigger::console::fold(&read_run_events(root), 3, root).unwrap();
+        let dock = console.dock.lines();
+        assert_eq!(dock.len(), usize::from(escalated), "{case}: {dock:?}");
+        let mut expected = listed(dock);
+        if is_owners {
+            expected.extend(listed(matter.lines()));
+        } else {
+            expected.push(NOTHING_NEEDS_YOU.to_string());
+            expected.push(NOT_YOURS_YET.to_string());
+            expected.extend(listed(matter.lines()));
+        }
+        if !console.blockers.is_empty() {
+            expected.push("current blockers:".to_string());
+            expected.extend(listed(console.blockers));
+        }
+        assert_eq!(from_needs_you(root), expected, "{case}");
+        assert_eq!(beside_the_agents(root), [matter.json()], "{case}: --json");
+    }
+}
+
+/// GIVEN a finished run whose work is not on its base, in a repository with no remote, WHEN the
+/// operator reads `rigger status`, THEN the matter says it is ready to merge, with the commands that
+/// land it and the caution, apart from what needs him until rigger's own long time has run out and
+/// under it from then on, the hand-over printed last each time; `--json` holds its values; AND once
+/// those commands are run neither is there.
+#[test]
+fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
+    const ITEM: &str = "rigger/item/x";
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    git(&["branch", "-M", "main"]);
+    seed_store(root);
+    let start = git_out(root, &["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", ITEM]);
+    write_file(&root.join("work"), b"work");
+    git(&["add", "work"]);
+    git(&["commit", "-q", "-m", "work"]);
+    let work = git_out(root, &["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    for event in landed_run("main", &start, &work) {
+        seed_on_the_run(root, event);
+    }
+
+    let long = rigger::watch::DEAD_DRIVER_QUIET_BOUND;
+    for (aged, is_owners) in [(Duration::ZERO, false), (long, true)] {
+        backdate_store_file_by(root, "events.db", aged);
+        let events = read_run_events(root);
+        let since = events.last().unwrap().recorded_at;
+        let matter = Matter {
+            kind: Kind::ReadyToMerge,
+            about: About::Run,
+            since,
+            who: Who::NobodyYet,
+            due: Due {
+                at: since + long,
+                length: Length::Long,
+                of_project: false,
+                is_owners,
+            },
+            commands: vec!["git switch main".to_string(), format!("git merge {ITEM}")],
+            caution: Some(MERGED_IN_ALTERED_FORM),
+        };
+        let release = ledger::project(&events)
+            .unwrap()
+            .release_ready(ITEM, "main", || Some(HandOver::Merge), || Some(vec![]))
+            .unwrap();
+
+        let told = from_needs_you(root);
+        let apart = [NOTHING_NEEDS_YOU, NOT_YOURS_YET].map(str::to_string);
+        let mut opens = if is_owners { vec![] } else { apart.to_vec() };
+        opens.extend(listed(matter.lines()));
+        assert_eq!(told[..opens.len()], opens, "{is_owners}");
+        assert!(told.ends_with(&release.lines()), "{is_owners}: {told:?}");
+        assert_eq!(beside_the_agents(root), [matter.json()], "{is_owners}");
+    }
+
+    git(&["merge", "-q", ITEM]);
+    assert_eq!(from_needs_you(root)[0], NOTHING_NEEDS_YOU);
+    let status = from_needs_you(root);
+    assert!(!status.contains(&NOT_YOURS_YET.to_string()), "{status:?}");
+    assert_eq!(beside_the_agents(root), [] as [Value; 0], "it is landed");
 }

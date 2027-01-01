@@ -745,6 +745,14 @@ pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
     }
 }
 
+/// The way on of `run`, the current run of the project whose store is at `dir`, where no driver is at work
+/// on it (spec 322): `rigger status`, which relaunches the driver the step lock's file holds a record of,
+/// else what [`what_sets_going`] says where it holds none. It reads that file and never takes the lock,
+/// since a start that met it taken would be refused.
+pub(crate) fn way_on(_dir: &Path, _run: &ledger::RunState) -> String {
+    String::new()
+}
+
 /// What a check for a dead driver came to ([`revive`]).
 enum Checked {
     /// Nothing to relaunch: no record, a driver at work, a relaunch still starting, or an invocation
@@ -1144,6 +1152,51 @@ mod tests {
             assert_eq!(driver_at_work(dir.path()), at_work, "{record:?}, {held}");
             assert_eq!(path.exists(), record.is_some(), "{record:?}, {held}");
             drop(lock);
+        }
+    }
+
+    /// The way on is `rigger status` while the step lock's file holds a driver's record, whoever holds the
+    /// lock, and else what sets the run going by hand, in the same words; asking makes no lock file.
+    #[test]
+    fn the_way_on_is_status_where_a_record_is_left_and_a_start_by_hand_where_none_is() {
+        let event = |type_: &str, body: &str| Event::new(type_, body.as_bytes().to_vec());
+        let started = r#"{"run":"r","spec":"specs/x.md"}"#;
+        let start = || event(runscope::TYPE_RUN_STARTED, started);
+        let held = event(
+            runscope::TYPE_RUN_HELD,
+            r#"{"cause":"operator","by":"operator"}"#,
+        );
+        let defect = event(ledger::TYPE_SPEC_DEFECT, r#"{"reason":"amend it"}"#);
+        let runs = [
+            ("stopped", vec![start()]),
+            ("held", vec![start(), held]),
+            ("stopped on a spec defect", vec![start(), defect]),
+        ];
+        for (case, run) in runs {
+            let run = ledger::project(&run).unwrap();
+            // (what the lock file holds, `None` for no file, whether it is held)
+            for (record, held) in [
+                (None, false),
+                (Some(""), false),
+                (Some(""), true),
+                (Some("{}"), false),
+                (Some("{}"), true),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("step.lock");
+                if let Some(record) = record {
+                    std::fs::write(&path, record).unwrap();
+                }
+                let lock = held.then(|| HeldLock::try_take(&path).unwrap().unwrap());
+                let expected = match record {
+                    Some("{}") => "rigger status".to_string(),
+                    _ => what_sets_going(dir.path(), &run),
+                };
+                let case = format!("{case}, {record:?}, {held}");
+                assert_eq!(way_on(dir.path(), &run), expected, "{case}");
+                assert_eq!(path.exists(), record.is_some(), "{case}");
+                drop(lock);
+            }
         }
     }
 

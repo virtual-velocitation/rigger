@@ -19,7 +19,7 @@ use rigger_domain::run::landing::Shown;
 use serde_json::Value;
 
 use crate::contextgraph::TYPE_GATE_VERDICT;
-use crate::eventstore::Event;
+use crate::eventstore::{utc, Event};
 use crate::hold_probe;
 use crate::ledger::{
     self, HandOver, Hold, ReleaseReady, RunState, Status, STATUS_CHECKS_START,
@@ -144,6 +144,19 @@ pub struct Matter {
     /// What to run, a line each, empty where there is nothing to run.
     pub commands: Vec<String>,
     pub caution: Option<&'static str>,
+}
+
+impl Matter {
+    /// What a person reads of it: a line with what it is, since when, who has it, when it becomes the
+    /// owner's and whose number that time is; then, each indented, what to run and the caution.
+    pub fn lines(&self) -> Vec<String> {
+        vec![String::new()]
+    }
+
+    /// The form a program reads, each time as [`utc`] writes it.
+    pub fn json(&self) -> Value {
+        Value::Null
+    }
 }
 
 /// The matters of the run `reading` is of: a failed gate, what has stopped, then finished work. None
@@ -1435,6 +1448,120 @@ mod tests {
             ..reading(&[], &[], 4000)
         };
         assert_eq!(of(&empty).unwrap(), [], "a run with no record");
+    }
+
+    /// WHAT A PERSON READS OF A MATTER says each thing known of it: two matters that differ in one of them
+    /// never read alike. Both times are in the first line; what to run and the caution follow it.
+    #[test]
+    fn a_matters_line_tells_each_thing_it_holds_and_its_commands_and_caution_follow() {
+        let agents = |id: &str| About::Agents(names(&[id]));
+        let gates = |ids: &[&str]| About::Gates(names(ids));
+        let silent = || nobodys(Kind::NoSignOfLife, agents("u/implementer#0"), 100, 700);
+        let due = |due: Due| Matter { due, ..silent() };
+        let was = silent().due;
+        let matters = [
+            silent(),
+            nobodys(Kind::NoSignOfLife, agents("v/implementer#0"), 100, 700),
+            nobodys(Kind::NoSignOfLife, agents("u/implementer#0"), 101, 700),
+            nobodys(Kind::NoSignOfLife, agents("u/implementer#0"), 100, 701),
+            due(Due {
+                length: Length::Long,
+                ..was
+            }),
+            due(Due {
+                of_project: false,
+                ..was
+            }),
+            due(Due {
+                is_owners: true,
+                ..was
+            }),
+            nobodys(Kind::GateFailed, gates(&["e2e"]), 100, 700),
+            nobodys(Kind::GateFailed, gates(&["e2e", "lint"]), 100, 700),
+            riggers(Kind::GateFailed, gates(&["e2e"]), 100, 700),
+            nobodys(Kind::NothingMoving, About::Run, 100, 700),
+            riggers(Kind::NothingMoving, About::Run, 100, 700),
+            riggers(Kind::NothingMoving, gates(&["e2e"]), 100, 700),
+            riggers(Kind::NothingMoving, About::Checks("u".into()), 100, 700),
+            riggers(Kind::NothingMoving, About::Checks("v".into()), 100, 700),
+            nobodys(Kind::ReadyToMerge, About::Run, 100, 700),
+        ];
+        let mut said = std::collections::BTreeSet::new();
+        for matter in &matters {
+            let lines = matter.lines();
+            let (first, rest) = lines.split_first().unwrap();
+            for time in [matter.since, matter.due.at] {
+                assert!(first.contains(&utc(time)), "{matter:?}: {first}");
+            }
+            let commands = matter.commands.iter().map(|command| format!("  {command}"));
+            assert_eq!(rest, commands.collect::<Vec<_>>(), "{first}");
+            assert!(said.insert(first.clone()), "said of another too: {first}");
+        }
+
+        let ready = Matter {
+            commands: names(&["first", "second"]),
+            caution: Some(MERGED_IN_ALTERED_FORM),
+            ..silent()
+        };
+        let caution = format!("  {MERGED_IN_ALTERED_FORM}");
+        assert_eq!(ready.lines()[1..], ["  first", "  second", &caution]);
+    }
+
+    /// THE FORM A PROGRAM READS holds each of a matter's values under a key of its own.
+    #[test]
+    fn a_matters_json_holds_each_of_its_values() {
+        let gates = || About::Gates(names(&["e2e", "lint"]));
+        let agents = || About::Agents(names(&["u/implementer#0"]));
+        let ready = Matter {
+            caution: Some(MERGED_IN_ALTERED_FORM),
+            ..nobodys(Kind::ReadyToMerge, About::Run, 100, 700)
+        };
+        let nobodys = json!({
+            "kind": "ready_to_merge",
+            "about": "run",
+            "since": "1970-01-01T00:01:40Z",
+            "who": "nobody_yet",
+            "owners_at": "1970-01-01T00:11:40Z",
+            "allowed_time": "short",
+            "of_project": true,
+            "is_owners": false,
+            "commands": [WAY_ON],
+            "caution": MERGED_IN_ALTERED_FORM,
+        });
+        assert_eq!(ready.json(), nobodys);
+
+        // (the kind, what it is about, how each reads)
+        let rows = [
+            (
+                (Kind::GateFailed, gates()),
+                ("gate_failed", json!({"gates": ["e2e", "lint"]})),
+            ),
+            (
+                (Kind::NoSignOfLife, agents()),
+                ("no_sign_of_life", json!({"agents": ["u/implementer#0"]})),
+            ),
+            (
+                (Kind::NothingMoving, About::Checks("u".into())),
+                ("nothing_moving", json!({"checks": "u"})),
+            ),
+        ];
+        for ((kind, about), (kind_reads, about_reads)) in rows {
+            let mut matter = riggers(kind, about, 100, 700);
+            matter.due.is_owners = true;
+            let riggers = json!({
+                "kind": kind_reads,
+                "about": about_reads,
+                "since": "1970-01-01T00:01:40Z",
+                "who": "rigger",
+                "owners_at": "1970-01-01T00:11:40Z",
+                "allowed_time": "long",
+                "of_project": false,
+                "is_owners": true,
+                "commands": [],
+                "caution": null,
+            });
+            assert_eq!(matter.json(), riggers);
+        }
     }
 
     /// A failed gate and agents with no sign of life are two matters of one run, and a time past what
