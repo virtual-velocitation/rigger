@@ -261,8 +261,8 @@ impl RunCtx<'_> {
     ) -> Result<(String, u64), Error> {
         // `flaky` is the FlakyVerdict annotation (spec 10, unit 2, NO new event type): a gate
         // that failed then passed on a rerun is recorded as a PASS carrying `flaky: true`, a
-        // pass-with-warning the ledger can surface without it demoting the ratchet. The input
-        // digest and any cache-hit citation ride as metadata (spec 12: no new event type).
+        // pass-with-warning the ledger can surface. The input digest and any cache-hit citation
+        // ride as metadata (spec 12: no new event type).
         let mut ev = row.event_addressed(&self.verdict_key, &self.run_id, digest);
         if let Some(pos) = cache_hit_of {
             ev = ev.with_meta(META_CACHE_HIT, pos.to_string());
@@ -547,9 +547,8 @@ impl RunCtx<'_> {
             let start = GateStart::read(dir);
             // REPLAY a recorded verdict (spec 04, criterion 4): this gate already ran in
             // a prior step, so reuse its recorded pass/evidence and re-run NOTHING - not
-            // the command, not the GateVerdict emit, not the ratchet. The recorded
-            // outcome is authoritative, so the unit's verified/failed decision is
-            // identical to the live run's. A recorded pass this driver cannot vouch for
+            // the command, not the GateVerdict emit. The recorded outcome is authoritative, so
+            // the unit's verified/failed decision is identical to the live run's. A recorded pass this driver cannot vouch for
             // (signed verdicts) is not replayed: the gate runs again under the next
             // re-verify key, its evidence saying why.
             let mut why_rerun = String::new();
@@ -605,9 +604,8 @@ impl RunCtx<'_> {
             // Content-addressed cache-hit (spec 12, unit 1): this gate has not run at THIS
             // (unit, attempt, gate) coordinate, but a prior GREEN verdict may already have
             // proven the SAME command over the SAME commit. If so, answer the gate as a
-            // logged cache-hit citing that green's position - the command is not run and the
-            // ratchet does not move, exactly like an exact-key replay - so an unchanged commit
-            // re-verifies near-free. Failures never enter the cache, so a red is never
+            // logged cache-hit citing that green's position - the command is not run, exactly
+            // like an exact-key replay - so an unchanged commit re-verifies near-free. Failures never enter the cache, so a red is never
             // cache-answered (it must always re-prove). An empty digest (no worktree, or
             // tracked changes no commit records when the gate began, [`GateStart::commit`])
             // disables the hit and the gate runs fresh below.
@@ -654,30 +652,27 @@ impl RunCtx<'_> {
                 run: gc.run.clone(),
                 kind,
                 autonomy: gate::Autonomy::Manual,
-                history: Vec::new(),
             };
             // Run the gate and fold the failure taxonomy's three-way outcome (spec 10,
             // unit 2): a clean pass; a flaky/infra failure that reran and PASSED (a
-            // FlakyVerdict pass-with-warning); or a real failure (product/flaky demote,
-            // infra hold). A failed guard probe is the halt instead, before any verdict.
+            // FlakyVerdict pass-with-warning); or a real failure. A failed guard probe is the
+            // halt instead, before any verdict.
             // A stage with no unit tree (`dir` empty) runs its gate in the run's checkout; the
             // digest, `inputs` and `start` keep the stage's own `dir`.
             let run_dir = if dir.is_empty() { &self.deps.repo } else { dir };
-            let (pass, flaky, ratchet, evidence, note) =
+            let (pass, flaky, evidence, note) =
                 run_gate_with_taxonomy(self.deps.gates, &self.taxonomy, &g, run_dir, &inputs)
                     .map_err(probe_fault_halt)?;
             // A run that edited the tracked tree it began on addresses no commit: a non-pass with
-            // no digest, so it answers no later gate, and no ratchet move, since it neither proves
-            // nor disproves the gate.
-            let (pass, flaky, ratchet, evidence, digest) = match start.refusal(dir, gid)? {
+            // no digest, so it answers no later gate.
+            let (pass, flaky, evidence, digest) = match start.refusal(dir, gid)? {
                 Some(refusal) => (
                     false,
                     false,
-                    GateRatchet::FailNoDemote,
                     format!("{refusal}\n{evidence}"),
                     String::new(),
                 ),
-                None => (pass, flaky, ratchet, evidence, digest),
+                None => (pass, flaky, evidence, digest),
             };
             // The compact gate evidence is threaded into the GateVerdict event payload
             // (item 3): a real run otherwise discarded it, so neither the ledger nor the
@@ -697,19 +692,6 @@ impl RunCtx<'_> {
             let recorded = self.emit_gate_verdict(&row, &digest, None)?;
             if pass {
                 acted.extend(recorded);
-            }
-            let starts_at = self.cfg.workflow.effective_autonomy(st);
-            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, starts_at);
-            if promoted {
-                self.emit(
-                    TYPE_GATE_PROMOTED,
-                    json!({"gate": gid, "autonomy": autonomy.as_str()}),
-                )?;
-            } else if demoted {
-                self.emit(
-                    TYPE_GATE_DEMOTED,
-                    json!({"gate": gid, "autonomy": autonomy.as_str()}),
-                )?;
             }
             if !pass {
                 // Capture the failing gate's compact summary so the next attempt's
@@ -839,7 +821,6 @@ impl RunCtx<'_> {
                 run: gc.run.clone(),
                 kind,
                 autonomy: gate::Autonomy::Manual,
-                history: Vec::new(),
             };
             // The deferred gate runs in the run's checkout (the fully integrated tree).
             // It measures the ONE integrated tree, so its site cache is the shared
@@ -882,10 +863,7 @@ impl RunCtx<'_> {
             // The deferred phase-boundary gate keeps its single-run semantics (no
             // taxonomy RERUN): it measures the ONE integrated tree once a start, so its
             // verdict carries no flaky annotation (a whole-tree deferred rerun is
-            // out of this unit's scope). The DEMOTE-vs-HOLD decision, though, is
-            // folded through the SAME single classification authority the inline
-            // gate uses (self.taxonomy) - one fault earns one demotion policy
-            // regardless of gate SITE.
+            // out of this unit's scope) and the failure taxonomy never reads its failure.
             // The runner's dir is the run's checkout, but the deferred gate runs for no
             // unit worktree, so the digest it hands `emit_gate_verdict` stays "" (no
             // per-tree address to compute): it is NOT content-addressed by unit 1 (the owning
@@ -905,46 +883,6 @@ impl RunCtx<'_> {
             let recorded = self.emit_gate_verdict(&row, "", None)?;
             if res.pass {
                 acted.extend(recorded);
-            }
-            // Feed the ratchet the same way an inline gate does, so a deferred
-            // gate's trust still moves on its history (its ceiling is Silent,
-            // like Core). Only the fresh run feeds it; a replay must not re-emit
-            // the (non-keyed) promote/demote events. A clean pass promotes; a
-            // FAILURE is classified through self.taxonomy for the demote-vs-hold
-            // decision ONLY (still single-run, no rerun): an `infra` class HOLDS
-            // the ratchet (FailNoDemote) - an outage must never cost a deferred
-            // gate its earned autonomy, exactly as at an inline gate - while a
-            // product/flaky class and any UNMATCHED failure demote (FailDemote) as
-            // before. Routing through the taxonomy (not a hardcoded FailDemote)
-            // keeps ONE failure-classification authority across both gate sites.
-            let ratchet = if res.pass {
-                GateRatchet::CleanPass
-            } else {
-                // Classify the single deferred run (an UNMATCHED failure is a
-                // plain `product` defect, exactly as the inline site resolves
-                // None), then fold demote-vs-hold through the SAME single
-                // authority the inline gate uses, so one fault earns one demotion
-                // policy regardless of gate SITE.
-                let sig = Signal::from_output(res.evidence.clone());
-                let class = self
-                    .taxonomy
-                    .classify(&sig)
-                    .map(|rule| rule.class)
-                    .unwrap_or(failure::FailureClass::Product);
-                GateRatchet::for_persistent_failure(class)
-            };
-            let starts_at = &self.cfg.workflow.defaults.autonomy;
-            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, starts_at);
-            if promoted {
-                self.emit(
-                    TYPE_GATE_PROMOTED,
-                    json!({"gate": gid, "autonomy": autonomy.as_str()}),
-                )?;
-            } else if demoted {
-                self.emit(
-                    TYPE_GATE_DEMOTED,
-                    json!({"gate": gid, "autonomy": autonomy.as_str()}),
-                )?;
             }
             if !res.pass {
                 // A lesson records WHY for the next run's grounding. It is
@@ -972,79 +910,5 @@ impl RunCtx<'_> {
             self.settle_battery("deferred", &acted)?;
         }
         Ok(())
-    }
-
-    /// Record a gate's run on the ratchet, a newly-tracked gate starting at the autonomy
-    /// `starts_at` spells (§3.2, §4.3): its stage's
-    /// ([`effective_autonomy`](crate::config::Workflow::effective_autonomy)), or
-    /// `defaults.autonomy` for a gate run at the phase boundary, which is no one stage's.
-    ///
-    /// The `ratchet` argument is the three-way outcome the failure taxonomy resolved for
-    /// this gate run (spec 10, unit 2): a clean pass promotes normally; a flaky
-    /// pass-with-warning and a persistent infra failure move the autonomy NOWHERE (they
-    /// neither demote nor build promotion trust); a believed-real failure demotes exactly
-    /// as a gate failure did before.
-    pub(super) fn record_gate(
-        &self,
-        gid: &str,
-        kind: gate::Kind,
-        ratchet: GateRatchet,
-        starts_at: &str,
-    ) -> (bool, bool, gate::Autonomy) {
-        let mut tracker = self.gate_tracker.lock().unwrap();
-        let autonomy = gate::parse::<gate::Autonomy>(starts_at);
-        // Carry the gate's real Kind onto the tracked gate so the ratchet honors
-        // its ceiling: an Elevated gate can be promoted to AutoNotify but never
-        // proposed for Silent (it always surfaces a notification a human can veto).
-        let g = tracker.entry(gid.to_string()).or_insert_with(|| Gate {
-            id: gid.to_string(),
-            run: String::new(),
-            kind,
-            autonomy,
-            history: Vec::new(),
-        });
-        // The history entry records whether the gate ultimately passed (a flaky rerun
-        // pass counts as a pass for the run's evidence); the promotion/demotion below
-        // then applies the class-specific ratchet effect.
-        let pass = matches!(ratchet, GateRatchet::CleanPass | GateRatchet::FlakyPass);
-        g.history.push(gate::HistoryEntry { pass });
-        match ratchet {
-            GateRatchet::CleanPass => {
-                if gate::propose_promotion(g) {
-                    // Promotion is PROPOSED, never auto-applied (§4.3): surface it but
-                    // keep the gate at its current autonomy until a human approves. The
-                    // proposed step is capped at the gate kind's ceiling.
-                    let proposed = gate::next_autonomy(g);
-                    g.history.clear();
-                    return (true, false, proposed);
-                }
-                (false, false, g.autonomy)
-            }
-            GateRatchet::FlakyPass => {
-                // A pass-with-warning (a flaky/infra MIXED rerun): it must NEVER demote
-                // the ratchet, and it also builds no promotion trust - a flaky green is
-                // not a clean green. Reset the clean-pass streak, leave autonomy put.
-                g.history.clear();
-                (false, false, g.autonomy)
-            }
-            GateRatchet::FailDemote => {
-                // A believed-real failure (a product gate, or a flaky gate that stayed
-                // red across every rerun): demote exactly as a gate failure did before.
-                let (new_a, demoted) = gate::auto_demote(g, false);
-                if demoted {
-                    g.autonomy = new_a;
-                    g.history.clear();
-                    return (false, true, g.autonomy);
-                }
-                (false, false, g.autonomy)
-            }
-            GateRatchet::FailNoDemote => {
-                // A persistent INFRA failure: it charges a remediation attempt like any
-                // failure (the caller still treats the gate as failed), but an outage
-                // must not cost the gate its earned autonomy, so it does NOT demote. The
-                // pushed fail entry naturally breaks any promotion streak.
-                (false, false, g.autonomy)
-            }
-        }
     }
 }

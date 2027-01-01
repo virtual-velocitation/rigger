@@ -664,7 +664,6 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "run_gates_at",
             // `classify_gate_failure` is left out: conductor.rs keeps a free fn of that name.
             "run_deferred_gates",
-            "record_gate",
         ],
     ),
     (

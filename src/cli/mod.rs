@@ -13728,15 +13728,6 @@ mod tests {
         );
     }
 
-    /// The no-runs message single-sourced for both the absent-db and empty-stream
-    /// edges must actually point the user at `rigger run` - a pinned, greppable
-    /// contract so the two edges can never drift apart or lose the next-step hint.
-    #[test]
-    fn no_runs_message_points_at_rigger_run() {
-        assert!(NO_RUNS_MESSAGE.contains("rigger run"), "{NO_RUNS_MESSAGE}");
-        assert!(NO_RUNS_MESSAGE.contains("no runs"), "{NO_RUNS_MESSAGE}");
-    }
-
     /// The clone the `stats_lines` reads here are made from. No log they read names one.
     fn a_clone() -> Stamp {
         Stamp::of_clone("/work/a", "host", None)

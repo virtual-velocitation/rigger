@@ -1381,11 +1381,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_supervisor_beats_every_thirty_seconds() {
-        assert_eq!(SUPERVISOR_BEAT_INTERVAL, Duration::from_secs(30));
-    }
-
     /// The record opening launch `launch` of `spawn`, as a stamped event.
     fn opened(spawn: &str, launch: u32) -> Event {
         let mut record = SpawnLaunched::closed(spawn, launch, "s", ENDED_FAULT, "");

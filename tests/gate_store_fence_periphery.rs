@@ -243,7 +243,6 @@ fn emit_gate(id: &str, decision_id: &str) -> Gate {
         ),
         kind: Kind::Core,
         autonomy: Autonomy::Manual,
-        history: vec![],
     }
 }
 
@@ -420,7 +419,6 @@ fn a_fenced_gates_graph_read_resolves_inside_the_fence_never_the_live_graph() {
         run: format!("{} graph --show f-shown", rigger_bin().display()),
         kind: Kind::Core,
         autonomy: Autonomy::Manual,
-        history: vec![],
     };
     let result = ExecRunner
         .run(

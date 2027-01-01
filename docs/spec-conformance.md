@@ -31,7 +31,7 @@ against the code. Phases are in dependency order; each lands CI-green.
 - [x] Resume-by-replay: `run()` folds existing state, skips integrated units (§4.2, §8)
 - [x] `Unit` gains `depends_on`, `worktree`, `branch`, `evidence`; full `Status` set (§4.2)
 - [x] scope-creep guard: refuse a criterion-less proposed unit + emit `scope_creep` (§8)
-- [x] autonomy promotion is proposed, not auto-applied (§4.3)
+- [x] autonomy is declared on a stage or in `defaults`, never on a gate, and a run never changes it; the ratchet was designed and is not built (§4.3)
 - [x] Review panel: a sequence of steps, canonically lenses -> adversary (refutes the lenses) -> adjudicator; the neutral adjudicator's verdict gates (section 3.2)
 - [x] Review is PER UNIT: each unit implements -> gates -> reviews ITSELF -> integrates in one lifecycle; the fan-out template's `review` panel, else `defaults.review`, inherited by every unit (incl. planner-proposed); reject/gate-fail loops that unit (section 3.2)
 - [x] loop-ready gate: block when the spec has no enumerable criteria (§8)

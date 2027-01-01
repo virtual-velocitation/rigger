@@ -818,9 +818,9 @@ pub const STATUS_FIRST_CHECKS_OVER: &str = "first-checks-over";
 /// replanning the whole spec. Body: `{unit, attempts_granted, by: "operator"}`.
 pub const TYPE_UNIT_RESUMED: &str = "UnitResumed";
 pub const TYPE_UNIT_INTEGRATED: &str = "UnitIntegrated";
-/// The conductor's gate-autonomy ratchet events (the conductor re-exports these as
+/// A gate's trust moving up or down, as older records hold it (the conductor re-exports these as
 /// `conductor::TYPE_GATE_PROMOTED` and `conductor::TYPE_GATE_DEMOTED`, the single source of each
-/// string): a gate's trust moving up or down.
+/// string). Both are read and neither is emitted.
 pub const TYPE_GATE_PROMOTED: &str = "GatePromoted";
 pub const TYPE_GATE_DEMOTED: &str = "GateDemoted";
 /// The conductor's ScopeCreep event (the conductor re-exports this as

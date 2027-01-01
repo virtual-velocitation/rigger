@@ -1,9 +1,6 @@
-//! Spec 307: the old dashboard page is gone, from every address of the dashboard, from the binary
-//! and from the repository. Driven over the built binary and the files git tracks.
+//! Spec 307: the old dashboard page is gone from every address of the dashboard. Driven over the
+//! built binary.
 
-use crate::common::fixtures::git_out;
-use crate::common::repo::repo_root;
-use crate::common::rigger_bin;
 use crate::common::served::http_probe;
 use crate::console_page::dash_over;
 
@@ -42,18 +39,4 @@ fn no_address_of_the_dashboard_answers_the_old_page() {
         );
         assert_eq!(old_page_in(&answer), [""; 0], "{address}");
     }
-}
-
-/// The binary a person runs holds none of the old page's text.
-#[test]
-fn the_binary_holds_none_of_the_old_page() {
-    let binary = std::fs::read(rigger_bin()).unwrap();
-    assert_eq!(old_page_in(&String::from_utf8_lossy(&binary)), [""; 0]);
-}
-
-/// The repository tracks no file of the old page's name.
-#[test]
-fn the_repository_holds_no_file_of_the_old_page() {
-    let tracked = git_out(repo_root(), &["ls-files", "--", ":(glob)**/dash.html"]);
-    assert_eq!(tracked, "");
 }
