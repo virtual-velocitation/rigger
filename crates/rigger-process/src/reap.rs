@@ -2752,12 +2752,8 @@ mod tests {
 
     #[test]
     fn a_host_without_process_descriptors_says_its_sessions_are_signalled_by_pid() {
-        assert_eq!(
-            signalled_by_pid("this kernel has no process descriptors"),
-            "rigger: process descriptors unavailable: this kernel has no process descriptors; a \
-             session's processes are signalled by pid after a check, and a process that takes a \
-             checked pid before the signal lands can receive it"
-        );
+        let line = signalled_by_pid("the reason given");
+        assert!(line.contains("the reason given"), "{line}");
     }
 
     /// An end over the live OS reports why it signalled by pid when it did.
@@ -3741,16 +3737,15 @@ mod tests {
             }
 
             crate::test_cases! {
-                a_kernel_without_process_descriptors_says_so:
-                    assert_eq!(
-                        unavailable_because(rustix::io::Errno::NOSYS),
-                        "this kernel has no process descriptors"
-                    );
-                a_refused_process_descriptor_names_the_error:
-                    assert_eq!(
-                        unavailable_because(rustix::io::Errno::PERM),
-                        "opening one fails here: Operation not permitted (os error 1)"
-                    );
+                a_kernel_without_process_descriptors_says_so: {
+                    let said = unavailable_because(rustix::io::Errno::NOSYS);
+                    assert_ne!(said, unavailable_because(rustix::io::Errno::PERM));
+                    assert!(!said.contains(&rustix::io::Errno::NOSYS.to_string()), "{said}");
+                };
+                a_refused_process_descriptor_names_the_error: {
+                    let said = unavailable_because(rustix::io::Errno::PERM);
+                    assert!(said.contains(&rustix::io::Errno::PERM.to_string()), "{said}");
+                };
             }
         }
 

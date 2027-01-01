@@ -96,6 +96,10 @@ mod spawn {
 /// paths the root facade re-exports them under.
 #[cfg(test)]
 extern crate self as rigger;
+/// The plan-critique fixtures name this crate's texts as `rigger_conductor::...`, its name in the
+/// root crate's tests, which this alias makes resolve here too.
+#[cfg(test)]
+extern crate self as rigger_conductor;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/build_env.rs"]
@@ -183,6 +187,9 @@ use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
     spawn_fixtures::test_spawn_host,
 };
+// The needle the plan-critique fixtures name through `super::`.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use questions_fixtures::QUESTION_DATA;
 // The fixtures the ledger fixtures name through `super::`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use fold_fixtures::{decision_json, event_of, folds, placed_at};

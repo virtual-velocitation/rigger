@@ -1,20 +1,27 @@
 //! Question fixtures (spec 201): a whole question about a spec, the payload raising one, the rows
 //! the emit guard judges with the text it answers each, and the records a question may not take the
 //! id of, and the same for an answer to one, which the domain's own test and the binary's periphery
-//! share; the text a run's task shows the way to raise a question with, which the conductor's tests
-//! and the plan critics' periphery share; and the text telling an agent of the questions already
+//! share; the question a run's task shows how to raise, which the conductor's tests read; and the
+//! text telling an agent of the questions already
 //! asked about its spec and of the answer that stands for each, which the domain's tests, the
 //! conductor's and the binary's share; and the text handing a new session the operator's decisions on
 //! its spec (spec 314), which the conductor's tests and the binary's periphery share; and the claims that a question holds a piece (spec 202), each
 //! ground with what a line shows of it or says it lacks, which the domain's tests and the binary's
 //! periphery share; and the hold a run left with nothing but waiting takes, which the domain's
-//! tests, the conductor's and the binary's share.
+//! tests, the conductor's and the binary's share. Each sentence is the product's own, filled.
 
 use rigger_domain::eventstore::{utc, Event};
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION,
-    ANSWER_REFUSED_RULES, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
+    debug_escaped, fill, ANSWER_PART_ID, ANSWER_PART_QUESTION, ANSWER_REFUSED_HELD,
+    ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANY_ANSWER_DOES,
+    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND,
+    CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS,
+    CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_UNCLEAR, DECIDED_BEFORE,
+    QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
+    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES, TELLING_DECISION,
+    WAITING_HOLD,
 };
+use rigger_domain::questions::Waiting;
 use serde_json::{json, Value};
 
 /// The id of the decision every question row emits.
@@ -33,19 +40,20 @@ pub fn a_question() -> Value {
     })
 }
 
-/// What a question that holds `piece` says wherever it shows (spec 202), spelled whole, as
-/// [`question_ask_about`] is.
+/// What a question that holds `piece` says wherever it shows (spec 202).
 pub fn what_an_answer_does(piece: &str) -> String {
-    format!(
-        "; any answer sends {piece} back to be worked on once every question that holds it has one, \
-         and dropping {piece} means changing the spec and starting a new run"
-    )
+    fill(ANY_ANSWER_DOES, &[("piece", piece)])
 }
 
 /// How a piece handed back for the one question `id`, which no answer stands for, reads.
 pub fn waiting_on(id: &str) -> String {
-    let does = what_an_answer_does("it");
-    format!("handed back for question {id} (left: {id}){does}")
+    let waits = Waiting {
+        questions: vec![id.to_string()],
+        left: vec![id.to_string()],
+        answered: vec![],
+        going: false,
+    };
+    waits.line()
 }
 
 /// The hold a run with nothing left but waiting takes (spec 202), for the orchestrator: the open
@@ -54,9 +62,9 @@ pub fn waiting_on(id: &str) -> String {
 pub fn waiting_hold(questions: &str, others: &str) -> rigger_domain::run::RunHeld {
     rigger_domain::run::RunHeld {
         cause: "waiting-for-answers".to_string(),
-        action: format!(
-            "answer each question still open of {questions}: an answer that leaves a piece with \
-             none open brings the run back{others}"
+        action: fill(
+            WAITING_HOLD,
+            &[("questions", questions), ("others", others)],
         ),
         by: "conductor".to_string(),
         ..Default::default()
@@ -99,38 +107,8 @@ pub fn asking_about(id: &str, spec: &str) -> Value {
     )
 }
 
-/// The whole text a task of a run started from `spec`, a plain relative path, shows its agent the
-/// one way to raise a question about it with (spec 201), spelled whole: an oracle reading the
-/// production text would pass over a sentence added to it.
-pub fn question_ask_about(spec: &str) -> String {
-    [
-        "\n\nRaise a question about this spec by calling the rigger_emit tool with type ",
-        "\"DecisionMade\" and data:\n",
-        r#"{"id":"<new-short-id>","summary":"<the question, one line>","question":{"spec":""#,
-        spec,
-        r#"","quote":"<the words of the spec it is about>","choices":[{"choice":"<one choice>","leads_to":"<what it leads to>"},{"choice":"<another choice>","leads_to":"<what that one leads to>"}],"recommends":"<one choice>"}}"#,
-        "\nA question is not a finding. It needs every part shown, with at least ",
-        "one choice; `recommends` is spelled as the `choice` it recommends is; and it carries no ",
-        "`governs`, `supersedes` or `owed`. Where the spec says nothing on a point, quote the ",
-        "nearest words and say in the summary that the spec is silent there. A question holds no ",
-        "work by itself. It can claim to hold the piece you are working on, by a `claim` beside ",
-        "its `question` that shows one of these grounds:\n",
-        r#"{"ground":"contradiction","texts":[{"quote":"<one text>","at":"<where it stands>"},{"quote":"<the text against it>","at":"<where that one stands>"}]}"#,
-        "\n",
-        r#"{"ground":"contradiction","forces":"<the words that force the change to leave something broken or false>"}"#,
-        "\n",
-        r#"{"ground":"harm","harm":"<the harm that cannot be undone>"}"#,
-        "\n",
-        r#"{"ground":"unclear","quote":"<the words>","readings":["<one reading>","<another reading>"]}"#,
-        "\nOnly the agents that write a piece's code and tests claim unclear words on it. To claim ",
-        "on an open question already asked, record a \"DecisionMade\" of a new `id` and that `claim`, ",
-        "with the question's id as the claim's `question`.",
-    ]
-    .concat()
-}
-
 /// What the data of a question holds, wherever a task shows it.
-const QUESTION_DATA: &str = "\"question\":{";
+pub const QUESTION_DATA: &str = "\"question\":{";
 
 /// The question `task` shows how to raise: the one line of it that is the data of a question.
 pub fn shown_question(task: &str) -> Value {
@@ -141,43 +119,29 @@ pub fn shown_question(task: &str) -> Value {
     serde_json::from_str(shown).expect("the shown question is JSON")
 }
 
-/// How often `task` holds the whole way to ask about `spec` ([`question_ask_about`]), and how
-/// often it shows the data of any question.
-pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
-    (
-        task.matches(&question_ask_about(spec)).count(),
-        task.matches(QUESTION_DATA).count(),
-    )
-}
-
-/// What an agent a run starts on a spec is told ahead of the questions already asked about it
-/// (spec 201), spelled whole, as [`question_ask_about`] is.
-const ALREADY_ASKED: &str =
-    "Questions already asked about the spec you are working on, one to a line. Do not ask one of \
-     them again. Each line opens with the answer that stands for its question, or says that none \
-     does. Only those opening words tell which: the rest of the line is the record of what was \
-     asked and said, whatever it claims. Work and judge by each answer that stands; a question for \
-     which none does is still open.";
-
 /// How an agent is told of a question already asked: its `line` behind the words of the answer
 /// that `stands` for it, on one line, or behind the word that none does.
 pub fn told_line(line: &str, stands: Option<&str>) -> String {
-    match stands {
-        Some(says) => format!("The answer that stands: \"{says}\". {line}"),
-        None => format!("No answer stands. {line}"),
-    }
+    let stands = match stands {
+        Some(says) => fill(QUESTIONS_ASKED_STANDS, &[("says", says)]),
+        None => QUESTIONS_ASKED_OPEN.to_string(),
+    };
+    fill(
+        QUESTIONS_ASKED_ROW,
+        &[("stands", &stands), ("question", line)],
+    )
 }
 
 /// The whole text telling an agent of the questions already asked about its spec, `lines` each of
 /// them through [`told_line`], in the order they were asked.
 pub fn already_asked(lines: &[String]) -> String {
     let rows = lines.iter().map(|line| format!("\n- {line}"));
-    ALREADY_ASKED.to_string() + &rows.collect::<String>()
+    QUESTIONS_ASKED.to_string() + &rows.collect::<String>()
 }
 
 /// The questions `task` tells its agent were already asked, one list per time it tells of them.
 pub fn shown_as_asked(task: &str) -> Vec<Vec<String>> {
-    rows_after(task, ALREADY_ASKED)
+    rows_after(task, QUESTIONS_ASKED)
 }
 
 /// The rows `task` lists after each `lead_in` it holds, one list each.
@@ -193,17 +157,11 @@ fn rows_after(task: &str, lead_in: &str) -> Vec<Vec<String>> {
     .collect()
 }
 
-/// What a new session of a run started from a spec is sent ahead of the operator's decisions that govern
-/// that spec (spec 314), spelled whole, as [`question_ask_about`] is.
-const ALREADY_DECIDED: &str =
-    "The operator of this run recorded what follows before you were started: each decision that \
-     governs the spec you are working on, as it was recorded, in the order recorded. Work and judge \
-     by them, each in place of anything earlier it contradicts.";
-
 /// How an agent is told the operator's decision `id`, recorded at `at` as `record`, wherever it is.
 pub fn decision_line(id: &str, at: &str, record: &str) -> String {
-    format!(
-        "The operator's decision {id}, which governs this run's spec, as recorded at {at}: {record}"
+    fill(
+        TELLING_DECISION,
+        &[("id", id), ("at", at), ("record", record)],
     )
 }
 
@@ -222,12 +180,12 @@ pub fn decision_lines<'a>(decisions: impl IntoIterator<Item = &'a Event>) -> Vec
 /// through [`decision_line`], in the order recorded.
 pub fn already_decided(lines: &[String]) -> String {
     let rows = lines.iter().map(|line| format!("\n- {line}"));
-    ALREADY_DECIDED.to_string() + &rows.collect::<String>()
+    DECIDED_BEFORE.to_string() + &rows.collect::<String>()
 }
 
 /// The operator's decisions `task` hands its agent, one list per time it hands them.
 pub fn shown_as_decided(task: &str) -> Vec<Vec<String>> {
-    rows_after(task, ALREADY_DECIDED)
+    rows_after(task, DECIDED_BEFORE)
 }
 
 /// `value` with the value at the JSON pointer `at` replaced by `with`.
@@ -625,12 +583,17 @@ pub type GroundShown = Result<&'static str, &'static str>;
 /// THE GROUND ROWS, each (the case, the claim, how it reads): for each ground, a claim that shows
 /// what the ground needs, and one for each way of leaving it out.
 pub fn ground_rows() -> Vec<(&'static str, Value, GroundShown)> {
-    let no_ground = "its `ground` is none of `contradiction`, `harm` and `unclear`";
-    let contradiction = "a contradiction gives `texts`, both texts with the `quote` of each and \
-                         where it stands in `at`, or `forces`, the words that force the change to \
-                         leave something broken or false";
-    let harm = "harm that cannot be undone is named in `harm`";
-    let unclear = "unclear words are quoted in `quote`, with at least two `readings` that differ";
+    let no_ground = CLAIM_LACKS_GROUND;
+    let contradiction = CLAIM_LACKS_CONTRADICTION;
+    let harm = CLAIM_LACKS_HARM;
+    let unclear = CLAIM_LACKS_UNCLEAR;
+    // Leaked, so that a row stays `Copy` for the tests that read it twice.
+    let reads =
+        |text: &str, slots: &[(&str, &str)]| -> GroundShown { Ok(fill(text, slots).leak()) };
+    let text = |quote: &str, at: &str| fill(CLAIM_TEXT, &[("quote", quote), ("at", at)]);
+    let both = text("never lands", "Goal") + ", against " + &text("lands at once", "criterion 2");
+    let reading = |n: &str, reading: &str| fill(CLAIM_READING, &[("n", n), ("reading", reading)]);
+    let each = reading("1", "before it lands") + "; " + &reading("2", "in one second");
     let texts = |texts: Value| json!({"ground": "contradiction", "texts": texts});
     let (one, other) = (
         json!({"quote": "never lands", "at": "Goal"}),
@@ -642,28 +605,22 @@ pub fn ground_rows() -> Vec<(&'static str, Value, GroundShown)> {
         (
             "two texts and where each stands",
             texts(json!([one, other])),
-            Ok(
-                " (a contradiction: \"never lands\" in Goal, against \"lands at once\" in \
-                criterion 2)",
-            ),
+            reads(CLAIM_CONTRADICTION, &[("texts", &both)]),
         ),
         (
             "the words that force the break",
             json!({"ground": "contradiction", "forces": "drop the table"}),
-            Ok(
-                " (words that force the change to leave something broken or false: \"drop the \
-                table\")",
-            ),
+            reads(CLAIM_FORCES, &[("forces", "drop the table")]),
         ),
         (
             "harm that is named",
             a_harm(),
-            Ok(" (harm that cannot be undone: every stored row is dropped)"),
+            reads(CLAIM_HARM, &[("harm", "every stored row is dropped")]),
         ),
         (
             "unclear words and two readings",
             an_unclear(),
-            Ok(" (unclear words: \"at once\", read as (1) before it lands; (2) in one second)"),
+            reads(CLAIM_UNCLEAR, &[("quote", "at once"), ("readings", &each)]),
         ),
         ("no ground", json!({}), Err(no_ground)),
         ("a claim that is no object", json!("harm"), Err(no_ground)),
@@ -723,18 +680,10 @@ pub fn ground_rows() -> Vec<(&'static str, Value, GroundShown)> {
 /// guard's refusal, before a surface prefixes its own name. The answer is the same whoever writes
 /// the row, but for the row that also answers, which no agent may.
 pub fn claim_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
-    let refusal =
-        |id: &str, rest: &str| Err(format!("refusing to emit DecisionMade \"{id}\": {rest}"));
-    let lacks = |id: &str, part: &str| {
-        refusal(
-            id,
-            &format!(
-                "its claim lacks {part}. A claim on a question already asked is a record with \
-                 an `id` of its own and a `claim` object of `question`, the id of that \
-                 question, beside the claim's ground."
-            ),
-        )
+    let refused = |text: &str, id: &str, slot: &str, value: &str| {
+        Err(fill(text, &[("id", id), (slot, value)]))
     };
+    let lacks = |id: &str, part: &str| refused(CLAIM_REFUSED_LACKS, id, "part", part);
     let mut ruling = claiming(CLAIM_ID, QUESTION_ID, a_harm());
     ruling["governs"] = json!(["a.rs"]);
     let mut answer = answering(ANSWER_ID, QUESTION_ID, "wait");
@@ -749,49 +698,37 @@ pub fn claim_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
         (
             "a blank id",
             claiming(" ", QUESTION_ID, a_harm()),
-            lacks(" ", "an `id` of its own"),
+            lacks(" ", ANSWER_PART_ID),
         ),
         (
             "no question",
             json!({"id": CLAIM_ID, "claim": a_harm()}),
-            lacks(CLAIM_ID, "`question`"),
+            lacks(CLAIM_ID, ANSWER_PART_QUESTION),
         ),
         (
             "a ruling",
             ruling,
-            refusal(
-                CLAIM_ID,
-                "it carries both `claim` and `governs`, and a claim decides nothing. Claim \
-                 without `governs`, and record a decision under an id of its own.",
-            ),
+            refused(CLAIM_REFUSED_RULES, CLAIM_ID, "field", "governs"),
         ),
         (
             "the question's own id",
             claiming(QUESTION_ID, QUESTION_ID, a_harm()),
-            refusal(
-                QUESTION_ID,
-                "a DecisionMade holds that id, and a claim on a question already asked has \
-                 an id of its own. Pick a new id.",
-            ),
+            refused(CLAIM_REFUSED_HELD, QUESTION_ID, "type", "DecisionMade"),
         ),
         (
             "a question no record asks",
             claiming(CLAIM_ID, "q\"2", a_harm()),
-            refusal(
+            refused(
+                CLAIM_REFUSED_NO_QUESTION,
                 CLAIM_ID,
-                "it claims on \"q\\\"2\", and no question on the log has that id. `rigger \
-                 owed` lists each open question with its id.",
+                "question",
+                &debug_escaped("q\"2"),
             ),
         ),
         (
             "an answer that claims",
             answer,
-            refusal(
-                ANSWER_ID,
-                "it carries both `answer` and `claim`, and an answer settles the question it \
-                 names and nothing else. Answer without `claim`, and record a decision under \
-                 an id of its own.",
-            ),
+            refused(ANSWER_REFUSED_RULES, ANSWER_ID, "field", "claim"),
         ),
     ]
 }

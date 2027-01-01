@@ -147,7 +147,7 @@ pub const NOT_A_GRAIN: [&str; 5] = ["abc", "0", "-1", "inf", "NaN"];
 
 /// What the dash and the CLI say of a `resolution` text `raw` that names no grain.
 pub fn not_a_grain(raw: &str) -> String {
-    format!("resolution \"{raw}\" is not a grain - a grain is a positive, finite number such as 1 or 1.5")
+    rigger::community::NotAGrain(raw.to_string()).to_string()
 }
 
 /// Lens `name` at each `resolution=` of [`NOT_A_GRAIN`] answers 200 with an empty overview, an

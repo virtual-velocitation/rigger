@@ -19,10 +19,10 @@
 use crate::common;
 
 use common::cli::{
-    clone_at, lose_graph, menus_runs_prune, pin_identity, provenance_nodes, read_run_events,
-    refusal_line, rigger_file, run_rigger_envs, run_stream_identity, runs_prunable,
-    seed_on_the_run, seed_rigger_dir, setup_ok, temp_project, temp_store_project, this_host,
-    DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE, SPAWN,
+    clone_at, log_left_as_it_stands_line, lose_graph, menus_runs_prune, pin_identity,
+    provenance_nodes, read_run_events, refusal_line, rigger_file, run_rigger_envs,
+    run_stream_identity, runs_prunable, seed_on_the_run, seed_rigger_dir, setup_ok, temp_project,
+    temp_store_project, this_host, DriverTraces, NOTHING_TO_DELETE_LINE, SPAWN,
 };
 use common::episodes::{archived, moved};
 use common::fixtures::{ev, folds, owned_ids, run_started, stamped};
@@ -422,7 +422,7 @@ fn a_derived_reset_in_either_clone_refuses_while_any_run_is_live() {
             &[("a-1", At::A)],
         ),
     ];
-    let compacted = format!("{NOTHING_TO_DELETE_LINE}{LOG_LEFT_AS_IT_STANDS_LINE}");
+    let compacted = format!("{NOTHING_TO_DELETE_LINE}{}", log_left_as_it_stands_line());
     for (case, events, live) in rows {
         for from in [0, 1] {
             let clones = Clones::sharing(events);

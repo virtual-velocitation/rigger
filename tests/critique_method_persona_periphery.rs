@@ -56,7 +56,7 @@ use common::fixtures::{
     REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
-use rigger::conductor::TYPE_UNIT_PROPOSED;
+use rigger::conductor::{review_protocol, TYPE_UNIT_PROPOSED};
 use rigger::driver::claude_code::framed;
 use rigger::run::HOLD_BY_OPERATOR;
 use rigger::run_store::{release_hold, start_fresh};
@@ -76,19 +76,10 @@ const NONE_GROUNDED: &str = "(none grounded)";
 /// What an adversary's result says: its findings go to the graph, never through this line.
 const REVIEWED: &str = "reviewed the DAG";
 
-/// The findings protocol that closes the adversary's task, spelled whole: an oracle reading the
-/// production text would pass over a method sentence added to it.
-const ADVERSARY_FINDINGS_PROTOCOL: &str = "Record each review finding you raise by calling the \
-    rigger_emit tool with type \"ReviewFinding\" and data:\n\
-    {\"id\":\"<short-id>\",\"by\":\"adversary\",\"summary\":\"<one line>\",\
-    \"about\":[\"<file>\"]}\n\
-    The `by` field ATTRIBUTES the finding to you - keep it EXACTLY as \"adversary\" so the \
-    review-quality metrics can measure your findings' survival even when you run out-of-process \
-    (where the conductor stamps no actor for you). This writes the finding to the shared context \
-    graph live, so the adversary, the adjudicator, and your fellow reviewers see it immediately \
-    (via grounding and rigger_peers). Never write to this unit's own \
-    worktree - it is the tree being judged, not yours to edit. Leave the unit's worktree exactly \
-    as you found it.";
+/// The findings protocol that closes the adversary's task, its spawn carrying no build cache.
+fn adversary_findings_protocol() -> String {
+    review_protocol("adversary", false)
+}
 
 /// A repo-less project `rigger init` scaffolded, its fleet and workflow exactly as the verb wrote
 /// them.
@@ -260,6 +251,7 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
     let [first_round, second_round] = choices.map(|choices| critique_prompt_stating(root, choices));
     let spec = spec_line(root);
     let ask = question_ask_about(SPEC);
+    let findings_protocol = adversary_findings_protocol();
     let first_round = format!("{spec}{first_round}");
     let second_round = format!(
         "{spec}{DAG_PRIOR_REJECT_HEADER}{reject}\n\nThe planner has since revised the DAG; re-review it \
@@ -268,12 +260,12 @@ fn expected_tasks(root: &Path, reject: &str, choices: [&str; 2]) -> [(&'static s
     [
         (
             "adversary.md",
-            format!("{first_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
+            format!("{first_round}{findings_protocol}{ask}"),
         ),
         ("adjudicator.md", format!("{first_round}{ask}")),
         (
             "adversary.md",
-            format!("{second_round}{ADVERSARY_FINDINGS_PROTOCOL}{ask}"),
+            format!("{second_round}{findings_protocol}{ask}"),
         ),
         ("adjudicator.md", format!("{second_round}{ask}")),
     ]

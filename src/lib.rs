@@ -109,6 +109,7 @@ pub use rigger_domain::listening;
 pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
 pub use rigger_domain::obligations;
+pub mod operator_lines;
 pub use rigger_domain::progress;
 pub use rigger_domain::questions;
 /// The binary crate's prompt texts and [`prompt_surface::all_groups`], every crate's registry

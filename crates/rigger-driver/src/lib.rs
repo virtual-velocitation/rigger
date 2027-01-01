@@ -75,6 +75,10 @@ use rigger_root::{conductor, config, contextgraph, gate, worktree};
 /// paths the root facade re-exports them under.
 #[cfg(test)]
 extern crate self as rigger;
+/// The progress frame fixtures name this crate's texts as `rigger_driver::...`, its name in the
+/// root crate's tests, which this alias makes resolve here too.
+#[cfg(test)]
+extern crate self as rigger_driver;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/conductor.rs"]
@@ -87,6 +91,10 @@ mod config_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/events.rs"]
 mod event_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/progress_frames.rs"]
+mod progress_frame_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
@@ -109,6 +117,7 @@ use {
 mod test_support {
     pub use crate::conductor_fixtures::*;
     pub use crate::event_fixtures::*;
+    pub use crate::progress_frame_fixtures::*;
     pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }
