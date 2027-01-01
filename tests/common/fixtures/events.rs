@@ -48,6 +48,12 @@ pub fn prose(n: u64) -> String {
     said
 }
 
+/// `event` as a store stamps one appended `secs` after the epoch: recorded then, and true from then.
+pub fn dated(mut event: Event, secs: u64) -> Event {
+    event.recorded_at = at(secs);
+    event.with_valid_from(at(secs))
+}
+
 /// `event` dated `ago` seconds before now by its `valid_from`, as a store keeps a hand's
 /// backdated append.
 pub fn dated_ago(event: Event, ago: u64) -> Event {
@@ -227,6 +233,21 @@ pub fn ev(type_: &str, json: &str) -> Event {
 /// An event of type `type_` carrying `payload` serialized.
 pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
+}
+
+/// The `UnitStatus` of `unit` that says `status`.
+pub fn unit_status(unit: &str, status: &str) -> Event {
+    ev_value(
+        rigger_domain::ledger::TYPE_UNIT_STATUS,
+        serde_json::json!({"id": unit, "status": status}),
+    )
+}
+
+/// The mark of a drive done with `unit` at `attempt` though its work did not merge, which names that
+/// attempt in its replay key alone, as the conductor's does.
+pub fn ended_unmerged(unit: &str, attempt: u32) -> Event {
+    let key = format!("{unit}/ended-unmerged#{attempt}");
+    unit_status(unit, "ended-unmerged").with_meta(rigger_domain::eventstore::META_REPLAY_KEY, key)
 }
 
 /// The metadata keys that say whose a record is: its run, its clone's path and host, and its

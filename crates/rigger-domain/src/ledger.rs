@@ -1456,9 +1456,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::contextgraph::TYPE_DECISION_MADE;
+    use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
+    use crate::eventstore::META_REPLAY_KEY;
     use crate::run::current_run;
-    use crate::test_support::{asking_about, ev, ev_value, run_at, run_at_map};
+    use crate::test_support::{asking_about, at, dated, ev, ev_value, run_at, run_at_map};
 
     #[test]
     fn projects_unit_lifecycle() {
@@ -2007,6 +2008,146 @@ mod tests {
         // Every unit integrated, yet the run is not done because a deferred gate failed.
         assert!(r.units.values().all(|u| u.status == Status::Integrated));
         assert!(!r.done(), "a failing deferred gate must gate `done`");
+    }
+
+    /// EACH END-OF-RUN GATE KEEPS WHEN IT CAME TO STAND AS IT DOES: a failure since its earliest
+    /// record after the gate's last pass and the last landing, a pass since its newest. A landing
+    /// answers for a gate the plan names and for a pass, and leaves the failure of a gate no plan
+    /// names; a plan that drops a gate leaves nothing of it.
+    #[test]
+    fn an_end_of_run_gate_keeps_when_its_failure_began_and_when_it_last_passed() {
+        let verdict = |gate: &str, pass: bool, secs: u64| {
+            let said = ev_value(TYPE_GATE_VERDICT, json!({"gate": gate, "pass": pass}));
+            let key = deferred_gate_verdict_key(gate);
+            dated(said.with_meta(META_REPLAY_KEY, key), secs)
+        };
+        let plan = |gates: &[&str], secs: u64| {
+            let plan = json!({"units": ["u"], "deferred": gates});
+            dated(ev_value(TYPE_DAG_RECORDED, plan), secs)
+        };
+        let landed = |secs: u64| dated(ev(TYPE_UNIT_INTEGRATED, r#"{"id":"u"}"#), secs);
+        let told = |gate: &str, secs: u64| {
+            dated(
+                ev_value(TYPE_DEFERRED_GATE_FAILED, json!({"gate": gate})),
+                secs,
+            )
+        };
+        let both = || plan(&["e2e", "lint"], 1);
+        // (the case, the records, each failed gate and since when, when one last passed)
+        type Row = (
+            &'static str,
+            Vec<Event>,
+            Vec<(&'static str, u64)>,
+            Option<u64>,
+        );
+        let rows: [Row; 9] = [
+            ("none has run", vec![both(), landed(2)], vec![], None),
+            (
+                "a failure is told twice over, and fails again at the next start",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    told("e2e", 11),
+                    verdict("e2e", false, 20),
+                ],
+                vec![("e2e", 10)],
+                None,
+            ),
+            (
+                "a failure told with no verdict",
+                vec![both(), landed(2), told("e2e", 11)],
+                vec![("e2e", 11)],
+                None,
+            ),
+            (
+                "one fails and one passes",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("lint", true, 9),
+                    verdict("e2e", false, 10),
+                ],
+                vec![("e2e", 10)],
+                Some(9),
+            ),
+            (
+                "both fail",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("lint", false, 9),
+                    verdict("e2e", false, 10),
+                ],
+                vec![("e2e", 10), ("lint", 9)],
+                None,
+            ),
+            (
+                "one that failed passes, passes again, and the other passed between",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    verdict("e2e", true, 20),
+                    verdict("lint", true, 30),
+                    verdict("e2e", true, 40),
+                ],
+                vec![],
+                Some(40),
+            ),
+            (
+                "one that failed and passed fails again",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    verdict("e2e", true, 20),
+                    verdict("e2e", false, 30),
+                ],
+                vec![("e2e", 30)],
+                None,
+            ),
+            (
+                "a landing ends what came before it, but of a gate no plan names",
+                vec![
+                    both(),
+                    verdict("e2e", false, 10),
+                    verdict("lint", true, 11),
+                    verdict("old", false, 12),
+                    landed(20),
+                    verdict("e2e", false, 30),
+                ],
+                vec![("e2e", 30), ("old", 12)],
+                None,
+            ),
+            (
+                "the plan drops the one that failed",
+                vec![
+                    both(),
+                    landed(2),
+                    verdict("e2e", false, 10),
+                    plan(&["lint"], 11),
+                ],
+                vec![],
+                None,
+            ),
+        ];
+        for (case, events, failed, passed) in rows {
+            let run = project(&events).unwrap();
+            let failed: Vec<(&str, SystemTime)> = failed
+                .into_iter()
+                .map(|(gate, secs)| (gate, at(secs)))
+                .collect();
+            assert_eq!(
+                (
+                    run.failed_at_the_end().collect::<Vec<_>>(),
+                    run.last_pass_at_the_end(),
+                    run.deferred_gate_failed(),
+                ),
+                (failed.clone(), passed.map(at), !failed.is_empty()),
+                "{case}"
+            );
+        }
     }
 
     #[test]
