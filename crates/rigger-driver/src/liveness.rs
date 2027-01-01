@@ -2086,6 +2086,30 @@ mod tests {
         }
     }
 
+    /// When each spawn's marker was last touched, to the instant, where its request says it lives; a
+    /// spawn with no marker is missing.
+    #[test]
+    fn marker_touches_are_the_instants_and_miss_a_spawn_with_no_marker() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().to_str().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let marked = park_bounded(&store, "marked-unit", 300);
+        park_bounded(&store, "unmarked-unit", 300);
+        touched(root, &marked.id);
+        let marker = marker_path(root, TEST_RUN, &marked.id).unwrap();
+        let instant = at(1_000) + Duration::from_millis(250);
+        let file = std::fs::File::options().write(true).open(marker).unwrap();
+        file.set_modified(instant).unwrap();
+        let events = run_log(&store);
+        let wave = spawn::step_result(&events).unwrap().wave;
+        assert_eq!(wave.len(), 2);
+        let touches = marker_touches(&events, root, TEST_RUN, &wave);
+        let expected = std::collections::BTreeMap::from([(marked.id, instant)]);
+        assert_eq!(touches, expected);
+        let missing = marker_touches(&events, "", TEST_RUN, &wave);
+        assert_eq!(missing.len(), 0, "no scratch root holds a marker");
+    }
+
     /// A marker's age reads through the hold intervals it is handed, and an empty slice reads
     /// wall clock: only `rigger status` hands it any.
     #[test]
