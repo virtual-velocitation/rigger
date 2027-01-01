@@ -583,6 +583,13 @@ fn group_past(
     Ok(members)
 }
 
+/// A read of a stream backward from its end.
+fn from_the_end() -> ReadStreamOptions {
+    ReadStreamOptions::default()
+        .position(StreamPosition::End)
+        .backwards()
+}
+
 /// The revision of a newest-first read's first record (each its revision, `None` for a record
 /// carrying none), or [`NO_STREAM`] for a stream with none.
 fn newest_revision(
@@ -609,8 +616,8 @@ impl Store {
     }
 
     /// `stream` read as `opts` say, through the one puller ([`Store::pulled`]). The newest-first
-    /// read, the forward read and the look for a stream's head are this pull with their own options
-    /// ([`Store::newest_first`], [`Store::forward_records`], `read_stream_batched`).
+    /// read, the read of the last record alone and the forward read are this pull with their own options
+    /// ([`Store::newest_first`], [`Store::last_record`], [`Store::forward_records`]).
     fn pull(
         &self,
         stream: &str,
@@ -647,13 +654,16 @@ impl Store {
         &self,
         stream: &str,
     ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
-        self.pull(
-            stream,
-            ReadStreamOptions::default()
-                .position(StreamPosition::End)
-                .backwards()
-                .resolve_link_tos(),
-        )
+        self.pull(stream, from_the_end().resolve_link_tos())
+    }
+
+    /// The last record of `stream` alone. It is asked for by count, since a server reads some hundred
+    /// records ahead of a newest-first read that stops at its first.
+    fn last_record(
+        &self,
+        stream: &str,
+    ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
+        self.pull(stream, from_the_end().max_count(1))
     }
 
     /// The links of `group`'s group stream for `stream`, newest first ([`Store::newest_first`]), each
@@ -677,11 +687,11 @@ impl Store {
             })
     }
 
-    /// The revision of `stream`'s last event ([`newest_revision`] over the newest-first read), or
+    /// The revision of `stream`'s last event ([`newest_revision`] over [`Store::last_record`]), or
     /// [`NO_STREAM`] for a stream that does not exist.
     fn last_revision(&self, stream: &str) -> Result<Revision, Error> {
         newest_revision(
-            self.newest_first(stream)
+            self.last_record(stream)
                 .map(|pulled| pulled.map(|ev| original(&ev).map(|rec| rec.revision))),
         )
     }
@@ -1182,10 +1192,9 @@ impl EventStore for Store {
         super::in_batches(self.forward_positions(stream, 0), batch, sink)
     }
 
-    /// The stream's head is its newest event's position, from a newest-first read of that one record,
-    /// since a server reads ahead of a consumer that stops early; then the forward read from `from`
-    /// ([`Store::forward_events`]), each record pulled from the server only as the batch needs it, so no
-    /// more than one batch of events is ever held.
+    /// The stream's head is the position of its last record ([`Store::last_record`]); then the forward
+    /// read from `from` ([`Store::forward_events`]), each record pulled from the server only as the batch
+    /// needs it, so no more than one batch of events is ever held.
     fn read_stream_batched(
         &self,
         stream: &str,
@@ -1193,12 +1202,8 @@ impl EventStore for Store {
         batch: usize,
         sink: &mut EventBatchSink,
     ) -> Result<(), Error> {
-        let newest = ReadStreamOptions::default()
-            .position(StreamPosition::End)
-            .backwards()
-            .max_count(1);
         let head = first_match(
-            self.pull(stream, newest)
+            self.last_record(stream)
                 .map(|pulled| pulled.map(|ev| original(&ev).map(|rec| rec.position.commit))),
             "stream head",
             |position| position,
