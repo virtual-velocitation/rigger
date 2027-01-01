@@ -2326,9 +2326,9 @@ fn a_question_leads_to_its_newest_statement_in_each_meeting_the_room_shows_it_in
         let mut shown = json!({});
         for spec in [TEN, NINE] {
             let room = json_at(&served, &format!("{ROOM}?spec={spec}{at}"));
-            let entries = room["meeting"]["entries"].as_array().into_iter().flatten();
-            let of_it = entries.filter(|entry| entry["kind"] == "question" && entry["id"] == "q-1");
-            if let Some(last) = of_it.last() {
+            let mut entries = room["meeting"]["entries"].as_array().into_iter().flatten();
+            let of_it = |entry: &&Value| entry["kind"] == "question" && entry["id"] == "q-1";
+            if let Some(last) = entries.rfind(of_it) {
                 shown[spec] = last["at"].clone();
             }
         }
