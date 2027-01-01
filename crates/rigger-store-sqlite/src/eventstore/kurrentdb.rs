@@ -1632,7 +1632,13 @@ mod tests {
                 )
             );
         }
-        // A read that hands the record over to nobody does not open it.
+        // A read that hands the record over to nobody does not open it, one that asks for its place
+        // alone included.
+        let damaged = store.forward_records(stream, 3).next().unwrap().unwrap();
+        let place = original(&damaged).unwrap().position.commit;
+        assert_eq!(store.read_back_positions(stream, 3, 1).unwrap(), [place]);
+        let others = TypeSelection::Except(&[TYPE_SPAWN_REQUESTED]);
+        assert_eq!(store.read_stream_typed(stream, 3, others).unwrap(), []);
         let page = store.read_all_page(0, &filter, 3).unwrap();
         assert_eq!(page.len(), 3, "a page that ends before it");
         assert_eq!(store.read_all(at, forward, &filter).unwrap(), []);
@@ -2440,6 +2446,46 @@ mod group_links {
                     Err(e) => assert!(e.to_string().starts_with(&named), "{e}"),
                 }
             }
+        }
+    }
+
+    /// A FRAME NO ENVELOPE SPEAKS OF IS NOT HANDED ON AS A START'S DATA (spec 237): where the envelope is
+    /// damaged or gone, so that it says no frame, a start whose data is one is an error naming the record.
+    /// A start that is no frame reads as it stands, as an older rigger wrote it, and so does a record of
+    /// any other type, whatever its data begins with.
+    #[test]
+    fn a_start_whose_envelope_says_no_frame_is_refused_where_its_data_is_one() {
+        let data = crate::test_support::prose(1).into_bytes();
+        let frame = crate::eventstore::frame::framed(&data).unwrap();
+        let refused = format!(
+            "Internal parsing error: the SpawnRequested {A1} at revision 3 of \"proj-a-run\" does \
+             not open: it is a zstd frame and its envelope does not say so"
+        );
+        let envelopes: [&[u8]; 5] = [
+            br#"{"meta":{},"valid_from_nanos":7000}"#,
+            br#"{"meta":{},"valid_from_nanos":7000,"zstd":false}"#,
+            br#"{"meta":{},"valid_from_nanos":7000,"zstc":true}"#,
+            br#"{"meta":{},"valid_from_nanos":7000,"zstd":true"#,
+            b"",
+        ];
+        for envelope in envelopes {
+            let read = |type_: &str, data: &[u8]| {
+                let record = Record {
+                    data,
+                    ..record("proj-a-run", type_, envelope)
+                };
+                let event = to_event(record, &Filter::default());
+                event
+                    .map(|event| event.unwrap().data)
+                    .map_err(|e| e.to_string())
+            };
+            let case = String::from_utf8_lossy(envelope);
+            let start = TYPE_SPAWN_REQUESTED;
+            assert_eq!(read(start, &frame), Err(refused.clone()), "{case}");
+            assert_eq!(read(start, &frame[..4]), Err(refused.clone()), "{case}");
+            assert_eq!(read(start, &frame[..3]), Ok(frame[..3].to_vec()), "{case}");
+            assert_eq!(read(start, &data).as_ref(), Ok(&data), "{case}");
+            assert_eq!(read("Work", &frame).as_ref(), Ok(&frame), "{case}");
         }
     }
 

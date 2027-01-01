@@ -1229,20 +1229,59 @@ mod tests {
     }
 
     /// A page goes on in the block the last one opened, and opens it no second time: overwritten in
-    /// between, that block still hands over the rest of its records.
+    /// between, that block still hands over the rest of its records. So it does where the last page passed
+    /// over records after the last it handed over, of another run or of a stream its filter does not admit,
+    /// and the page that finds nothing more opens nothing either. A page under another filter is read from
+    /// its place, since what the last one passed over may be its own.
     #[test]
     fn a_page_opens_no_block_the_last_one_had_open() {
-        let records = [1, 2, 3].map(|at| start(at, "a"));
-        let mut archive = empty();
-        reset(&mut archive, &records, ROOMY).unwrap();
-        let sealed = Sealed::of(archive, None).unwrap();
-        let page = |from| sealed.read_all_page(from, &Filter::default(), 1);
-        assert_eq!(page(0).unwrap(), records[..1]);
-        let damage = "UPDATE blocks SET frame = zeroblob(bytes_after)";
-        (sealed.archive.lock().unwrap().execute_batch(damage)).unwrap();
-        assert_eq!(page(1).unwrap(), records[1..2]);
-        assert_eq!(page(2).unwrap(), records[2..]);
-        assert!(page(0).is_err(), "a page from the start opens it again");
+        let mut elsewhere = start(5, "a");
+        elsewhere.stream = "other".into();
+        let records = [
+            start(1, "a"),
+            start(2, "b"),
+            start(3, "a"),
+            start(4, "b"),
+            elsewhere,
+        ];
+        let under = |prefix: &str| Filter {
+            stream_prefix: Some(prefix.into()),
+        };
+        let refused = "event store: block 1 does not open: Unknown frame descriptor";
+        // (the run read, how many records to a page, what the pages from each place on hand over, each
+        // read after the block is overwritten but the first)
+        type Pages<'a> = [(Position, &'a [Position])];
+        let cases: [(Option<&str>, usize, &Pages); 4] = [
+            (
+                None,
+                1,
+                &[(0, &[1]), (1, &[2]), (2, &[3]), (3, &[4]), (4, &[])],
+            ),
+            (None, 9, &[(0, &[1, 2, 3, 4]), (4, &[]), (4, &[])]),
+            (Some("a"), 1, &[(0, &[1]), (1, &[3]), (3, &[]), (3, &[])]),
+            (Some("a"), 9, &[(0, &[1, 3]), (3, &[])]),
+        ];
+        for (run, size, pages) in cases {
+            let mut archive = empty();
+            reset(&mut archive, &records, ROOMY).unwrap();
+            let sealed = Sealed::of(archive, run).unwrap();
+            let page = |from, filter: &Filter| {
+                let page = sealed.read_all_page(from, filter, size);
+                page.map(|page| positions_of(&page))
+                    .map_err(|e| e.to_string())
+            };
+            let damage = "UPDATE blocks SET frame = zeroblob(bytes_after)";
+            for (from, handed) in pages {
+                let case = format!("{run:?}, {size} to a page, from {from}");
+                assert_eq!(page(*from, &under("run")), Ok(handed.to_vec()), "{case}");
+                (sealed.archive.lock().unwrap().execute_batch(damage)).unwrap();
+            }
+            let last = pages.last().unwrap().0;
+            for (from, filter) in [(0, "run"), (last, "other")] {
+                let anew = page(from, &under(filter));
+                assert_eq!(anew, Err(refused.into()), "{run:?}, {filter} from {from}");
+            }
+        }
     }
 
     /// A record is read whole: its place, type, id, stamps, both times to the nanosecond and its data,
