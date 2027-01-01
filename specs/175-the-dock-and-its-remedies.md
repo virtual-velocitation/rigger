@@ -1,8 +1,8 @@
 # 175 - The dock and its remedies
 
 Spec 322 replaces this spec's deferred gate, heartbeat, idle and release-ready entries and its
-resume command. Left here: Next, the Run section, buttons and remedies, the manual review entry
-and the tone colours.
+resume command. Spec 323 replaces its Next. Left here: the Run section, buttons and remedies, the
+manual review entry and the tone colours.
 
 ## Goal
 
