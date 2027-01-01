@@ -439,7 +439,7 @@ fn status_over(
     // branch, the release-target base, the integrated-unit count, the commands that land it, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
     // surfaces NO release-ready signal, and for one whose work has landed (specs 206 and 311,
-    // [`Landings::landed`], asked for a done run alone); the commands are the ones [`hand_over`] reads
+    // [`Landings::to_land`], asked for a done run alone); the commands are the ones [`hand_over`] reads
     // off the repository (spec 231).
     // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
@@ -469,10 +469,7 @@ fn status_over(
         run_events,
         &run_branch_at(Some(&root), run_events),
         &release_base,
-        || {
-            let landed = landings.landed(&root, run_events, &release_base, on_record);
-            (!landed).then(|| hand_over(&root, &release_base))
-        },
+        || landings.to_land(&root, run_events, &release_base, on_record),
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
 

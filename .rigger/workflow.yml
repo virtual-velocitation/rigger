@@ -115,7 +115,6 @@ defaults:
 list_files:
   - tests/all.rs
   - tests/spec_lint.rs
-  - tests/prompt_surface_sweep.rs
   - crates/rigger-domain/src/docs.rs
   - crates/rigger-domain/src/prompt_surface.rs
   - crates/rigger-conductor/src/conductor/tests.rs

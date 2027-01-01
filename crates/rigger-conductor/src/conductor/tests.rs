@@ -6154,6 +6154,147 @@ fn the_recorded_dag_names_the_units_each_unit_needs() {
     );
 }
 
+/// WHAT A PROPOSED UNIT WAITS FOR (spec 318): `cfg` run under `driver` from a log that holds the
+/// planner's proposals and no end of its session, as a driver that died beside it leaves one:
+/// `u-b`, then `u-a` needing `u-b` and given again under its id needing nothing, then the DAG as a
+/// binary that held neither unit recorded it. Each unit is recorded as needing the stage `hold`
+/// alone. `plan` ends at `planned`; the stages started until `hold` integrates are `before`, and
+/// the units started and worked on once it has are `after`.
+fn assert_proposed_units_wait_for(
+    hold: &str,
+    cfg: Config,
+    driver: Stub,
+    planned: ledger::Status,
+    (before, after): (&[&str], &[&str]),
+) {
+    let planner = spawn_id("plan", ROLE_IMPLEMENTER, 0);
+    let proposal = |id: &str, n: usize, criterion: &str, needs: Value| {
+        let mut data = proposal_data(id, criterion, &criterion_stable_id(n, criterion));
+        data["needs"] = needs;
+        proposal_event(data, Some(&planner))
+    };
+    let request = crate::spawn::test_request("plan", "plan", ROLE_IMPLEMENTER, 0, "plan");
+    let criteria = [REFINE_CRIT_A, REFINE_CRIT_B];
+    let st = Store::open(":memory:").unwrap();
+    st.append(
+        STREAM,
+        ExpectedRevision::Any,
+        &[
+            crate::test_support::run_started("r1", &criteria),
+            request.to_event().unwrap(),
+            proposal("u-b", 2, REFINE_CRIT_B, json!([])),
+            proposal("u-a", 1, REFINE_CRIT_A, json!(["u-b"])),
+            proposal("u-a", 1, REFINE_CRIT_A, json!([])),
+            Event::new(
+                ledger::TYPE_DAG_RECORDED,
+                serde_json::to_vec(&json!({"units": ["plan", "u-a", "u-b"], "planning": ["plan"]}))
+                    .unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+
+    let deps = stub_deps(&st, &driver, criteria.map(str::to_string).to_vec());
+    let rs = run_isolated(&cfg, &deps).unwrap();
+
+    let log = run_log(&st);
+    let starts = count_of_type(&log, crate::run::TYPE_RUN_STARTED);
+    assert_eq!(starts, 1, "the relaunch goes on with the run of the log");
+    assert_eq!(rs.units["plan"].status, planned, "the planner's stage");
+
+    let lands = |e: &Event| {
+        e.type_ == ledger::TYPE_UNIT_INTEGRATED
+            && serde_json::from_slice::<Value>(&e.data).unwrap()["id"] == hold
+    };
+    let (held, released) = log.split_at(log.iter().position(lands).unwrap_or(log.len()));
+    let started = |events: &[Event]| -> Vec<(String, Value)> {
+        let mut units: Vec<(String, Value)> = payloads_of_type(events, ledger::TYPE_UNIT_STARTED)
+            .iter()
+            .map(|start| {
+                let id = start["id"].as_str().unwrap().to_string();
+                (id, start["needs"].clone())
+            })
+            .collect();
+        // The units one wave starts side by side start in no order.
+        units.sort_by(|a, b| a.0.cmp(&b.0));
+        units
+    };
+    let names: Vec<String> = started(held).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(names, before, "started before {hold} integrates");
+    let waited = |unit: &&str| (unit.to_string(), json!([hold]));
+    assert_eq!(
+        started(released),
+        after.iter().map(waited).collect::<Vec<_>>(),
+        "started once {hold} has integrated, and the needs each start records"
+    );
+    let mut built: Vec<String> = (driver.spawn_ids().iter())
+        .filter(|id| id.starts_with("u-"))
+        .cloned()
+        .collect();
+    built.sort();
+    let want: Vec<String> = (after.iter())
+        .map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0))
+        .collect();
+    assert_eq!(built, want, "the sessions of the proposed units");
+
+    let needs = ledger::recorded_dag(&log).unwrap().needs;
+    assert_eq!(
+        ["u-a", "u-b"].map(|unit| needs.get(unit).cloned()),
+        [(); 2].map(|()| Some(vec![hold.to_string()])),
+        "what the DAG records each proposed unit needs"
+    );
+}
+
+/// [`supersede_cfg`], which declares no plan critique, its stages charged one attempt each.
+fn ungated_cfg() -> Config {
+    let mut cfg = supersede_cfg();
+    cfg.workflow.defaults.max_retries = 1;
+    cfg
+}
+
+crate::test_cases! {
+    with_no_gate_a_relaunch_starts_proposed_units_once_the_planner_has_integrated:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            Stub::new(),
+            ledger::Status::Integrated,
+            (&["plan"], &["u-a", "u-b"]),
+        );
+    with_no_gate_a_relaunch_starts_no_proposed_unit_beside_an_unfinished_planner:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            Stub {
+                park_spawn_ids: [spawn_id("plan", ROLE_IMPLEMENTER, 0)].into(),
+                ..Stub::new()
+            },
+            ledger::Status::Grounding,
+            (&["plan"], &[]),
+        );
+    with_no_gate_a_relaunch_starts_no_proposed_unit_where_the_planner_escalates:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            refusing_at(
+                Stub::new(),
+                &[spawn_id("plan", ROLE_IMPLEMENTER, 0)],
+                &refused_decision(),
+            ),
+            ledger::Status::Escalated,
+            (&["plan"], &[]),
+        );
+    /// A declared gate is all a proposed unit waits for: the planner's stage is not added to it.
+    with_a_gate_a_relaunch_starts_proposed_units_once_the_gate_has_integrated:
+        assert_proposed_units_wait_for(
+            "plan-critique",
+            critique_cfg(),
+            Stub::answering(r#"{"verdict":"approve"}"#),
+            ledger::Status::Integrated,
+            (&["plan", "plan-critique"], &["u-a", "u-b"]),
+        );
+}
+
 /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's
 /// over it per agent id, each entry made by the proposal's spawn stamp and by nothing its
 /// data says. A started unit's refine is taken; an integrated or an escalated unit's is not.
