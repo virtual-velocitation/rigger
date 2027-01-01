@@ -844,28 +844,21 @@ impl HeldMeetings {
     }
 }
 
-/// What `show` makes of every meeting held on a spec of the project at `root`, as they stood at the place `at`
-/// of the log where one is given: read from the critique's own stream and the project's record under
-/// `identity`, both in `backend`, as far as `held` does not hold them yet ([`Meetings::read`]).
-fn show_meetings<T>(
-    held: &mut Meetings,
+/// Every meeting held on a spec of the project at `root`, read from the critique's own stream and the project's
+/// record under `identity`, both in `backend`, as far as `held` does not hold them yet ([`Meetings::read`]).
+fn read_meetings<'a>(
+    held: &'a mut Meetings,
     backend: &dyn EventStore,
     identity: &str,
     root: &Path,
-    at: Option<Position>,
-    show: impl FnOnce(&[MeetingShown]) -> T,
-) -> Result<T, rigger::eventstore::Error> {
+) -> Result<&'a [MeetingShown], rigger::eventstore::Error> {
     let critiques = critique_store(backend, identity);
     let project = Namespaced::new(backend, identity);
-    let now = held.read(&critiques, &project, root)?;
-    Ok(match at {
-        None => show(now),
-        Some(at) => show(&held.at(at)),
-    })
+    held.read(&critiques, &project, root)
 }
 
 /// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's, open at the one on
-/// `spec` and as they stood at the place `at` of the log, where either is given ([`show_meetings`]), of the
+/// `spec` and as they stood at the place `at` of the log, where either is given ([`read_meetings`]), of the
 /// log at `events_db`. An absent log holds none ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
@@ -878,23 +871,19 @@ fn dash_read_room(
     let Some(backend) = held.store_at(events_db)? else {
         return Ok(dash::RoomView::of(&[], spec));
     };
-    let show = |meetings: &[MeetingShown]| dash::RoomView::of(meetings, spec);
-    let meetings = &mut held.meetings;
-    Ok(show_meetings(
-        meetings,
-        backend.as_ref(),
-        identity,
-        root,
-        at,
-        show,
-    )?)
+    let now = read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    Ok(match at {
+        None => dash::RoomView::of(now, spec),
+        Some(at) => dash::RoomView::of(&held.meetings.at(at), spec),
+    })
 }
 
 /// The page `sought` of what the agents and orchestrators of the project at `root` said to each other (spec
-/// 321), whichever clone's, as it stood at the place `at` of the log where one is given, each message with the
-/// meetings it stands in: read from the project's record under `identity`, in the log at `events_db`, as far
-/// as `held` does not hold it yet ([`HeldMessages::read`]), and then the meetings, so each that a message read
-/// stands in is known. An absent log holds no message ([`HeldMeetings::store_at`]).
+/// 321), the questions asked and their answers among it, whichever clone's, as it stood at the place `at` of
+/// the log where one is given, each message and question with the meetings it stands in: read from the
+/// project's record under `identity`, in the log at `events_db`, as far as `held` does not hold it yet
+/// ([`HeldMessages::read`]), and then the meetings, so each that one read stands in is known. An absent log
+/// holds no message ([`HeldMeetings::store_at`]).
 fn dash_read_messages(
     events_db: &str,
     identity: &str,
@@ -905,22 +894,14 @@ fn dash_read_messages(
 ) -> Result<dash::MessagesView, Box<dyn std::error::Error>> {
     let Some(backend) = held.store_at(events_db)? else {
         let none = Conversation::default();
-        return Ok(dash::MessagesView::of(none.page(sought, at), &[]));
+        return Ok(none.page(sought, at, |_| Default::default()).into());
     };
     let messages = held
         .messages
         .read(&Namespaced::new(backend.as_ref(), identity))?;
-    let show =
-        |meetings: &[MeetingShown]| dash::MessagesView::of(messages.page(sought, at), meetings);
-    let meetings = &mut held.meetings;
-    Ok(show_meetings(
-        meetings,
-        backend.as_ref(),
-        identity,
-        root,
-        at,
-        show,
-    )?)
+    read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    let page = messages.page(sought, at, |place| held.meetings.standing_at(place));
+    Ok(page.into())
 }
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`

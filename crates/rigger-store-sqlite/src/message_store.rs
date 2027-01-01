@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
 use rigger_domain::messages::{
-    bears_on_a_message, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
+    is_of_the_conversation, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
     GROUP,
 };
 use rigger_domain::run::live::{meetings, piece_of, Piece};
@@ -165,7 +165,8 @@ fn messages(store: &dyn EventStore) -> Result<Vec<Message>, Error> {
 /// THE MESSAGES A PAGE ASKED FOR AGAIN AND AGAIN IS ANSWERED FROM (spec 321): what was read of them on the
 /// project's record, kept between one asking and the next.
 pub struct HeldMessages {
-    /// Every decision that is a message or may close an ask ([`bears_on_a_message`]).
+    /// Every decision that is a message, may close an ask, or states or answers a question
+    /// ([`is_of_the_conversation`]).
     decisions: Kept,
     /// How many of them `read` holds.
     read_from: usize,
@@ -176,7 +177,7 @@ impl Default for HeldMessages {
     /// None read yet.
     fn default() -> Self {
         HeldMessages {
-            decisions: Kept::new(STREAM, &[TYPE_DECISION_MADE], bears_on_a_message),
+            decisions: Kept::new(STREAM, &[TYPE_DECISION_MADE], is_of_the_conversation),
             read_from: 0,
             read: Conversation::default(),
         }
@@ -184,19 +185,20 @@ impl Default for HeldMessages {
 }
 
 impl HeldMessages {
-    /// Every message on the record of `store` as it stands now. Only what was recorded since the last asking is
-    /// read, and no event where nothing was. One that
-    /// fails leaves what was held, and the next reads what it missed.
+    /// Every message on the record of `store` as it stands now, with every question and answer. Only what was
+    /// recorded since the last asking is read, and no event where nothing was. One that fails leaves what was
+    /// held, and the next reads what it missed.
     pub fn read(&mut self, store: &dyn EventStore) -> Result<&Conversation, Error> {
         self.decisions.read(store)?;
         let events = self.decisions.events();
-        let since = events[self.read_from..].iter();
-        since.for_each(|event| self.read.read(event));
+        if events.len() > self.read_from {
+            self.read.read(&events[self.read_from..]);
+        }
         self.read_from = events.len();
         Ok(&self.read)
     }
 
-    /// Where the last decision read stands, whether it bears on a message or not ([`Kept::last`]).
+    /// Where the last decision read stands, whether it is kept or not ([`Kept::last`]).
     pub fn last(&self) -> Option<&Place> {
         self.decisions.last()
     }
@@ -404,9 +406,11 @@ mod tests {
     use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
     use crate::listening_store::{listen, stop};
-    use crate::test_support::{CountedRead, ReadCountingStore};
+    use crate::test_support::{
+        a_question, answering, append_decisions, raising, CountedRead, ReadCountingStore,
+    };
     use rigger_domain::labels::{Label, Listens};
-    use rigger_domain::messages::{Passed, Sought};
+    use rigger_domain::messages::{Passed, Sought, Spoken, Standing};
     use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
@@ -505,18 +509,22 @@ mod tests {
     fn each_asking_for_the_messages_reads_what_was_recorded_since_and_a_failed_one_loses_nothing() {
         let backend = memory();
         let mut held = HeldMessages::default();
-        let decide = |supersedes: &str| {
-            let data = json!({"id": "d-1", "summary": "s", "supersedes": supersedes});
-            let decision = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
-            let store = of(&backend, "b");
-            store
-                .append(STREAM, ExpectedRevision::Any, &[decision])
-                .unwrap();
-        };
+        let emit = |data| append_decisions(&of(&backend, "b"), STREAM, [data]);
+        let decide =
+            |supersedes: &str| emit(json!({"id": "d-1", "summary": "s", "supersedes": supersedes}));
         let told = |read: &Conversation| -> Vec<(String, Option<String>)> {
-            let rows = read.page(&Sought::Newest, None).rows.into_iter();
-            rows.map(|row| (row.message.text.clone(), row.closed.map(|closed| closed.id)))
-                .collect()
+            let page = read.page(&Sought::Newest, None, |_| Standing::new());
+            let rows = page.rows.into_iter().map(|row| match row.said {
+                Spoken::Message { message, closed } => {
+                    (message.text.clone(), closed.map(|closed| closed.id))
+                }
+                Spoken::Question { asked, .. } => {
+                    let stands = asked.standing().map(|answer| answer.id.clone());
+                    (asked.id, stands)
+                }
+                Spoken::Answer { answer, .. } => (answer.id, None),
+            });
+            rows.collect()
         };
         let mut asked = |answered: usize| {
             let store = ReadCountingStore::new(&backend).capped(answered);
@@ -564,7 +572,19 @@ mod tests {
             (Some(closed.clone()), vec![1]),
             "one that bears on none"
         );
-        assert_eq!(asked(2), (Some(closed), vec![]), "and is not read again");
+        let again = (Some(closed.clone()), vec![]);
+        assert_eq!(asked(2), again, "and is not read again");
+
+        // A question, and then its answer, are read as messages are.
+        emit(raising("q-1", "wait?", &a_question()));
+        let open = [&closed[..], &[row("q-1", None)]].concat();
+        assert_eq!(asked(2), (Some(open.clone()), vec![1]), "a question");
+        emit(answering("a-1", "q-1", "wait"));
+        assert_eq!(asked(1), (None, vec![0]), "its answer, and the read fails");
+        let given = [row("q-1", Some("a-1")), row("a-1", None)];
+        let answered = [&closed[..], &given].concat();
+        assert_eq!(asked(2), (Some(answered.clone()), vec![1]), "its answer");
+        assert_eq!(asked(2), (Some(answered), vec![]), "nothing since");
     }
 
     /// A clone that records first while a message is being sent is among those it is for, and its record

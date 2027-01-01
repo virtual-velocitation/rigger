@@ -74,7 +74,7 @@ pub use crate::contextgraph::query::{
     CONCEPTS_LENS_UNDERIVED, DEFAULT_GRAPH_DEPTH, GOD_NODE_DEGREE_THRESHOLD, MAX_GRAPH_DEPTH,
     REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT, WHOLE_GRAPH_FILES_UNRESOLVED,
 };
-use crate::eventstore::{Event, Position};
+use crate::eventstore::{utc, Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
@@ -83,11 +83,11 @@ use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
-use rigger_domain::messages::{self, Closed, Page, Sought};
+use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{standing_in, Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -1918,19 +1918,28 @@ impl From<Entry> for EntryView {
     }
 }
 
-/// The `/api/console/messages` body (spec 321): a page of the project's messages, oldest first, beside how
-/// many there are, how many stand before the first answered and how many after the last ([`Page`]).
+/// The `/api/console/messages` body (spec 321): a page of the project's messages, with the questions asked and
+/// their answers among them, oldest first, beside how many there are, how many stand before the first answered
+/// and how many after the last ([`Page`]).
 #[derive(Debug, Serialize)]
 pub struct MessagesView {
     pub held: usize,
     pub older: usize,
     pub newer: usize,
-    /// The id asked for, where no message has it.
+    /// The id asked for, where no row has it.
     pub missing: Option<String>,
-    pub messages: Vec<MessageView>,
-    /// Of a page asked for after a place, each message at or before it that a record after it changed, as it
-    /// now reads.
-    pub changed: Vec<MessageView>,
+    pub messages: Vec<RowView>,
+    /// Of a page asked for after a place, each row at or before it that a record after it changed, as it now
+    /// reads.
+    pub changed: Vec<RowView>,
+}
+
+/// One row of [`MessagesView`].
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum RowView {
+    Message(MessageView),
+    Stated(Box<StatedView>),
 }
 
 /// One message as `rigger say --read --json` gives it ([`messages::view`]), `place` its place on the record,
@@ -1946,27 +1955,107 @@ pub struct MessageView {
     pub message: serde_json::Value,
 }
 
-impl MessagesView {
-    /// The page `read`, each message with the specs of those of `meetings` it stands in ([`standing_in`]).
-    pub fn of(read: Page, meetings: &[MeetingShown]) -> Self {
-        let standing = standing_in(meetings);
-        let view = |row: messages::Row| {
-            let specs = standing.get(&*row.message.id).into_iter().flatten();
-            MessageView {
-                place: row.place,
-                from: row.message.sender(),
-                closed: row.closed,
-                meetings: specs.map(|spec| spec.to_string()).collect(),
-                message: messages::view(row.message),
-            }
-        };
+/// One question, or one answer to one: its place on the record, when that was recorded, and who asked or
+/// answered, `None` where nothing says, by the `agent` of a run, its run, its role and its piece, or at a
+/// terminal.
+#[derive(Debug, Serialize)]
+pub struct StatedView {
+    pub place: Position,
+    pub id: String,
+    pub at: String,
+    pub from: &'static str,
+    pub by: Option<String>,
+    pub agent: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub stated: Stated,
+}
+
+/// What a [`StatedView`] asks or answers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stated {
+    /// A question, its words and choices, the ids of the `answers` given to it and of the one that `stands`,
+    /// and where it stands in the specs' meetings.
+    Question {
+        summary: String,
+        #[serde(flatten)]
+        asks: questions::Question,
+        answers: Vec<String>,
+        stands: Option<String>,
+        meetings: Stands,
+    },
+    /// An answer to the question of this id, and what it says, `None` for an "I don't know".
+    Answer {
+        question: String,
+        says: Option<String>,
+    },
+}
+
+impl From<messages::Row<'_>> for RowView {
+    fn from(row: messages::Row) -> Self {
+        let messages::Row {
+            place,
+            said,
+            stands: meetings,
+        } = row;
+        match said {
+            Spoken::Message { message, closed } => RowView::Message(MessageView {
+                place,
+                from: message.sender(),
+                closed,
+                meetings: meetings.into_keys().collect(),
+                message: messages::view(message),
+            }),
+            Spoken::Question {
+                asked,
+                by,
+                is_agents,
+            } => RowView::Stated(Box::new(StatedView {
+                place,
+                from: if is_agents { "agent" } else { "terminal" },
+                agent: is_agents.then(
+                    || serde_json::json!({"run": asked.run, "role": by, "piece": asked.piece}),
+                ),
+                by,
+                at: utc(asked.at),
+                stated: Stated::Question {
+                    answers: asked.answers.iter().map(|one| one.id.clone()).collect(),
+                    stands: asked.standing().map(|answer| answer.id.clone()),
+                    summary: asked.summary,
+                    asks: asked.question,
+                    meetings,
+                },
+                id: asked.id,
+            })),
+            Spoken::Answer {
+                question,
+                answer,
+                by,
+            } => RowView::Stated(Box::new(StatedView {
+                place,
+                from: "terminal",
+                agent: None,
+                by,
+                at: utc(answer.at),
+                stated: Stated::Answer {
+                    question,
+                    says: answer.says,
+                },
+                id: answer.id,
+            })),
+        }
+    }
+}
+
+impl From<Page<'_>> for MessagesView {
+    fn from(read: Page) -> Self {
         MessagesView {
             held: read.held,
             older: read.older,
             newer: read.newer,
             missing: read.missing,
-            messages: read.rows.into_iter().map(view).collect(),
-            changed: read.changed.into_iter().map(view).collect(),
+            messages: read.rows.into_iter().map(RowView::from).collect(),
+            changed: read.changed.into_iter().map(RowView::from).collect(),
         }
     }
 }

@@ -918,6 +918,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       arrange: arrange,
       atTheLast: atTheLast,
       unreadText: unreadText,
+      // What a question of the record asks, and what an answer to one says (questionWords and answerWords, below).
+      questionWords: questionWords,
+      answerWords: answerWords,
       // A list as a table, and one cell of one (table and cell, below).
       table: table,
       cell: cell,
@@ -1074,6 +1077,22 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function unreadText(what, since, err, isRead) {
     return what + " could not be read since " + whenText(since) + ": " + err.message + "." +
       (isRead ? " What is shown was read before." : "");
+  }
+
+  // The words of `question`, each part on its own: what it asks, the words it is about, each choice with what
+  // it leads to, and the one it recommends.
+  function questionWords(question) {
+    return [question.summary, "About the words: " + question.quote].concat(
+      question.choices.map(function (one) {
+        return one.choice + ", leading to: " + one.leads_to;
+      }),
+      "Recommends: " + question.recommends
+    );
+  }
+
+  // What an answer says, `says` being null for one that does not know.
+  function answerWords(says) {
+    return says || "The answer is not known.";
   }
 
   // What is said after the count of a list cut to its first `shown` of `total`, "" for a whole one.

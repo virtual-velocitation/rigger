@@ -352,7 +352,7 @@ view("room", function (page) {
 
   // The words of a message, each part on its own.
   function words(entry) {
-    var answered = entry.answers && (entry.answers.says || "The answer is not known.");
+    var answered = entry.answers && page.answerWords(entry.answers.says);
     switch (entry.kind) {
       case "turn":
         return [entry.words];
@@ -363,12 +363,7 @@ view("room", function (page) {
       case "message":
         return [entry.text];
       case "question":
-        return [entry.summary, "About the words: " + entry.quote].concat(
-          entry.choices.map(function (one) {
-            return one.choice + ", leading to: " + one.leads_to;
-          }),
-          "Recommends: " + entry.recommends
-        );
+        return page.questionWords(entry);
       default:
         return [entry.summary, entry.request, answered].filter(Boolean);
     }

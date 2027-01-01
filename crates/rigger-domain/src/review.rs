@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde::{Serialize, Serializer};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
@@ -24,16 +24,15 @@ use crate::eventstore::{
 use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger;
-use crate::messages::{self, Message};
+use crate::messages::{self, Message, Standing};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN,
     SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER,
     SEAT_SPEC, SEAT_TURN,
 };
-use crate::questions::{self, is_about, made_at_a_terminal, said, Asked, Choice};
+use crate::questions::{self, is_about, made_at_a_terminal, recorder_of, said, Asked, Choice};
 use crate::reply::unbroken;
-use crate::run::stamp::orchestrator_of;
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
     Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED,
@@ -1183,7 +1182,6 @@ pub enum EntryOf {
         id: String,
         summary: String,
         quote: String,
-        #[serde(serialize_with = "each_choice")]
         choices: Vec<Choice>,
         recommends: String,
     },
@@ -1214,12 +1212,6 @@ pub struct OpenWord {
     pub seat: String,
 }
 
-/// Serializes `choices`, each with what it leads to.
-fn each_choice<S: Serializer>(choices: &[Choice], to: S) -> Result<S::Ok, S::Error> {
-    let told = |c: &Choice| json!({"choice": c.choice, "leads_to": c.leads_to});
-    to.collect_seq(choices.iter().map(told))
-}
-
 /// What an answer says to the question whose id is `question`, `None` where it says that it is not
 /// known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1234,14 +1226,6 @@ pub struct Answered {
 /// The persona id of the seat the spawn `id` is a turn of ([`turn_of`]), `None` where it is none.
 fn seat_of(id: &str) -> Option<&str> {
     turn_of(id).map(|(_, seat)| seat)
-}
-
-/// Who recorded `event` ([`questions::recorded_by`]), else the orchestrator whose terminal it was made at.
-fn recorder_of(event: &Event) -> Option<String> {
-    let body: Option<Value> = event.decode();
-    let named = body.and_then(|body| said(&body, "by"));
-    let by = questions::recorded_by(event, named.as_deref()).map(str::to_string);
-    by.or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))
 }
 
 /// Whether `message` is an orchestrator's own words, and none of an agent's, rigger's or the owner's.
@@ -1360,6 +1344,12 @@ impl MeetingRecord {
             meeting
         });
         read.collect()
+    }
+
+    /// Whether nothing of the record was recorded after the place `at`.
+    fn ends_by(&self, at: Position) -> bool {
+        let lasts = [&self.critiques, &self.decisions].map(|events| events.last());
+        lasts.into_iter().flatten().all(|last| last.position <= at)
     }
 
     /// The record as it stood once what was recorded at `at` was: what of it was recorded by then.
@@ -1746,14 +1736,15 @@ impl MeetingShown {
     }
 }
 
-/// THE MEETINGS EACH MESSAGE STANDS IN (spec 321): each message `meetings` show, by its id, with the spec of
-/// every one that shows it, in their order.
-pub fn standing_in(meetings: &[MeetingShown]) -> BTreeMap<&str, Vec<&str>> {
-    let mut standing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+/// THE MEETINGS EACH MESSAGE AND EACH QUESTION STANDS IN (spec 321): each that `meetings` show, by its id, with
+/// its place in every one that shows it, a question's the place of its newest statement there.
+fn standing_in<'a>(meetings: impl IntoIterator<Item = &'a MeetingShown>) -> Standing {
+    let mut standing = Standing::new();
     for meeting in meetings {
         for entry in &meeting.entries {
-            if let EntryOf::Message { id, .. } = &entry.of {
-                standing.entry(id).or_default().push(meeting.spec());
+            if let EntryOf::Message { id, .. } | EntryOf::Question { id, .. } = &entry.of {
+                let stands = standing.entry(id.clone()).or_default();
+                stands.insert(meeting.spec().to_string(), entry.at);
             }
         }
     }
@@ -1841,6 +1832,16 @@ impl Meetings {
     pub fn at(&self, at: Position) -> Vec<MeetingShown> {
         let by_then = self.shown.iter().map(|one| one.record.by(at));
         by_then.filter_map(MeetingShown::of).collect()
+    }
+
+    /// Where each message and each question stood in the meetings last read ([`standing_in`]), once what was
+    /// recorded at `at` was. Only a meeting something was recorded in since is read as it stood then.
+    pub fn standing_at(&self, at: Position) -> Standing {
+        let (still, since): (Vec<_>, Vec<_>) =
+            (self.shown.iter()).partition(|one| one.record.ends_by(at));
+        let then = since.into_iter().map(|one| one.record.by(at));
+        let then: Vec<MeetingShown> = then.filter_map(MeetingShown::of).collect();
+        standing_in(still.into_iter().chain(&then))
     }
 }
 
@@ -4805,7 +4806,8 @@ mod tests {
     /// ASKED AGAIN AND AGAIN, the meetings held show after each record what a first reading of the whole
     /// record shows, and are read again only for what an open one shows. An asking looks up the newest of
     /// each type and reads the one record that is new, and nothing where there is none: no turn is read for a
-    /// decision. At each place by then they show what a reading of the record as it stood there did.
+    /// decision. At each place by then they show what a reading of the record as it stood there did, and where
+    /// each message and question stood is read off what they show there.
     #[test]
     fn each_asking_reads_what_is_new_and_shows_what_a_first_reading_would() {
         let root = Path::new("/work/repo");
@@ -4856,6 +4858,11 @@ mod tests {
                     then,
                     "{case}: as it stood at {at}"
                 );
+                assert_eq!(
+                    meetings.standing_at(at),
+                    standing_in(&meetings.at(at)),
+                    "{case}: where each stood at {at}"
+                );
             }
         }
     }
@@ -4888,31 +4895,62 @@ mod tests {
             .collect();
         let log = HandBuiltLog::new(crate::run::STREAM, events);
         let mut meetings = Meetings::default();
-        let now = meetings.read(&log, &log, root).unwrap();
-        let expected = |rows: &[(usize, &[&'static str])]| -> Vec<(String, Vec<String>)> {
+        meetings.read(&log, &log, root).unwrap();
+        // Each stands in every meeting at its own place.
+        let expected = |rows: &[(Position, &[&str])]| -> Standing {
             let rows = rows.iter().map(|(place, specs)| {
-                let specs = specs.iter().map(|spec| spec.to_string()).collect();
-                (ids[place - 1].clone().unwrap(), specs)
+                let stands = specs.iter().map(|spec| (spec.to_string(), *place));
+                let id = ids[*place as usize - 1].clone().unwrap();
+                (id, stands.collect())
             });
-            rows.collect::<BTreeMap<_, _>>().into_iter().collect()
-        };
-        let standing = |meetings: &[MeetingShown]| -> Vec<(String, Vec<String>)> {
-            let standing = standing_in(meetings).into_iter();
-            let owned = |specs: Vec<&str>| specs.into_iter().map(str::to_string).collect();
-            standing
-                .map(|(id, specs)| (id.to_string(), owned(specs)))
-                .collect()
+            rows.collect()
         };
         let both = &[seven, eight];
-        assert_eq!(
-            standing(now),
-            expected(&[(2, &[eight]), (4, both), (5, &[seven])])
-        );
-        assert_eq!(
-            standing(&meetings.at(4)),
-            expected(&[(2, &[eight]), (4, both)])
-        );
-        assert_eq!(standing(&meetings.at(3)), expected(&[(2, &[eight])]));
+        let now = expected(&[(2, &[eight]), (4, both), (5, &[seven])]);
+        assert_eq!(meetings.standing_at(Position::MAX), now);
+        let by_four = expected(&[(2, &[eight]), (4, both)]);
+        assert_eq!(meetings.standing_at(4), by_four);
+        assert_eq!(meetings.standing_at(3), expected(&[(2, &[eight])]));
+    }
+
+    /// WHERE A QUESTION STANDS IN THE MEETINGS (spec 321): in none before the meeting on its spec began, then at
+    /// its newest statement there, as of each place; stated again about the spec of another meeting, where that
+    /// shows it; and an answer to it stands in none.
+    #[test]
+    fn a_question_stands_at_its_newest_statement_in_each_meeting_that_shows_it() {
+        let root = Path::new("/work/repo");
+        let begun = |hash, spec| starting(&turn_spawn_id(hash, "critic", 0), spec, &["critic"]);
+        let (seven, eight) = ("specs/7-x.md", "specs/8-y.md");
+        let events = vec![
+            ruled(asking_about("q-1", seven)),
+            begun(HASH, seven),
+            ruled(asking_about("q-1", seven)),
+            begun(OTHER_TEXT, eight),
+            ruled(asking_about("q-1", eight)),
+            ruled(answering("a-1", "q-1", "go on")),
+        ];
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let mut meetings = Meetings::default();
+        meetings.read(&log, &log, root).unwrap();
+        let cases: [(Position, &[(&str, Position)]); 7] = [
+            (0, &[]),
+            (1, &[]),
+            (2, &[(seven, 1)]),
+            (3, &[(seven, 3)]),
+            (4, &[(seven, 3)]),
+            (5, &[(eight, 5)]),
+            (6, &[(eight, 5)]),
+        ];
+        for (at, stands) in cases {
+            let stands = stands
+                .iter()
+                .map(|(spec, place)| (spec.to_string(), *place));
+            let expected: Standing = match stands.len() {
+                0 => Standing::new(),
+                _ => [("q-1".to_string(), stands.collect())].into(),
+            };
+            assert_eq!(meetings.standing_at(at), expected, "at {at}");
+        }
     }
 
     /// A READ THAT FAILS, at whichever of its calls, loses nothing: what was shown is kept, and the next asking

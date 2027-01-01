@@ -436,17 +436,23 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                shown, again 3 seconds after each answer, and at
                                                a moment once
    GET /api/console/messages            --->  what the agents and orchestrators of the dash's own
-       ?before=&after=&id=&at=                project said to each other, in whichever clone: a page
-                                               of at most 200 messages, the newest or, by a place on
+       ?before=&after=&id=&at=                project said to each other, in whichever clone, and
+                                               among it every question asked and each answer: a page
+                                               of at most 200 of them, the newest or, by a place on
                                                the log, those before it or after it, or those up to
-                                               the message of an `id`, the oldest first, with how
+                                               the one of an `id`, the oldest first, with how
                                                many there are, how many are older than the page and
-                                               how many newer. Each is given as
+                                               how many newer. Each message is given as
                                                `rigger say --read --json` gives it, with its place,
                                                whose words it holds, what closed it where it is an
                                                ask that is open no more, and each spec in whose
-                                               meeting it stands; beside a page after a place, each
-                                               ask at or before it that was closed since; or why
+                                               meeting it stands; each question at the place it was
+                                               first asked, with its words and choices as last
+                                               stated, who asked, its answers, the one that stands
+                                               and where it stands in the specs' meetings; and each
+                                               answer with who gave it, its question and what it
+                                               says. Beside a page after a place stands each of them
+                                               at or before it that reads otherwise since; or why
                                                they could not be read. With `at`, a place on the
                                                log, all of it is as it stood there. The dash keeps
                                                what it read, and an asking reads what was recorded

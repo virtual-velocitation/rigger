@@ -15,11 +15,12 @@
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
 //! an agent at work, which [`crate::telling`] picks them for), the [`notice`] that names one without them,
 //! what a push of one needs of a session's host ([`HostPush`]), every message of the record a page at a time,
-//! with what closed each ask ([`Conversation`], spec 321),
+//! with what closed each ask, and among them every question and each answer to one ([`Conversation`], spec 321),
 //! and the emit guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
 //! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
 //! what each clone was given.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::time::SystemTime;
@@ -30,7 +31,7 @@ use serde_json::{json, Value};
 use crate::contextgraph::{superseded, LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Position, Revision, META_GROUP};
 use crate::labels::{Kind, Label, Listens};
-use crate::listening::{Asked, LISTENING_KEY};
+use crate::listening::{self, LISTENING_KEY};
 use crate::obligations::{is_obligation, Ledger, Owed};
 use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
@@ -38,7 +39,7 @@ use crate::prompt_surface::{
     MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
     MESSAGE_NOTICE, MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS, OWNERS_WORD_ROW, TOLD_ROW,
 };
-use crate::questions::{payload, stamp, stamped_by};
+use crate::questions::{self, payload, question_on, recorder_of, stamp, stamped_by, Answer, Asked};
 use crate::reply::one_line;
 use crate::run::live::{said_run, Meeting, Piece};
 use crate::run::read::CARRY_OVER_TYPES;
@@ -682,53 +683,84 @@ pub fn view(message: &Message) -> Value {
     })
 }
 
-/// Whether `event`, a decision, is a message, or one that may close an ask or open it again: it stands under
-/// a message's id or supersedes one.
-pub fn bears_on_a_message(event: &Event) -> bool {
+/// Whether `event`, a decision, is of what a [`Conversation`] reads: a message, one that may close an ask or
+/// open it again, standing under a message's id or superseding one, or one that states a question or answers
+/// one ([`question_on`]).
+pub fn is_of_the_conversation(event: &Event) -> bool {
     let data = payload(event).unwrap_or_default();
     let mut ids = ["id", "supersedes"]
         .iter()
         .filter_map(|key| data[key].as_str());
-    ids.any(|id| id.starts_with(ID_OPENS))
+    ids.any(|id| id.starts_with(ID_OPENS)) || question_on(event).is_some()
 }
 
-/// How many messages a page holds at most.
+/// How many rows a page holds at most.
 pub const MESSAGES_PAGE: usize = 200;
 
-/// Which page of the messages is asked for (spec 321).
+/// Which page of the messages is asked for (spec 321), a question and an answer to one being named and placed
+/// as a message is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sought {
     /// The newest.
     Newest,
     /// The one next older than this place on the log.
     Before(Position),
-    /// The messages recorded after this place, the oldest first.
+    /// The rows recorded after this place, the oldest first.
     After(Position),
-    /// The one that ends with the message of this id.
+    /// The one that ends with the row of this id.
     EndingWith(String),
 }
 
-/// A page of the messages, oldest first, beside how many there are in all, before its first and after its
+/// A page of the messages, oldest first, beside how many rows there are in all, before its first and after its
 /// last.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page<'a> {
     pub held: usize,
     pub older: usize,
     pub newer: usize,
-    /// The id the page was asked to end with, where no message has it.
+    /// The id the page was asked to end with, where no row has it.
     pub missing: Option<String>,
     pub rows: Vec<Row<'a>>,
-    /// Of a page asked for after a place, each ask at or before it that a record after it closed, or opened
-    /// again.
+    /// Of a page asked for after a place, each row at or before it that reads otherwise than it did there: an
+    /// ask closed or opened again, a question stated again or answered, one whose meetings are others.
     pub changed: Vec<Row<'a>>,
 }
 
-/// A message, its place on the log, and what closed it, `None` for an open ask and for one that asks nothing.
+/// Where a message or a question stands in the specs' meetings: its place in each, by the meeting's spec.
+pub type Stands = BTreeMap<String, Position>;
+
+/// Where each stands, by its id.
+pub type Standing = BTreeMap<String, Stands>;
+
+/// One row of a page: its place on the log, what was said there and where that stands in the meetings.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row<'a> {
     pub place: Position,
-    pub message: &'a Message,
-    pub closed: Option<Closed>,
+    pub said: Spoken<'a>,
+    pub stands: Stands,
+}
+
+/// What a row holds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Spoken<'a> {
+    /// A message, and what closed it, `None` for an open ask and for one that asks nothing.
+    Message {
+        message: &'a Message,
+        closed: Option<Closed>,
+    },
+    /// A question, at the place it was first asked, who asked ([`recorder_of`]) and whether an agent did. Its
+    /// claims are left out ([`asked_on`]).
+    Question {
+        asked: Box<Asked>,
+        by: Option<String>,
+        is_agents: bool,
+    },
+    /// An answer to the question of this id, and who gave it ([`recorder_of`]).
+    Answer {
+        question: String,
+        answer: Answer,
+        by: Option<String>,
+    },
 }
 
 /// The first record that closed an ask, by its id, and what it is.
@@ -748,27 +780,86 @@ pub enum ClosedBy {
 }
 
 /// EVERY MESSAGE ON THE RECORD (spec 321), in the order sent, with what closed each ask by the fold
-/// `rigger owed` lists what is open by ([`Ledger`]).
+/// `rigger owed` lists what is open by ([`Ledger`]), and among them every question and each answer to one, as
+/// [`questions::asked`] reads them.
 #[derive(Default)]
 pub struct Conversation {
     messages: Vec<(Position, Message)>,
     ledger: Ledger,
+    /// Every record that states a question or answers one ([`question_on`]).
+    stated: Vec<Event>,
+    /// Who made each of those records, by its place ([`recorder_of`]), and whether an agent did.
+    stated_by: BTreeMap<Position, (Option<String>, bool)>,
+    /// The questions as `stated` leaves them ([`asked_on`]).
+    asked: Vec<Asked>,
+    /// Every row, by its place.
+    held: Vec<(Position, Held)>,
+}
+
+/// What a row of a [`Conversation`] is, by its index among the messages, among the questions, or among the
+/// answers to one of those. A later record moves none: each question and each answer is read after the last.
+enum Held {
+    Message(usize),
+    Question(usize),
+    Answer(usize, usize),
+}
+
+/// What the rows of a [`Conversation`] are read from once what was recorded at `at` was.
+struct Moment<'a> {
+    at: Position,
+    asked: Cow<'a, [Asked]>,
+    standing: Standing,
+}
+
+/// The questions `stated` holds, without their claims: what one holds is read from the run's other records, and
+/// no row shows it.
+fn asked_on(stated: &[Event]) -> Vec<Asked> {
+    let mut asked = questions::asked(stated);
+    asked.iter_mut().for_each(|one| one.claims.clear());
+    asked
 }
 
 impl Conversation {
-    /// Read `event`, the next on the log that bears on a message ([`bears_on_a_message`]).
-    pub fn read(&mut self, event: &Event) {
-        self.ledger.read(event);
-        let message = message(event).map(|message| (event.position, message));
-        self.messages.extend(message);
+    /// Read `events`, the next on the log that are of it ([`is_of_the_conversation`]).
+    pub fn read(&mut self, events: &[Event]) {
+        let stated_before = self.stated.len();
+        for event in events {
+            self.ledger.read(event);
+            if let Some(message) = message(event) {
+                self.messages.push((event.position, message));
+            } else if question_on(event).is_some() {
+                let by = (recorder_of(event), stamped_by(event).is_some());
+                self.stated_by.insert(event.position, by);
+                self.stated.push(event.clone());
+            }
+        }
+        if self.stated.len() > stated_before {
+            self.asked = asked_on(&self.stated);
+        }
+        let messages =
+            (self.messages.iter().enumerate()).map(|(n, (place, _))| (*place, Held::Message(n)));
+        let questions = self.asked.iter().enumerate().flat_map(|(n, asked)| {
+            let first = asked.stated.iter().take(1);
+            let first = first.map(move |stated| (stated.position, Held::Question(n)));
+            let answers = asked.answers.iter().enumerate();
+            first.chain(answers.map(move |(m, answer)| (answer.position, Held::Answer(n, m))))
+        });
+        self.held = messages.chain(questions).collect();
+        self.held.sort_unstable_by_key(|(place, _)| *place);
     }
 
-    /// THE PAGE `sought`, of at most [`MESSAGES_PAGE`] messages, as the record stood once what was recorded at
-    /// `at` was, or as it stands now.
-    pub fn page(&self, sought: &Sought, at: Option<Position>) -> Page<'_> {
+    /// THE PAGE `sought`, of at most [`MESSAGES_PAGE`] rows, as the record stood once what was recorded at
+    /// `at` was, or as it stands now, `standing` saying where each stood in the meetings once what was recorded
+    /// at a place was.
+    pub fn page(
+        &self,
+        sought: &Sought,
+        at: Option<Position>,
+        standing: impl Fn(Position) -> Standing,
+    ) -> Page<'_> {
         let at = at.unwrap_or(Position::MAX);
-        let held = self.messages.partition_point(|(place, _)| *place <= at);
-        let held = &self.messages[..held];
+        let held = self.held.partition_point(|(place, _)| *place <= at);
+        let held = &self.held[..held];
         let ending = |end: usize| end.saturating_sub(MESSAGES_PAGE)..end;
         let mut missing = None;
         let range = match sought {
@@ -778,26 +869,27 @@ impl Conversation {
                 let from = held.partition_point(|(of, _)| of <= place);
                 from..held.len().min(from + MESSAGES_PAGE)
             }
-            Sought::EndingWith(id) => {
-                match held.iter().position(|(_, message)| message.id == *id) {
-                    Some(last) => ending(last + 1),
-                    None => {
-                        missing = Some(id.clone());
-                        0..0
-                    }
+            Sought::EndingWith(id) => match held.iter().position(|(_, one)| self.id(one) == id) {
+                Some(last) => ending(last + 1),
+                None => {
+                    missing = Some(id.clone());
+                    0..0
                 }
-            }
+            },
         };
-        let row = |held| self.row(held, at);
+        let by = |at: Position| Moment {
+            at,
+            asked: self.asked_by(at),
+            standing: standing(at),
+        };
+        let now = by(at);
         let changed = match sought {
             Sought::After(place) => {
-                let is_changed = |message: &Message| {
-                    self.closed(message, *place.min(&at)) != self.closed(message, at)
-                };
+                let then = by(*place.min(&at));
                 let earlier = held[..range.start].iter();
                 earlier
-                    .filter(|(_, message)| is_changed(message))
-                    .map(row)
+                    .map(|one| (self.row(one, &then), self.row(one, &now)))
+                    .filter_map(|(stood, reads)| (stood != reads).then_some(reads))
                     .collect()
             }
             Sought::Newest | Sought::Before(_) | Sought::EndingWith(_) => Vec::new(),
@@ -811,17 +903,59 @@ impl Conversation {
                 held.len() - range.end
             },
             missing,
-            rows: held[range].iter().map(row).collect(),
+            rows: held[range].iter().map(|one| self.row(one, &now)).collect(),
             changed,
         }
     }
 
-    /// The message `held` as it stood once what was recorded at `at` was.
-    fn row<'a>(&'a self, (place, message): &'a (Position, Message), at: Position) -> Row<'a> {
+    /// The questions as they read once what was recorded at `at` was.
+    fn asked_by(&self, at: Position) -> Cow<'_, [Asked]> {
+        let by_then = self.stated.partition_point(|event| event.position <= at);
+        match by_then == self.stated.len() {
+            true => Cow::Borrowed(&self.asked),
+            false => Cow::Owned(asked_on(&self.stated[..by_then])),
+        }
+    }
+
+    /// The id of the row `held`.
+    fn id(&self, held: &Held) -> &str {
+        match *held {
+            Held::Message(n) => &self.messages[n].1.id,
+            Held::Question(n) => &self.asked[n].id,
+            Held::Answer(n, m) => &self.asked[n].answers[m].id,
+        }
+    }
+
+    /// The row `held` at `place` as it stood at `moment`, which is no earlier.
+    fn row(&self, (place, held): &(Position, Held), moment: &Moment) -> Row<'_> {
+        let stated_by = || self.stated_by[place].clone();
+        let said = match *held {
+            Held::Message(n) => {
+                let message = &self.messages[n].1;
+                Spoken::Message {
+                    message,
+                    closed: self.closed(message, moment.at),
+                }
+            }
+            Held::Question(n) => {
+                let (by, is_agents) = stated_by();
+                Spoken::Question {
+                    asked: Box::new(moment.asked[n].clone()),
+                    by,
+                    is_agents,
+                }
+            }
+            Held::Answer(n, m) => Spoken::Answer {
+                question: self.asked[n].id.clone(),
+                answer: self.asked[n].answers[m].clone(),
+                by: stated_by().0,
+            },
+        };
+        let stands = moment.standing.get(self.id(held)).cloned();
         Row {
             place: *place,
-            message,
-            closed: self.closed(message, at),
+            said,
+            stands: stands.unwrap_or_default(),
         }
     }
 
@@ -853,7 +987,7 @@ pub trait Talk {
     /// word, as `rigger say --json --owner` answers it (spec 227).
     fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String>;
     /// Do what `asked` asks, as `rigger listen --json` answers it.
-    fn listen(&self, asked: Asked) -> Result<Value, String>;
+    fn listen(&self, asked: listening::Asked) -> Result<Value, String>;
     /// The [`words`] of the messages this clone was not given yet, given from now on, or in an agent's session
     /// what that agent was not told yet ([`crate::telling::words`]); empty for none.
     fn untold(&self) -> Result<String, String>;
@@ -890,6 +1024,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::obligations::{open, Obligation};
     use crate::run::stamp::META_CLONE;
+    use crate::test_support::{
+        a_question, answering, decision, named, not_knowing, raising, QUESTION_ID,
+    };
     use std::time::Duration;
 
     fn clone(name: &str) -> CloneId {
@@ -1719,8 +1856,21 @@ pub(crate) mod tests {
     /// What is read of `events`.
     fn read_of(events: &[Event]) -> Conversation {
         let mut read = Conversation::default();
-        events.iter().for_each(|event| read.read(event));
+        read.read(events);
         read
+    }
+
+    /// The page `sought` of `read` by `at`, with no meeting on record.
+    fn page_of<'a>(read: &'a Conversation, sought: &Sought, at: Option<Position>) -> Page<'a> {
+        read.page(sought, at, |_| Standing::new())
+    }
+
+    /// The message a row holds, and what closed it.
+    fn in_row<'a>(row: &Row<'a>) -> (&'a Message, Option<Closed>) {
+        match &row.said {
+            Spoken::Message { message, closed } => (message, closed.clone()),
+            other => panic!("a message: {other:?}"),
+        }
     }
 
     /// WHAT CLOSED AN ASK (spec 321): an answer from another clone, its asker's withdrawal, or a decision that
@@ -1787,9 +1937,12 @@ pub(crate) mod tests {
         ];
         let asks = [&answered, &withdrawn, &ended].map(id);
         for (at, closed) in &stood {
-            let page = read.page(&Sought::Newest, Some(*at));
-            let row = |id: &String| page.rows.iter().find(|row| row.message.id == *id).unwrap();
-            let rows = asks.each_ref().map(|id| row(id).closed.clone());
+            let page = page_of(&read, &Sought::Newest, Some(*at));
+            let mut rows = page.rows.iter().map(in_row);
+            let rows = asks.each_ref().map(|id| {
+                let row = rows.find(|(message, _)| message.id == *id);
+                row.unwrap().1
+            });
             assert_eq!(&rows, closed, "at {at}");
             let by_then: Vec<Event> = log.iter().filter(|e| e.position <= *at).cloned().collect();
             let held: Vec<String> = (open(&by_then, SystemTime::UNIX_EPOCH).into_iter())
@@ -1802,11 +1955,8 @@ pub(crate) mod tests {
             let unclosed: Vec<String> = unclosed.map(|(id, _)| id.clone()).collect();
             assert_eq!(held, unclosed, "as the open fold holds them at {at}");
         }
-        let none = read.page(&Sought::Newest, None);
-        let others: Vec<_> = none.rows[3..]
-            .iter()
-            .map(|row| row.closed.clone())
-            .collect();
+        let none = page_of(&read, &Sought::Newest, None);
+        let others: Vec<_> = none.rows[3..].iter().map(|row| in_row(row).1).collect();
         assert_eq!(
             others,
             [None, None, None],
@@ -1826,14 +1976,11 @@ pub(crate) mod tests {
             (90, Some(40), &[]),
         ];
         for (after, at, changed) in changes {
-            let page = read.page(&Sought::After(after), at);
+            let page = page_of(&read, &Sought::After(after), at);
             let now = at.unwrap_or(90);
             let closed = &stood.iter().rfind(|(at, _)| *at <= now).unwrap().1;
-            let listed: Vec<_> = page
-                .changed
-                .into_iter()
-                .map(|row| (row.place, row.closed))
-                .collect();
+            let changed_rows = page.changed.iter();
+            let listed: Vec<_> = changed_rows.map(|row| (row.place, in_row(row).1)).collect();
             let expected: Vec<_> = (changed.iter())
                 .map(|n| ((*n as Position + 1) * 10, closed[*n].clone()))
                 .collect();
@@ -1844,7 +1991,7 @@ pub(crate) mod tests {
             Sought::Before(40),
             Sought::EndingWith(asks[2].clone()),
         ] {
-            assert_eq!(read.page(&sought, None).changed, [], "{sought:?}");
+            assert_eq!(page_of(&read, &sought, None).changed, [], "{sought:?}");
         }
     }
 
@@ -1882,7 +2029,7 @@ pub(crate) mod tests {
             (ending(all), None, all, Some((2, all))),
         ];
         for (sought, at, held, range) in pages {
-            let page = read.page(&sought, at);
+            let page = page_of(&read, &sought, at);
             let places: Vec<Position> = page.rows.iter().map(|row| row.place).collect();
             let (first, last) = range.unwrap_or((1, 0));
             let expected: Vec<Position> = (first..=last).map(|n| n * 10).collect();
@@ -1917,7 +2064,7 @@ pub(crate) mod tests {
             (ending(2), Some(19), 1, 0, 0, Some(ids[1].clone())),
         ];
         for (sought, at, held, older, newer, missing) in empty {
-            let page = read.page(&sought, at);
+            let page = page_of(&read, &sought, at);
             let (rows, changed) = (vec![], vec![]);
             let expected = Page {
                 held,
@@ -1931,10 +2078,165 @@ pub(crate) mod tests {
         }
     }
 
-    /// WHOSE WORDS A MESSAGE HOLDS, and what bears on one: each message does, and each decision under a
-    /// message's id or that supersedes one, and no other record.
+    /// A QUESTION AND ITS ANSWERS AS THEY STOOD at each moment (spec 321): one row where it was first asked, which
+    /// holds the words last stated until an answer stood, the answers given and the one that stands, and a row
+    /// for each answer, with who made each, the orchestrator whose terminal it was where it names nobody. An
+    /// answer to a question nobody asked and one an agent gave are no rows. What a page after a place lists as
+    /// changed is the question where it reads otherwise, and never for the claim made beside it.
     #[test]
-    fn a_message_says_whose_words_it_holds_and_what_bears_on_one_is_told_from_the_rest() {
+    fn a_question_reads_as_it_stood_at_each_moment_and_each_answer_has_a_row() {
+        let stamps = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
+        let by_engine = |data: Value| stamps.mark(decision(data));
+        let by_an_agent = |data| decision(data).with_meta(META_SPAWN, "u1/implementer#0");
+        let asking = |summary: &str| {
+            let mut asks = raising(QUESTION_ID, summary, &a_question());
+            asks["claim"] = json!({"ground": "harm", "harm": "the log is lost"});
+            by_an_agent(asks).with_meta(META_RUN_ID, "r-1")
+        };
+        let log = placed(vec![
+            asking("first?"),
+            by_engine(not_knowing("a-1", QUESTION_ID)),
+            asking("second?"),
+            by_engine(named(answering("a-2", QUESTION_ID, "wait"), "byran")),
+            asking("too late?"),
+            decision(answering("a-3", QUESTION_ID, "go on")),
+            by_engine(answering("a-4", "q-none", "wait")),
+            by_an_agent(answering("a-5", QUESTION_ID, "wait")),
+        ]);
+        let read = read_of(&log);
+        // Each row in short: its place, its id, who made it, and what it asks with its answers and the one that
+        // stands, or what it says.
+        let in_short = |row: &Row| match &row.said {
+            Spoken::Question {
+                asked,
+                by,
+                is_agents,
+            } => {
+                assert_eq!((is_agents, &asked.run), (&true, &Some("r-1".to_string())));
+                let answers: Vec<&str> = asked.answers.iter().map(|one| &*one.id).collect();
+                let stands = asked.standing().map(|one| &*one.id);
+                let says = format!("{} {answers:?} {stands:?}", asked.summary);
+                (row.place, asked.id.clone(), by.clone(), says)
+            }
+            Spoken::Answer {
+                question,
+                answer,
+                by,
+            } => {
+                assert_eq!(question, QUESTION_ID);
+                let says = format!("{:?}", answer.says);
+                (row.place, answer.id.clone(), by.clone(), says)
+            }
+            Spoken::Message { .. } => panic!("no message is on record"),
+        };
+        let asked = |says: &str| {
+            let by = Some("implementer".to_string());
+            (10, QUESTION_ID.to_string(), by, says.to_string())
+        };
+        let answered = |place, id: &str, by: Option<&str>, says: &str| {
+            (
+                place,
+                id.to_string(),
+                by.map(String::from),
+                says.to_string(),
+            )
+        };
+        let answers = [
+            answered(20, "a-1", Some("engine"), "None"),
+            answered(40, "a-2", Some("byran"), "Some(\"wait\")"),
+            answered(60, "a-3", None, "Some(\"go on\")"),
+        ];
+        // (from which place on, the question as it reads, how many of the answers are given)
+        let stood = [
+            (10, asked("first? [] None"), 0),
+            (20, asked("first? [\"a-1\"] None"), 1),
+            (30, asked("second? [\"a-1\"] None"), 1),
+            (40, asked("second? [\"a-1\", \"a-2\"] Some(\"a-2\")"), 2),
+            (
+                60,
+                asked("second? [\"a-1\", \"a-2\", \"a-3\"] Some(\"a-3\")"),
+                3,
+            ),
+        ];
+        let by_then = |at: Position| stood.iter().rfind(|(from, ..)| *from <= at);
+        let places = [9, 10, 19, 20, 29, 30, 39, 40, 50, 59, 60, 70, 80];
+        for at in places {
+            let page = page_of(&read, &Sought::Newest, Some(at));
+            let rows: Vec<_> = page.rows.iter().map(in_short).collect();
+            let expected = by_then(at)
+                .map(|(_, question, given)| [&[question.clone()][..], &answers[..*given]].concat());
+            assert_eq!(rows, expected.unwrap_or_default(), "by {at}");
+            for after in places {
+                let page = page_of(&read, &Sought::After(after), Some(at));
+                let changed: Vec<_> = page.changed.iter().map(in_short).collect();
+                let (then, now) = (by_then(after.min(at)), by_then(at));
+                let expected = now.filter(|now| then.is_some_and(|then| then != *now));
+                let expected: Vec<_> = expected
+                    .map(|(_, asked, _)| asked.clone())
+                    .into_iter()
+                    .collect();
+                assert_eq!(changed, expected, "after {after}, by {at}");
+            }
+        }
+        for (id, last) in [(QUESTION_ID, 1), ("a-1", 2), ("a-3", 4)] {
+            let page = page_of(&read, &Sought::EndingWith(id.to_string()), None);
+            let counts = (page.held, page.older, page.rows.len(), page.newer);
+            assert_eq!(counts, (4, 0, last, 4 - last), "{id}");
+        }
+    }
+
+    /// A ROW WHOSE MEETINGS ARE OTHERS THAN THEY WERE IS CHANGED, a question's or a message's: a page after a place
+    /// asks where each stood by that place, or by the moment shown where that is earlier, and by that moment.
+    #[test]
+    fn a_row_that_stands_in_other_meetings_than_it_did_is_changed() {
+        let message = said("in a meeting");
+        let id = graph_node_id(&message).unwrap();
+        let question = decision(raising(QUESTION_ID, "wait?", &a_question()));
+        let read = read_of(&placed(vec![question, message]));
+        let (nine, ten) = ("specs/9-a.md", "specs/10-b.md");
+        // The question stands in one from 30 on and elsewhere in it from 50 on, and the message in one until 40.
+        let standing = |at: Position| -> Standing {
+            let question = match at {
+                ..30 => vec![],
+                30..50 => vec![(nine.to_string(), 10)],
+                50.. => vec![(nine.to_string(), 50)],
+            };
+            let message = (at < 40).then(|| (ten.to_string(), 20));
+            let message = message.into_iter().collect();
+            [
+                (QUESTION_ID.to_string(), question.into_iter().collect()),
+                (id.clone(), message),
+            ]
+            .into()
+        };
+        let of = |spec: &str, place| Stands::from([(spec.to_string(), place)]);
+        let none = Stands::new;
+        // (after which place, by which, each row that changed, by its place, and where it stands now)
+        type Case = (Position, Option<Position>, Vec<(Position, Stands)>);
+        let cases: [Case; 7] = [
+            (20, Some(29), vec![]),
+            (20, Some(30), vec![(10, of(nine, 10))]),
+            (30, Some(39), vec![]),
+            (30, Some(40), vec![(20, none())]),
+            (30, None, vec![(10, of(nine, 50)), (20, none())]),
+            (50, None, vec![]),
+            (50, Some(20), vec![]),
+        ];
+        for (after, at, expected) in cases {
+            let page = read.page(&Sought::After(after), at, standing);
+            let changed = page.changed.into_iter();
+            let changed: Vec<_> = changed.map(|row| (row.place, row.stands)).collect();
+            assert_eq!(changed, expected, "after {after}, by {at:?}");
+        }
+        let now = read.page(&Sought::Newest, Some(30), standing).rows;
+        let now: Vec<Stands> = now.into_iter().map(|row| row.stands).collect();
+        assert_eq!(now, [of(nine, 10), of(ten, 20)]);
+    }
+
+    /// WHOSE WORDS A MESSAGE HOLDS, and what a conversation reads: each message, each decision under a message's
+    /// id or that supersedes one, and each question and answer to one, and no other record.
+    #[test]
+    fn a_message_says_whose_words_it_holds_and_what_is_read_is_told_from_the_rest() {
         let agent = Agent {
             run: "r-1".to_string(),
             spawn: "u1/implementer#0".to_string(),
@@ -1963,7 +2265,7 @@ pub(crate) mod tests {
         ] {
             let event = said_by(agent, act.clone(), None, &[], "hi");
             assert_eq!(message(&event).unwrap().sender(), sender, "{act:?}");
-            assert!(bears_on_a_message(&event), "{act:?}");
+            assert!(is_of_the_conversation(&event), "{act:?}");
         }
         let record = |type_: &str, data: Value| Event::new(type_, data.to_string().into_bytes());
         for (type_, data, bears) in [
@@ -1984,9 +2286,17 @@ pub(crate) mod tests {
                 false,
             ),
             (TYPE_RUN_STARTED, json!({"id": "message-1"}), false),
+            (TYPE_DECISION_MADE, raising("q", "s", &a_question()), true),
+            (TYPE_DECISION_MADE, answering("a", "q", "wait"), true),
+            (TYPE_DECISION_MADE, not_knowing("a", "q"), true),
+            (
+                TYPE_DECISION_MADE,
+                json!({"id": "c", "claim": {"question": "q"}}),
+                false,
+            ),
         ] {
             assert_eq!(
-                bears_on_a_message(&record(type_, data.clone())),
+                is_of_the_conversation(&record(type_, data.clone())),
                 bears,
                 "{data}"
             );
