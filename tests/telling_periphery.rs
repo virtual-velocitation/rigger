@@ -47,10 +47,8 @@ const BUILDER: &str = "u/implementer#0";
 const SECOND: &str = "u/implementer#1";
 const REVIEWER: &str = "u/reviewer#0";
 
-/// What an agent at work reads ahead of what is told, spelled whole.
-const TOLD: &str = "From rigger: the operator of this run has recorded what follows since your \
-     session began. It is on the run's log and is told to you once. Work and judge by it from here \
-     on, in place of anything earlier it contradicts.";
+/// What an agent at work reads ahead of what is told.
+const TOLD: &str = rigger_domain::prompt_surface::TELLING;
 
 /// One thing that happens in a run, in order.
 enum Step {
