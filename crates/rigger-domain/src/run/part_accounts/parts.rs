@@ -3,9 +3,9 @@
 //! ([`PartAnswer`]). The graph numbers its groups and concepts anew as the code moves, so an account is of
 //! the one that is mostly what it was written for: at least four fifths of its members that still exist are
 //! in it, and they are at least four fifths of its own ([`are_mostly`]). Nothing is kept in the graph for
-//! that: each read compares the members recorded with the account, by the names the main line has given their
-//! files since, with those the graph holds now ([`Parts`]). A part of no account lists those that had a
-//! member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it
+//! that: each read compares the members recorded with the account, by the names their files were given since
+//! the tree its piece left ([`PartAccounts::names`]), with those the graph holds now ([`Parts`]). A part of no
+//! account lists those that had a member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it
 //! answers what is recorded with an account of a part as it is emitted ([`recorded`]) and what the writer of a
 //! piece and its reviewers are given ([`PartAccounts::known`]), both by the groups and the concepts of that
 //! writer's own tree, what its work added and deleted included ([`Tree`]), since the graph's are of the commit
@@ -18,8 +18,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
 
 use super::count::FileLine;
-use super::{is_a_main_line, lines_of, Accounts, MainLine, OnLine, Place, Run, Said, Standing};
-use super::{Touched, Writer};
+use super::{
+    is_a_main_line, lines_of, Accounts, After, MainLine, OnLine, Place, Renames, Run, Said,
+};
+use super::{Standing, Touched, Writer};
 use crate::code_facts::Half;
 use crate::code_view::{Cluster, CodeView, Group, Groupings, Head};
 use crate::contextgraph::query::{entity_id, file_named, referenced_id, sans_anchor, split_id};
@@ -340,16 +342,8 @@ fn are_mostly(some: usize, all: usize) -> bool {
 
 /// What came onto the main line `base` after its commit `commit`, as far as `since` tells.
 fn after<'s>(since: &'s [After], base: &str, commit: &str) -> Option<&'s [Touched]> {
-    since
-        .iter()
-        .filter(|after| after.base == base)
-        .find_map(|after| {
-            if after.commit == commit {
-                return Some(&after.touched[..]);
-            }
-            let at = after.touched.iter().position(|step| step.by == commit)?;
-            Some(&after.touched[at + 1..])
-        })
+    let mut of_it = since.iter().filter(|after| after.base == base);
+    of_it.find_map(|after| after.since(commit))
 }
 
 /// What every run on the log that told what a part of the project is for says of such parts.
@@ -357,13 +351,6 @@ pub struct PartAccounts<'l> {
     accounts: Accounts<'l>,
     /// What came onto the main lines since those runs began.
     since: Vec<After>,
-}
-
-/// What each commit of the main line `base` after its commit `commit` changed, the oldest first.
-struct After {
-    base: String,
-    commit: String,
-    touched: Vec<Touched>,
 }
 
 /// What one piece tells of one part, `nth` of those it told of, the first being 1.
@@ -402,6 +389,12 @@ impl Share {
         ];
         fill(PART_MEMBERS, &slots)
     }
+}
+
+/// What one commit renamed: each file's path before it, and after.
+fn renamed_by(step: &Touched) -> impl Iterator<Item = (&str, &str)> {
+    let files = step.files.iter();
+    files.filter_map(|(was, now)| Some((was.as_deref()?, &**now)))
 }
 
 /// What a reader asks for.
@@ -523,13 +516,7 @@ impl<'l> PartAccounts<'l> {
             };
             // What came after an earlier run began, which is asked first, holds what came after a later one.
             if after(&since, &run.base, &commit).is_none() {
-                let base = run.base.clone();
-                let touched = line.touched(&base, &commit);
-                since.extend(touched.map(|touched| After {
-                    base,
-                    commit,
-                    touched,
-                }));
+                since.extend(After::of(line, &run.base, &commit));
             }
         }
         Ok(Some(PartAccounts { accounts, since }))
@@ -711,9 +698,101 @@ impl<'l> PartAccounts<'l> {
         (standing, share)
     }
 
-    /// What the account `entry` is to `part` of `graph`: each of its members counts by the last name its file
-    /// has had on the main line since its run began, and then in the tree of `writer`, where one reads, that
-    /// is in a part of that kind, as the graph may be of a tree from before some of them.
+    /// What came onto the main line `base` after its commit `commit`, where git can tell.
+    fn came_after(&self, base: &str, commit: &str) -> Option<Cow<'_, [Touched]>> {
+        let known = after(&self.since, base, commit).map(Cow::Borrowed);
+        known.or_else(|| self.accounts.line.touched(base, commit).map(Cow::Owned))
+    }
+
+    /// What was renamed, one step after another, between the tree the piece of `said` left and the commit that
+    /// brought it onto the main line, and by that line since; or, while none did, between that tree and the
+    /// line. None where git cannot tell.
+    fn off_main(&self, said: &Said) -> Vec<Vec<(String, String)>> {
+        let base = &said.run.base;
+        let by = said.on_line.as_ref().and_then(OnLine::by);
+        let left = said.run.left(&said.handed_back.unit);
+        let left = left.filter(|_| is_a_main_line(base));
+        let moved = left.and_then(|left| self.accounts.line.moved(left, by.unwrap_or(base)));
+        let since = by.and_then(|by| self.came_after(base, by));
+        let since = since.iter().flat_map(|since| since.iter());
+        let since = since.map(|step| {
+            let files = renamed_by(step).map(|(was, now)| (was.to_string(), now.to_string()));
+            files.collect()
+        });
+        moved.map_or(Vec::new(), |moved| iter::once(moved).chain(since).collect())
+    }
+
+    /// THE NAMES `graph` MAY HOLD A MEMBER OF THE ACCOUNT `entry` BY, the likeliest last. It is recorded by the
+    /// name the tree of its piece had for it, so first by what was renamed since that tree: by the steps to the
+    /// tree of `writer`, where one reads, after that piece landed in it, or else by the commits of the main
+    /// line that tree does not hold, of the one that brought it by the commits its run made after it
+    /// ([`Run::since`]), and then by every step to the writer's. Where the graph has its file by none of those,
+    /// by what was renamed since its run began, as a piece that landed beside it may have renamed the file
+    /// before that tree was left and after it was told of; and then by what was renamed off the main line
+    /// ([`Self::off_main`]).
+    fn names<'s, 'v>(
+        &'s self,
+        graph: &'s Parts<'v>,
+        entry: &'s Entry,
+        writer: Option<&'s Writer>,
+    ) -> impl Fn(&'s str) -> Vec<Cow<'s, str>> + use<'s, 'v, 'l> {
+        let (said, line) = (&entry.said, self.accounts.line);
+        let (run, unit) = (said.run, &said.handed_back.unit);
+        let began = current_run_base_tip(&run.records);
+        let since = began.and_then(|began| after(&self.since, &run.base, &began));
+        let on_main = since.unwrap_or_default().iter();
+        let on_main = on_main.map(|step| (&*step.by, renamed_by(step).collect::<Step>()));
+        let brought = said.on_line.as_ref().and_then(OnLine::at);
+        let on_main = on_main.filter(|(by, step)| !step.is_empty() || brought == Some(*by));
+        let on_main: Vec<_> = on_main.collect();
+        let left = run.left(unit);
+        let has = |by: &str| left.is_some_and(|left| line.holds(left, by) == Some(true));
+        let had = on_main.partition_point(|(by, _)| has(by));
+        let in_tree = |steps: &'s [Renames]| -> Vec<Step<'s>> {
+            let steps = steps.iter().rev();
+            steps.map(|step| pairs(&step.files).collect()).collect()
+        };
+        // A commit the tree of its piece has not, the one that brought its run as what that did since.
+        let new = |(by, step): &(&str, Step<'s>)| -> Vec<Step<'s>> {
+            let its = (brought == Some(*by)).then(|| run.since(line, unit));
+            match its.flatten() {
+                Some(its) => its.iter().map(|step| renamed_by(step).collect()).collect(),
+                None => vec![step.clone()],
+            }
+        };
+
+        let whole = writer.map_or(&[][..], Writer::steps);
+        let landed = writer.filter(|writer| writer.run == run.id);
+        let landed = landed.and_then(|writer| writer.landing_of(unit));
+        let since_it = match landed {
+            Some(landed) => in_tree(&whole[..landed]),
+            None => (on_main[had..].iter().flat_map(new))
+                .chain(in_tree(whole))
+                .collect(),
+        };
+        let since_its_run = [
+            on_main.into_iter().map(|(_, step)| step).collect(),
+            in_tree(whole),
+        ]
+        .concat();
+        let off_main = OnceCell::new();
+        let is_held = |names: &[Cow<str>]| names.iter().any(|name| graph.file_of(name).is_some());
+        move |id| {
+            let mut names = names_by(id, &since_it);
+            if !is_held(&names) {
+                names = [names_by(id, &since_its_run), names].concat();
+            }
+            if !is_held(&names) {
+                let steps = off_main.get_or_init(|| self.off_main(said)).iter();
+                let steps: Vec<Step> = steps.map(|files| pairs(files).collect()).collect();
+                names = [names_by(id, &steps), names].concat();
+            }
+            names
+        }
+    }
+
+    /// What the account `entry` is to `part` of `graph`: each of its members counts by the likeliest name
+    /// that is in a part of that kind ([`Self::names`]), for `writer` where one reads.
     fn fit(
         &self,
         graph: Option<&Parts>,
@@ -724,23 +803,9 @@ impl<'l> PartAccounts<'l> {
         let Some((graph, cluster)) = graph.zip(part.cluster) else {
             return Fit::Own(None);
         };
-        let run = entry.said.run;
-        let began = current_run_base_tip(&run.records);
-        let since = began.and_then(|began| after(&self.since, &run.base, &began));
-        let on_main = since.unwrap_or_default().iter().map(|step| {
-            let files = step.files.iter();
-            let renamed = files.filter_map(|(was, now)| Some((was.as_deref()?, &**now)));
-            renamed.collect::<Step>()
-        });
-        let in_tree = writer.map_or(&[][..], Writer::steps).iter().rev();
-        let in_tree = in_tree.map(|step| pairs(&step.files).collect());
-        let steps: Vec<Step> = on_main
-            .chain(in_tree)
-            .filter(|step| !step.is_empty())
-            .collect();
-
+        let names_of = self.names(graph, entry, writer);
         let Some(members) = &entry.told.members else {
-            let names = names_by(&entry.told.member, &steps);
+            let names = names_of(&entry.told.member);
             let found = names.iter().rev().map(|name| graph.with(part.of, &[name]));
             let found = { found }.find(|found| !found.is_empty());
             let mut found = found.into_iter().flatten();
@@ -752,7 +817,7 @@ impl<'l> PartAccounts<'l> {
         };
         let (mut here, mut apart, mut in_none) = (HashSet::new(), HashSet::new(), Vec::new());
         for id in members {
-            let names = names_by(id, &steps);
+            let names = names_of(id);
             let holder = names
                 .iter()
                 .rev()
@@ -782,18 +847,9 @@ impl<'l> PartAccounts<'l> {
     /// How many of the files in `part` of `graph` the main line changed since the piece of `said` came onto
     /// it.
     fn changed(&self, graph: Option<&Parts>, part: Part, said: &Said) -> String {
-        let place = match &said.on_line {
-            Some(OnLine {
-                place: Place::At(commit),
-                ..
-            }) => Some(commit),
-            _ => None,
-        };
+        let place = said.on_line.as_ref().and_then(OnLine::at);
         let base = &said.run.base;
-        let touched = place.and_then(|commit| {
-            let known = after(&self.since, base, commit).map(Cow::Borrowed);
-            known.or_else(|| self.accounts.line.touched(base, commit).map(Cow::Owned))
-        });
+        let touched = place.and_then(|commit| self.came_after(base, commit));
         let Some((graph, touched)) = graph.zip(touched) else {
             return PART_FILES_UNTOLD.to_string();
         };

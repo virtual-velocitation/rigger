@@ -5781,6 +5781,11 @@ impl MainLine for InRepo<'_> {
         let InRepo(repo) = self;
         (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
     }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| diffed(repo, from, to).map(renames).ok())?
+    }
 }
 
 impl FileLine for InRepo<'_> {
@@ -6117,6 +6122,10 @@ impl MainLine for InTree<'_> {
 
     fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
         InRepo(self.repo).touched(base, since)
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        InRepo(self.repo).moved(from, to)
     }
 
     fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>> {

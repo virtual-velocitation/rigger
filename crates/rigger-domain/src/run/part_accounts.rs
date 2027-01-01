@@ -48,8 +48,8 @@ pub mod parts;
 use count::{FileLine, Since};
 
 /// What git shows of the work of runs, of the names of a file and of the files each commit changed, on the
-/// main line, which is the base each run recorded. `None` is that it cannot tell, as where it fails or this
-/// clone lacks the base.
+/// main line, which is the base each run recorded, and on a run's own branch. `None` is that it cannot tell,
+/// as where it fails or this clone lacks the base.
 pub trait MainLine {
     /// Each piece of the run whose records are `run` whose work stands on that run's branch
     /// ([`landed_pieces`]) and that the run's base holds, with the commit of the base that brought it. One
@@ -64,9 +64,12 @@ pub trait MainLine {
     /// The names the file at `path` of the main line `base`, or the last that was there, has had on that
     /// line's own commits, its latest first: `path` itself where that line never renamed it.
     fn names(&self, base: &str, path: &str) -> Option<Vec<Named>>;
-    /// What each commit of the main line `base` after its commit `since` changed, the oldest first; it
-    /// cannot tell where this clone lacks `since` or `base` does not hold it.
+    /// What each commit of `base`, the main line or the commit a run's branch ends at, after its commit `since`
+    /// changed, the oldest first; it cannot tell where this clone lacks `since` or `base` does not hold it.
     fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>>;
+    /// What was renamed between what `from` and `to` hold, each a commit or a branch: each file's path in the
+    /// one and in the other. It cannot tell where this clone lacks either.
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>>;
 }
 
 /// A path a file had on the main line, and the commit of that line that gave it that name, none where it
@@ -77,13 +80,40 @@ pub struct Named {
     pub since: Option<String>,
 }
 
-/// What one commit of the main line changed ([`MainLine::touched`]).
+/// What one commit changed ([`MainLine::touched`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Touched {
     pub by: String,
     /// Each file's path before it, where it renamed the file, and its path after, or the one it had where
     /// the commit deleted it.
     pub files: Vec<(Option<String>, String)>,
+}
+
+/// What each commit of `base` after its commit `commit` changed, the oldest first ([`MainLine::touched`]).
+struct After {
+    base: String,
+    commit: String,
+    touched: Vec<Touched>,
+}
+
+impl After {
+    /// What came onto `base` after its commit `commit`, where git can tell.
+    fn of(line: &dyn MainLine, base: &str, commit: &str) -> Option<Self> {
+        line.touched(base, commit).map(|touched| After {
+            base: base.to_string(),
+            commit: commit.to_string(),
+            touched,
+        })
+    }
+
+    /// What came after its commit `commit`, `None` where that is none of these.
+    fn since(&self, commit: &str) -> Option<&[Touched]> {
+        if self.commit == commit {
+            return Some(&self.touched);
+        }
+        let at = self.touched.iter().position(|step| step.by == commit)?;
+        Some(&self.touched[at + 1..])
+    }
 }
 
 /// What one step to a writer's tree renamed ([`MainLine::renamed`]).
@@ -388,6 +418,8 @@ struct Run {
     landing: Option<Landed>,
     /// What git shows of it, once asked.
     brought: OnceCell<Option<Vec<Brought>>>,
+    /// What came onto its own branch since the first piece that changed anything there, once asked.
+    branch: OnceCell<Option<After>>,
 }
 
 /// Where a piece is on the main line.
@@ -407,6 +439,24 @@ struct OnLine<'a> {
     place: Place,
     landed: usize,
     tip: Option<&'a str>,
+}
+
+impl OnLine<'_> {
+    /// The commit that brought it, where that is known.
+    fn at(&self) -> Option<&str> {
+        match &self.place {
+            Place::At(commit) => Some(commit),
+            _ => None,
+        }
+    }
+
+    /// The commit by which it was there, where one is known.
+    fn by(&self) -> Option<&str> {
+        match &self.place {
+            Place::At(commit) | Place::ByThen(commit) => Some(commit),
+            Place::Untold => None,
+        }
+    }
 }
 
 /// What one piece says of a file or a part.
@@ -435,6 +485,7 @@ impl Run {
             landed: landed_units(&records),
             landing: landing::recorded(landings, &id).map(|found| found.landed),
             brought: OnceCell::new(),
+            branch: OnceCell::new(),
             id,
             records,
         }
@@ -444,6 +495,30 @@ impl Run {
     /// landed in it no more.
     fn landed(&self, unit: &str) -> Option<usize> {
         self.landed.iter().position(|(piece, _)| piece == unit)
+    }
+
+    /// The commit this run's branch was at once as many pieces had landed in it as `many`, `None` where none of
+    /// those changed anything.
+    fn tip(&self, many: usize) -> Option<&str> {
+        let mut works = (self.landed[..many].iter().rev()).filter_map(|(_, work)| work.as_ref());
+        works.next().map(|work| &*work.tip)
+    }
+
+    /// The commit the piece `unit` left this run's branch at as it landed, `None` for one that landed in it no
+    /// more, or changed nothing ahead of any that did.
+    fn left(&self, unit: &str) -> Option<&str> {
+        self.tip(self.landed(unit)? + 1)
+    }
+
+    /// What each commit of this run's branch since the piece `unit` left it changed, the oldest first; `None`
+    /// for a piece that left it nowhere ([`Self::left`]), and where git cannot tell.
+    fn since(&self, line: &dyn MainLine, unit: &str) -> Option<&[Touched]> {
+        let left = self.left(unit)?;
+        let branch = self.branch.get_or_init(|| {
+            let first = self.landed.iter().find_map(|(_, work)| work.as_ref())?;
+            After::of(line, self.tip(self.landed.len())?, &first.tip)
+        });
+        branch.as_ref()?.since(left)
     }
 
     /// Where the piece `unit` is on the main line: by the landing on record where that names it, else by
@@ -513,10 +588,7 @@ impl Run {
                 return None;
             }
             let on_line = self.on_line(line, &handed_back.unit);
-            let place = on_line.as_ref().and_then(|on| match &on.place {
-                Place::At(commit) | Place::ByThen(commit) => Some(commit),
-                Place::Untold => None,
-            });
+            let place = on_line.as_ref().and_then(OnLine::by);
             // Each name with the commit by which the file had lost it.
             let lost = [None]
                 .into_iter()
