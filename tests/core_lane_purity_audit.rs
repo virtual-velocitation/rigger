@@ -67,6 +67,8 @@ const CRATE_PATTERNS: &[&str] = &[
     "use uuid",
     "kurrentdb::",
     "use kurrentdb",
+    "zstd::",
+    "use zstd",
 ];
 
 /// Every banned-pattern occurrence in `path`'s source text, skipping comment lines (`//...`,
