@@ -5629,11 +5629,10 @@ pub fn item_on_base(dir: &str, tip: &str, base: &str) -> Result<OnBase, Error> {
 /// are asked oldest first, up to the first that is. One dated in the second of the item's tip, as git
 /// keeps no less, is not made after it.
 ///
-/// A merge is made only at a commit that may be the item, so what `base` gained elsewhere asks for
-/// none. Such a commit changes a path the item changed: in any
-/// commit of its own line, since one changed and put back differs at neither end, or against what it
-/// last took from `base`, since a merge of `base` may leave out a file of the base's. Or each path it
-/// changes is one of the item's under a name `base` gave it since ([`Moves::hold`]).
+/// A merge is made only at a commit that may be the item ([`Moves::hold`]), so what `base` gained
+/// elsewhere asks for none. The paths the item changed are those of any commit of its own line, since
+/// one changed and put back differs at neither end, and those it changed against what it last took
+/// from `base`, since a merge of `base` may leave out a file of the base's.
 fn is_a_commit_of(
     dir: &str,
     line: &[(Option<u64>, &str, Option<&str>)],
@@ -5683,9 +5682,7 @@ fn is_a_commit_of(
         }
         if at > *made {
             let parent = format!("{commit}^");
-            let may_be = changes.iter().any(|(_, path)| paths.contains(*path))
-                || moves.hold(dir, tip, &parent, &paths, &changes)?;
-            if may_be {
+            if moves.hold(dir, tip, &parent, &paths, &changes)? {
                 let merge = merged_over(dir, None, tip, &parent, Conflicts::Kept)?;
                 if merge.is_some_and(|merge| merge.clean && merge.tree == tree) {
                     return Ok(true);
@@ -5721,15 +5718,16 @@ struct Moves<'a> {
 }
 
 impl<'a> Moves<'a> {
-    /// Whether git's merge of the item at `tip` into the base's commit `parent` may put the item's work
-    /// at each path of `changes`, a commit's changes as letter and path, where none of them is one of
-    /// `paths`, those the item changed.
+    /// Whether git's merge of the item at `tip` into the base's commit `parent` may make `changes`, those
+    /// of the commit made on it as letter and path, where the item changed `paths`.
     ///
-    /// Git's merge puts a change of the item's to a file the base renamed at its new name, so the
-    /// commit changes a file the base added; and a file the item added in a directory the base renamed
-    /// in that directory's new place, so the commit adds one named alike. Where every path of the
-    /// commit may be such a one, git is asked whether the base renamed any: as its merge tells it, by
-    /// what the base holds at `parent` against the merge base, and of those files and directories alone.
+    /// It never changes a file the base held all along and the item left as it was. Else it may where
+    /// the commit changes a path of the item's, and where each path it changes may be one of the
+    /// item's under a new name: git's merge puts a change of the item's to a file the base renamed at
+    /// that file's new name, which the base added, and a file the item added in a directory the base
+    /// renamed in that directory's new place, so the commit adds one named alike. Git is then asked
+    /// whether the base renamed any, as its merge tells it: by what the base holds at `parent` against
+    /// the merge base, and of those files and directories alone.
     fn hold(
         &self,
         dir: &str,
@@ -5738,6 +5736,15 @@ impl<'a> Moves<'a> {
         paths: &std::collections::HashSet<String>,
         changes: &[(&str, &str)],
     ) -> Result<bool, Error> {
+        let left_alone = |(change, path): &(&str, &str)| {
+            *change != "A" && !paths.contains(*path) && !self.added.contains(path)
+        };
+        if changes.iter().any(left_alone) {
+            return Ok(false);
+        }
+        if changes.iter().any(|(_, path)| paths.contains(*path)) {
+            return Ok(true);
+        }
         let gone = |path: &&&str| paths.contains(**path);
         let gone: Vec<&str> = self.taken_away.iter().filter(gone).copied().collect();
         // The files and directories git is asked of.
@@ -5751,8 +5758,8 @@ impl<'a> Moves<'a> {
                     moved.flatten().collect()
                 }
                 "D" => Vec::new(),
-                _ if self.added.contains(path) && !gone.is_empty() => [&gone[..], &[path]].concat(),
-                _ => Vec::new(),
+                _ if gone.is_empty() => Vec::new(),
+                _ => [&gone[..], &[path]].concat(),
             };
             if moved.is_empty() {
                 return Ok(false);
