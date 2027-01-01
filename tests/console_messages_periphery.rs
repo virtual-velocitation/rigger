@@ -1579,6 +1579,145 @@ fn what_the_reader_does_decides_over_what_the_page_asks_by_itself() {
     drive_page("#/messages", "UTC", true, &drive, claim);
 }
 
+/// MORE THAN A PAGE NEWER THAN AN OLDER MESSAGE: given the address of the tenth of 250, as more is said, then its
+/// count of the newer is of all of them, beyond the page an asking answers, and nothing is appended. Nor is it
+/// once the reader has gone on a page and some are newer still, which the count goes on following; once the next
+/// page has brought them to the newest, what is said then appears.
+#[test]
+fn an_older_address_counts_all_that_is_newer_and_is_live_only_from_the_newest() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let ids = said_in_turn(root, 250);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let tenth = ids[9].as_str().unwrap();
+    let opens = answers_at(&served, &[&format!("?id={tenth}")]);
+    let say = |text: &str| say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], text);
+    let steps = [
+        ("251st", "message 10"),
+        ("252nd", "message 210"),
+        ("253rd", "252nd"),
+    ]
+    .map(|(next, last)| {
+        say(next);
+        answers_at(&served, &[&after(root, last)])
+    });
+    let drive = format!(
+        r##"
+        const [FIRST, SECOND, THIRD] = {steps}, drawn = function(){{ return [rows().length, counted(), told()]; }};
+        await answered(); reached("{tenth}", "the reader is on it");
+        same(drawn(), [10, [10, 250, 0, 240], false], "its page");
+        await again(FIRST);
+        same([drawn(), broughtIntoView], [[10, [10, 251, 0, 241], false], null], "all that is newer is counted");
+
+        by("messagesNewer").click(); await answered();
+        same(drawn(), [210, [210, 251, 0, 41], false], "a page further");
+        await again(SECOND);
+        same([drawn(), broughtIntoView], [[210, [210, 252, 0, 42], false], null], "nothing is appended there either");
+
+        by("messagesNewer").click(); await answered();
+        same([drawn(), words().slice(-3)], [[252, null, false], ["message 250", "251st", "252nd"]], "the newest is reached");
+        await again(THIRD);
+        same([rows().length, words().pop(), marked()], [253, "253rd", ["{tenth}"]], "and what is said then appears");
+        "##,
+        steps = json!(steps),
+    );
+    let claim = "an older address counts all that is newer";
+    let drive = over_the_messages(&opens, &drive);
+    drive_page(&format!("#/messages/{tenth}"), "UTC", true, &drive, claim);
+}
+
+/// AN ASK FURTHER BACK THAN THE PAGE DRAWN: given two asks older than the newest page, when a decision closes one
+/// of them, then nothing is drawn for it there, and once the reader goes back to them that one reads as closed
+/// and the other as open. When another clone answers the other, its row changes there too, and each time the one
+/// that reads as open is the one the built `rigger owed` lists.
+#[test]
+fn an_ask_further_back_joins_no_list_as_it_is_closed_and_changes_once_it_is_drawn() {
+    let [one, two] = two_clones();
+    let root = one.path();
+    let asks = ["decided?", "answered?"]
+        .map(|text| say_with(root, &[(ORCHESTRATOR, "docs")], &["--ask"], &[], text));
+    said_in_turn(root, 250);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let opens = answers_at(&served, &[""]);
+    let last = after(root, "message 250");
+    let owed = || {
+        let owed = run_rigger_ok(two.path(), &["owed"]);
+        asks.each_ref().map(|id| owed.contains(id.as_str()))
+    };
+    emit_decision(two.path(), &closing("d-1", &asks[0]));
+    let before = format!("?before={}", place_of(root, "message 51"));
+    let decided = answers_at(&served, &[&last, &before]);
+    assert_eq!(
+        decided[format!("{MESSAGES}{last}")]["changed"][0]["id"],
+        json!(asks[0]),
+        "premise: the dash answers the ask that is not drawn"
+    );
+    let owed_first = owed();
+    let engine = [(ORCHESTRATOR, "engine")];
+    let answer = say_with(two.path(), &engine, &["--answers", &asks[1]], &[], "yes");
+    let answered = answers_at(&served, &[&last]);
+    let drive = format!(
+        r##"
+        const ASKS = {asks}, OWED = {owed};
+        const says = function(n){{ return rowOf(ASKS[n]).kids[2].textContent; }};
+        await answered(); const opening = rows();
+        await again({decided});
+        same([rows().length, rows().every(function(li, n){{ return li === opening[n]; }}), counted()],
+          [200, true, [200, 252, 52, 0]], "one that is not drawn joins nothing");
+
+        by("messagesOlder").click(); await answered();
+        const OPEN = says(1), open = function(){{ return [0, 1].map(function(n){{ return says(n) === OPEN; }}); }};
+        same([rows().length, open(), says(0).includes("d-1")], [252, OWED[0], true], "further back, one is closed and one open");
+        await again({answered});
+        same([rows().length, open(), leads(rowOf(ASKS[1]))], [253, OWED[1], ["#/messages/{answer}"]], "and then it is answered");
+        same(OWED, [[false, true], [false, false]], "premise: what is owed");
+        "##,
+        asks = json!(asks),
+        owed = json!([owed_first, owed()]),
+    );
+    let claim = "an ask further back changes once it is drawn";
+    let drive = over_the_messages(&opens, &drive);
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// A MOMENT THAT COULD NOT BE READ IS ASKED FOR AGAIN: given the newest of three messages, when the slider is
+/// moved back and the read of that moment fails, and then from there to another whose read fails too, then what was
+/// shown stands beside why, each time, and the next asking, for that same moment, shows it, and is the last.
+#[test]
+fn a_moment_whose_read_failed_is_asked_for_until_it_is_shown() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    said_in_turn(root, 3);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let places = [2, 1].map(|n| place_of(root, &format!("message {n}")));
+    let then = places.map(|at| format!("?at={at}"));
+    let answers = answers_at(&served, &["", &then[0], &then[1]]);
+    let drive = format!(
+        r##"
+        const PLACES = {places}, ALL = ["message 1", "message 2", "message 3"];
+        const failed = function(){{ return saidBy(["messagesFailed"])[0]; }};
+        await live(); await answered();
+        for (const [n, at] of PLACES.entries()) {{
+          slide(at); await settle(); const ask = askedMessages.splice(0)[0];
+          same(ask.url, URL + "?at=" + at, "the moment is asked for"); ask(false, "no such store"); await settle();
+          same([words(), failed().includes("no such store")], [ALL.slice(0, 3 - n), true], "what was shown stands, and why");
+          same([elapse(), await answered()], [[3000], [URL + "?at=" + at]], "it is asked for again");
+          same([words(), failed()], [ALL.slice(0, 2 - n), null], "and shown");
+          elapse(); same(await answered(), [], "and asked for no more");
+        }}
+        "##,
+        places = json!(places),
+    );
+    let claim = "a moment whose read failed is asked for again";
+    let drive = over_the_messages(&answers, &drive);
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
 /// RIGGER'S OWN JOIN ITS ROW AS THEY ARE SAID: given one that stood alone, in sight, when another is said after
 /// it, then the two are one row, open, so what was in sight stays so; and once the reader has closed it, it says
 /// one more as one is said and stays closed.
