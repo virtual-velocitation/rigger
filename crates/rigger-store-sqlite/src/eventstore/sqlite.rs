@@ -3273,7 +3273,7 @@ mod tests {
         };
         // (case, the positions the move is handed, the steps in order)
         let below_the_cut: fn(&Moving) -> Vec<Position> = |m| (0..m.cut).collect();
-        let cases: [MoveCase; 12] = [
+        let cases: [MoveCase; 13] = [
             ("a fresh move", below_the_cut, vec![moved_all]),
             (
                 "a rerun changes neither file",
@@ -3295,6 +3295,17 @@ mod tests {
                         ..moved_all
                     },
                 ],
+            ),
+            (
+                "an archive with a row for each due row, left by a stop before the delete",
+                below_the_cut,
+                vec![MoveStep {
+                    first: |m| {
+                        let copied = m.archived(&[], None).unwrap();
+                        copied.into_iter().for_each(|row| m.plant(row));
+                    },
+                    ..moved_all
+                }],
             ),
             (
                 "a stop while the newest block is rewritten, then a rerun without it",
