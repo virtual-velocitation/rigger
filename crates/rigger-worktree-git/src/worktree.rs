@@ -14952,7 +14952,7 @@ mod tests {
             &'a str,
             Option<(&'a [&'a str], bool)>,
         );
-        let rows: [Row; 16] = [
+        let rows: [Row; 17] = [
             (
                 "base f=a.b.c; base f=A.b.c; base o=1; base f=A.B.c; item",
                 "base",
@@ -15002,6 +15002,13 @@ mod tests {
                 "f",
                 "base f=a.b.c",
                 Some((&[], false)),
+            ),
+            (
+                "base f=a.b.c; item f=A.b.c; item f=a.b.c o=1; merge 2; item f=a.B.c; merge 3",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["item f=a.B.c"], false)),
             ),
             (
                 "base f=a.b.c; item o=1; merge f=a.X.c",

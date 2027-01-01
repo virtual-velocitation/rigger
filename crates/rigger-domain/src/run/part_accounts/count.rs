@@ -257,8 +257,10 @@ fn owners(
                 (Some(named), _) => left.iter().any(|at| commits[*at] == named.commit),
                 // The whole run was there by then.
                 (None, Some(landing)) => line.holds(landed, &landing.commit) != Some(true),
-                // Nobody looks for the landing of one from before accounts: a squash that brought some of it
-                // reads as a commit of no run, which answered as little.
+                // Nobody looks for the landing of one from before accounts, as [`super::landing::of`] does
+                // not: a project may hold hundreds, and each costs git a walk of the main line. A squash that
+                // brought some of it reads as a commit of no run, which answered as little; only one taken by
+                // a squash a piece then counts as one change a squash.
                 (None, None) => !is_from_before(&run.records),
             };
             if !may_be || line.changed(&made_on(run, work), names) == Some(false) {
@@ -280,6 +282,7 @@ mod tests {
     use super::super::{Accounts, Standing};
     use super::*;
     use crate::ledger::{META_COMPENSATED, STATUS_INTEGRATE_LANDED};
+    use crate::run::accounts::META_ACCOUNTS;
     use crate::run::STREAM;
     use crate::test_support::{ev_value, CountedRead, LineSeen, ReadCountingStore};
     use serde_json::{json, Value};
@@ -322,6 +325,8 @@ mod tests {
         let first = || tells("q/x", "x");
         let taken_back = ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": 1}));
         let taken_back = of("r", taken_back.with_meta(META_COMPENSATED, "a"));
+        let mut from_before = starts(&["old"]).remove(0);
+        from_before.meta.remove(META_ACCOUNTS);
         // (the case, what follows the account, git, those with an answer, with none and that cannot be told)
         let cases = [
             ("nothing since", vec![], line(), [0, 0, 0]),
@@ -409,6 +414,16 @@ mod tests {
                     changed: vec!["m2"],
                     brought: vec![("x", "m1"), ("b", "m2")],
                     spares: vec!["b"],
+                    ..line()
+                },
+                [0, 1, 0],
+            ),
+            (
+                "a squash of a run from before accounts",
+                vec![from_before, lands("old/u", "b")],
+                LineSeen {
+                    changed: vec!["m2"],
+                    brought: vec![("x", "m1"), ("b", "m2")],
                     ..line()
                 },
                 [0, 1, 0],
