@@ -1593,6 +1593,33 @@ fn a_read_that_fails_keeps_the_messages_and_the_next_one_shows_what_was_said() {
     drive_page("#/messages", "UTC", true, &drive, claim);
 }
 
+/// A READ THAT FAILS BEHIND ANOTHER VIEW says why and moves nobody: given a reader further up who opens another
+/// view while the messages are awaited, where a browser gives each part of the hidden one no size, the list is
+/// neither scrolled as that read fails nor taken to its last as the view is in sight again.
+#[test]
+fn a_read_that_fails_while_another_view_is_open_moves_no_reader() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], "one");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = r##"
+        await answered(); const view = by("messages"), opening = items()[0];
+        further(); view.scrollTop = 50; view.fire("scroll"); view.scrollTop = 40; view.fire("scroll");
+        same(elapse(), [3000], "asked again"); await settle(); const awaited = askedMessages.splice(0);
+        location.hash = "#/room"; await settle(); same([awaited.length, view.hidden], [1, true], "premise: it is awaited as the view is left");
+        view.bottom = opening.bottom = 0; view.resized(); broughtIntoView = null;
+        awaited[0](false, "no such store"); await settle();
+        same([saidBy(["messagesFailed"])[0].includes("no such store"), view.scrollTop, broughtIntoView === null], [true, 40, true], "why, and nothing is scrolled");
+        view.hidden = false; further(); view.resized();
+        same([view.scrollTop, broughtIntoView === null], [40, true], "in sight again the reader is where they were");
+        "##;
+    let drive = over_the_messages(&answers_at(&served, &[""]), drive);
+    let claim = "a read that fails behind another view";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
 /// STEPPED BACK between two messages, the view holds the first and not the second, and an ask answered later
 /// reads as open; what is said then asks for nothing and changes nothing shown. So it does where the address
 /// names the answer, which is not said yet, and where it names the ask, the last that view shows, which back at
