@@ -3,10 +3,11 @@
 //! `rigger run` starts a session through. GIVEN what each seat says turn by turn, WHEN the operator runs
 //! the project, THEN the turns are asked for in exchanges, each seat has one session, what a turn was
 //! given is what the others said, what the builder changes there is gated, given to every reviewer and
-//! landed, the decider is called only for what the room could not settle, and `rigger status` names who
-//! checked the piece. So it ends too where a seat's session dies, where the driver does, where an operator
-//! holds the run, and where no session outlives its turn. `rigger validate` refuses a meeting with no builder; the
-//! panels no meeting can be held on are among those `review_steps_periphery` validates.
+//! landed, the decider is called only for what the room could not settle, `rigger status` names who
+//! checked the piece, and `rigger stats` says what the meetings did. So it ends too where a seat's session
+//! dies, where the driver does, where an operator holds the run, and where no session outlives its turn.
+//! `rigger validate` refuses a meeting with no builder; the panels no meeting can be held on are among
+//! those `review_steps_periphery` validates.
 
 use crate::common;
 use common::cli::{
@@ -1021,6 +1022,107 @@ fn a_meeting_outlives_the_sessions_of_its_seats() {
         let marks = run_payloads(met.project.path(), TYPE_UNIT_STATUS);
         let outages = marks.iter().filter(|mark| mark["status"] == OUTAGE).count();
         assert_eq!(outages, row.outages, "{output}");
+    }
+}
+
+/// GIVEN runs whose meetings end in each way one can, WHEN the operator asks for the run's stats, THEN the
+/// line under the review's counts says how many were held, how many settled, in how many of those the builder
+/// changed the code, how many went to the decider and the turns each took, a turn lost with its session being
+/// none; a settled piece is counted approved, and an attempt that failed on a gate in the room is no reject.
+#[test]
+fn rigger_stats_says_what_the_meetings_of_a_run_did() {
+    let answered: &[(&str, &[&str])] = &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])];
+    let once = Play {
+        max_retries: 1,
+        ..Play::default()
+    };
+    let mended = Play {
+        says: answered,
+        leaves: MENDS,
+        ..once
+    };
+    let rows = [
+        (
+            "nothing to add at once",
+            once,
+            "1 approved / 0 rejected",
+            "1 held: 1 settled (0 changed by the builder), 0 went to the decider; 3.0 turns each",
+        ),
+        (
+            "a point the builder says no to",
+            Play {
+                says: answered,
+                ..once
+            },
+            "1 approved / 0 rejected",
+            "1 held: 1 settled (0 changed by the builder), 0 went to the decider; 7.0 turns each",
+        ),
+        (
+            "a change, a session lost on the way",
+            Play {
+                dies: &[("lens:sdet", &[0])],
+                ..mended
+            },
+            "1 approved / 0 rejected",
+            "1 held: 1 settled (1 changed by the builder), 0 went to the decider; 7.0 turns each",
+        ),
+        (
+            "a change, its driver dead before its gates started",
+            Play {
+                refused: Some("solo/checks-start#0~turn1"),
+                ..mended
+            },
+            "1 approved / 0 rejected",
+            "1 held: 1 settled (1 changed by the builder), 0 went to the decider; 7.0 turns each",
+        ),
+        (
+            "a decider's reject, then a meeting that settles",
+            Play {
+                max_retries: 3,
+                says: &[("lens:arch", &[HELD, NOTHING])],
+                verdict: REJECT_FEATURE,
+                ..once
+            },
+            "1 approved / 1 rejected",
+            "2 held: 1 settled (0 changed by the builder), 1 went to the decider; 3.0 turns each",
+        ),
+        (
+            "a change left red through every ask",
+            Play {
+                leaves: &[(BUILDER, 0, "change.rs", BROKEN)],
+                ..mended
+            },
+            "0 approved / 0 rejected",
+            "1 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
+        ),
+        (
+            "two lanes, the first rejected and the second settled on a change",
+            Play {
+                says: &[
+                    ("lens:arch", &[POINT, HELD, POINT, NOTHING]),
+                    (BUILDER, &[ANSWER]),
+                ],
+                first_verdict: Some(REJECT_FEATURE),
+                leaves: &[
+                    (BUILDER, 0, "lane0.rs", "of lane 0\n"),
+                    (BUILDER, 1, "lane1.rs", "of lane 1\n"),
+                ],
+                is_raced: true,
+                ..once
+            },
+            "1 approved / 1 rejected",
+            "2 held: 1 settled (1 changed by the builder), 1 went to the decider; 7.0 turns each",
+        ),
+    ];
+    for (name, play, review, meetings) in rows {
+        let met = meet(play);
+        let stats = run_rigger_ok(met.project.path(), &["stats"]);
+        let said: Vec<&str> = stats.lines().skip(3).take(2).collect();
+        let expected = [
+            format!("  review             {review}"),
+            format!("  meetings           {meetings}"),
+        ];
+        assert_eq!(said, expected, "{name}: {stats}\n{}", met.output);
     }
 }
 

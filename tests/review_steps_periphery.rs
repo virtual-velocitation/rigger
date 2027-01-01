@@ -1291,6 +1291,13 @@ const SPAWN_TIMING_HEADER: &str = "  spawn timing per agent (mean / count / tota
 /// timing row as its role and its spawn count, timing's durations being the clock's.
 fn stats_read_back(root: &Path) -> (Vec<String>, Vec<(String, String)>) {
     let out = run_rigger_ok(root, &["stats"]);
+    // No meeting was held, so nothing stands between the review's counts and the gates'.
+    let mut after_review = (out.lines()).skip_while(|line| !line.starts_with("  review  "));
+    assert_eq!(
+        after_review.nth(1),
+        Some("  per-gate runs (fail = remediation):"),
+        "{out}"
+    );
     let quality = out
         .lines()
         .skip_while(|line| *line != "  review quality:")
