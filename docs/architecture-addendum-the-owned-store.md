@@ -282,9 +282,10 @@ newest block of each kind in until it is full and writes a full one never again;
 back, and commits it, before it removes a row or a block that held the records. The position and id of
 each sealed record stand beside the blocks: by them a move stopped between its commits is finished with
 nothing sealed twice, once the block of each row sealed before has opened and been found to hold that
-row still; where one has not, the move stops and removes nothing. An archive from before the blocks holds a row for each record, reads as it is and
-is sealed by the next move; a rigger from before them fails on a sealed one, told that a newer rigger
-sealed it, since its `events` is a view of a table that does not exist.
+row still; where one has not, the move stops and removes nothing. An archive from before the blocks holds
+a row for each record, reads as it is and is sealed by the next move; a rigger from before them fails on a
+sealed one, told that a newer rigger sealed it, since its `events` is a view of a table that does not
+exist.
 That archive is valid only beside the log that wrote it, and neither file records which log that is,
 so the pair is judged by the positions and ids of the two whole files (spec 315, `is_the_logs_archive`):
 the archive is not the log's where it holds a record past the last position the log has handed out, or where the two hold events
