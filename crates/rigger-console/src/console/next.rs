@@ -714,6 +714,11 @@ mod tests {
                 Some(at_work("implementer", "a", 2)),
             ),
             (
+                "failed and started again, nobody asked since",
+                vec![started("a"), asked(builder), failed("a", 0), started("a")],
+                Some(ready("a")),
+            ),
+            (
                 "failed, the builder asked since answered",
                 vec![
                     started("a"),
