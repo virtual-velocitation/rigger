@@ -5679,8 +5679,8 @@ pub fn brought(repo: &str, run: &[Event], commit: &str) -> Result<Vec<Brought>, 
     Ok(units.into_iter().zip(places).filter_map(by).collect())
 }
 
-/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), as the repository at this path shows it;
-/// an empty path names none, which shows nothing.
+/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), and what reached one file there
+/// ([`FileLine`]), as the repository at this path shows it; an empty path names none, which shows nothing.
 pub struct InRepo<'r>(pub &'r str);
 
 impl MainLine for InRepo<'_> {

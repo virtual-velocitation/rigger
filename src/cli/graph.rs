@@ -345,7 +345,7 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///   error), [`print_not_found`], the same not-found an `--around` whose walk holds no node answers.
 ///
 /// It writes no record and no file of its own: it reads the projection, the log for a record's id and
-/// for what was told of a file, git for what of that is on the main line, and the working tree, and a
+/// for what was told of a file, git for what of that is on the main line and what reached the file there since, and the working tree, and a
 /// declared extractor's answer through a session it closes, though its read, as every reader's, may
 /// advance the code store and memo a changed file's facts; deterministic for a given tree, graph, log,
 /// history and extractor.

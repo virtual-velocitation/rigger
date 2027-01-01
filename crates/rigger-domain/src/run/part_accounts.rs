@@ -40,7 +40,8 @@ pub mod count;
 
 use count::{FileLine, Since};
 
-/// What git shows of the work of runs on the main line, which is the base each recorded. `None` is that it
+/// What git shows of the work of runs, and of the names of a file, on the main line, which is the base each
+/// run recorded. `None` is that it
 /// cannot tell, as where it fails or this clone lacks the base.
 pub trait MainLine {
     /// Each piece of the run whose records are `run` whose work stands on that run's branch
