@@ -31,9 +31,10 @@ use crate::prompt_surface::{
 use crate::questions::{self, is_about, made_at_a_terminal, said, Asked};
 use crate::reply::unbroken;
 use crate::spawn::{
-    attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role,
-    spawn_turn_id, turn_of, unit_of, Adjudication, ReviewKind, SpawnEvent, SpawnRequest,
-    SpawnResult, ROLE_IMPLEMENTER, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    attempt_of, has_ended_lenient, latest_results_lenient, recorded_lenient, requests,
+    review_step_role, spawn_id, spawn_role, spawn_turn_id, turn_of, unit_of, Adjudication,
+    ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_IMPLEMENTER, TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 use crate::spec_path::{is_one_spec, spec_name};
@@ -1343,6 +1344,16 @@ impl PieceMeeting<'_> {
     /// The words the turn `id` recorded, or why it recorded none, `None` when its spawn has no result.
     pub fn spoken(&self, id: &str) -> Result<String, Option<String>> {
         spoken_on(&self.run, id)
+    }
+
+    /// The id of each turn asked for here that has not ended ([`has_ended_lenient`]): one under way, or one
+    /// lost with nothing on record that says so.
+    pub fn unended(&self) -> Vec<String> {
+        let asked = recorded_lenient(&self.run).into_keys();
+        let is_unended = |id: &String| {
+            self.room.is_turn_of(id, spawn_role(id)) && !has_ended_lenient(&self.run, id)
+        };
+        asked.filter(is_unended).collect()
     }
 
     /// Each turn `is_told`, as a row, in the order their words were recorded.
@@ -3517,6 +3528,36 @@ mod tests {
         log.push(ev_value(TYPE_SPAWN_REQUESTED, json!({"id": 7})));
         let unreadable = room.meeting(positioned(log)).next_turn("adversary");
         assert!(unreadable.is_err(), "{unreadable:?}");
+    }
+
+    /// The turns of a piece's meeting that have not ended are those asked for with no result, or with their
+    /// host's finding alone that they went silent, whichever seat's: none that recorded words or an error,
+    /// and none of another attempt or piece, nor a spawn that is no turn.
+    #[test]
+    fn the_unended_turns_of_a_pieces_room_are_those_with_no_result_but_their_hosts_finding() {
+        let of = |seat, n| spawn_turn_id("u", seat, 1, n);
+        let result = |said: SpawnResult| vec![said.to_event().unwrap()];
+        let silent = |seat, n| SpawnResult::liveness_fault(of(seat, n), "it went silent", "hang");
+        let log = [
+            exchange(1, &[("lens:a", REMARK), ("lens:b", NOTHING)]),
+            asked_in_the_room(&["lens:a", "lens:b", "adversary", BUILDER], 2),
+            result(SpawnResult::failed(of("lens:a", 2), "it ended")),
+            result(silent("lens:b", 2)),
+            asked_in_the_room(&["adversary"], 3),
+            result(silent("adversary", 3)),
+            result(SpawnResult::ok(of("adversary", 3), NOTHING)),
+            vec![
+                starting(&spawn_turn_id("u", "lens:a", 0, 1), "", &[]),
+                starting(&spawn_turn_id("u", "lens:a", 2, 1), "", &[]),
+                starting(&spawn_turn_id("v", "lens:a", 1, 1), "", &[]),
+                starting(&spawn_id("u", BUILDER, 1), "", &[]),
+            ],
+        ]
+        .concat();
+        let room = room_of(&[]);
+        let unended = [of("adversary", 2), of(BUILDER, 2), of("lens:b", 2)];
+        assert_eq!(room.meeting(positioned(log)).unended(), unended);
+        assert_eq!(room.meeting(Vec::new()).unended(), Vec::<String>::new());
     }
 
     /// WHAT A SEAT OF A PIECE'S MEETING IS HANDED (spec 234), each part a registered text: as it is

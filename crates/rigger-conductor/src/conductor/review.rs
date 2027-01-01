@@ -25,6 +25,10 @@ pub(super) fn no_verdict_line(
     )
 }
 
+/// What is recorded of a turn of a unit's meeting that was lost with nothing on record that ended it
+/// ([`UnitMeeting::end_the_lost`]).
+const LOST_TURN: &str = "no words of it were recorded before its meeting went on";
+
 /// How a unit's meeting ended ([`RunCtx::confer`]).
 enum Conferred {
     /// Every reviewer had nothing to add, and no claim waits for a verdict.
@@ -70,6 +74,19 @@ impl<'m> UnitMeeting<'m, '_> {
     /// The meeting as the run's record holds it now.
     fn read(&self) -> Result<PieceMeeting<'m>, Error> {
         Ok(self.room.meeting(self.run.read_current_run()?))
+    }
+
+    /// END THE TURNS THAT WERE LOST, those `record` holds no end of while no seat is at work: one its driver
+    /// died in, one the API refused, one whose session was over before it was asked. Each is recorded as
+    /// failed ([`LOST_TURN`]), never over a result that ended it, so a turn that is under way no more is on no
+    /// list of what is. It is no turn its seat has had, as no failed one is: the seat is asked anew for it.
+    fn end_the_lost(&self, record: &PieceMeeting) -> Result<(), Error> {
+        for id in record.unended() {
+            let lost = spawn::SpawnResult::failed(id, LOST_TURN);
+            spawn_store::record_result_unless_ended(self.run.deps.store, &lost)
+                .map_err(infra_fault)?;
+        }
+        Ok(())
     }
 
     /// TAKE IN WHAT THE BUILDER'S LAST TURN LEFT in the unit's tree, where that is not done yet
@@ -277,7 +294,8 @@ impl<'m> UnitMeeting<'m, '_> {
 impl<'m> Meeting for UnitMeeting<'m, '_> {
     type Record = PieceMeeting<'m>;
 
-    /// Once no seat is at work, take in what the builder's last turn left ([`Self::take_in`]). Where its
+    /// Once no seat is at work, end the turns that were lost ([`Self::end_the_lost`]) and take in what the
+    /// builder's last turn left ([`Self::take_in`]). Where its
     /// gates are red ask the builder alone, with what they said, or end the meeting on them where it has
     /// no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal. Else
     /// ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
@@ -294,7 +312,10 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         let at_work = speaking(sessions);
         let is_open = |seat: &str| sessions.iter().any(|s| s.open && s.seat == seat);
         let unmended = match at_work.is_empty() {
-            true => self.take_in(&record)?,
+            true => {
+                self.end_the_lost(&record)?;
+                self.take_in(&record)?
+            }
             false => None,
         };
         let unmended = match unmended {

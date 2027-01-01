@@ -185,6 +185,7 @@ const ALLOW_LIST: &[Allowed] = &[
         OperatorMessage,
         &[
             "stage {stage:?} {tier} {agent:?}: the reviewer exited with n",
+            "no words of it were recorded before its meeting went on",
             "{} (guard_review_round_tree also failed to restore residue:",
             "approve reused from {key}: tree unchanged since {sha}",
         ],
