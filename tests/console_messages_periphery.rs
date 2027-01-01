@@ -1301,6 +1301,52 @@ fn newer_messages_that_join_below_a_reader_leave_them_where_they_are_when_the_pa
     }
 }
 
+/// THE LAST MESSAGE SHOWN BECOMES ANOTHER, OR READS OTHERWISE: as the ask it holds is closed by a decision, as the
+/// slider goes back to before it was said, and as that goes live again, a reader at the last is taken to what is
+/// the last then, and one further up is not moved, and is told of more only as it goes live, where there is more.
+/// So it is too when the view is made smaller after each.
+#[test]
+fn a_reader_is_kept_at_the_last_or_left_further_up_as_the_last_message_changes() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    said_in_turn(root, 2);
+    let docs = [(ORCHESTRATOR, "docs")];
+    let ask = say_with(root, &docs, &["--ask"], &[], "may I?");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let opens = answers_at(&served, &[""]);
+    emit_decision(root, &closing("d-1", &ask));
+    let at = place_of(root, "message 2");
+    let then = format!("?at={at}");
+    let since = answers_at(&served, &["", &after(root, "may I?"), &then]);
+    for is_at_the_last in [true, false] {
+        let drive = format!(
+            r##"
+            const view = by("messages"), last = function(){{ return items()[items().length - 1]; }};
+            // The reader's place: the end of the last is in sight, or they scroll up from it.
+            const stand = function(){{ El.prototype.bottom = 900; view.bottom = 500; items().forEach(function(li){{ li.bottom = 900; }});
+              if ({is_at_the_last}) last().bottom = 500; else view.scrollTop -= 1;
+              view.fire("scroll"); last().bottom = {is_at_the_last} ? 500 : 900; broughtIntoView = null; }};
+            const stays = function(shown, tells, what){{
+              const isRight = function(){{ return broughtIntoView === ({is_at_the_last} ? last() : null); }};
+              same([words(), isRight(), told()], [shown, true, tells], what);
+              last().bottom = 900; broughtIntoView = null; view.resized(); same(isRight(), true, what + ", and the view is made smaller"); }};
+            const ALL = ["message 1", "message 2", "may I?"];
+            view.scrollTop = 100; await live(); await answered();
+            stand(); await again({since}); same(rows()[2].kids[2].textContent.includes("d-1"), true, "premise: it is closed");
+            stays(ALL, false, "the last is closed");
+            stand(); slide({at}); await answered(); stays(ALL.slice(0, 2), false, "back to before it");
+            stand(); key("End"); await answered(); stays(ALL, {tells}, "live again");
+            "##,
+            tells = !is_at_the_last,
+        );
+        let drive = over_the_messages(&opens, &drive);
+        let claim = format!("the last changes under a reader at it: {is_at_the_last}");
+        drive_page("#/messages", "UTC", true, &drive, &claim);
+    }
+}
+
 /// A ROW OPENED BY ITS READER IS READ FROM ITS START: given a reader at the last, a closed row of rigger's own, when
 /// they open it, so that its end is out of sight, and the view is then made smaller, they are not taken to its end.
 #[test]
