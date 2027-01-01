@@ -2073,9 +2073,9 @@ const SCAFFOLD_MODEL_GUIDANCE: (&str, &str) = (
 
 /// The scaffolded workflow template (§3.2): a worked plan -> implement pipeline where the
 /// review is PER UNIT. It demonstrates the documented shape - a `defaults:` block
-/// (autonomy + grounder + the three-tier `review` panel), a `build:` block declaring the
+/// (autonomy + grounder + the `review` panel, a meeting), a `build:` block declaring the
 /// environment rigger exports, a reusable `gates:` library, and an implement stage that runs
-/// each unit's complete lifecycle (implement -> gates -> three-tier review of THIS unit ->
+/// each unit's complete lifecycle (implement -> gates -> the meeting that reviews THIS unit ->
 /// integrate). Its five placeholders - `@GATES@` on its own line, `@IMPLEMENT_GATES@`,
 /// `@CHECKIN_GATES@`, `@IMPLEMENTER@`, the implement and checkin stages' agent, and
 /// `@BUILD_ENV@`, the `build.env` flow map - are filled by [`scaffold_workflow`] from the
@@ -2083,8 +2083,8 @@ const SCAFFOLD_MODEL_GUIDANCE: (&str, &str) = (
 /// rendering loads through `config::load` against the agents scaffolded alongside it.
 const SCAFFOLD_WORKFLOW: &str =
     "# Scaffolded by `rigger init`. A worked plan -> implement pipeline where the\n\
-# review is PER UNIT: each unit implements, three-tier-reviews ITSELF (lenses ->\n\
-# adversary -> adjudicator via defaults.review), and integrates in one lifecycle.\n\
+# review is PER UNIT: each unit implements, is reviewed in a meeting of its\n\
+# reviewers and its builder (defaults.review), and integrates in one lifecycle.\n\
 # The check-in that closes the run is reviewed by the adjudicator alone.\n\
 # Its gates come from the gate template set matching this project's language, in\n\
 # the template root `rigger init --template <dir>` names; with none, it declares\n\
@@ -2109,12 +2109,18 @@ max_wall_clock: 3600\n  \
 grep_guard: true\n  \
 # The agent that writes each unit's periphery tests after its own tests pass.\n  \
 test_author: sdet-author\n  \
-# The three-tier review panel applied to EVERY implement unit. Declared once\n  \
-# here, inherited by the implement stage and every planner-proposed unit.\n  \
+# The review of EVERY implement unit, a meeting: once the unit's gates are green,\n  \
+# its lenses, its adversary and the agent that built it talk until no reviewer has\n  \
+# anything to add. The builder answers each point, by changing the code or by\n  \
+# saying why it stands. Declared once here, inherited by the implement stage and\n  \
+# every planner-proposed unit. Without `meeting: true` the same panel runs as\n  \
+# steps: the lenses, the adversary over their findings, then the adjudicator,\n  \
+# whose verdict gates the unit.\n  \
 review:\n    \
-lenses: [architecture-reviewer, sdet]   # tier 1: the expert lenses\n    \
-adversary: adversary           # tier 2: reviews the lenses and refutes them\n    \
-adjudicator: adjudicator   # tier 3: neutral judge; its verdict gates the unit\n\
+meeting: true\n    \
+lenses: [architecture-reviewer, sdet]   # reviewers, each an expert in its lane\n    \
+adversary: adversary       # a reviewer: looks for what the others miss\n    \
+adjudicator: adjudicator   # called only to decide what the meeting cannot settle\n\
 \n\
 # The variables rigger exports to every gate and spawn, each a template over\n\
 # {build_cache} (the site's build cache) and {jobs} (build.jobs); none by default.\n\
@@ -2153,9 +2159,10 @@ needs: [plan]\n    \
 adversary: adversary        # tier 2: reviews the DAG and refutes it\n    \
 adjudicator: adjudicator    # tier 3: its approve/reject gates the fan-out\n\
 \n  \
-# Each unit implements, three-tier-reviews ITSELF (via defaults.review), and\n  \
+# Each unit implements, is reviewed in its meeting (via defaults.review), and\n  \
 # integrates in one lifecycle. A reject or a gate failure feeds back into that\n  \
-# same unit's remediation loop; it does NOT integrate until approved + green.\n  \
+# same unit's remediation loop; it does NOT integrate until approved + green, and\n  \
+# a meeting that settles approves it.\n  \
 implement:\n    \
 needs: [plan-critique]\n    \
 agent: @IMPLEMENTER@\n    \
@@ -2511,7 +2518,10 @@ recurse: true\n\
 You implement ONE fully-specified unit inside your worktree.\n\
 Write the failing test first, confirm RED, implement minimally, confirm GREEN, run the\n\
 checks your change needs, commit.\n\
-The workflow's gates run the full battery on the commit.\n",
+The workflow's gates run the full battery on the commit.\n\
+Where your unit is reviewed in a meeting, you answer each reviewer's point there yourself: where it is\n\
+right, change the code with the test that shows it; where it is not, say why the code stands.\n\
+Where it is not reviewed in one, what a reject requires comes to you in your next attempt.\n",
     ),
     (
         "architecture-reviewer.md",
@@ -2524,10 +2534,11 @@ recurse: true\n\
 advisor: false\n\
 ---\n\
 You review a diff for architectural defects ONLY. Quote the rule or doc violated.\n\
-Name the SOLID principle for each finding.\n\
+Name the SOLID principle for each defect.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 the gates prove what they ran, and your lens covers what no gate sees.\n\
-Output the REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n",
+In a meeting, say each defect in your turn. In any other review, output the REVIEW schema:\n\
+{verdict, issues:[{title,file_line,reason}]}.\n",
     ),
     (
         "sdet.md",
@@ -2540,7 +2551,8 @@ recurse: true\n\
 advisor: false\n\
 ---\n\
 You review a diff for correctness, error-handling, test coverage, and idiomatic\n\
-defects ONLY. Output the REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n\
+defects ONLY. In a meeting, say each defect in your turn. In any other review, output the\n\
+REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n\
 Confirm the unit's first source commit follows a test commit (red before green).\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 reproduce only a specific suspicion (one named test, a reversion probe), in your own\n\
@@ -2574,11 +2586,15 @@ isolation: none\n\
 recurse: true\n\
 advisor: false\n\
 ---\n\
-You are the adversary (tier 2). You run AFTER the lenses and review THEIR findings\n\
-AND the diff, trying to PROVE THE LENSES WRONG: hold them to a higher bar, surface\n\
-the substantive issues they all missed, and refute lens overreach. You review the\n\
-reviews - not a parallel lens - and you do NOT render the final verdict. Default to\n\
-skepticism; cite file:line. Record findings with rigger_emit.\n\
+You are the adversary. Surface the substantive issues every other reviewer missed, and hold\n\
+the diff to a higher bar than they do. Default to skepticism; cite file:line. You do NOT\n\
+render the final verdict.\n\
+In a meeting, you start beside the lenses: judge the diff yourself first, then what they and\n\
+the builder say. Say each point in your turn, and let one go only where the code or the\n\
+builder's answer meets it, never to end the meeting.\n\
+In any other review, you run AFTER the lenses and review THEIR findings AND the diff, trying\n\
+to PROVE THE LENSES WRONG and refuting their overreach: you review the reviews, and are not a\n\
+parallel lens. Record findings with rigger_emit.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 verify a behavioral claim by running that one claim, never the battery.\n\
 \n\
@@ -2626,13 +2642,18 @@ isolation: none\n\
 recurse: true\n\
 advisor: false\n\
 ---\n\
-You are the adjudicator (tier 3), the neutral final judge. Where expert lenses and\n\
+You are the adjudicator, the neutral final judge. Where expert lenses and\n\
 an adversary reviewed before you, weigh them against each other and decide who wins;\n\
 where your prompt says no other reviewer went before you, you are the one reviewer:\n\
 check what it asks you to check. Be neutral in tone, and weigh every\n\
 finding you uphold against the review rule of the working discipline, no matter\n\
 which side flagged it: one in a blocking class is a reject, any other a note that\n\
 never blocks. When you reject, say exactly what must change and its class.\n\
+Where your prompt gives you the conversation of a meeting, you are its decider, called for\n\
+what its reviewers and the builder could not settle. Rule on what is open there and on\n\
+nothing else: a point that is a real flaw is a reject, a breach of the project's engineering\n\
+principles included, and one that changes nothing in what is built is turned down. A\n\
+meeting leaves no notes.\n\
 A red gate is non-negotiable: never weaken, skip or re-wire a gate to get green.\n\
 End\n\
 with a single JSON line {\"verdict\":\"approve\"} or {\"verdict\":\"reject\"} - reject\n\
