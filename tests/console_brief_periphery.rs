@@ -1,31 +1,39 @@
 //! Periphery tests for spec 323, a run's brief. The dash's route is asked for the brief of a run found
 //! by its id on a log of hand-built records, as the dash finds one on the project's, for where that run
 //! stands: its name, its figures and its state, each piece's state, the requests at work, what is next,
-//! that it is no clone's current run, and what stands of the archive.
+//! that it is no clone's current run, and what stands of the archive; and for what came of it: its closing
+//! account and each piece's, what landed, every failed attempt with its reason, and the decisions taken.
 //!
 //! NOT OWNED HERE: the table of what is next for every place a unit can stand (`rigger-console`'s
-//! `next.rs` tests), the brief of a run rigger drove (`console_next_periphery`), and that the built dash
-//! and a saved copy answer alike (`console_saved_copy_periphery`).
+//! `next.rs` tests), which record is an account and who checked one (`rigger-domain`'s `run::accounts`
+//! tests), the brief of a run rigger drove (`console_next_periphery`), and that the built dash and a saved
+//! copy answer alike (`console_saved_copy_periphery`).
 
 use crate::common;
 
 use common::fixtures::{
-    a_harm, claiming, dated, decision, ended_unmerged, ev, ev_value, of_run, of_unit,
-    requested_spawn, waiting_on, HandBuiltLog,
+    a_harm, a_question, answering, claiming, closing_account, dated, decision, ended_unmerged, ev,
+    ev_value, obligation, of_run, of_unit, piece_account, raising, requested_spawn, stamped,
+    unit_status, waiting_on, HandBuiltLog,
 };
 use common::served::{get_raw_reading_run, split_response};
 use rigger::blocker::{Blocker, Kind};
 use rigger::conductor::STREAM;
 use rigger::config::Stage;
+use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::Event;
 use rigger::ledger::{
     TYPE_DAG_RECORDED, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };
+use rigger::listening;
+use rigger::messages::{self, Act, Saying};
 use rigger::retention::EPISODIC_TYPES;
+use rigger::run::accounts::META_ACCOUNTS;
 use rigger::run::landing::{entry, Landed};
 use rigger::run::list::Archive;
 use rigger::run::opened::{find_run, OpenedRun};
+use rigger::run::stamp::{Stamp, META_ORCHESTRATOR};
 use rigger::run::workflow::RecordedStage;
 use rigger::run::{
     carrying_workflow, RunHeld, RunReleased, RunStarted, META_DEFINITION, TYPE_RUN_RELEASED,
@@ -33,6 +41,7 @@ use rigger::run::{
 use rigger::spawn::{SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use rigger_domain::agent::TYPE_UNIT_PROPOSED;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The route the page asks for the brief of a run, the run named by `id`.
 const BRIEF: &str = "/api/console/run/brief";
@@ -186,9 +195,28 @@ fn route_over(read: Result<Option<OpenedRun>, String>) -> (String, String) {
     (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
+/// The parts of a brief that say what came of its run.
+const CAME: [&str; 5] = ["closing", "accounts", "landed", "failed", "decisions"];
+
+/// Where [`RUN`] stands by the brief the dash answers of it ([`whole_brief_of`]), what came of it left out.
+fn brief_of(records: Records, gone: &str, archive: Archive) -> Value {
+    let mut brief = whole_brief_of(records, gone, archive);
+    for part in CAME {
+        brief.as_object_mut().unwrap().remove(part);
+    }
+    brief
+}
+
+/// What came of [`RUN`] by the brief the dash answers of it ([`whole_brief_of`]).
+fn came_of(records: Records, gone: &str, archive: Archive) -> Value {
+    let brief = whole_brief_of(records, gone, archive);
+    let part = |name: &str| (name.to_string(), brief.get(name).expect(name).clone());
+    Value::Object(CAME.into_iter().map(part).collect())
+}
+
 /// The brief the dash answers of [`RUN`], found by its id on the log of `records`, the clone at `gone`
 /// no longer there, `archive` being what stands of the archive.
-fn brief_of(records: Records, gone: &str, archive: Archive) -> Value {
+fn whole_brief_of(records: Records, gone: &str, archive: Archive) -> Value {
     let dated = (records.into_iter()).map(|(second, event)| dated(event, FROM + second));
     let log = HandBuiltLog::new(STREAM, dated.collect());
     let place = find_run(&log, STREAM, RUN, |clone, _| clone == gone).unwrap();
@@ -761,6 +789,472 @@ fn the_brief_calls_no_run_done_whose_plan_cannot_be_read() {
     ];
     for (case, records, archive, answer) in rows {
         assert_eq!(brief_of(records, "", archive), answer, "{case}");
+    }
+}
+
+/// The start of `unit`, for the criterion `serves`.
+fn began_for(unit: &str, serves: &str) -> Event {
+    let began = json!({"id": unit, "unit": unit, "spec_criterion": serves});
+    ev_value(TYPE_UNIT_STARTED, began)
+}
+
+/// The landing of `unit` at `commit`.
+fn landed_at(unit: &str, commit: &str) -> Event {
+    ev_value(TYPE_UNIT_INTEGRATED, json!({"id": unit, "commit": commit}))
+}
+
+/// The failure of `unit`'s attempt numbered `attempt`, from 0, for `cause`, `rest` being what else its
+/// record says.
+fn sent_back(unit: &str, attempt: u32, cause: &str, rest: Value) -> Event {
+    let mut failed = json!({
+        "id": unit, "attempt": attempt, "attempts": attempt + 1, "max_retries": 3, "cause": cause,
+        "gate_evidence": [], "refusal": "", "review_reason": "", "required": [], "kept": [],
+    });
+    for (key, value) in rest.as_object().unwrap() {
+        failed[key] = value.clone();
+    }
+    ev_value(TYPE_UNIT_FAILED, failed)
+}
+
+/// The items a reject requires changed, one for each of `findings`.
+fn required(findings: &[&str]) -> Value {
+    let item = |finding: &&str| json!({"finding": finding, "path": "src/a.rs", "correctness": true, "pattern": ""});
+    json!(findings.iter().map(item).collect::<Vec<_>>())
+}
+
+/// `event` as the session `spawn` recorded it.
+fn by(event: Event, spawn: &str) -> Event {
+    event.with_meta(META_SPAWN, spawn)
+}
+
+/// The account of the piece `unit` its writer recorded at its first attempt.
+fn account(unit: &str, not_done: &str) -> Event {
+    let told = piece_account(unit, &format!("{unit} is drawn."), not_done);
+    by(decision(told), &format!("{unit}/implementer#0"))
+}
+
+/// The closing account of [`RUN`] its check-in recorded.
+fn closing() -> Event {
+    let told = closing_account(RUN, "Every view is drawn.");
+    by(decision(told), "checkin/implementer#0")
+}
+
+/// A part of what came of a run: `entries`, every record of it read.
+fn all(entries: Value) -> Value {
+    json!({"entries": entries, "unread": 0})
+}
+
+/// [`account`] as the brief tells it.
+fn told_account(unit: &str, not_done: &str) -> Value {
+    json!({"unit": unit, "summary": format!("{unit} is drawn."), "not_done": not_done})
+}
+
+/// [`closing`] as the brief tells it, `checked` being who checked it.
+fn told_closing(checked: Value) -> Value {
+    let account = json!({
+        "run": RUN, "summary": "Every view is drawn.", "planned": "What was asked.",
+        "delivered": "All of it.", "changed": "Nothing.",
+    });
+    json!({"state": "written", "account": account, "checked": checked})
+}
+
+/// A piece of no criterion on record that landed `at` seconds past [`FROM`], at no commit on record.
+fn bare_landing(unit: &str, at: u64, rejects: u32) -> Value {
+    json!({"unit": unit, "criterion": "", "commit": "", "at": FROM + at, "rejects": rejects})
+}
+
+fn attempt_failed(unit: &str, attempt: u32, cause: &str, reasons: &[&str]) -> Value {
+    json!({"unit": unit, "attempt": attempt, "cause": cause, "reasons": reasons})
+}
+
+/// The decision `id`, whose words are `id` too.
+fn decided(id: &str, by: Option<&str>, replaced_by: Option<&str>) -> Value {
+    json!({"id": id, "by": by, "words": id, "replaced_by": replaced_by})
+}
+
+/// The record of the decision `id` that replaces `old`, none where that is empty.
+fn deciding(id: &str, old: &str) -> Event {
+    decision(json!({"id": id, "summary": id, "supersedes": old}))
+}
+
+/// WHAT CAME OF A RUN: given a run whose plan was rejected once, with a piece that landed at once, one
+/// rejected twice and one rejected and then failed on a check, both landed since, when its brief is asked
+/// for, then the dash answers its closing account and who checked it; each piece's account, with what it
+/// left undone; each piece that landed, in the order they did, with its criterion, its commit, when, and
+/// how many rejects came before; every failed attempt in its order, the plan's among them, with the reason
+/// its cause gives, so the check's holds nothing of the review whose changes were still owed; and each
+/// decision with who recorded it, its words whole and what replaced it. A run that is no clone's current
+/// one, or whose archive cannot be read, had the same come of it.
+#[test]
+fn the_brief_says_what_came_of_a_run() {
+    let words = "The list is drawn first.\n\nA reader looks there first.";
+    let records = || {
+        vec![
+            (0, our_start()),
+            (10, plan()),
+            (20, landed("plan")),
+            (
+                22,
+                sent_back(
+                    "critique",
+                    0,
+                    "reject",
+                    json!({"required": required(&["no piece draws the list"])}),
+                ),
+            ),
+            (30, landed("critique")),
+            (40, began_for("a", "the alpha view is drawn")),
+            (
+                41,
+                by(
+                    decision(json!({"id": "d-list", "summary": words})),
+                    "a/implementer#0",
+                ),
+            ),
+            (42, account("a", "")),
+            (43, began_for("b", "the beta view is drawn")),
+            (
+                44,
+                sent_back(
+                    "b",
+                    0,
+                    "reject",
+                    json!({
+                        "review_reason": "two things are wrong",
+                        "required": required(&["the list is empty", "the count is off"]),
+                    }),
+                ),
+            ),
+            (50, landed_at("a", "c-a")),
+            (51, began_for("c", "the gamma view is drawn")),
+            (
+                52,
+                sent_back(
+                    "c",
+                    0,
+                    "reject",
+                    json!({"required": required(&["the view is blank"])}),
+                ),
+            ),
+            (
+                53,
+                sent_back(
+                    "b",
+                    1,
+                    "reject",
+                    json!({"review_reason": "the count is still off"}),
+                ),
+            ),
+            (
+                54,
+                sent_back(
+                    "c",
+                    1,
+                    "gate:fmt",
+                    json!({
+                        "gate_evidence": ["fmt: one file is not formatted"],
+                        "review_reason": "the view is blank",
+                        "required": required(&["the view is blank"]),
+                    }),
+                ),
+            ),
+            (
+                55,
+                decision(json!({
+                    "id": "d-table", "summary": "A table, not a list.", "by": "operator",
+                    "supersedes": "d-list",
+                })),
+            ),
+            (56, account("c", "the legend")),
+            (57, account("b", "")),
+            (60, landed_at("c", "c-c")),
+            (61, landed_at("b", "c-b")),
+            (70, began("checkin")),
+            (71, closing()),
+            (72, unit_status("checkin", "reviewed")),
+            (73, landed_at("checkin", "c-checkin")),
+        ]
+    };
+    let landing = |unit: &str, view: &str, at: u64, rejects: u32| {
+        json!({
+            "unit": unit, "criterion": format!("the {view} view is drawn"),
+            "commit": format!("c-{unit}"), "at": FROM + at, "rejects": rejects,
+        })
+    };
+    let came = json!({
+        "closing": told_closing(json!({"by": "adjudicator"})),
+        "accounts": all(json!([
+            told_account("a", ""), told_account("c", "the legend"), told_account("b", ""),
+        ])),
+        "landed": all(json!([
+            landing("a", "alpha", 50, 0), landing("c", "gamma", 60, 1), landing("b", "beta", 61, 2),
+        ])),
+        "failed": all(json!([
+            attempt_failed("critique", 1, "reject", &["no piece draws the list"]),
+            attempt_failed("b", 1, "reject", &["the list is empty", "the count is off"]),
+            attempt_failed("c", 1, "reject", &["the view is blank"]),
+            attempt_failed("b", 2, "reject", &["the count is still off"]),
+            attempt_failed("c", 2, "gate:fmt", &["fmt"]),
+        ])),
+        "decisions": all(json!([
+            {"id": "d-list", "by": "implementer", "words": words, "replaced_by": "d-table"},
+            {"id": "d-table", "by": "operator", "words": "A table, not a list.", "replaced_by": null},
+        ])),
+    });
+    let unreadable = Archive::Unreadable {
+        reason: "no such file".to_string(),
+    };
+    for (gone, archive) in [("", Archive::Read), (OURS, unreadable)] {
+        assert_eq!(came_of(records(), gone, archive), came, "{gone:?} gone");
+    }
+}
+
+/// EACH PART OF WHAT CAME OF A RUN, of none, of some and of what cannot be read: given a run of which
+/// nothing came yet, when its brief is asked for, then each part is there with no entry; where a record of
+/// a part does not decode that part counts it, and holds the rest; and a run from before accounts says its
+/// accounts were not recorded. An account says whether it was checked and by whom. A landing taken back is
+/// none, and one of an earlier run's work names that work's commit. A failure's reason is the one its
+/// cause gives. A decision names who recorded it where anything says, and the first later one that
+/// replaced it; what is no decision of the run's, a question or a message say, is none.
+#[test]
+fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
+    let of_planned = |but: Value| {
+        let mut came = json!({
+            "closing": {"state": "not-yet"}, "accounts": all(json!([])), "landed": all(json!([])),
+            "failed": all(json!([])), "decisions": all(json!([])),
+        });
+        for (key, value) in but.as_object().unwrap() {
+            assert!(came.get(key).is_some(), "{key} is a part of what came");
+            came[key] = value.clone();
+        }
+        came
+    };
+    let one_unread = |entries: Value| json!({"entries": entries, "unread": 1});
+    let mut from_before = our_start();
+    from_before.meta.remove(META_ACCOUNTS);
+    let no_check_in = recorded(&[
+        ("plan", &[]),
+        ("critique", &["plan"]),
+        ("implement", &["critique"]),
+    ]);
+    let one_piece = json!({"units": ["a", "critique", "plan"], "planning": ["critique", "plan"]});
+    let earlier = json!({
+        "id": "a", "commit": "(review-only: no integrated artifact)",
+        "landed_from": {"unit": "u-old", "run": "run-old", "spec": "s", "commit": "c-old"},
+    });
+    let blank = json!({"required": required(&["", " \n"]), "review_reason": "\n"});
+    let mut counted = json!({"attempts": 2});
+    counted["refusal"] = json!("fatal: unmerged paths");
+    let conflict = json!({"gate_evidence": ["fmt: red"], "review_reason": "an old reject"});
+    let said = Saying {
+        text: "the list moves".to_string(),
+        about: BTreeSet::new(),
+        act: Act::Tells,
+    };
+    let ours = Stamp::of_clone(OURS, "host", None);
+    let none = BTreeMap::new();
+    let (_, message) = messages::sent(&said, &ours, None, None, &BTreeMap::new(), &none);
+    let found = Landed {
+        run: RUN.to_string(),
+        base: "main".to_string(),
+        commit: "c0ffee".to_string(),
+    };
+
+    // (the case, the run's records, what came of it but for what `of_planned` says)
+    let rows: Vec<(&str, Records, Value)> = vec![
+        ("nothing came yet", planned(vec![]), json!({})),
+        (
+            "one record of each part, none of which decodes",
+            planned(vec![
+                (40, ev(TYPE_UNIT_INTEGRATED, "{")),
+                (41, ev(TYPE_UNIT_FAILED, "{")),
+                (42, ev(TYPE_DECISION_MADE, "{")),
+            ]),
+            json!({
+                "accounts": one_unread(json!([])), "landed": one_unread(json!([])),
+                "failed": one_unread(json!([])), "decisions": one_unread(json!([])),
+            }),
+        ),
+        (
+            "records that do not decode beside some that do",
+            planned(vec![
+                (40, failed("a")),
+                (41, ev(TYPE_UNIT_FAILED, "{")),
+                (42, account("a", "")),
+                (43, ev(TYPE_DECISION_MADE, "{")),
+                (44, deciding("d", "")),
+                (45, ev(TYPE_UNIT_INTEGRATED, "{")),
+                (46, landed("a")),
+            ]),
+            json!({
+                "accounts": one_unread(json!([told_account("a", "")])),
+                "landed": one_unread(json!([bare_landing("a", 46, 1)])),
+                "failed": one_unread(json!([attempt_failed("a", 1, "reject", &[])])),
+                "decisions": one_unread(json!([decided("d", None, None)])),
+            }),
+        ),
+        (
+            "from before accounts",
+            [vec![(0, from_before)], planned(vec![])[1..].to_vec()].concat(),
+            json!({"closing": {"state": "not-recorded"}, "accounts": null}),
+        ),
+        (
+            "done, and no account written",
+            done(),
+            json!({
+                "closing": {"state": "not-written"},
+                "landed": all(json!([
+                    bare_landing("a", 40, 0), bare_landing("b", 41, 0), bare_landing("c", 42, 0),
+                ])),
+            }),
+        ),
+        (
+            "its closing account refused",
+            planned(vec![
+                (40, closing()),
+                (41, requested_spawn("checkin/adjudicator#0")),
+                (42, sent_back("checkin", 0, "reject", json!({}))),
+            ]),
+            json!({
+                "closing": told_closing(json!({"refused-by": "adjudicator"})),
+                "failed": all(json!([attempt_failed("checkin", 1, "reject", &[])])),
+            }),
+        ),
+        (
+            "its closing account not checked yet",
+            planned(vec![(40, closing())]),
+            json!({"closing": told_closing(json!("nobody"))}),
+        ),
+        (
+            "of one piece and no closing stage",
+            vec![
+                (0, start(RUN, OURS, "specs/9-views.md", &no_check_in)),
+                (10, ev_value(TYPE_DAG_RECORDED, one_piece)),
+                (20, landed("plan")),
+                (30, landed("critique")),
+                (40, began("a")),
+                (41, account("a", "the legend")),
+                (42, unit_status("a", "reviewed")),
+                (43, landed("a")),
+            ],
+            json!({
+                "closing": {
+                    "state": "one-piece", "account": told_account("a", "the legend"),
+                    "checked": {"by": "adjudicator"},
+                },
+                "accounts": all(json!([told_account("a", "the legend")])),
+                "landed": all(json!([bare_landing("a", 43, 0)])),
+            }),
+        ),
+        (
+            "a landing taken back, and one taken back and made again",
+            planned(vec![
+                (40, landed("a")),
+                (41, landed("b")),
+                (42, landed("c")),
+                (43, sent_back("a", 0, "reject", json!({}))),
+                (44, sent_back("b", 0, "reject", json!({}))),
+                (45, landed("b")),
+            ]),
+            json!({
+                "landed": all(json!([bare_landing("c", 42, 0), bare_landing("b", 45, 1)])),
+                "failed": all(json!([
+                    attempt_failed("a", 1, "reject", &[]), attempt_failed("b", 1, "reject", &[]),
+                ])),
+            }),
+        ),
+        (
+            "a piece an earlier run landed",
+            planned(vec![(40, ev_value(TYPE_UNIT_INTEGRATED, earlier))]),
+            json!({
+                "landed": all(json!([{
+                    "unit": "a", "criterion": "", "commit": "c-old", "at": FROM + 40, "rejects": 0,
+                }])),
+            }),
+        ),
+        (
+            "started twice",
+            planned(vec![
+                (40, landed("a")),
+                (50, our_start()),
+                (60, landed("b")),
+            ]),
+            json!({
+                "landed": all(json!([bare_landing("a", 40, 0), bare_landing("b", 60, 0)])),
+            }),
+        ),
+        (
+            "failed for each other cause",
+            planned(vec![
+                (40, sent_back("a", 4, "git-refused", counted)),
+                (41, sent_back("a", 5, "integrate-conflict", conflict)),
+                (42, sent_back("a", 6, "reject", blank)),
+                (
+                    43,
+                    ev_value(TYPE_UNIT_FAILED, json!({"id": "a", "attempts": 3})),
+                ),
+            ]),
+            json!({
+                "failed": all(json!([
+                    attempt_failed("a", 5, "git-refused", &["fatal: unmerged paths"]),
+                    attempt_failed("a", 6, "integrate-conflict", &[]),
+                    attempt_failed("a", 7, "reject", &[]),
+                    attempt_failed("a", 3, "unknown", &[]),
+                ])),
+            }),
+        ),
+        (
+            "decisions, each replaced, replacing or neither",
+            planned(vec![
+                // It names one recorded after it, which it cannot have replaced.
+                (40, by(deciding("early", "first"), "plan/implementer#0")),
+                (
+                    41,
+                    deciding("first", "").with_meta(META_ORCHESTRATOR, "docs"),
+                ),
+                (42, deciding("second", "first")),
+                (43, deciding("third", "second")),
+                (44, deciding("fourth", "first")),
+                (45, deciding("third", "third")),
+            ]),
+            json!({
+                "decisions": all(json!([
+                    decided("early", Some("implementer"), None),
+                    decided("first", Some("docs"), Some("second")),
+                    decided("second", None, Some("third")),
+                    decided("third", None, Some("third")),
+                    decided("fourth", None, None),
+                    decided("third", None, None),
+                ])),
+            }),
+        ),
+        (
+            "every other record a decision is made as",
+            planned(vec![
+                (40, decision(raising("q", "which?", &a_question()))),
+                (41, decision(answering("answer", "q", "go on"))),
+                (42, decision(claiming("claim", "q", a_harm()))),
+                (43, decision(obligation("owed", "one day"))),
+                (44, stamped(message, [RUN, OURS, "host", "docs"])),
+                (
+                    45,
+                    of_run(
+                        listening::choice(&"tag:docs".parse().unwrap(), true),
+                        RUN,
+                        OURS,
+                    ),
+                ),
+                (46, of_run(entry(&our_start(), &found), RUN, OURS)),
+            ]),
+            json!({}),
+        ),
+    ];
+    for (case, records, but) in rows {
+        assert_eq!(
+            came_of(records, "", Archive::Read),
+            of_planned(but),
+            "{case}"
+        );
     }
 }
 

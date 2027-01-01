@@ -19,8 +19,8 @@ use common::cli::{
     write_spec_project, ISOLATED_WORKER,
 };
 use common::fixtures::{
-    commit_definitions, critique_reject, ended_unmerged, ev_value, of_unit, requested_spawn,
-    temp_git_project_with_commit, unit_status,
+    closing_account, commit_definitions, critique_reject, ended_unmerged, ev_value, of_unit,
+    requested_spawn, temp_git_project_with_commit, unit_status, SAME_AS_BEFORE,
 };
 use common::served::served_console_body;
 use rigger::console::next::{next, Entry, Next, State, Tally};
@@ -87,7 +87,7 @@ fn after(events: &[Event], moment: &str) -> usize {
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
 /// the merge, the gate to pass, and the hold and the end of the run as its state; AND the run's brief, in
 /// the workflow the run itself recorded, holds the same entries and counts the one agent at work, and
-/// the built dash answers the finished run's with its figures; AND a console open on the run, sent each
+/// the built dash answers the finished run's with its figures and what came of it; AND a console open on the run, sent each
 /// record as it comes, answers and lists the same at each step, and again at each once the slider is
 /// stepped back to it.
 #[test]
@@ -116,6 +116,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             &json!({"id": id, "agent": "worker", "criterion": criterion, "needs": needs}),
         )
     };
+    let reject = critique_reject("decomposition-conflict", &["f-1"]);
     let arms = format!(
         r#"  *"Do the unit."*)
     case "$RIGGER_SPAWN" in
@@ -135,7 +136,6 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         alpha = propose("u-alpha", criteria[0], json!([])),
         beta = propose("u-beta", criteria[1], json!(["u-alpha"])),
         done = handed_over("done"),
-        reject = critique_reject("decomposition-conflict", &["f-1"]),
         bin = common::rigger_bin().display(),
     );
     let scratch = tempfile::tempdir().unwrap();
@@ -294,6 +294,21 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let (first, last) = (second(&events[0]), second(&events[events.len() - 1]));
     let release: RunReleased = (events[after(&events, "RunReleased") - 1].decode()).unwrap();
     let id = events[0].decode::<RunStarted>().unwrap().run;
+    let landed = |unit: &str, criterion: &str, rejects: u32| {
+        let landing = &events[after(&events, &format!("UnitIntegrated {unit}")) - 1];
+        let at = landing.valid_from.duration_since(UNIX_EPOCH).unwrap();
+        json!({
+            "unit": unit, "criterion": criterion, "at": at.as_secs(), "rejects": rejects,
+            "commit": landing.decode::<Value>().unwrap()["commit"],
+        })
+    };
+    // Its judge required nothing by name, so the reason is the judge's own words.
+    let rejected =
+        |unit: &str| json!({"unit": unit, "attempt": 1, "cause": "reject", "reasons": [reject]});
+    let account = |unit: &str| json!({"unit": unit, "summary": SAME_AS_BEFORE, "not_done": ""});
+    let mut closing = closing_account(&id, SAME_AS_BEFORE)["account"].take();
+    closing.as_object_mut().unwrap().remove("of");
+    closing["summary"] = json!(SAME_AS_BEFORE);
     let brief = json!({
         "latest": true,
         "archive": {"state": "absent"},
@@ -316,6 +331,15 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         "at_work": 0,
         "next": done,
         "unread": 0,
+        // The workflow declares no review of its closing stage.
+        "closing": {"state": "written", "account": closing, "checked": "nobody"},
+        "accounts": {"entries": [account("u-alpha"), account("u-beta")], "unread": 0},
+        "landed": {
+            "entries": [landed("u-alpha", criteria[0], 1), landed("u-beta", criteria[1], 0)],
+            "unread": 0,
+        },
+        "failed": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},
+        "decisions": {"entries": [], "unread": 0},
     });
     let route = format!("/api/console/run/brief?id={id}");
     assert_eq!(json_at(&served, &route), brief, "the finished run's brief");
