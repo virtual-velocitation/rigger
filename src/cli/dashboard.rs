@@ -177,7 +177,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // (`dash_read_whole_graph`), NOT the records around `graph_seeds(events)` the state
     // graph provider draws, so the overview and the seeded neighborhood reach any node the
     // projection holds - fixing the never-built-repo dead-end where an empty run-seed set collapsed
-    // the graph to `Graph::default()`. Read-only and per-request-open like the polled provider: the
+    // the graph to `Graph::default()`. Read-only, and opened anew for each request: the
     // dash still starts before the store exists, and an absent/empty graph degrades to an empty
     // result, never an error. Its own clones of the db path + identity, captured before the state
     // graph and polled providers below move the originals.
