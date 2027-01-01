@@ -3851,6 +3851,48 @@ mod tests {
         }
     }
 
+    /// A READER IS NOT DISTURBED BY A MOVE: an archive open to be read answers with the records it held
+    /// when it was opened, each once, after a move took its one block in and replaced it; opened anew it
+    /// answers with them all.
+    #[test]
+    fn an_archive_open_to_be_read_answers_as_it_was_while_a_move_replaces_its_block() {
+        use crate::test_support::positions_of;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("episodes.db");
+        let archive = archive.to_str().unwrap();
+        let log = Store::open(dir.path().join("events.db").to_str().unwrap()).unwrap();
+        let verdicts = [1, 2, 3].map(|n| Event::new("GateVerdict", vec![n]));
+        (log.append("proj-alpha-run", ExpectedRevision::Any, &verdicts)).unwrap();
+        let moves = |ended: &[Position]| {
+            let moved = log.archive_episodes(archive, "alpha", "run", ended);
+            assert_eq!(
+                moved.unwrap(),
+                Archived {
+                    moved: ended.len(),
+                    due: ended.len()
+                }
+            );
+        };
+        let read = |archive: &dyn EventStore| {
+            let all = archive.read_all(0, Direction::Forward, &Filter::default());
+            positions_of(&all.unwrap())
+        };
+        moves(&[1, 2]);
+
+        let open = open_archive(archive, None).unwrap();
+        let first = open.read_all_page(0, &Filter::default(), 1).unwrap();
+        moves(&[3]);
+
+        assert_eq!(positions_of(&first), [1]);
+        let rest = open.read_all_page(1, &Filter::default(), 9).unwrap();
+        assert_eq!(positions_of(&rest), [2]);
+        assert_eq!(read(open.as_ref()), [1, 2]);
+        assert_eq!(
+            read(open_archive(archive, None).unwrap().as_ref()),
+            [1, 2, 3]
+        );
+    }
+
     /// A READ WRITES NOTHING TO A FILE WITH NO TABLE, which a sealing stopped before its commit leaves:
     /// it is an archive with no record.
     #[test]

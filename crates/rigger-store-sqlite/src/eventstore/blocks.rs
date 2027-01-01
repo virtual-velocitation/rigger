@@ -1118,6 +1118,23 @@ mod tests {
         }
     }
 
+    /// A page goes on in the block the last one opened, and opens it no second time: overwritten in
+    /// between, that block still hands over the rest of its records.
+    #[test]
+    fn a_page_opens_no_block_the_last_one_had_open() {
+        let records = [1, 2, 3].map(|at| start(at, "a"));
+        let mut archive = empty();
+        reset(&mut archive, &records, ROOMY).unwrap();
+        let sealed = Sealed::of(archive, None).unwrap();
+        let page = |from| sealed.read_all_page(from, &Filter::default(), 1);
+        assert_eq!(page(0).unwrap(), records[..1]);
+        let damage = "UPDATE blocks SET frame = zeroblob(bytes_after)";
+        (sealed.archive.lock().unwrap().execute_batch(damage)).unwrap();
+        assert_eq!(page(1).unwrap(), records[1..2]);
+        assert_eq!(page(2).unwrap(), records[2..]);
+        assert!(page(0).is_err(), "a page from the start opens it again");
+    }
+
     /// A record is read whole: its place, type, id, stamps, both times to the nanosecond and its data,
     /// whatever bytes that is, an empty one and one of no text included.
     #[test]
