@@ -9,7 +9,7 @@
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
+//! ledger, its refusals of an account of a piece or a run, what a file's account reads as, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
@@ -352,6 +352,90 @@ pub const ACCOUNT_REFUSED_CLOSER: &str =
     "refusing to emit DecisionMade \"{id}\": its `account` is \
      of the run \"{run}\", and a run's closing account is recorded within that run by the session \
      that writes its check-in alone";
+
+/// FRAMING: the emit guard's refusal of an account whose answers about files cannot be read (spec 221),
+/// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const ACCOUNT_REFUSED_FILES: &str = "refusing to emit DecisionMade \"{id}\": the `files` of \
+     its `account` are not a list of answers, one for each file: its path, from the top of the \
+     repository as git names it, and exactly one of `account`, what the file is for; `holds`, true \
+     where the account that exists is still true; `no_longer`, which part of that account no longer \
+     holds and why; `only`, what you know of a file that has no account; `not_recorded`, true where \
+     you leave it without one; and `generated`, its own words that nobody writes it: {why}";
+
+/// FRAMING: what one answer of `files` lacks or has too much of, which fills `{why}` of
+/// [`ACCOUNT_REFUSED_FILES`]: its place in the list in `{at}` and the parse's words in `{why}`.
+pub const ACCOUNT_REFUSED_FILE: &str = "`files[{at}]`: {why}";
+
+/// FRAMING: what a file that has no account reads as (spec 221).
+pub const PART_NOT_RECORDED: &str = "account: not recorded";
+
+/// FRAMING: how the account that stands is called, in `{account}` of [`PART_WHOLE`], [`PART_ONLY`] and
+/// [`PART_GENERATED`] (spec 221).
+pub const PART_STANDS: &str = "account";
+
+/// FRAMING: how an account that is not on the main line is called, as [`PART_STANDS`] is.
+pub const PART_PENDING: &str = "pending account, not on the main line";
+
+/// FRAMING: how an account another replaced is called, as [`PART_STANDS`] is.
+pub const PART_REPLACED: &str = "earlier account, replaced";
+
+/// FRAMING: how each of the accounts is called of which [`PART_CANNOT_TELL`] says that none stands, as
+/// [`PART_STANDS`] is.
+pub const PART_UNORDERED: &str = "account that may be the latest";
+
+/// FRAMING: what a file reads as whose accounts have no order that git or a landing shows (spec 221).
+pub const PART_CANNOT_TELL: &str =
+    "account: none stands, since neither git nor a landing on record \
+     tells which of these is the latest on the main line";
+
+/// FRAMING: an account of what a file is for (spec 221): what it is in `{account}`, one of
+/// [`PART_STANDS`], [`PART_PENDING`], [`PART_REPLACED`] and [`PART_UNORDERED`], and its words in
+/// `{words}`.
+pub const PART_WHOLE: &str = "{account}: {words}";
+
+/// FRAMING: an account of what its writer knew of a file that had none, its slots as [`PART_WHOLE`]'s.
+pub const PART_ONLY: &str = "{account}, of what its writer knew of the file alone: {words}";
+
+/// FRAMING: what the writer of a file that nobody writes says of it, its slots as [`PART_WHOLE`]'s.
+pub const PART_GENERATED: &str = "{account}: generated, nobody writes this file: {words}";
+
+/// FRAMING: who wrote an account (spec 221): the session in `{by}`, its run in `{run}` and when in
+/// `{at}`.
+pub const PART_WRITTEN: &str = "  written by {by} in run {run} at {at}";
+
+/// FRAMING: who else reviewed an account, in `{who}` (spec 221).
+pub const PART_REVIEWED: &str = "  reviewed by {who}";
+
+/// FRAMING: who sent the work back that an account was written with, in `{who}` (spec 221).
+pub const PART_REFUSED: &str = "  refused by {who}";
+
+/// FRAMING: what is said of an account whose run's workflow declares no review (spec 221).
+pub const PART_REVIEW_UNDECLARED: &str =
+    "  not reviewed: the workflow of its run declares no review";
+
+/// FRAMING: what is said of an account whose run ended before it was reviewed (spec 221).
+pub const PART_REVIEW_ENDED: &str = "  not reviewed: its run ended before the review";
+
+/// FRAMING: what is said of an account whose review is still to come (spec 221).
+pub const PART_REVIEW_TO_COME: &str = "  not reviewed yet";
+
+/// FRAMING: what is said of an account that replaced another than the one its writer was given (spec
+/// 221): the piece that wrote that other in `{unit}` and its run in `{run}`.
+pub const PART_UNSEEN: &str = "  written without sight of the account it replaced, that of piece \
+     {unit} in run {run}";
+
+/// FRAMING: what is said of an account that replaced another where which one its writer was given could
+/// not be told (spec 221).
+pub const PART_SIGHT_UNTOLD: &str =
+    "  which account its writer was given could not be told when it was written";
+
+/// FRAMING: who said since that the account that stands still holds (spec 221), its slots as
+/// [`PART_WRITTEN`]'s.
+pub const PART_CONFIRMED: &str = "  confirmed by {by} in run {run} at {at}";
+
+/// FRAMING: the dispute standing on an account (spec 221): which part no longer holds and why in
+/// `{words}`, its other slots as [`PART_WRITTEN`]'s.
+pub const PART_DISPUTED: &str = "  no longer holds: {words} (said by {by} in run {run} at {at})";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
 /// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
@@ -964,8 +1048,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
 /// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
-/// run, then its three refusals of a landing with the runs one of those offers, then an open
+/// and of a spawn's record writing the ledger, then its refusals of an account of a piece or a
+/// run and of its answers about files, then what a file's account reads as, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
 /// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
@@ -1029,6 +1113,29 @@ pub fn prompt_groups() -> &'static [Group] {
             ACCOUNT_REFUSED_WRITER,
             ACCOUNT_REFUSED_CLOSING_SHAPE,
             ACCOUNT_REFUSED_CLOSER,
+            ACCOUNT_REFUSED_FILES,
+            ACCOUNT_REFUSED_FILE,
+        ],
+        "run::part_accounts::lines" => [
+            PART_NOT_RECORDED,
+            PART_STANDS,
+            PART_PENDING,
+            PART_REPLACED,
+            PART_UNORDERED,
+            PART_CANNOT_TELL,
+            PART_WHOLE,
+            PART_ONLY,
+            PART_GENERATED,
+            PART_WRITTEN,
+            PART_REVIEWED,
+            PART_REFUSED,
+            PART_REVIEW_UNDECLARED,
+            PART_REVIEW_ENDED,
+            PART_REVIEW_TO_COME,
+            PART_UNSEEN,
+            PART_SIGHT_UNTOLD,
+            PART_CONFIRMED,
+            PART_DISPUTED,
         ],
         "run::landing::refuse_emit" => [
             LANDING_REFUSED_SHAPE,

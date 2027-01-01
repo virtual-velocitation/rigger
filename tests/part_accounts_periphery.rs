@@ -1,0 +1,940 @@
+//! Periphery for spec 221's account of a file: GIVEN runs whose writers recorded through `rigger emit`
+//! what they say of the files their pieces changed, WHEN a person asks `rigger graph --show <path>` or an
+//! agent the `show` of `rigger_graph`, THEN both are told the same: the account that stands on the main
+//! line with who wrote, reviewed, confirmed and disputes it, those pending and those replaced, or that
+//! none is recorded, whether or not the graph holds the file; and what an emit that carries such answers
+//! is refused for, and what it records with each of them.
+
+use crate::common;
+use common::cli::{
+    append_whole_events, handed, landed_as, project_of_agents, project_on_main, read_run_events,
+    run_on_arms, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash, work_on, NO_SPEC_ITEM,
+};
+use common::fixtures::{
+    ev_value, git_answer, git_ok_with_identity, git_out, piece_account, stamped,
+};
+use common::mcp::McpSession;
+
+use rigger::config::{ReviewPanel, Stage};
+use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::eventstore::{utc, Event, META_REPLAY_KEY};
+use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS};
+use rigger::run::{RunStarted, META_RUN_ID};
+use rigger::spawn::{
+    attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
+use rigger_domain::prompt_surface::{
+    fill, ACCOUNT_REFUSED_FILES, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED,
+    PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED,
+    PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS,
+    PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+};
+use rigger_domain::run::workflow::RecordedStage;
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// The file most runs here write of. No project here holds it, so the graph has no node of it.
+const FILE: &str = "data/rates.dat";
+
+/// What an account says is recorded of which one existed for its writer, where that could not be told.
+const UNTOLD: &str = "could not be told";
+
+/// A run of a clone, whose records the test appends as its driver makes them, and whose writers record
+/// their accounts through `rigger emit`.
+struct Run<'p> {
+    root: &'p Path,
+    id: &'p str,
+    clone: &'p str,
+}
+
+impl<'p> Run<'p> {
+    /// The run `id` of the clone at `clone`, on the base `on`, whose pieces `panel` reviews.
+    fn on(root: &'p Path, [id, clone]: [&'p str; 2], on: &str, panel: ReviewPanel) -> Self {
+        let stage = |unit: &str| RecordedStage {
+            name: unit.to_string(),
+            stage: Stage {
+                agent: "worker".to_string(),
+                review: panel.clone(),
+                ..Stage::default()
+            },
+            test_author: String::new(),
+        };
+        let started = RunStarted {
+            run: id.to_string(),
+            base: on.to_string(),
+            base_tip: git_out(root, &["rev-parse", "main"]),
+            workflow: serde_json::to_string(&["u", "v", "w", "x"].map(stage)).unwrap(),
+            ..RunStarted::default()
+        };
+        let run = Run { root, id, clone };
+        run.records([started.to_event().unwrap()]);
+        run
+    }
+
+    /// The run `id` of a clone of its own, on `main`, whose pieces a lens and a judge review.
+    fn of(root: &'p Path, id: &'p str) -> Self {
+        Run::on(root, [id, id], "main", judged())
+    }
+
+    /// Whose the records of this run are.
+    fn whose(&self) -> [&'p str; 4] {
+        [self.id, self.clone, "another-machine", "ann"]
+    }
+
+    /// Append `events`, each as this run's.
+    fn records(&self, events: impl IntoIterator<Item = Event>) {
+        let events: Vec<Event> = (events.into_iter())
+            .map(|event| stamped(event, self.whose()))
+            .collect();
+        append_whole_events(self.root, &events);
+    }
+
+    /// The writer `spawn` records its piece's account with `files`, and the record that is.
+    fn tells(&self, spawn: &str, files: Value) -> Event {
+        let mut account = piece_account(unit_of(spawn).unwrap(), "It works now.", "");
+        account["account"]["files"] = files;
+        let envs = handed(self.whose(), spawn);
+        let emit = ["emit", TYPE_DECISION_MADE, &account.to_string()];
+        run_rigger_envs_ok(self.root, &emit, &envs);
+        read_run_events(self.root).pop().unwrap()
+    }
+
+    /// The hand-back of the writer `spawn` is taken.
+    fn hands_back(&self, spawn: &str) {
+        let (unit, attempt) = (unit_of(spawn).unwrap(), attempt_of(spawn));
+        self.records([
+            ev_value(TYPE_UNIT_STARTED, json!({"id": unit})),
+            result_of(spawn),
+            status(unit, "green", attempt),
+        ]);
+    }
+
+    /// The judge is asked for its verdict on what `spawn` handed back, and gives it.
+    fn is_judged(&self, spawn: &str) {
+        let (unit, attempt) = (unit_of(spawn).unwrap(), attempt_of(spawn));
+        let judge = format!("{unit}/adjudicator#{attempt}");
+        let asked = SpawnRequest {
+            id: judge.clone(),
+            unit: unit.to_string(),
+            ..SpawnRequest::default()
+        };
+        let asked = ev_value(TYPE_SPAWN_REQUESTED, serde_json::to_value(asked).unwrap());
+        self.records([asked, result_of(&judge)]);
+    }
+
+    /// The judge approves what `spawn` handed back.
+    fn is_approved(&self, spawn: &str) {
+        self.is_judged(spawn);
+        self.records([status(
+            unit_of(spawn).unwrap(),
+            "reviewed",
+            attempt_of(spawn),
+        )]);
+    }
+
+    /// The judge sends back what `spawn` handed back.
+    fn is_sent_back(&self, spawn: &str) {
+        self.is_judged(spawn);
+        self.fails(spawn, "reject");
+    }
+
+    /// The attempt `spawn` handed back in fails for `cause`.
+    fn fails(&self, spawn: &str, cause: &str) {
+        let (unit, attempt) = (unit_of(spawn).unwrap(), attempt_of(spawn));
+        let failed =
+            json!({"id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": cause});
+        self.records([ev_value(TYPE_UNIT_FAILED, failed)]);
+    }
+
+    /// The branch this run's work is on.
+    fn item(&self) -> String {
+        format!("rigger/item/{}", self.id)
+    }
+
+    /// The piece `unit` lands on the run's branch, which is then at the commit answered.
+    fn lands(&self, unit: &str) -> String {
+        let at = |rev: &str| git_answer(self.root, &["rev-parse", "--verify", "-q", rev]);
+        let before = at(&self.item()).or_else(|| at("main")).unwrap();
+        let commit = work_on(self.root, &self.item(), &format!("{}-{unit}", self.id));
+        self.records(landed_as(unit, &commit, &before));
+        commit
+    }
+
+    /// The piece `unit` whole: its writer tells `files` and hands it back, the judge approves it and it
+    /// lands on the run's branch. The record its account is.
+    fn builds(&self, unit: &str, files: Value) -> Event {
+        let spawn = format!("{unit}/implementer#0");
+        let told = self.tells(&spawn, files);
+        self.hands_back(&spawn);
+        self.is_approved(&spawn);
+        self.lands(unit);
+        told
+    }
+
+    /// The main line takes all this run landed by one squash, and is then at the commit answered.
+    fn reaches_main(&self) -> String {
+        squash(self.root, &self.item())
+    }
+
+    /// This run's landing is recorded by hand, found with `main` at `commit`.
+    fn is_landed_by_hand(&self, commit: &str) {
+        let landed = json!({"run": self.id, "base": "main", "commit": commit});
+        let record = json!({"id": format!("landed-{}", self.id), "summary": "", "landed": landed});
+        run_rigger_ok(
+            self.root,
+            &["emit", TYPE_DECISION_MADE, &record.to_string()],
+        );
+    }
+}
+
+/// The result of the session `spawn`.
+fn result_of(spawn: &str) -> Event {
+    ev_value(TYPE_SPAWN_RESULT, json!({"id": spawn, "output": "done"}))
+}
+
+/// The mark that `unit` came to `status` in its attempt `attempt`.
+fn status(unit: &str, status: &str, attempt: u32) -> Event {
+    ev_value(TYPE_UNIT_STATUS, json!({"id": unit, "status": status}))
+        .with_meta(META_REPLAY_KEY, &format!("{unit}/{status}#{attempt}"))
+}
+
+/// A panel of a lens whose judge decides.
+fn judged() -> ReviewPanel {
+    ReviewPanel {
+        lenses: vec!["lens".to_string()],
+        adjudicator: "judge".to_string(),
+        ..ReviewPanel::default()
+    }
+}
+
+/// The one answer that `FILE` is for what `words` say.
+fn is_for(words: &str) -> Value {
+    json!([{"path": FILE, "account": words}])
+}
+
+/// What a person at a terminal reads of what the file `path` of `root` is for, the same as an agent does.
+fn read(root: &Path, path: &str) -> Vec<String> {
+    let printed = run_rigger_ok(root, &["graph", "--show", path]);
+    let account = (printed.lines()).skip_while(|line| !line.starts_with(PART_STANDS));
+    let account: Vec<String> = account.map(str::to_string).collect();
+    let mut session = McpSession::start(root);
+    let answer = session.graph_tool(json!({"show": path}));
+    session.finish_cleanly();
+    assert_eq!(answer["account"], json!(account), "{path}: {answer}");
+    account
+}
+
+/// `text` of who told `words` in `record`.
+fn said(text: &str, record: &Event, words: &str) -> String {
+    let at = utc(record.recorded_at);
+    let of = |key: &str| record.meta[key].as_str();
+    let slots = [
+        ("by", of(META_SPAWN)),
+        ("run", of(META_RUN_ID)),
+        ("at", &at),
+        ("words", words),
+    ];
+    fill(text, &slots)
+}
+
+/// How the account of `words` reads that `record` holds: called `called`, in the form `form`, and with
+/// `more` said of it.
+fn account(called: &str, form: &str, words: &str, record: &Event, more: &[String]) -> Vec<String> {
+    let head = fill(form, &[("account", called), ("words", words)]);
+    let written = said(PART_WRITTEN, record, "");
+    [&[head, written], more].concat()
+}
+
+/// That the judge approved it, and that the judge sent it back.
+fn approved() -> String {
+    fill(PART_REVIEWED, &[("who", "judge")])
+}
+fn refused() -> String {
+    fill(PART_REFUSED, &[("who", "judge")])
+}
+
+/// That it was written without sight of the account of the piece `unit` of the run `run`.
+fn unseen([unit, run]: [&str; 2]) -> String {
+    fill(PART_UNSEEN, &[("unit", unit), ("run", run)])
+}
+
+/// What no account stands of, followed by `others`.
+fn none_recorded(others: &[Vec<String>]) -> Vec<String> {
+    [vec![PART_NOT_RECORDED.to_string()], others.concat()].concat()
+}
+
+/// What `record` holds of which account existed for its writer, for each of its answers.
+fn existed(record: &Event) -> Vec<Value> {
+    let record: Value = record.decode().unwrap();
+    let files = record["account"]["files"].as_array().unwrap();
+    files.iter().map(|answer| answer["over"].clone()).collect()
+}
+
+/// That the account of the piece `unit` of the run `run` existed for a writer.
+fn that_of([unit, run]: [&str; 2]) -> Value {
+    json!({"account": {"run": run, "unit": unit}})
+}
+
+/// Move what ended runs leave to the archive, the clone at `clone` having started another run since.
+fn reset_runs(root: &Path, clone: &str) {
+    Run::on(root, ["the-next", clone], "main", judged());
+    run_rigger_ok(root, &["reset", "--runs"]);
+    let kept = read_run_events(root);
+    let asked = kept.iter().any(|e| e.type_ == TYPE_SPAWN_REQUESTED);
+    assert!(
+        !asked,
+        "premise: no request of an ended run is on the log yet"
+    );
+}
+
+/// GIVEN a run whose piece says of five files what each is for, what it knew of it, that nobody writes it
+/// or that it leaves it without an account, WHEN that run is on the main line, THEN each reads so at a
+/// terminal and to an agent alike, a file the graph holds and one it holds no node of; a file nobody ever
+/// spoke of reads "not recorded"; and a path that is no file, and a definition, are answered as they
+/// were.
+#[test]
+fn a_file_is_told_what_it_is_for_whether_or_not_the_graph_holds_it() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    for file in ["src/held.rs", "src/silent.rs", "silent.dat"] {
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(file), "pub fn work_on() {}\n").unwrap();
+        git_ok_with_identity(root, &["add", file]);
+    }
+    git_ok_with_identity(root, &["commit", "-q", "-m", "the code"]);
+    let run = Run::of(root, "r");
+    let files = json!([
+        {"path": "src/held.rs", "account": "It asks\nfor work."},
+        {"path": FILE, "account": "The rates we charge."},
+        {"path": "data/part.dat", "only": "It is read at the start."},
+        {"path": "data/made.dat", "generated": "Made by make. Do not edit."},
+        {"path": "data/left.dat", "not_recorded": true},
+    ]);
+    let told = run.builds("u", files);
+    assert_eq!(existed(&told), vec![json!("none"); 5]);
+
+    let pending = |form: &str, words: &str| {
+        none_recorded(&[account(PART_PENDING, form, words, &told, &[approved()])])
+    };
+    assert_eq!(
+        read(root, FILE),
+        pending(PART_WHOLE, "The rates we charge.")
+    );
+
+    run.reaches_main();
+    let stands = |form: &str, words: &str| account(PART_STANDS, form, words, &told, &[approved()]);
+    let cases = [
+        ("src/held.rs", stands(PART_WHOLE, "It asks for work.")),
+        (FILE, stands(PART_WHOLE, "The rates we charge.")),
+        (
+            "data/part.dat",
+            stands(PART_ONLY, "It is read at the start."),
+        ),
+        (
+            "data/made.dat",
+            stands(PART_GENERATED, "Made by make. Do not edit."),
+        ),
+        ("data/left.dat", none_recorded(&[])),
+        ("src/silent.rs", none_recorded(&[])),
+        ("silent.dat", none_recorded(&[])),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(read(root, path), expected, "{path}");
+    }
+
+    let mut session = McpSession::start(root);
+    for no_file in ["src/hled.rs", "src/held.rs::work_on"] {
+        let printed = run_rigger_ok(root, &["graph", "--show", no_file]);
+        let told = (printed.lines()).any(|line| line.starts_with(PART_STANDS));
+        assert!(!told, "{no_file}: {printed}");
+        let answer = session.graph_tool(json!({"show": no_file}));
+        assert_eq!(answer.get("account"), None, "{no_file}: {answer}");
+    }
+    session.finish_cleanly();
+}
+
+/// GIVEN a piece that was sent back and attempted again, whose builder told its account once more in its
+/// meeting, and one whose last session has not handed back, WHEN its file is asked for, THEN it reads by
+/// its last hand-back alone, as told last in the meeting; a file only the first attempt spoke of reads
+/// "not recorded"; and after `rigger reset --runs` the answers are the same.
+#[test]
+fn a_piece_reads_by_its_last_hand_back_and_what_its_builder_told_in_the_meeting_since() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let dropped = "data/dropped.dat";
+    let both = json!([
+        {"path": FILE, "account": "As it was first."},
+        {"path": dropped, "account": "Made by the first attempt."},
+    ]);
+    let first = run.tells("u/implementer#0", both);
+    assert_eq!(read(root, FILE), none_recorded(&[]), "not handed back");
+    run.hands_back("u/implementer#0");
+    run.is_sent_back("u/implementer#0");
+    let words = "Made by the first attempt.";
+    let sent_back = account(PART_PENDING, PART_WHOLE, words, &first, &[refused()]);
+    assert_eq!(read(root, dropped), none_recorded(&[sent_back]));
+
+    run.tells("u/implementer#1", is_for("As the second attempt has it."));
+    run.hands_back("u/implementer#1");
+    let last = run.tells("u/implementer#1~turn1", is_for("As the meeting left it."));
+    run.is_approved("u/implementer#1");
+    run.lands("u");
+    run.reaches_main();
+
+    let other = Run::of(root, "going");
+    let over = other.tells("u/implementer#0", is_for("As another has it."));
+    other.hands_back("u/implementer#0");
+    assert_eq!(existed(&over), [that_of(["u", "r"])]);
+    let to_come = PART_REVIEW_TO_COME.to_string();
+    let expected = [
+        account(
+            PART_STANDS,
+            PART_WHOLE,
+            "As the meeting left it.",
+            &last,
+            &[approved()],
+        ),
+        account(
+            PART_PENDING,
+            PART_WHOLE,
+            "As another has it.",
+            &over,
+            &[to_come],
+        ),
+    ]
+    .concat();
+    for when in ["before", "after"] {
+        assert_eq!(read(root, FILE), expected, "{when} the reset");
+        assert_eq!(read(root, dropped), none_recorded(&[]), "{when} the reset");
+        if when == "before" {
+            reset_runs(root, "r");
+        }
+    }
+}
+
+/// GIVEN two pieces of one run that both wrote a file's account, the one that landed first having told
+/// its account again after the other told its own, WHEN the run reaches the main line in one squash, THEN
+/// the later to land stands, and says that it was written without sight of the one it replaced.
+#[test]
+fn of_two_pieces_of_a_run_the_later_to_land_stands() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let later = run.tells("v/implementer#0", is_for("As v has it."));
+    run.tells("u/implementer#0", is_for("As u had it."));
+    run.hands_back("u/implementer#0");
+    run.hands_back("v/implementer#0");
+    let earlier = run.tells("u/implementer#0~turn1", is_for("As u has it."));
+    for unit in ["u", "v"] {
+        run.is_approved(&format!("{unit}/implementer#0"));
+        run.lands(unit);
+    }
+    run.reaches_main();
+
+    let more = [approved(), unseen(["u", "r"])];
+    let expected = [
+        account(PART_STANDS, PART_WHOLE, "As v has it.", &later, &more),
+        account(
+            PART_REPLACED,
+            PART_WHOLE,
+            "As u has it.",
+            &earlier,
+            &[approved()],
+        ),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), expected);
+}
+
+/// GIVEN two runs of two clones that each wrote a file's account, WHEN they reach the main line in the
+/// order they started or in the other, and one look of `rigger watch` finds both or none ever looks, THEN
+/// the later on the main line stands and the other reads as replaced.
+#[test]
+fn of_two_runs_the_later_on_the_main_line_stands_whichever_started_first() {
+    for (watched, order) in [
+        (true, ["one", "two"]),
+        (true, ["two", "one"]),
+        (false, ["one", "two"]),
+        (false, ["two", "one"]),
+    ] {
+        let case = format!("{order:?}, watched: {watched}");
+        let (dir, _) = project_on_main();
+        let root = dir.path();
+        let runs = ["one", "two"].map(|id| Run::of(root, id));
+        let told = runs.each_ref().map(|run| {
+            let words = format!("As {} has it.", run.id);
+            (run.id, run.builds("u", is_for(&words)), words)
+        });
+        for id in order {
+            runs.iter().find(|run| run.id == id).unwrap().reaches_main();
+        }
+        if watched {
+            run_rigger_ok(root, &["watch", "--once"]);
+        }
+        let landed = read_run_events(root);
+        let landed = (landed.iter()).filter_map(|e| e.decode::<Value>()?.get("landed").cloned());
+        assert_eq!(landed.count(), if watched { 2 } else { 0 }, "{case}");
+
+        let [(_, earlier, was), (_, later, is)] =
+            order.map(|id| told.iter().find(|(of, ..)| *of == id).unwrap());
+        let more = [approved(), unseen(["u", order[0]])];
+        let expected = [
+            account(PART_STANDS, PART_WHOLE, is, later, &more),
+            account(PART_REPLACED, PART_WHOLE, was, earlier, &[approved()]),
+        ]
+        .concat();
+        assert_eq!(read(root, FILE), expected, "{case}");
+    }
+}
+
+/// GIVEN two runs whose landings a person recorded by hand, each with work git does not show, WHEN the
+/// file both wrote of is asked for, THEN both accounts are given and neither stands; an answer emitted
+/// then, as one emitted while git cannot read the other's base, is taken and recorded as one of which it
+/// could not be told which account existed, and its `holds` confirms nothing; and an account written so
+/// that is the latest on the main line stands, saying that.
+#[test]
+fn where_the_order_cannot_be_told_none_stands_and_an_answer_is_taken_all_the_same() {
+    let (dir, start) = project_on_main();
+    let root = dir.path();
+    let [one, two] = ["one", "two"].map(|id| {
+        let run = Run::of(root, id);
+        let told = run.builds("u", is_for(&format!("As {id} has it.")));
+        run.is_landed_by_hand(&start);
+        told
+    });
+    let either = |record: &Event, words: &str| {
+        account(PART_UNORDERED, PART_WHOLE, words, record, &[approved()])
+    };
+    let unordered = [
+        vec![PART_CANNOT_TELL.to_string()],
+        either(&two, "As two has it."),
+        either(&one, "As one has it."),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), unordered);
+
+    let holds = Run::of(root, "holds");
+    let held = holds.builds("u", json!([{"path": FILE, "holds": true}]));
+    assert_eq!(existed(&held), [UNTOLD]);
+    holds.reaches_main();
+    assert_eq!(read(root, FILE), unordered);
+
+    let last = Run::of(root, "last");
+    let written = last.builds("u", is_for("As it is now."));
+    assert_eq!(existed(&written), [UNTOLD]);
+    last.reaches_main();
+    let more = [approved(), PART_SIGHT_UNTOLD.to_string()];
+    let replaced = |record: &Event, words: &str| {
+        account(PART_REPLACED, PART_WHOLE, words, record, &[approved()])
+    };
+    let expected = [
+        account(PART_STANDS, PART_WHOLE, "As it is now.", &written, &more),
+        replaced(&two, "As two has it."),
+        replaced(&one, "As one has it."),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), expected);
+}
+
+/// GIVEN a run on a base this clone does not hold, WHEN another's writer confirms or disputes the account
+/// it wrote, THEN the answer is taken and recorded as one of which it could not be told which account
+/// existed; and WHEN git shows both on their bases, THEN that account stands, neither confirmed nor
+/// disputed.
+#[test]
+fn an_answer_given_while_git_fails_neither_confirms_nor_disputes() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let apart = Run::on(root, ["apart", "apart"], "release", judged());
+    let told = apart.builds("u", is_for("The rates we charge."));
+    let run = Run::of(root, "r");
+    let held = run.builds("u", json!([{"path": FILE, "holds": true}]));
+    let disputed = run.builds("v", json!([{"path": FILE, "no_longer": "They moved."}]));
+    for answer in [&held, &disputed] {
+        assert_eq!(existed(answer), [UNTOLD]);
+    }
+    let cannot_tell = [
+        vec![PART_CANNOT_TELL.to_string()],
+        account(
+            PART_UNORDERED,
+            PART_WHOLE,
+            "The rates we charge.",
+            &told,
+            &[approved()],
+        ),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), cannot_tell);
+
+    run.reaches_main();
+    git_ok_with_identity(root, &["branch", "release", &apart.item()]);
+    let stands = account(
+        PART_STANDS,
+        PART_WHOLE,
+        "The rates we charge.",
+        &told,
+        &[approved()],
+    );
+    assert_eq!(read(root, FILE), stands);
+}
+
+/// GIVEN a run that landed three pieces and handed the fourth back, for its gates or because its reviewers
+/// sent it back, WHEN a person merges the run's branch by hand, and the fourth's own too, THEN the three
+/// accounts stand and the fourth's is pending, saying who refused it where somebody did; and after
+/// `rigger reset --runs` the answers are the same.
+#[test]
+fn a_piece_handed_back_is_pending_though_its_run_was_merged_by_hand() {
+    for (cause, why) in [
+        ("reject", refused()),
+        ("gate-red", PART_REVIEW_ENDED.to_string()),
+    ] {
+        let (dir, _) = project_on_main();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        let of = |unit: &str| json!([{"path": format!("data/{unit}.dat"), "account": unit}]);
+        let landed = ["u", "v", "w"].map(|unit| (unit, run.builds(unit, of(unit))));
+        let writer = "x/implementer#0";
+        let handed_back = run.tells(writer, of("x"));
+        run.hands_back(writer);
+        if cause == "reject" {
+            run.is_judged(writer);
+        }
+        run.fails(writer, cause);
+        run.records([ev_value(TYPE_UNIT_ESCALATED, json!({"id": "x"}))]);
+        run.reaches_main();
+        work_on(root, "rigger/unit/x", "x-apart");
+        squash(root, "rigger/unit/x");
+
+        let pending = account(PART_PENDING, PART_WHOLE, "x", &handed_back, &[why]);
+        for when in ["before", "after"] {
+            for (unit, told) in &landed {
+                let stands = account(PART_STANDS, PART_WHOLE, unit, told, &[approved()]);
+                let path = format!("data/{unit}.dat");
+                assert_eq!(read(root, &path), stands, "{cause}, {when} the reset");
+            }
+            let fourth = read(root, "data/x.dat");
+            let expected = none_recorded(std::slice::from_ref(&pending));
+            assert_eq!(fourth, expected, "{cause}, {when} the reset");
+            if when == "before" {
+                reset_runs(root, "r");
+            }
+        }
+    }
+}
+
+/// GIVEN a piece that landed in its run and was taken back there, WHEN the run reaches the main line, THEN
+/// that piece's account does not stand and another's does.
+#[test]
+fn an_account_of_a_piece_taken_back_in_its_run_does_not_stand() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let taken = run.builds("u", is_for("As u has it."));
+    let commit = git_out(root, &["rev-parse", &run.item()]);
+    let failed = json!({"id": "u", "attempts": 1, "attempt": 0, "cause": "compensated"});
+    let failed = ev_value(TYPE_UNIT_FAILED, failed);
+    run.records([failed.with_meta("compensated_commits", &commit)]);
+    let kept = run.builds(
+        "v",
+        json!([{"path": "data/v.dat", "account": "As v has it."}]),
+    );
+    run.reaches_main();
+
+    let pending = account(
+        PART_PENDING,
+        PART_WHOLE,
+        "As u has it.",
+        &taken,
+        &[approved()],
+    );
+    assert_eq!(read(root, FILE), none_recorded(&[pending]));
+    let stands = account(
+        PART_STANDS,
+        PART_WHOLE,
+        "As v has it.",
+        &kept,
+        &[approved()],
+    );
+    assert_eq!(read(root, "data/v.dat"), stands);
+}
+
+/// GIVEN a file with an account on the main line and a run whose first piece wrote it anew, WHEN its
+/// second says that the account holds, which part of it no longer does, or writes its own, THEN that is
+/// of the first piece's account and not of the one on the main line: it confirms it, disputes it, or
+/// replaces it with nothing said of a want of sight.
+#[test]
+fn a_piece_answers_for_the_account_an_earlier_piece_of_its_run_wrote() {
+    let answers = [
+        json!([{"path": FILE, "holds": true}]),
+        json!([{"path": FILE, "no_longer": "The rates moved."}]),
+        is_for("As v has it."),
+    ];
+    for (at, answer) in answers.into_iter().enumerate() {
+        let (dir, _) = project_on_main();
+        let root = dir.path();
+        let before = Run::of(root, "before");
+        let first = before.builds("u", is_for("As it was."));
+        before.reaches_main();
+        let run = Run::of(root, "r");
+        let anew = run.builds("u", is_for("As u has it."));
+        let second = run.builds("v", answer);
+        run.reaches_main();
+        assert_eq!(existed(&first), ["none"]);
+        assert_eq!(existed(&anew), [that_of(["u", "before"])]);
+        assert_eq!(existed(&second), [that_of(["u", "r"])]);
+
+        let replaced = |words: &str, record: &Event| {
+            account(PART_REPLACED, PART_WHOLE, words, record, &[approved()])
+        };
+        let of_u = |more: String| {
+            let more = [approved(), more];
+            account(PART_STANDS, PART_WHOLE, "As u has it.", &anew, &more)
+        };
+        let expected = match at {
+            0 => of_u(said(PART_CONFIRMED, &second, "")),
+            1 => of_u(said(PART_DISPUTED, &second, "The rates moved.")),
+            _ => {
+                let own = account(
+                    PART_STANDS,
+                    PART_WHOLE,
+                    "As v has it.",
+                    &second,
+                    &[approved()],
+                );
+                [own, replaced("As u has it.", &anew)].concat()
+            }
+        };
+        let expected = [expected, replaced("As it was.", &first)].concat();
+        assert_eq!(read(root, FILE), expected, "{at}");
+    }
+}
+
+/// GIVEN an account on the main line that no watch has found yet, WHEN a writer says that it holds, THEN
+/// that confirms it, before the watch looks and after; and WHEN another account came to stand between an
+/// answer and its landing, THEN a `holds` given for the one before confirms nothing, and an account
+/// written over it says that it was written without sight of the other.
+#[test]
+fn an_answer_is_of_the_account_that_stood_when_it_was_given() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let one = Run::of(root, "one");
+    let first = one.builds("u", is_for("As one has it."));
+    one.reaches_main();
+    let confirms = Run::of(root, "confirms");
+    let held = confirms.builds("u", json!([{"path": FILE, "holds": true}]));
+    confirms.reaches_main();
+    assert_eq!(existed(&held), [that_of(["u", "one"])]);
+    let confirmed = [approved(), said(PART_CONFIRMED, &held, "")];
+    let stands = account(
+        PART_STANDS,
+        PART_WHOLE,
+        "As one has it.",
+        &first,
+        &confirmed,
+    );
+    assert_eq!(read(root, FILE), stands);
+    run_rigger_ok(root, &["watch", "--once"]);
+    assert_eq!(read(root, FILE), stands, "once the watch found it");
+
+    let late = Run::of(root, "late");
+    late.builds("u", json!([{"path": FILE, "holds": true}]));
+    let unaware = Run::of(root, "unaware");
+    let last = unaware.builds("u", is_for("As the last has it."));
+    let two = Run::of(root, "two");
+    let second = two.builds("u", is_for("As two has it."));
+    two.reaches_main();
+    late.reaches_main();
+    let replaced = |words: &str, record: &Event| {
+        account(PART_REPLACED, PART_WHOLE, words, record, &[approved()])
+    };
+    let expected = [
+        account(
+            PART_STANDS,
+            PART_WHOLE,
+            "As two has it.",
+            &second,
+            &[approved()],
+        ),
+        replaced("As one has it.", &first),
+    ]
+    .concat();
+    let pending = account(
+        PART_PENDING,
+        PART_WHOLE,
+        "As the last has it.",
+        &last,
+        &[approved()],
+    );
+    let (stands, rest) = expected.split_at(3);
+    assert_eq!(read(root, FILE), [stands, &pending, rest].concat());
+
+    unaware.reaches_main();
+    let more = [approved(), unseen(["u", "two"])];
+    let expected = [
+        account(PART_STANDS, PART_WHOLE, "As the last has it.", &last, &more),
+        replaced("As two has it.", &second),
+        replaced("As one has it.", &first),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), expected);
+}
+
+/// GIVEN an account nobody else reviewed or a meeting did, WHEN its file is asked for, THEN it says why
+/// nobody did, that the workflow declares no review or that the run ended before it, or names the
+/// meeting's reviewers.
+#[test]
+fn an_account_says_who_reviewed_it_or_why_nobody_did() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let none = Run::on(root, ["none", "none"], "main", ReviewPanel::default());
+    let writer = "u/implementer#0";
+    let unreviewed = none.tells(writer, json!([{"path": "data/none.dat", "account": "a"}]));
+    none.hands_back(writer);
+    none.lands("u");
+    none.reaches_main();
+
+    let met = Run::of(root, "met");
+    let settled = met.tells(writer, json!([{"path": "data/met.dat", "account": "b"}]));
+    met.hands_back(writer);
+    let reviewed =
+        json!({"id": "u", "status": "reviewed", "evidence": {"settled": "lens, hunter"}});
+    met.records([ev_value(TYPE_UNIT_STATUS, reviewed)]);
+    met.lands("u");
+    met.reaches_main();
+
+    let ended = Run::of(root, "ended");
+    let cut_short = ended.tells(writer, json!([{"path": "data/ended.dat", "account": "c"}]));
+    ended.hands_back(writer);
+    Run::on(root, ["since", "ended"], "main", judged());
+
+    let met = fill(PART_REVIEWED, &[("who", "lens, hunter")]);
+    let undeclared = PART_REVIEW_UNDECLARED.to_string();
+    let too_late = PART_REVIEW_ENDED.to_string();
+    let cases = [
+        (
+            "data/none.dat",
+            account(PART_STANDS, PART_WHOLE, "a", &unreviewed, &[undeclared]),
+        ),
+        (
+            "data/met.dat",
+            account(PART_STANDS, PART_WHOLE, "b", &settled, &[met]),
+        ),
+        (
+            "data/ended.dat",
+            none_recorded(&[account(
+                PART_PENDING,
+                PART_WHOLE,
+                "c",
+                &cut_short,
+                &[too_late],
+            )]),
+        ),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(read(root, path), expected, "{path}");
+    }
+}
+
+/// GIVEN a writer whose answers are malformed or name one file twice, WHEN it records its account through
+/// `rigger emit` or its session's `rigger_emit`, THEN it is refused, saying what the answers have to be,
+/// and nothing is recorded; WHEN the answers are well made, THEN what the writer itself says of which
+/// account existed is not what is recorded.
+#[test]
+fn malformed_answers_are_refused_on_every_surface_and_rigger_alone_says_what_existed() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let writer = "u/implementer#0";
+    let envs = handed(run.whose(), writer);
+    let refusal = fill(ACCOUNT_REFUSED_FILES, &[("id", "account-u"), ("why", "")]);
+    let record = |files: Value| {
+        let mut account = piece_account("u", "It works now.", "");
+        account["account"]["files"] = files;
+        account
+    };
+    let recorded = |root: &Path| read_run_events(root).len();
+    let malformed = [
+        json!({"path": FILE, "holds": true}),
+        json!([{"path": FILE}]),
+        json!([{"path": FILE, "holds": true, "only": "It is read."}]),
+        json!([{"path": FILE, "account": " "}]),
+        json!([{"path": "/etc/passwd", "holds": true}]),
+        json!([{"path": FILE, "holds": true}, {"path": FILE, "account": "The rates."}]),
+    ];
+    let mut session = common::cli::rigger_command(root, &["mcp", "--spawn", writer], &envs, root);
+    session.env("RIGGER_NO_DASH", "1");
+    let mut session = McpSession::from_command(session);
+    let before = recorded(root);
+    for files in malformed {
+        let account = record(files.clone());
+        let emit = ["emit", TYPE_DECISION_MADE, &account.to_string()];
+        let (_, err, ok) = run_rigger_envs(root, &emit, &envs);
+        assert!(!ok && err.contains(&refusal), "{files}: {err}");
+        let asked = json!({"type": TYPE_DECISION_MADE, "data": account});
+        let answer = session.tool_call("rigger_emit", asked);
+        let said = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(said.contains(&refusal), "{files}: {answer}");
+        assert_eq!(recorded(root), before, "{files}");
+    }
+
+    let claimed = json!([{"path": FILE, "account": "The rates.", "over": that_of(["v", "r"])}]);
+    assert_eq!(existed(&run.tells(writer, claimed.clone())), ["none"]);
+    let asked = json!({"type": TYPE_DECISION_MADE, "data": record(claimed)});
+    session.tool_call("rigger_emit", asked);
+    session.finish_cleanly();
+    assert_eq!(recorded(root), before + 2);
+    assert_eq!(existed(read_run_events(root).last().unwrap()), ["none"]);
+}
+
+/// GIVEN a project whose one piece a lens and a judge review, WHEN `rigger run` drives it and its writer
+/// says what its file is for, THEN that reads as pending and reviewed, and once a person merged the run's
+/// branch, as what the file is for.
+#[test]
+fn what_the_writer_of_a_real_run_says_of_its_file_is_read_once_it_is_merged() {
+    const WORKFLOW: &str = r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    review: { lenses: [lens], adjudicator: judge }
+"#;
+    const ARMS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    echo "pub fn work() {}" > work.rs
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Work can be asked for.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"work.rs","account":"Where work is asked for."}]}}' >&2
+    ;;
+  *"Review it."*)
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+    let agents = [
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, WORKFLOW);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), ARMS);
+    assert!(ok, "the piece lands: {out}\n{err}");
+    let events = read_run_events(root);
+    let told = (events.iter().filter(|e| e.type_ == TYPE_DECISION_MADE))
+        .find(|e| e.decode::<Value>().unwrap()["id"] == "account-solo")
+        .unwrap();
+    assert_eq!(existed(told), ["none"]);
+
+    let words = "Where work is asked for.";
+    let pending = account(PART_PENDING, PART_WHOLE, words, told, &[approved()]);
+    assert_eq!(read(root, "work.rs"), none_recorded(&[pending]));
+    git_ok_with_identity(root, &["merge", "-q", "--squash", NO_SPEC_ITEM]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+    let stands = account(PART_STANDS, PART_WHOLE, words, told, &[approved()]);
+    assert_eq!(read(root, "work.rs"), stands);
+}
