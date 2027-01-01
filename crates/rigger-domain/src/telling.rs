@@ -5,9 +5,9 @@
 //! to that session once; and what a new session is sent of the decisions that governed the spec as it was
 //! launched (spec 314, [`at_launch`]). This module holds the one fold of what a session is still to be told
 //! ([`due`], for a [`Hearer`]), the words it is told ([`words`]) and the same for a program ([`view`]), the
-//! entry on the run's log that says it was told
-//! ([`entry`]), the one test of whether a record is such an entry ([`is_a_telling`]) and the one rule of
-//! what is listed among what peers decided ([`is_listed`]). Where a
+//! entry on the run's log that says it was told,
+//! and which answers a look left out ([`entry`]), the one test of whether a record is such an entry
+//! ([`is_a_telling`]) and the one rule of what is listed among what peers decided ([`is_listed`]). Where a
 //! session began is [`crate::progress::at_work`]'s to say, what its agent listens to
 //! [`crate::run::live::heard_by`]'s, and the writer that reads the log and
 //! appends the entry is the store crate's `run_store::tell`. It is pure and reads no clock.
@@ -45,14 +45,17 @@ pub const TOLD_SUMMARY: &str = "Told";
 /// What an [`entry`]'s summary says ahead of the answers its session's look left out.
 pub const LEFT_OUT_SUMMARY: &str = "Left out for";
 
-/// What an [`entry`] says a session was told: the session, and each record.
+/// What an [`entry`] says a session has dealt with: the session, each record it was told, and apart from
+/// those each answer its look left out (spec 242).
 #[derive(Serialize, Deserialize)]
 struct Told {
     session: String,
     records: Vec<ToldRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<ToldRecord>,
 }
 
-/// One record a session was told: its id, and the position that tells it from another record under
+/// One record a session was told, or one its look left out: its id, and the position that tells it from another record under
 /// that id.
 #[derive(Serialize, Deserialize)]
 struct ToldRecord {
@@ -146,7 +149,7 @@ impl Due {
     }
 }
 
-/// What `event` says a session was told; `None` for any other record. Only a spawn's record is one:
+/// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's record is one:
 /// the operator's says nothing of what a session was given.
 fn told(event: &Event) -> Option<Told> {
     if event.type_ != TYPE_DECISION_MADE || stamp(event).is_none() {
@@ -156,8 +159,8 @@ fn told(event: &Event) -> Option<Told> {
     serde_json::from_value(data.get_mut(TOLD_KEY)?.take()).ok()
 }
 
-/// Whether `event` is the entry that says what a session was told ([`entry`]), which rules nothing
-/// and is no agent's decision.
+/// Whether `event` is the entry that says what a session was told or what its look left out ([`entry`]),
+/// which rules nothing and is no agent's decision.
 pub fn is_a_telling(event: &Event) -> bool {
     told(event).is_some()
 }
@@ -167,7 +170,7 @@ pub fn is_a_telling(event: &Event) -> bool {
 /// which is listed as the message it is (spec 222), and a question about
 /// a spec, an answer to one or a claim on one ([`concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
-/// question; and the entry saying what a session at work was told ([`is_a_telling`], spec
+/// question; and the entry saying what a session at work was told or had left out ([`is_a_telling`], spec
 /// 211), a clone's choice of what it listens to ([`is_a_listening`], spec 223), a
 /// piece's or a run's account ([`is_an_account`]) and a run's landing
 /// ([`is_a_landing`], both spec 218), which rule nothing. The one rule the peer reads, `rigger prime` and what an agent at work is told of other
@@ -181,28 +184,33 @@ pub fn is_listed(event: &Event) -> bool {
         && !is_a_landing(event)
 }
 
-/// The positions of the records `events` say a session of `at` was told: the one at work or one it
-/// continues, whose words it holds.
+/// The positions of the records `events` say a session of `at` has dealt with, told it or left out: the
+/// one at work or one it continues.
 fn told_to(events: &[Event], at: &AtWork) -> HashSet<Position> {
     (events.iter().filter_map(told))
         .filter(|told| at.sessions.contains(&told.session))
-        .flat_map(|told| told.records)
+        .flat_map(|told| told.records.into_iter().chain(told.left_out))
         .map(|record| record.position)
         .collect()
 }
 
 /// Whether `events` hold an answer that settles its question, recorded past the launch of `hearer`'s session
-/// and told to no session of it: whether [`due`] reads the questions, which `events` must then hold.
-/// It is so too of an answer [`due`] leaves out, a replaced one or one about another spec or none, but never
-/// in a run of no spec, which no question is about.
+/// and neither told to a session of it nor entered as left out: whether [`due`] reads the questions, which
+/// `events` must then hold. It is so too of an answer [`due`] leaves out, a replaced one or one about another
+/// spec or none, until an [`entry`] holds it, but never in a run of no spec, which no question is about.
 pub fn holds_an_untold_answer(events: &[Event], hearer: &Hearer) -> bool {
-    let at = hearer.at;
-    !hearer.spec.is_empty() && untold_answer(events, at, &told_to(events, at))
+    let told = told_to(events, hearer.at);
+    !hearer.spec.is_empty() && untold_answers(events, hearer.at, &told).next().is_some()
 }
 
-/// [`holds_an_untold_answer`], `told` the positions already told.
-fn untold_answer(events: &[Event], at: &AtWork, told: &HashSet<Position>) -> bool {
-    (events.iter()).any(|event| is_untold(event, at.launched_at, told) && settles(event))
+/// The answers that settle their questions, recorded past the launch of `at`'s session, `told` the
+/// positions already dealt with.
+fn untold_answers<'a>(
+    events: &'a [Event],
+    at: &'a AtWork,
+    told: &'a HashSet<Position>,
+) -> impl Iterator<Item = &'a Event> {
+    (events.iter()).filter(|event| is_untold(event, at.launched_at, told) && settles(event))
 }
 
 /// Whether `event` was recorded past revision `since` and is none of `told`.
@@ -223,7 +231,7 @@ fn is_untold(event: &Event, since: Revision, told: &HashSet<Position>) -> bool {
 /// - each decision about its piece's files by an agent that does not work on that piece ([`Hearer::heeds`]),
 ///   past that same point, of whichever run, whatever has become of that run since.
 ///
-/// None when it or a session it continues was told that record. A record is known by its
+/// None when it or a session it continues was told that record or had it left out ([`entry`]). A record is known by its
 /// position, so one the operator states again under its id is told again. `events` holds, in log
 /// order, every [`TYPE_DECISION_MADE`] since that first session began, and, where one of them is an
 /// answer still to be told ([`holds_an_untold_answer`]), every record that concerns a question.
@@ -265,7 +273,7 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
         })
     };
     let mut due: Vec<Due> = events.iter().filter_map(ruling).collect();
-    if untold_answer(events, at, told) {
+    if untold_answers(events, at, told).next().is_some() {
         let asked = asked(events);
         due.extend(asked.iter().filter_map(|question| {
             let answer = question.standing()?;
@@ -358,30 +366,58 @@ pub fn view(due: &Due) -> Value {
     }
 }
 
-/// THE ENTRY THAT SAYS A SESSION WAS TOLD: a [`TYPE_DECISION_MADE`] of `spawn`, whose session at work
-/// is `at`, under an id no other telling has, its summary naming the session and each of `due` by id
-/// and position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words
-/// told, so nothing reads it as the ruling, the message or the decision it tells of. `None` when nothing is due.
-pub fn entry(due: &[Due], spawn: &str, at: &AtWork) -> Option<Event> {
-    let last = due.last()?;
-    let named: Vec<String> = (due.iter())
-        .map(|due| format!("{} (position {})", due.id, due.position))
+/// THE ENTRY THAT SAYS WHAT A SESSION HAS DEALT WITH: a [`TYPE_DECISION_MADE`] of `hearer`'s spawn, naming
+/// its session at work, each of `due`, which it is told, and apart from those each answer still untold in
+/// `events` that `due` leaves out (spec 242), so that no later look reads the questions for it. `events` and
+/// `due` are what [`due`] read and answered. Its summary names the session and each record by id and
+/// position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words told, so nothing reads
+/// it as the ruling, the message or the decision it tells of. `None` when there is neither.
+pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
+    let Hearer {
+        spawn, at, spec, ..
+    } = *hearer;
+    let records: Vec<ToldRecord> = (due.iter())
+        .map(|due| ToldRecord {
+            id: due.id.clone(),
+            position: due.position,
+        })
         .collect();
+    let told = told_to(events, at);
+    let left_out: Vec<ToldRecord> = untold_answers(events, at, &told)
+        .filter(|event| !spec.is_empty() && due.iter().all(|due| due.position != event.position))
+        .map(|event| ToldRecord {
+            id: graph_node_id(event).unwrap_or_default(),
+            position: event.position,
+        })
+        .collect();
+    // An id of its own for an entry that tells nothing, which must not read as a telling.
+    let (kind, last) = match records.last() {
+        Some(last) => ("told", last),
+        None => ("left-out", left_out.last()?),
+    };
     let session = &at.session;
+    let id = format!("{kind}-{session}-{}", last.position);
+    let named = |lead: &str, records: &[ToldRecord]| {
+        let named: Vec<String> = (records.iter())
+            .map(|record| format!("{} (position {})", record.id, record.position))
+            .collect();
+        let named = named.join(", ");
+        (!records.is_empty())
+            .then(|| format!("{lead} session {session} of {spawn}, at work: {named}"))
+    };
+    let summary: Vec<String> = [
+        named(TOLD_SUMMARY, &records),
+        named(LEFT_OUT_SUMMARY, &left_out),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let told = Told {
         session: session.clone(),
-        records: (due.iter())
-            .map(|due| ToldRecord {
-                id: due.id.clone(),
-                position: due.position,
-            })
-            .collect(),
+        records,
+        left_out,
     };
-    let data = json!({
-        "id": format!("told-{session}-{}", last.position),
-        "summary": format!("{TOLD_SUMMARY} session {session} of {spawn}, at work: {}", named.join(", ")),
-        TOLD_KEY: told,
-    });
+    let data = json!({"id": id, "summary": summary.join(". "), TOLD_KEY: told});
     let entry = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
     Some(entry.with_meta(META_SPAWN, spawn))
 }
@@ -405,6 +441,19 @@ mod tests {
             launched_at: 5,
             began_at: 2,
         }
+    }
+
+    /// The [`entry`] of `due` for the session `at` of `spawn`, no answer there to leave out.
+    fn entry_of(due: &[Due], spawn: &str, at: &AtWork) -> Option<Event> {
+        let hearer = Hearer {
+            spawn,
+            run: "r",
+            at,
+            spec: "specs/x.md",
+            root: Path::new("/project"),
+            listens: BTreeSet::new(),
+        };
+        entry(&[], due, &hearer)
     }
 
     /// `event` at revision and position `at`, recorded at the epoch.
@@ -592,7 +641,7 @@ mod tests {
 
         let another = decided(6, ("r-2", "v/implementer#0"), a);
         let told = told_of(std::slice::from_ref(&another), "");
-        let entry = standing(entry(&told, "u/implementer#1", &at_work()).unwrap(), 7);
+        let entry = standing(entry_of(&told, "u/implementer#1", &at_work()).unwrap(), 7);
         assert_eq!(told_of(&[another, entry], ""), [], "told once");
     }
 
@@ -670,7 +719,7 @@ mod tests {
                 session: session.to_string(),
                 ..at_work()
             };
-            standing(entry(&[told], "u/implementer#0", &of).unwrap(), 7)
+            standing(entry_of(&[told], "u/implementer#0", &of).unwrap(), 7)
         };
         let mut unstamped = telling("s", 6);
         unstamped.meta.clear();
@@ -688,6 +737,6 @@ mod tests {
             assert_eq!(ids(&[ruling.clone(), record]), left, "{case}");
         }
         assert!(!is_a_telling(&ruling), "a ruling is no entry");
-        assert_eq!(entry(&[], "u/implementer#0", &at_work()), None);
+        assert_eq!(entry_of(&[], "u/implementer#0", &at_work()), None);
     }
 }

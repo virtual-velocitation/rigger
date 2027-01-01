@@ -701,28 +701,32 @@ pub(crate) fn append_at_head(
 
 /// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
 /// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
-/// answers what it is to be told now ([`telling::due`]), having recorded that it was
-/// ([`telling::entry`]). Both are decided in one compare-and-append ([`append_at_head`]), so of calls
-/// made at once one tells a record.
+/// answers what it is to be told now ([`telling::due`]), having recorded that it was, and which answers
+/// the look left out ([`telling::entry`], spec 242). What is told is decided in one compare-and-append
+/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
 /// records that concern a question only while one of them is an answer still to be told, and reads the run
-/// only once something is due. It never asks whether a run is live.
+/// only once something is due. An answer it leaves out with nothing due is entered with no read of the run,
+/// so one look reads the questions for it and no later one does. It never asks whether a run is live.
 pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
-    let at = hearer.at;
-    let mut since = read_decisions_from(store, STREAM, at.began_at)?;
+    let mut since = read_decisions_from(store, STREAM, hearer.at.began_at)?;
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
     let mut due = telling::due(&since, hearer);
     if due.is_empty() {
+        // Nothing to compare against: calls made at once enter the same answers left out, which is harmless.
+        if let Some(entry) = telling::entry(&since, &due, hearer) {
+            store.append(STREAM, ExpectedRevision::Any, &[entry])?;
+        }
         return Ok(due);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
         due = telling::due(read, hearer);
-        Ok(telling::entry(&due, hearer.spawn, at))
+        Ok(telling::entry(read, &due, hearer))
     })?;
     Ok(due)
 }
