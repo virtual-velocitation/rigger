@@ -1101,7 +1101,8 @@ mod tests {
         };
         let refused = "event store: block 3 does not open: Unknown frame descriptor";
         // (the place a page is asked from, how many records, what it answers)
-        let cases: [(Position, usize, Result<Vec<Position>, &str>); 9] = [
+        type Asked<'a> = (Position, usize, Result<Vec<Position>, &'a str>);
+        let cases: [Asked; 9] = [
             (0, 2, Ok(vec![1, 2])),
             (2, 1, Ok(vec![3])),
             (1, 2, Ok(vec![2, 3])),
