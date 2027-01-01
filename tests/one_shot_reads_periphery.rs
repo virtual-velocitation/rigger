@@ -1701,3 +1701,78 @@ fn a_projects_reads_of_named_types_on_a_server_answer_as_its_stream_read_does_at
         }
     });
 }
+
+/// A PROJECT'S LOOKUP OF A TYPE'S NEWEST RECORD ON A SERVER LINKS FOR EVERY READER AFTER IT (spec 243):
+/// given a server two projects share, each with 150 records as an older rigger writes them, when one
+/// looks up a type it never recorded and then another store asks, then each lookup answers that project's
+/// own newest record and none of another's, before what the first one linked and after it, the lookups
+/// that follow together pass over fewer than 100 records, and a read by type is answered from those
+/// links. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_projects_lookup_of_a_types_newest_record_on_a_server_links_for_every_reader_after_it() {
+    use common::fixtures::{records_the_server_read, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    with_kurrentdb(|conn| {
+        let (server, after) = (Server::open(conn).unwrap(), Server::open(conn).unwrap());
+        let (ours, theirs) = (Namespaced::new(&server, "p"), Namespaced::new(&server, "q"));
+        let grown = |named: [(usize, &str); 2]| -> Vec<Event> {
+            let mut records = vec![ev("RunNote", "{}"); 150];
+            for (at, type_) in named {
+                records[at] = ev(type_, "{}");
+            }
+            records
+        };
+        for (store, named) in [
+            (&ours, [(0, "Rare"), (50, "LessonLearned")]),
+            (&theirs, [(100, "Rare"), (120, "OnlyTheirs")]),
+        ] {
+            let records = grown(named);
+            store
+                .append(STREAM, ExpectedRevision::NoStream, &records)
+                .unwrap();
+        }
+
+        assert_eq!(ours.last_position(STREAM, "NeverRecorded").unwrap(), None);
+
+        let later = Namespaced::new(&after, "p");
+        let before = records_the_server_read(conn);
+        for (type_, newest) in [
+            ("Rare", Some(0)),
+            ("LessonLearned", Some(50)),
+            ("RunNote", Some(149)),
+            ("OnlyTheirs", None),
+            ("NeverRecorded", None),
+        ] {
+            assert_eq!(
+                later.last_position(STREAM, type_).unwrap(),
+                newest,
+                "{type_}"
+            );
+        }
+        let passed = records_the_server_read(conn) - before;
+        assert!(passed < 100, "5 lookups passed over {passed} records");
+
+        let named = TypeSelection::Only(&["Rare", "LessonLearned"]);
+        let read = later.read_stream_typed(STREAM, 0, named).unwrap();
+        let revisions: Vec<i64> = read.iter().map(|e| e.revision).collect();
+        assert_eq!(revisions, [0, 50]);
+
+        let past = [ev("LessonLearned", "{}"), ev("RunNote", "{}")];
+        ours.append(STREAM, ExpectedRevision::Exact(149), &past)
+            .unwrap();
+        for (store, type_, newest) in [
+            (&ours, "LessonLearned", Some(150)),
+            (&ours, "Rare", Some(0)),
+            (&theirs, "Rare", Some(100)),
+            (&theirs, "OnlyTheirs", Some(120)),
+            (&theirs, "LessonLearned", None),
+        ] {
+            assert_eq!(
+                store.last_position(STREAM, type_).unwrap(),
+                newest,
+                "{type_}"
+            );
+        }
+        assert_eq!(ours.last_position("never-written", "Rare").unwrap(), None);
+    });
+}
