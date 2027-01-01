@@ -330,6 +330,11 @@ mod tests {
             landed[key] = json!(" ");
             carrying(landed)
         };
+        let of_pieces = |pieces: Value| {
+            let mut landed = on_main("r-1");
+            landed["pieces"] = pieces;
+            carrying(landed)
+        };
         let lesson = ev_value(TYPE_LESSON_LEARNED, json!({"id": "d", "landed": 7}));
         // (the case, the record, what the emit guard says, whether a reader takes it)
         let cases = [
@@ -385,6 +390,30 @@ mod tests {
                 false,
             ),
             (
+                "what brought a piece",
+                of_pieces(json!([{"unit": "u", "commit": "c"}])),
+                Ok(()),
+                true,
+            ),
+            (
+                "what brought a piece, naming no commit",
+                of_pieces(json!([{"unit": "u"}])),
+                shape("`pieces[0]`: missing field `commit`"),
+                false,
+            ),
+            (
+                "what brought a piece, its name blank",
+                of_pieces(json!([{"unit": "u", "commit": "c"}, {"unit": " ", "commit": "c"}])),
+                shape("the unit of one of its pieces is blank"),
+                false,
+            ),
+            (
+                "what brought a piece, its commit blank",
+                of_pieces(json!([{"unit": "u", "commit": ""}])),
+                shape("the commit of one of its pieces is blank"),
+                false,
+            ),
+            (
                 "an agent's",
                 carrying(on_main("r-1")).with_meta(META_SPAWN, "u/implementer#0"),
                 agents,
@@ -434,6 +463,7 @@ mod tests {
             run: "r".to_string(),
             base: "origin/main".to_string(),
             commit: "c".to_string(),
+            pieces: vec![],
         };
         let event = entry(&start("r", "origin/main"), &landed);
         let data: Value = event.decode().unwrap();
@@ -456,6 +486,30 @@ mod tests {
         assert_eq!(recorded(&[event], "r"), Some(found));
     }
 
+    /// The commits that brought its pieces are on the record a landing leaves, in the order given, and
+    /// are read back from it.
+    #[test]
+    fn a_landing_names_the_commit_that_brought_each_piece() {
+        let brought = |unit: &str, commit: &str| Brought {
+            unit: unit.to_string(),
+            commit: commit.to_string(),
+        };
+        let landed = Landed {
+            run: "r".to_string(),
+            base: "main".to_string(),
+            commit: "c".to_string(),
+            pieces: vec![brought("v", "b"), brought("u", "a")],
+        };
+        let event = entry(&start("r", "main"), &landed);
+        let data: Value = event.decode().unwrap();
+        assert_eq!(
+            data["landed"]["pieces"],
+            json!([{"unit": "v", "commit": "b"}, {"unit": "u", "commit": "a"}])
+        );
+        let found = recorded(&[event], "r").map(|found| found.landed);
+        assert_eq!(found, Some(landed));
+    }
+
     /// THE ONE READ: a run from before reads "not recorded" whatever is on record of it; one with a
     /// landing on record reads the first, whoever recorded it and wherever it stands, and git is not
     /// asked; one that is not done is asked nothing of; and a done one with none reads what git shows.
@@ -473,6 +527,7 @@ mod tests {
                     run: "r".to_string(),
                     base: "main".to_string(),
                     commit: "c".to_string(),
+                    pieces: vec![],
                 },
                 at: at(secs),
                 by: Some(by.to_string()),
@@ -595,6 +650,7 @@ mod tests {
                 run: run.to_string(),
                 base: "main".to_string(),
                 commit: "c".to_string(),
+                pieces: vec![],
             };
             entry(&start(run, "main"), &landed)
         };

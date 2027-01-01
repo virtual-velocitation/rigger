@@ -13372,6 +13372,7 @@ mod tests {
                 run: "r1".to_string(),
                 base: "main".to_string(),
                 commit: main.clone(),
+                pieces: vec![],
             };
             Event {
                 recorded_at: at,

@@ -23333,6 +23333,142 @@ fn the_last_landed_commit_is_the_newest_integrate_that_put_one_on_the_branch() {
     }
 }
 
+/// THE PIECES OF A RUN WHOSE WORK STANDS ON ITS BRANCH, in the order they came onto it: each by its last
+/// landing, with the commit it landed as and where the run's branch stood before the first merge of that
+/// attempt, none where no record says; none for one that landed nothing or was taken back since.
+#[test]
+fn a_runs_pieces_are_those_whose_landing_stands() {
+    let record = |type_: &str, body: Value| Event::new(type_, serde_json::to_vec(&body).unwrap());
+    let landed = |unit: &str, commit: &str| {
+        let body = json!({"id": unit, "commit": commit});
+        record(ledger::TYPE_UNIT_INTEGRATED, body)
+    };
+    let merged = |unit: &str, attempt: u32, sha: &str, before: &str| {
+        let evidence = json!({"sha": sha, "pre_merge": before});
+        let status = STATUS_INTEGRATE_LANDED;
+        let body = json!({"id": unit, "status": status, "attempt": attempt, "evidence": evidence});
+        record(ledger::TYPE_UNIT_STATUS, body)
+    };
+    let failed = |unit: &str| record(ledger::TYPE_UNIT_FAILED, json!({"id": unit, "attempts": 1}));
+    let taken_back = |unit: &str| failed(unit).with_meta(META_COMPENSATED, "a");
+    let from_before = {
+        let from = json!({"unit": "x", "run": "r-0", "commit": "a"});
+        let body = json!({"id": "u", "commit": REVIEW_ONLY_NO_ARTIFACT, "landed_from": from});
+        record(ledger::TYPE_UNIT_INTEGRATED, body)
+    };
+    let mut unsaid = merged("u", 0, "a", "s");
+    unsaid.data = br#"{"id":"u","status":"integrate-landed","evidence":{"sha":"a"}}"#.to_vec();
+    // (the case, the run's records, each piece: its unit, what it was made on, what it landed as)
+    type Piece<'a> = (&'a str, Option<&'a str>, &'a str);
+    let rows: [(&str, Vec<Event>, &[Piece]); 13] = [
+        ("no record", vec![], &[]),
+        (
+            "two pieces",
+            vec![
+                merged("u", 0, "a", "s"),
+                landed("u", "a"),
+                merged("v", 0, "b", "a"),
+                landed("v", "b"),
+            ],
+            &[("u", Some("s"), "a"), ("v", Some("a"), "b")],
+        ),
+        (
+            "two merged before either was recorded as landed, the second first",
+            vec![
+                merged("u", 0, "a", "s"),
+                merged("v", 0, "b", "a"),
+                landed("v", "b"),
+                landed("u", "a"),
+            ],
+            &[("u", Some("s"), "a"), ("v", Some("a"), "b")],
+        ),
+        (
+            "one merged twice in the attempt that landed",
+            vec![
+                merged("u", 1, "a", "s"),
+                merged("v", 1, "b", "a"),
+                merged("u", 1, "c", "b"),
+                landed("u", "c"),
+            ],
+            &[("u", Some("s"), "c")],
+        ),
+        (
+            "one whose first attempt's merge was rolled back",
+            vec![
+                merged("u", 0, "a", "s"),
+                failed("u"),
+                merged("u", 1, "b", "t"),
+                landed("u", "b"),
+            ],
+            &[("u", Some("t"), "b")],
+        ),
+        (
+            "merged, and not landed",
+            vec![merged("u", 0, "a", "s")],
+            &[],
+        ),
+        (
+            "taken back",
+            vec![landed("u", "a"), landed("v", "b"), taken_back("u")],
+            &[("v", None, "b")],
+        ),
+        (
+            "taken back, and landed again",
+            vec![
+                landed("u", "a"),
+                landed("v", "b"),
+                taken_back("u"),
+                landed("u", "c"),
+            ],
+            &[("v", None, "b"), ("u", None, "c")],
+        ),
+        (
+            "a failure that took nothing back",
+            vec![
+                landed("u", "a"),
+                failed("u"),
+                failed("v").with_meta(META_COMPENSATED, ""),
+            ],
+            &[("u", None, "a")],
+        ),
+        (
+            "a review that landed nothing, after a landing and alone",
+            vec![
+                landed("u", "a"),
+                landed("u", REVIEW_ONLY_NO_ARTIFACT),
+                landed("v", REVIEW_ONLY_NO_ARTIFACT),
+                landed("w", ""),
+            ],
+            &[("u", None, "a")],
+        ),
+        (
+            "landed twice",
+            vec![landed("u", "a"), landed("v", "b"), landed("u", "c")],
+            &[("v", None, "b"), ("u", None, "c")],
+        ),
+        (
+            "landed by an earlier run",
+            vec![from_before],
+            &[("u", None, "a")],
+        ),
+        (
+            "a merge that names no commit before it",
+            vec![unsaid, landed("u", "a")],
+            &[("u", None, "a")],
+        ),
+    ];
+    for (row, events, pieces) in rows {
+        let pieces: Vec<(String, worktree::PieceWork)> = (pieces.iter())
+            .map(|(unit, from, tip)| {
+                let from = from.map(str::to_string);
+                let tip = tip.to_string();
+                (unit.to_string(), worktree::PieceWork { from, tip })
+            })
+            .collect();
+        assert_eq!(landed_pieces(&events), pieces, "{row}");
+    }
+}
+
 /// What [`REJECT_FEATURE`] leaves a piece to repair.
 fn rejected_feature() -> PriorFailure {
     PriorFailure {

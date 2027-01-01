@@ -2,7 +2,8 @@
 //! before its work is on its base, once it is there, and once `rigger watch` has found and recorded it,
 //! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
-//! run's agent may not do; the runs with no landing to find; that `rigger status` and the dashboard
+//! run's agent may not do; the commit of the base each landing names for each of the run's pieces (spec
+//! 221); the runs with no landing to find; that `rigger status` and the dashboard
 //! offer a done run for release no longer once its landing is on record (spec 311), and `rigger run`
 //! given again on it hands it over no longer once it has landed (spec 318); and that a run
 //! in a repository with no remote is landed by the commands it hands over, and each run is handed over
@@ -25,7 +26,9 @@ use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
-use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::ledger::{
+    TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
 use rigger::registry;
 use rigger::run::stamp::riggers_own;
 use rigger::run::{RunStarted, META_RUN_ID, STREAM, TYPE_RUN_STARTED};
@@ -476,6 +479,127 @@ fn a_running_watch_records_the_landing_once_every_pieces_work_is_fetched() {
     assert_eq!(said, [["r", "origin/main", &whole].map(str::to_string)]);
 }
 
+/// The one landing on `root`'s record: the base's commit it names, and each piece it names with the
+/// commit that brought it, in its order.
+fn brought(root: &Path) -> (String, Vec<[String; 2]>) {
+    let [(said, record)] = <[_; 1]>::try_from(landings(root)).expect("one landing");
+    let landed = record.decode::<Value>().unwrap()["landed"].clone();
+    let pieces = landed
+        .get("pieces")
+        .map(|pieces| pieces.as_array().unwrap());
+    let said_of = |piece: &Value| ["unit", "commit"].map(|key| piece[key].as_str().unwrap().into());
+    let pieces = pieces.into_iter().flatten().map(said_of).collect();
+    (said[2].clone(), pieces)
+}
+
+/// GIVEN a done run of three pieces, the last of which rewrote the line of the first, WHEN the base
+/// takes them by a squash of the run, by one for each piece, by a merge commit or by a fast-forward, and
+/// then moves on and rewrites them, THEN the landing `rigger watch` records names, for each piece in the
+/// order they landed, the commit of the base that brought it; and WHEN this clone lacks the commit a
+/// piece was made on, THEN the landing is recorded all the same and names none.
+#[test]
+fn a_landing_names_the_commit_that_brought_each_piece() {
+    const ITEM: &str = "rigger/item/r";
+    type Land<'a> = &'a dyn Fn(&Path, &[String; 3]) -> [String; 3];
+    let whole = |root: &Path, how: &[&str]| {
+        git_ok_with_identity(root, &[&["merge", "-q"], how, &[ITEM]].concat());
+    };
+    let at_main = |root: &Path| git_out(root, &["rev-parse", "main"]);
+    let squashed: Land = &|root, _| {
+        let landed = squash(root, ITEM);
+        [(); 3].map(|_| landed.clone())
+    };
+    let each: Land = &|root, pieces| {
+        pieces.each_ref().map(|piece| {
+            git_ok_with_identity(root, &["cherry-pick", "--no-commit", piece]);
+            git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+            at_main(root)
+        })
+    };
+    let merged: Land = &|root, _| {
+        whole(root, &["--no-ff", "-m", "land"]);
+        [(); 3].map(|_| at_main(root))
+    };
+    let forwarded: Land = &|root, pieces| {
+        whole(root, &["--ff-only"]);
+        pieces.clone()
+    };
+    // (the case, how the base takes the run, whether this clone holds what the second was made on)
+    let cases = [
+        ("a squash of the run", squashed, true),
+        ("a squash a piece", each, true),
+        ("a merge", merged, true),
+        ("a fast-forward", forwarded, true),
+        ("made on a commit this clone lacks", squashed, false),
+    ];
+    for (case, land, held) in cases {
+        let (dir, start) = project();
+        let root = dir.path();
+        let write = |file: &str, text: &str| {
+            write_file(&root.join(file), text.as_bytes());
+            git_ok_with_identity(root, &["add", file]);
+            git_ok_with_identity(root, &["commit", "-q", "-m", text]);
+            git_out(root, &["rev-parse", "HEAD"])
+        };
+        git_ok_with_identity(root, &["checkout", "-q", "-b", ITEM]);
+        let pieces = [("a", "first\n"), ("b", "second\n"), ("a", "third\n")];
+        let pieces = pieces.map(|(file, text)| write(file, text));
+        git_ok_with_identity(root, &["checkout", "-q", "main"]);
+        if case != "a fast-forward" {
+            write("apart", "the base moves on\n");
+        }
+
+        let mut run = run_of("r", "main", &start, None);
+        run.truncate(1);
+        let lacked = "0123456789abcdef0123456789abcdef01234567".to_string();
+        let second_on = if held { &pieces[0] } else { &lacked };
+        let made_on = [&start, second_on, &pieces[1]];
+        for ((unit, commit), made_on) in ["u", "v", "w"].iter().zip(&pieces).zip(made_on) {
+            let evidence = json!({"sha": commit, "pre_merge": made_on});
+            let merge = json!({"id": unit, "status": "integrate-landed", "attempt": 0, "evidence": evidence});
+            let landed = json!({"id": unit, "commit": commit});
+            run.push(ev_value(TYPE_UNIT_STARTED, json!({"id": unit})));
+            run.push(ev_value(TYPE_UNIT_STATUS, merge));
+            run.push(ev_value(TYPE_UNIT_INTEGRATED, landed));
+        }
+        append(root, &run);
+        let places = land(root, &pieces);
+        write("a", "the base rewrites it\n");
+        write("b", "and this too\n");
+
+        run_rigger_ok(root, &["watch", "--once"]);
+        let named = ["u", "v", "w"].map(str::to_string).into_iter().zip(places);
+        let named: Vec<[String; 2]> = named.map(|(unit, place)| [unit, place]).collect();
+        let named = if held { named } else { vec![] };
+        assert_eq!(brought(root), (at_main(root), named), "{case}");
+    }
+}
+
+/// GIVEN a finished `rigger run` of two pieces, the second of which changed the file the first wrote,
+/// WHEN the base takes the whole item in one squash, THEN the landing `rigger watch` records names that
+/// commit for both, the first as the second brought it.
+#[test]
+fn a_squash_of_a_finished_run_is_named_for_each_of_its_pieces() {
+    let dir = on_trunk("the work", &[]);
+    let root = dir.path();
+    let workflow = rigger_file(root, "workflow.yml");
+    let second =
+        "  more:\n    agent: worker\n    needs: [solo]\n    gates: [ok]\n    on_pass: merge\n";
+    let stages = std::fs::read_to_string(&workflow).unwrap() + second;
+    std::fs::write(&workflow, stages).unwrap();
+    commit_definitions(root);
+    finished(root, &[], &[]);
+    let work = git_out(root, &["show", "rigger/item/x:work.txt"]);
+    assert_eq!(work, "work\nwork", "premise: each piece added its line");
+
+    git_ok_with_identity(root, &["merge", "-q", "--squash", "rigger/item/x"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+    let landed = git_out(root, &["rev-parse", "trunk"]);
+    run_rigger_ok(root, &["watch", "--once"]);
+    let named = ["solo", "more"].map(|unit| [unit.to_string(), landed.clone()]);
+    assert_eq!(brought(root), (landed.clone(), named.to_vec()));
+}
+
 /// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
 fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
     let (dir, start) = project();
@@ -747,9 +871,9 @@ fn on_trunk(criterion: &str, git: &[&[&str]]) -> tempfile::TempDir {
 }
 
 /// What `rigger run specs/x.md` of `root` prints, given `args` and `envs` too and no `cargo` on `PATH`,
-/// once its one piece has written `work.txt` and it has finished.
+/// once each of its pieces has added a line to `work.txt` and it has finished.
 fn finished(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
-    const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' > work.txt\n    ;;\n";
+    const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' >> work.txt\n    ;;\n";
     let scratch = tempfile::tempdir().unwrap();
     let (fake, _) = install_fake_claude(ARM);
     let path = format!(

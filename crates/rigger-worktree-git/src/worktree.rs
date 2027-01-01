@@ -13888,6 +13888,310 @@ mod tests {
         }
     }
 
+    /// WHAT BROUGHT EACH PIECE: the first commit of the base that took a piece in, by a squash of the
+    /// whole item, a squash a piece in either order, a merge commit or a fast-forward, whatever the
+    /// base did since; for a piece whose lines a later one rewrote or took out before it was there, the
+    /// commit that brought that one; and none for a piece git does not show there. Each row is a history
+    /// ([`item_history`]); the branch asked of, the base or, for one fast-forwarded to it, the item;
+    /// each piece as the commit of the item it was made on, counted from 1, 0 where the item was cut and
+    /// none where that is not known, and the one it landed as; and the step that brought each.
+    #[test]
+    fn each_piece_is_brought_by_the_first_commit_of_the_base_that_took_it_in() {
+        type Made = (Option<usize>, usize);
+        const ONE: &[Made] = &[(Some(0), 1)];
+        const TWO: &[Made] = &[(Some(0), 1), (Some(1), 2)];
+        const THREE: &[Made] = &[(Some(0), 1), (Some(1), 2), (Some(2), 3)];
+        type Row<'a> = (&'a str, &'a str, &'a [Made], &'a [Option<&'a str>]);
+        let rows: [Row; 34] = [
+            ("item a=1; base o=1", "base", ONE, &[None]),
+            (
+                "item a=1; item b=1; squash; base o=1",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; squash 1; base o=1; item b=1; squash 2",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("squash 2")],
+            ),
+            (
+                "item a=1; item b=1; base b=1; base o=1; base a=1",
+                "base",
+                TWO,
+                &[Some("base a=1"), Some("base b=1")],
+            ),
+            // The base rewrote the first's line before it took the second.
+            (
+                "item a=1; squash 1; base a=2; item b=1; base b=1",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("base b=1")],
+            ),
+            // One piece alone was taken, the first and the last.
+            (
+                "item a=1; item b=1; squash 1",
+                "base",
+                TWO,
+                &[Some("squash 1"), None],
+            ),
+            (
+                "item a=1; item b=1; base b=1",
+                "base",
+                TWO,
+                &[None, Some("base b=1")],
+            ),
+            // The base undid the work, or rewrote it, since.
+            (
+                "item a=1; item b=1; squash; base a- b=2",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; base o=1; item b=1; merge; base o=2",
+                "base",
+                TWO,
+                &[Some("merge"), Some("merge")],
+            ),
+            (
+                "item a=1; merge 1; item b=1; merge 2",
+                "base",
+                TWO,
+                &[Some("merge 1"), Some("merge 2")],
+            ),
+            // Squashed first, and merged with the next piece after.
+            (
+                "item a=1; squash 1; base o=1; item b=1; merge 2",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("merge 2")],
+            ),
+            // Both squashed, the second over the first's line, and the item merged after.
+            (
+                "item a=1; item a=2; squash; base o=1; item b=1; merge 3",
+                "base",
+                THREE,
+                &[Some("squash"), Some("squash"), Some("merge 3")],
+            ),
+            (
+                "item a=1; item b=1",
+                "item",
+                TWO,
+                &[Some("item a=1"), Some("item b=1")],
+            ),
+            // A piece of two commits, the last of which changes nothing.
+            (
+                "item a=1; item; item b=1",
+                "item",
+                &[(Some(0), 2), (Some(2), 3)],
+                &[Some("item"), Some("item b=1")],
+            ),
+            // A later piece rewrote an earlier one's line, or took it out, before the base had it.
+            (
+                "item a=1; item a=2; squash",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1 d=1; item d-; squash",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; item a-; item b=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            (
+                "item a=1; item a=2; squash",
+                "base",
+                &[(Some(1), 2), (Some(0), 1)],
+                &[Some("squash"), Some("squash")],
+            ),
+            // A piece that only undid another's, on a base that took neither, and then the next.
+            ("item a=1; item a-; base o=2", "base", TWO, &[None, None]),
+            (
+                "item a=1; item a-; base o=2; item b=3; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // So where the base came to hold that line by its own hand after.
+            (
+                "item a=1; item a=2; squash; base a=1",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            // Each was there by itself before the other was.
+            (
+                "item a=1; base a=1; item a=2; base a=2",
+                "base",
+                TWO,
+                &[Some("base a=1"), Some("base a=2")],
+            ),
+            (
+                "item a=1 d=1; squash 1; item d-; base d-",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("base d-")],
+            ),
+            // The third rewrote the first's line; the second, taken alone first, has its own place.
+            (
+                "item a=1; item b=1; item a=2; base b=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"), Some("base b=1"), Some("squash")],
+            ),
+            // A rewritten piece whose rewriting the base has not got.
+            (
+                "item a=1; item a=2; item b=1; base b=1",
+                "base",
+                THREE,
+                &[None, None, Some("base b=1")],
+            ),
+            // A base that altered the piece's own line on its way in.
+            (
+                "base f=a.b.c; item f=a.B.c; base f=a.X.c",
+                "base",
+                ONE,
+                &[None],
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.c.d.E; base f=A.b.c.d.e; squash; base f=A.b.c.d.X",
+                "base",
+                ONE,
+                &[Some("squash")],
+            ),
+            // The item took its landed work back from the base between two pieces.
+            (
+                "item a=1; squash 1; base o=1; sync; item b=1; squash 3",
+                "base",
+                &[(Some(0), 1), (Some(2), 3)],
+                &[Some("squash 1"), Some("squash 3")],
+            ),
+            // The base had made the third's change by itself before that piece was begun.
+            (
+                "item b=1; base a=1; item c=1; item a=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // So, in a file it changed elsewhere before it took the item.
+            (
+                "base f=a.b.c.d.e; item b=1; base f=A.b.c.d.e; item c=1; item f=A.b.c.d.e; \
+                 base f=A.b.c.d.E; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // The base renamed the piece's file, and took its change under the new name.
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base g=a.b.C.d.e; base o=1",
+                "base",
+                ONE,
+                &[Some("base g=a.b.C.d.e")],
+            ),
+            // A forge whose clock runs behind dated its squash before the work.
+            (
+                "item a=1; @-100 squash; base o=1",
+                "base",
+                ONE,
+                &[Some("@-100 squash")],
+            ),
+            // What a piece was made on is not known.
+            (
+                "item a=1; item b=1; squash",
+                "base",
+                &[(None, 1), (None, 2)],
+                &[Some("squash"); 2],
+            ),
+            ("item a=1; item b=1; squash", "base", &[], &[]),
+        ];
+        for (history, on, made, brought) in rows {
+            let (repo, tip, _) = item_history(history);
+            let p = repo.path().to_str().unwrap();
+            let steps = git(p, &["log", "--format=%H %s", "--all"]).unwrap();
+            let called = |commit: &String| {
+                let step = steps
+                    .lines()
+                    .find_map(|line| line.strip_prefix(commit.as_str()));
+                step.unwrap().trim_start().to_string()
+            };
+            let states = git(p, &["rev-list", "--first-parent", "--reverse", &tip]).unwrap();
+            let states: Vec<&str> = states.lines().collect();
+            // The commit the item was cut at is the one before the first a step of its own made.
+            let own = |commit: &&str| called(&commit.to_string()).starts_with("item");
+            let cut = states.iter().position(own).unwrap() - 1;
+            let state = |n: usize| states[cut + n].to_string();
+            let pieces: Vec<PieceWork> = (made.iter())
+                .map(|(from, tip)| PieceWork {
+                    from: from.map(state),
+                    tip: state(*tip),
+                })
+                .collect();
+            let places = places(p, &pieces, on).map_err(|e| e.0).unwrap();
+            let places: Vec<Option<String>> = (places.iter())
+                .map(|place| place.as_ref().map(called))
+                .collect();
+            let brought: Vec<Option<String>> = (brought.iter())
+                .map(|step| step.map(str::to_string))
+                .collect();
+            assert_eq!(places, brought, "{history}, on {on}");
+        }
+    }
+
+    /// A PIECE LANDED OVER ANOTHER IS A MERGE WHOSE FIRST PARENT IS ITS OWN WORK, as rigger lands one: on a
+    /// base fast-forwarded to it, what brought the other is that merge, the first commit of the base's own
+    /// line that holds it; and an object the repository lacks is an error in git's words.
+    #[test]
+    fn a_piece_under_a_merge_is_brought_by_that_merge() {
+        let (repo, tip, _) = item_history("item a=1; aside b=1");
+        let p = repo.path().to_str().unwrap();
+        let at = |rev: &str| git(p, &["rev-parse", rev]).unwrap().trim().to_string();
+        // The second piece's landing: the work `b` on its own line, the first piece merged into it.
+        git(p, &["checkout", "-q", "aside"]).unwrap();
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@u",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "land",
+                "item",
+            ],
+        )
+        .unwrap();
+        let landed = at("aside");
+        let pieces = [
+            (format!("{tip}^"), tip.clone()),
+            (tip.clone(), landed.clone()),
+        ];
+        let pieces = pieces.map(|(from, tip)| PieceWork {
+            from: Some(at(&from)),
+            tip,
+        });
+        let places_on = |on: &str| places(p, &pieces, on).map_err(|e| e.0);
+        assert_eq!(
+            places_on("aside"),
+            Ok(vec![Some(landed.clone()), Some(landed)])
+        );
+
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        let lacks = in_history(p, &tip, missing).unwrap_err();
+        assert_eq!(places_on(missing), Err(lacks.0));
+    }
+
     /// A CONFLICT IS READ LINE BY LINE, AND NO LINE SHOWS A LANDING: where git cannot merge the run's
     /// change of a file into the base's file by itself, git cannot tell when the base changed each
     /// place the run did, however like the run, or shows part of the run's change at one of them. The
