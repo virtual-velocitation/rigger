@@ -60415,6 +60415,9 @@ fn reviewers_in_the_room() -> [String; IN_THE_ROOM] {
     [lens_role("arch"), lens_role("sdet"), "adversary".into()]
 }
 
+/// Sessions of a meeting, each by the id of its first turn, with the one it continued, empty for none.
+type Sittings = Vec<(String, String)>;
+
 /// What a run whose piece `implement` is reviewed in meetings came to.
 struct Conferred {
     state: RunState,
@@ -60449,11 +60452,10 @@ impl Conferred {
         spoken.map(sorted).collect()
     }
 
-    /// Each session started, by the id of its first turn, with the one it continued, sorted.
-    fn sessions(&self) -> Vec<(String, String)> {
+    /// Each session started, sorted.
+    fn sessions(&self) -> Sittings {
         let started = self.attended.sessions.iter();
-        let mut started: Vec<(String, String)> =
-            started.map(|s| (s.id.clone(), s.from.clone())).collect();
+        let mut started: Sittings = started.map(|s| (s.id.clone(), s.from.clone())).collect();
         started.sort();
         started
     }
@@ -61303,7 +61305,7 @@ fn a_seat_lost_in_a_meeting_is_asked_anew_and_never_charged() {
     });
     // (the turns of `arch` whose session dies, the sessions started for it and after the first of the other
     // reviewers', with the one each continues)
-    let rows: [(&[u32], Vec<(String, String)>); 4] = [
+    let rows: [(&[u32], Sittings); 4] = [
         (&[1], vec![fresh(1), fresh(2)]),
         (
             &[1, 2],
@@ -62340,7 +62342,7 @@ fn a_meeting_cut_short_ends_as_an_unbroken_one_does() {
         exchanges: [Vec<String>; 3],
         /// The sessions started after the first of each reviewer's and the builder's, and what each
         /// continues.
-        again: Vec<(String, String)>,
+        again: Sittings,
     }
     let arch = |n| first_meetings("lens:arch", n);
     let builder = |n| first_meetings(ROLE_IMPLEMENTER, n);
@@ -62513,10 +62515,7 @@ fn a_meeting_cut_short_ends_as_an_unbroken_one_does() {
 }
 
 /// `sessions` with `another`, where the order they are told in does not matter.
-fn with_sessions(
-    mut sessions: Vec<(String, String)>,
-    another: (String, String),
-) -> Vec<(String, String)> {
+fn with_sessions(mut sessions: Sittings, another: (String, String)) -> Sittings {
     sessions.push(another);
     sessions
 }
