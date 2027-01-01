@@ -17,14 +17,14 @@ use crate::common;
 use crate::console_page::{dash_over, json_at};
 
 use common::cli::{
-    clone_at, failure_line, read_run_events, real_result_body, refusal_line, rigger_db,
-    rigger_file, run_rigger_envs, this_host, with_run_store, write_scaffold, WorkflowFixture,
-    REVIEWLESS_GIT_UNIT_WORKFLOW,
+    clone_at, failure_line, hold_step_lock, read_run_events, real_result_body, refusal_line,
+    rigger_command, rigger_db, rigger_file, run_rigger_envs, this_host, with_run_store,
+    write_scaffold, WorkflowFixture, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
-use common::episodes::{archived, move_the_archive_aside, moved, unseal};
+use common::episodes::{archived, move_the_archive_aside, moved, unseal, LIVE};
 use common::fixtures::{
     commit_definitions, ev, ev_value, git_ok_with_identity, git_out, positions_of, prose, stamped,
-    temp_git_project_with_commit, unreadable_archive, write_file,
+    temp_git_project_with_commit, unreadable_archive, wait_until_for, write_file, OwnedChild,
 };
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use rigger::eventstore::blocks::{blocks, seal, Block};
@@ -453,6 +453,46 @@ fn a_reset_stopped_before_the_delete_is_finished_by_the_next_which_seals_nothing
     assert!(stats.contains("late"), "{stats}");
 }
 
+/// KILLED BEFORE THE DELETE: given a reset killed once its blocks were committed and before its delete
+/// from the log was, so that it folded neither file's write-ahead log back, then the ended runs read as
+/// before, each record once; and the next reset deletes the originals and seals none again.
+#[test]
+fn a_reset_killed_before_the_delete_leaves_blocks_every_reader_reads_and_the_next_finishes() {
+    let ran = Ran::of(3);
+    let before = ran.answers("r01", "absent");
+    let (kept, sealed) = ran.split(2, 3);
+
+    // Counting every pairing of the log's rows eight deep outlasts the test.
+    let stalls = "CREATE TRIGGER stop BEFORE DELETE ON events BEGIN SELECT COUNT(*) FROM \
+                  events a, events b, events c, events d, events e, events f, events g, events h; END";
+    (rigger_db(ran.root(), "events.db").execute_batch(stalls)).unwrap();
+    let mut reset = rigger_command(ran.root(), &["reset", "--runs"], &[], ran.state.path());
+    let mut reset = OwnedChild::new(reset.spawn().unwrap());
+    let committed = || {
+        let count = "SELECT COUNT(*) FROM sealed";
+        ran.archive().exists()
+            && rigger_db(ran.root(), EPISODE_ARCHIVE)
+                .query_row(count, [], |r| r.get::<_, i64>(0))
+                .is_ok_and(|held| held as usize == sealed.len())
+    };
+    assert!(wait_until_for(1200, committed), "the blocks are committed");
+    reset.child().kill().unwrap();
+    let ended = reset.child().wait().unwrap();
+    assert_eq!(ended.code(), None, "it was killed as it deleted: {ended}");
+    let unfolded = rigger_file(ran.root(), &format!("{EPISODE_ARCHIVE}-wal"));
+    let unfolded = std::fs::metadata(unfolded).unwrap().len();
+    assert!(unfolded > 0, "the blocks are in the write-ahead log");
+
+    assert_eq!(ran.answers("r01", "read"), before);
+    assert_eq!(ran.places(), (positions_of(&ran.whole), sealed.clone()));
+    let stored = ran.as_stored();
+    ran.refuse_deletes("events.db", "events", false);
+    ran.reset_moves(sealed.len());
+    assert_eq!(ran.places(), (kept, sealed));
+    assert!(ran.as_stored() == stored, "a record was sealed again");
+    assert_eq!(ran.answers("r01", "read"), before);
+}
+
 /// THE NEWEST BLOCK IS NEVER LOST: given an archive a reset wrote and a run ended since, when the next
 /// reset stops while it rewrites the newest block, or finds that block damaged, then it stops, naming
 /// the archive; the blocks and the due rows are as they were, each record held once; and where nothing
@@ -530,6 +570,27 @@ fn an_archive_with_a_row_for_each_record_reads_the_same_and_is_sealed_by_the_nex
     assert_eq!(ran.answers("r01", "read"), before);
     let refused = newest().expect_err("an older rigger reads no sealed archive");
     assert!(refused.contains("a newer rigger sealed"), "{refused}");
+}
+
+/// NOT UNDER A LIVE RUN: given an archive that holds a row for each record, when a reset runs while a
+/// driver is alive, then it seals none of it; and the next one, with no driver alive, seals it all.
+#[test]
+fn an_archive_with_a_row_for_each_record_is_not_sealed_while_a_run_is_live() {
+    let ran = Ran::of(3);
+    ran.reset_moves(2 * DUE_OF_A_RUN);
+    let sealed = ran.blocks();
+    unseal(ran.root());
+    let places = ran.places();
+
+    let driver = hold_step_lock(ran.root());
+    assert_eq!(ran.reset(), Ok(LIVE.to_string()));
+    assert_eq!(ran.blocks(), (vec![], vec![]), "sealed under a live run");
+    assert_eq!(ran.places(), places);
+
+    drop(driver);
+    ran.reset_moves(0);
+    assert_eq!(ran.blocks(), sealed);
+    assert_eq!(ran.places(), places);
 }
 
 /// A BLOCK FROM A RIGGER TO COME: given a block of a format this rigger does not know, when the ended
