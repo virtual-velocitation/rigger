@@ -833,7 +833,7 @@ mod tests {
     use crate::test_support::{
         answering, asking_about, ev, insert_pre_ledger_rows, of_u1, payloads_of_type, run_started,
         seed_one_shot_fixture, stamped, started, types_of, CountedRead, LandsBehind,
-        ReadCountingStore,
+        ReadCountingStore, SilentAppends,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::labels::{Kind, Label};
@@ -1832,6 +1832,27 @@ mod tests {
         (store.append(STREAM, ExpectedRevision::NoStream, &[ruling("d-1")])).unwrap();
         assert_eq!(told(&store, &at), ["d-1"]);
         assert!(told(&store, &at).is_empty());
+    }
+
+    /// AN ENTRY THE STORE DID NOT WRITE IS AN ERROR THE CALL REPORTS, whether it says what is told or only
+    /// what is left out: one lost in silence would have every later look read the questions again.
+    #[test]
+    fn an_entry_the_store_did_not_write_is_reported() {
+        for since in [ruling("d-1"), decision(answering("a-other", "q", "wait"))] {
+            let case = String::from_utf8_lossy(&since.data).into_owned();
+            let asked = decision(asking_about("q", "specs/other.md"));
+            let inner = run_holding(vec![asked, since]);
+            let hearer = Hearer {
+                spawn: "u/implementer#0",
+                run: "r",
+                at: &working_since(1),
+                spec: "specs/run.md",
+                root: Path::new("/p"),
+                listens: Default::default(),
+            };
+            let told = tell(&SilentAppends { inner: &inner }, &hearer);
+            assert!(matches!(told, Err(Error::Backend(_))), "{case}: {told:?}");
+        }
     }
 
     /// A hold-writer's lost append is an error the caller sees, never a hold it reports recorded.

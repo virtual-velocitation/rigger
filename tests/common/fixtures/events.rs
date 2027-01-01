@@ -862,6 +862,24 @@ impl EventStore for ReadsFailWhenArmed<'_> {
     }
 }
 
+/// [`SilentStore`]'s answer over a real log: every read is `inner`'s, and every append is accepted and
+/// reports writing nothing, for a seam that has to read records before it has anything to append.
+pub struct SilentAppends<'a> {
+    pub inner: &'a dyn EventStore,
+}
+
+impl EventStore for SilentAppends<'_> {
+    fn append(
+        &self,
+        _stream: &str,
+        _expected: ExpectedRevision,
+        events: &[Event],
+    ) -> Result<Appended, Error> {
+        Ok(Appended::from_placements(vec![None; events.len()]))
+    }
+    crate::delegate_event_store_reads!();
+}
+
 /// A read-only store over ONE hand-built stream, for a use case tested where no backend is in
 /// reach: its events are stamped in the order given as the sqlite store stamps an append to an
 /// empty log, per-stream revisions from 0 and log positions from 1, and only the boundary lookup,
