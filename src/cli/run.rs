@@ -1828,7 +1828,8 @@ fn sweep_terminal_at_start(
 /// lifecycle before the first branch is judged, and the last-run read (every run's events but
 /// perception, with the episodes `rigger reset --runs` moved beside the log merged back by
 /// `archived`, [`with_archived_episodes`] over that log) when a branch first reaches the arm that
-/// reads it, so a start with no unheld unit branch reads its own run alone. Of each, the records
+/// reads it, so a start with no unheld unit branch reads its own run alone. Each item that arm asks of
+/// is judged once, at its first branch. Of each read, the records
 /// of another clone are left out ([`runscope::stamp::is_from`]), but for the landings the last-run
 /// read keeps whoever recorded them ([`judges_items_of`]). Best-effort: a
 /// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
@@ -1884,11 +1885,27 @@ fn reclaim_orphans_at_start(
                 history.retain(|e| judges_items_of(clone, e));
                 Ok(history)
             });
+            let mut judged = std::collections::HashMap::new();
+            let mut last_run = |item: &str, exists: bool| {
+                let history = (*history).as_ref().map_err(String::clone)?;
+                let judge = || match exists {
+                    true => item_landed(repo, item, history).map(drop),
+                    false => item_run_done(item, history),
+                };
+                let verdict = judged.entry(item.to_string()).or_insert_with(judge);
+                Ok(verdict.clone())
+            };
             match unheld {
                 Ok(unheld) => {
                     for (branch, tip) in &unheld {
                         if let Some(line) = reap_dead_run_branch(
-                            repo, branch, tip, &own, &lifecycle, &history, &declared,
+                            repo,
+                            branch,
+                            tip,
+                            &own,
+                            &lifecycle,
+                            &mut last_run,
+                            &declared,
                         ) {
                             say(&line);
                         }

@@ -4991,11 +4991,12 @@ fn reclaim_orphan_scratch(
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
 /// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
-/// below, and `lifecycle` and `history` those of every run of this clone alone, `history` with every
-/// landing on record beside them ([`judges_items_of`]): a unit branch stands
+/// below, and `lifecycle` those of every run of this clone alone: a unit branch stands
 /// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
 /// of it (spec 215). `lifecycle` is those runs' lifecycle events
-/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
+/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. `last_run` judges the last run
+/// of the item it is named, told whether that exists, by arm 4, or gives the error reading the runs
+/// gave. A branch a stage of the
 /// main checkout's workflow or of the item's declares (`declared_units`, the union of the two)
 /// and one the current run's units started are kept unsaid; one whose
 /// lifecycle could not be read, one no unit start records and one started in no run are
@@ -5008,11 +5009,13 @@ fn reclaim_orphan_scratch(
 ///    holding `tip` deletes it, under any spec.
 /// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
-/// 4. Any other item is judged over `history`, those runs' events but perception with the
+/// 4. Any other item is judged by `last_run`, over those runs' events but perception, every landing
+///    on record beside them ([`judges_items_of`]), with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
-///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
-///    exists must read landed ([`item_landed`]: its last run done, and its work on the base that
-///    run recorded or that run's landing recorded by hand) and a gone item's last run done
+///    when a branch first reaches this arm; an error reading them keeps the branch. The sweep judges
+///    an item once, however many of its branches ask. An item that
+///    exists must read landed ([`item_landed`]: its last run done, and git showing the item on the
+///    base that run recorded or that run's landing recorded by hand) and a gone item's last run done
 ///    ([`item_run_done`], which reads no base) for the branch to be deleted as holding an attempt
 ///    that run did not take; that line names its tip, from which
 ///    `git branch` restores it until git prunes the commit. Every other answer keeps it, the line
@@ -5026,7 +5029,7 @@ fn reap_dead_run_branch(
     tip: &str,
     own: &[Event],
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
-    history: &impl std::ops::Deref<Target = Result<Vec<Event>, String>>,
+    last_run: &mut impl FnMut(&str, bool) -> Result<Result<(), String>, String>,
     declared_units: &std::collections::HashSet<String>,
 ) -> Option<String> {
     let owners = || rigger::worktree::owner_names(branch);
@@ -5087,9 +5090,8 @@ fn reap_dead_run_branch(
         } else {
             "is gone".to_string()
         };
-        let verdict = match &**history {
-            Ok(history) if exists => item_landed(repo, &item, history).map(drop),
-            Ok(history) => item_run_done(&item, history),
+        let verdict = match last_run(&item, exists) {
+            Ok(verdict) => verdict,
             Err(e) => {
                 return kept(format!(
                     "the last run of its item {item} could not be read: {e}"
