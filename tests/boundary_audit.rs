@@ -1197,6 +1197,7 @@ const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-store-sqlite/src/message_store.rs:say",
     "crates/rigger-store-sqlite/src/run_store.rs:append_at_head",
     "crates/rigger-store-sqlite/src/run_store.rs:record_rebase",
+    "crates/rigger-store-sqlite/src/run_store.rs:tell",
     "crates/rigger-store-sqlite/src/spawn_store.rs:one_position",
     "src/cli/graph.rs:cmd_emit",
     "src/cli/hygiene.rs:close_landed_units",
