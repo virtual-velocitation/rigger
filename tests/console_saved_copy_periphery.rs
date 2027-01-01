@@ -284,7 +284,7 @@ fn a_saved_run_opens_with_nothing_to_ask() {
           [absent, "Narrowing the feed needs the dashboard.", true, true, null], "around the feed");
         same([el("openBack").hidden, el("openToday").hidden], [true, true], "no way to a list it does not hold");
         const over = "A saved copy of a run of {PROJECT}, saved " + told({saved}) + ". It holds the run's account, its story and its feed with the whole words of every line. Nobody has checked this for secrets.";
-        for (const view of ["fleet", "theater", "agents", "court", "map", "plan", "brief"]) {{
+        for (const view of ["fleet", "theater", "agents", "room", "map", "plan", "brief"]) {{
           tab(view); await settle();
           same([said.hidden, said.textContent], [false, over], "over " + view);
         }}
@@ -420,7 +420,12 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
         ("#/fleet", Some("fleet"), false, nothing()),
         ("#/theater", Some("theater"), false, nothing()),
         ("#/plan", Some("plan"), false, nothing()),
-        ("#/court/u1/2", Some("court"), false, nothing()),
+        (
+            "#/room/meeting/specs/1-a.md",
+            Some("room"),
+            false,
+            nothing(),
+        ),
         ("#/agents/a", Some("agents"), false, nothing()),
         ("#/nowhere/r9", None, true, json!([no_view, null, null])),
     ];
@@ -445,7 +450,7 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
                 {follow} await settle();
                 same(shownViews(), [{view:?}], "the view");
                 same(saidBy(["addressView", "addressHeld", "addressMoment"]), {said}, "what is said");
-                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", map: "Knowledge", plan: "Plan" }};
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", map: "Knowledge", plan: "Plan" }};
                 for (const view in NAMES) same(failures(view), ["The " + NAMES[view] + " view needs the dashboard."], "in " + view);
                 if ({view:?} === "brief") {{
                   same([el("lists").hidden, el("open").hidden], [true, false], "no list is drawn");
@@ -551,7 +556,7 @@ fn a_browser_that_cannot_decompress_a_copy_says_so_in_place_of_its_views() {
                     ["", "", "", "", ""], "no view says a word of its own, " + when); }};
                 same([shownViews(), saidBy(["addressView", "addressMoment"])], [[{shows:?}], [{of_view}, {of_moment}]], "where it opens");
                 quiet("as it opens");
-                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", map: "Knowledge", plan: "Plan", brief: "Briefing" }};
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", map: "Knowledge", plan: "Plan", brief: "Briefing" }};
                 for (const view in NAMES) {{
                   tab(view); await settle();
                   same([shownViews(), failures(view)], [[view], [{held}.includes(view)
@@ -631,7 +636,7 @@ fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
     let drive = over_the_palette(
         r##"
         same([saidBy(["statusline"]), location.hash], [[null], "#/brief"], "the core loaded");
-        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["court", "Courtroom"],
+        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["room", "Conference room"],
           ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
         const entries = VIEWS.map(function(view){ return [view[1], "view"]; });
         open();
@@ -1246,7 +1251,13 @@ fn a_file_is_not_handed_over_unless_its_own_asking_is_accepted() {
 /// save says a run must be open and asks the dashboard for no file.
 #[test]
 fn saving_with_no_run_open_says_a_run_must_be_open() {
-    for address in ["", "#/brief", "#/theater", "#/court/u1/2", "#/nowhere/r1"] {
+    for address in [
+        "",
+        "#/brief",
+        "#/theater",
+        "#/room/meeting/specs/1-a.md",
+        "#/nowhere/r1",
+    ] {
         let drive = over_the_asking(
             r##"
             await save();

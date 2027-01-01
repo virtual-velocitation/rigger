@@ -246,35 +246,27 @@ fn an_act_given_to_several_notices_says_one_failure_until_any_of_them_runs_it_wh
     drive_this_page(&page, "#/theater", "UTC", true, drive, claim);
 }
 
-/// WHAT THE ADDRESS NAMES IS ONE THING HOWEVER IT WAS OPENED: a courtroom or an agent the palette
-/// opens gives its view the selection its address gives when it is followed, so following that
-/// address to another moment changes no selection.
+/// WHAT THE ADDRESS NAMES IS ONE THING HOWEVER IT WAS OPENED: an agent the palette opens gives its
+/// view the selection its address gives when it is followed, so following that address to another
+/// moment changes no selection.
 #[test]
 fn a_selection_is_the_same_from_the_palette_and_from_its_address() {
-    let page = with_a_script_in(&served_console_body(), &["court", "agents"], WITNESS);
-    for (kind, view, id, selection) in [
-        ("courtroom", "court", "u-x", json!(["u-x"])),
-        (
-            "agent",
-            "agents",
-            "u-x/implementer#0",
-            json!(["u-x", "implementer#0"]),
-        ),
-    ] {
-        let command = json!({"kind": kind, "id": id, "label": id});
-        let drive = format!(
-            r##"{TOLD}
-            CORE.palette_commands = function(){{ return {{ commands: [{command}] }}; }};
-            await settle(); pick();
-            told([["{view}", "shown", 5, true, {selection}]], "opened by the palette");
-            same(location.hash, "#/{view}/{id}", "its address");
-            location.hash += "?at=1"; await settle();
-            told([["{view}", "moved", 1, false, {selection}]], "its address followed");
-            "##
-        );
-        let claim = format!("one selection for the {kind} {id}");
-        drive_this_page(&page, "#/plan", "UTC", true, &drive, &claim);
-    }
+    let page = with_a_script_in(&served_console_body(), &["agents"], WITNESS);
+    let id = "u-x/implementer#0";
+    let selection = json!(["u-x", "implementer#0"]);
+    let command = json!({"kind": "agent", "id": id, "label": id});
+    let drive = format!(
+        r##"{TOLD}
+        CORE.palette_commands = function(){{ return {{ commands: [{command}] }}; }};
+        await settle(); pick();
+        told([["agents", "shown", 5, true, {selection}]], "opened by the palette");
+        same(location.hash, "#/agents/{id}", "its address");
+        location.hash += "?at=1"; await settle();
+        told([["agents", "moved", 1, false, {selection}]], "its address followed");
+        "##
+    );
+    let claim = "one selection for an agent";
+    drive_this_page(&page, "#/plan", "UTC", true, &drive, claim);
 }
 
 /// WHAT IS SAID IS OF THE LATEST NOTICE: a request that ends after a newer one of the same notice
@@ -309,52 +301,52 @@ fn an_older_request_that_ends_late_changes_nothing_that_is_said() {
 /// ending a replay, and the page's own writing of the address is not followed.
 #[test]
 fn a_shown_view_is_told_what_happens_and_a_hidden_one_nothing() {
-    let page = with_a_script_in(&served_console_body(), &["court", "map"], WITNESS);
+    let page = with_a_script_in(&served_console_body(), &["agents", "map"], WITNESS);
     let drive = format!(
         r##"{TOLD}
-        const court = function(what, at, live, selection){{ return ["court", what, at, live, selection]; }};
+        const agents = function(what, at, live, selection){{ return ["agents", what, at, live, selection]; }};
         const map = function(what, at, live){{ return ["map", what, at, live, []]; }};
-        told([court("shown", 0, true, ["u1", "2"])], "as the page opens");
+        told([agents("shown", 0, true, ["u1", "2"])], "as the page opens");
         await settle();
-        told([court("moved", 1, false, ["u1", "2"]), court("shown", 1, false, ["u1", "2"])], "once the stream is open");
+        told([agents("moved", 1, false, ["u1", "2"]), agents("shown", 1, false, ["u1", "2"])], "once the stream is open");
         push("UnitStarted"); push("UnitStatus");
-        told([court("recorded", 1, false, ["u1", "2"])], "back in time, an event it names and one it does not");
+        told([agents("recorded", 1, false, ["u1", "2"])], "back in time, an event it names and one it does not");
         key("End"); push("UnitFailed");
-        told([court("moved", 6, true, ["u1", "2"]), court("moved", 6, true, ["u1", "2"]),
-          court("recorded", 6, true, ["u1", "2"])], "live");
+        told([agents("moved", 6, true, ["u1", "2"]), agents("moved", 6, true, ["u1", "2"]),
+          agents("recorded", 6, true, ["u1", "2"])], "live");
         key("ArrowLeft"); slide(1);
-        told([court("moved", 5, false, ["u1", "2"]), court("moved", 1, false, ["u1", "2"])], "stepped and slid");
-        same(location.hash, "#/court/u1/2?at=1", "the address keeps the moment");
+        told([agents("moved", 5, false, ["u1", "2"]), agents("moved", 1, false, ["u1", "2"])], "stepped and slid");
+        same(location.hash, "#/agents/u1/2?at=1", "the address keeps the moment");
         await settle(); told([], "which the page does not follow");
 
-        location.hash = "#/court/u2?at=5"; await settle();
-        told([court("selected", 1, false, ["u2"]), court("moved", 5, false, ["u2"])], "another selection and moment");
-        location.hash = "#/court/u2"; await settle();
-        told([court("moved", 6, true, ["u2"])], "the same selection, live");
+        location.hash = "#/agents/u2?at=5"; await settle();
+        told([agents("selected", 1, false, ["u2"]), agents("moved", 5, false, ["u2"])], "another selection and moment");
+        location.hash = "#/agents/u2"; await settle();
+        told([agents("moved", 6, true, ["u2"])], "the same selection, live");
         document.getElementById("play").click();
-        told([court("moved", 6, false, ["u2"])], "a replay starts");
+        told([agents("moved", 6, false, ["u2"])], "a replay starts");
         location.hash = "#/map?at=99"; await settle();
         told([map("shown", 6, false), map("moved", 6, false)], "another view, past the last event");
         same([__tick, location.hash], [null, "#/map?at=6"], "the replay ended");
 
-        tab("court"); tab("court"); key("5");
+        tab("agents"); tab("agents"); key("5");
         same(location.hash, "#/plan?at=6", "a digit opens its tab");
-        told([court("shown", 6, false, []), court("shown", 6, false, [])], "a tab clicked twice, then left");
-        CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "courtroom", id: "u3", label: "u3" }}] }}; }};
+        told([agents("shown", 6, false, []), agents("shown", 6, false, [])], "a tab clicked twice, then left");
+        CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "agent", id: "u3", label: "u3" }}] }}; }};
         pick();
-        told([court("shown", 6, false, ["u3"])], "a courtroom from the palette");
-        same(location.hash, "#/court/u3?at=6", "which the address keeps");
-        tab("court"); pick();
-        told([court("selected", 6, false, []), court("shown", 6, false, []),
-          court("selected", 6, false, ["u3"]), court("shown", 6, false, ["u3"])], "a selection left and taken in the same view");
+        told([agents("shown", 6, false, ["u3"])], "an agent from the palette");
+        same(location.hash, "#/agents/u3?at=6", "which the address keeps");
+        tab("agents"); pick();
+        told([agents("selected", 6, false, []), agents("shown", 6, false, []),
+          agents("selected", 6, false, ["u3"]), agents("shown", 6, false, ["u3"])], "a selection left and taken in the same view");
 
-        key("End"); told([court("moved", 6, true, ["u3"])], "live again");
+        key("End"); told([agents("moved", 6, true, ["u3"])], "live again");
         source.readyState = EventSource.CLOSED; source.onerror(); await settle();
-        told([court("moved", 5, true, ["u3"]), court("shown", 5, true, ["u3"])], "a closed stream is recovered");
+        told([agents("moved", 5, true, ["u3"]), agents("shown", 5, true, ["u3"])], "a closed stream is recovered");
         "##
     );
     let claim = "a shown view is told what happens";
-    drive_this_page(&page, "#/court/u1/2?at=1", "UTC", true, &drive, claim);
+    drive_this_page(&page, "#/agents/u1/2?at=1", "UTC", true, &drive, claim);
 }
 
 /// AN ADDRESS THE PAGE IS OPENED AT OR SENT TO BEFORE IT HAS LOADED: one naming no view leaves the

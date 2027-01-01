@@ -252,16 +252,16 @@ fn what_is_said_of_an_address_goes_once_the_page_is_led_elsewhere() {
         shows(both, "fleet", "event 5/5 . replay", "#/nowhere?at=5", "once it has, its own rewrite followed by nothing");
         await go("#/plan");
         shows(none, "plan", "LIVE . event 5/5", "#/plan", "an address the page has");
-        await go("#/nowhere"); tab("court");
-        shows(none, "court", "LIVE . event 5/5", "#/court", "a tab");
+        await go("#/nowhere"); tab("room");
+        shows(none, "room", "LIVE . event 5/5", "#/room", "a tab");
         await go("#/plan?at=99"); await go("#/plan/x?at=1");
         shows(none, "plan", "event 1/5 . replay", "#/plan/x?at=1", "another address of the same view");
-        await go("#/plan?at=99"); tab("court");
-        shows(none, "court", "event 5/5 . replay", "#/court?at=5", "a tab after a moment");
-        await go("#/court?at=99");
-        shows(moment, "court", "event 5/5 . replay", "#/court?at=5", "said again");
+        await go("#/plan?at=99"); tab("room");
+        shows(none, "room", "event 5/5 . replay", "#/room?at=5", "a tab after a moment");
+        await go("#/room?at=99");
+        shows(moment, "room", "event 5/5 . replay", "#/room?at=5", "said again");
         slide(1);
-        shows(none, "court", "event 1/5 . replay", "#/court?at=1", "the slider");
+        shows(none, "room", "event 1/5 . replay", "#/room?at=1", "the slider");
         "##,
         nowhere = no_view("nowhere"),
         past = past_last(99),

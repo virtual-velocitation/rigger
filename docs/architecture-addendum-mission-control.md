@@ -66,7 +66,7 @@ lacks, stand between that record and the four questions a person asks while a ru
   +---------------------------------------------------------------------------------------+
   | * Rigger Mission Control   [project v]   run 0f85a1f5 . spec 90 - hermetic ...  [Theme] [^K] |
   +---------------------------------------------------------------------------------------+
-  | Fleet  Theater  Agents  Courtroom  Knowledge  Plan  Briefing     o heartbeats 2 live      |
+  | Fleet  Theater  Agents  Conference room  Knowledge  Plan  Briefing  o heartbeats 2 live   |
   |                                                                  o frontier step#12      |
   |                                                    budget 1,284k tok  o no churn o dash o store|
   +---------------------------------------------------------------------+-----------------+
@@ -96,7 +96,7 @@ what needs me" on every view.
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
 | Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
-| Courtroom  | Why was this round approved or rejected?                  | findings, stances, verdicts, rulings per round |
+| Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions, orchestrators' messages about the spec |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
 | Plan       | How far along is the run, and how fast is it going?       | the unit DAG, gates, durations, rounds, tokens |
 | Briefing   | Tell me where things stand, in prose, and what ran before. | the whole fold, rendered as sentences; every run's own records |
@@ -106,7 +106,7 @@ what needs me" on every view.
 The console has exactly one model: **the state of the run after the first N events**. The time
 scrubber moves N. The live head is N = the store's head, and new events move it forward; a
 replay is N moving forward on a timer; a scrub is any N. Every view renders from the same state
-struct, so the theater, the courtroom and the briefing at position N are three renderings of
+struct, so the theater, the plan and the briefing at position N are three renderings of
 one fact, never three folds.
 
 ```
@@ -120,13 +120,16 @@ one fact, never three folds.
    +---------------------------------------------------------------------------------+
    |  fold(events[..N], progress[..t(N)], usage[..t(N)], ages)  ->  ConsoleState      |
    |     units (ledger::RunState)   agents (spawn + latest turn + result)             |
-   |     court (findings, stances, verdicts by unit and round)   steps (StepTaken)    |
+   |     reviews (findings, stances, verdicts by unit, round)   steps (StepTaken)     |
    |     plan (DAG, gates, durations, ETA, token burn)   attention (needs-you items)  |
    |     brief (sentences)   health (signals)   next (steps)   statusline             |
    +---------------------------------------------------------------------------------+
           |            |            |            |            |
-       Theater      Agents     Courtroom       Plan       Briefing  ... Dock, strip, statusline
+       Theater      Agents      Reviews        Plan       Briefing  ... Dock, strip, statusline
 ```
+
+The Conference room stands apart from that fold: a meeting on a spec belongs to no run, so the server
+reads the meetings, and answers them as they stood at the moment the slider is at.
 
 Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
 `UnitProposed`, `UnitStarted`, `UnitStatus`, `UnitIntegrated`, `UnitFailed`, `UnitEscalated`,
@@ -188,7 +191,7 @@ latest transcript turn when no progress line is newer (a tool call reads as `run
 test --test all cli::`, an edit as `editing crates/rigger-dash/src/dash.rs`), so a silent agent is never blank. Token
 burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
 total; the Fleet's "tokens today" sums instances. The transcript is also the evidence a
-courtroom finding can link to (a finding's `about` naming a spawn turn opens it).
+review finding can link to (a finding's `about` naming a spawn turn opens it).
 
 ### 4. The core runs in the browser as WebAssembly
 
@@ -202,7 +205,7 @@ of those modules touches a file, a socket or a process (each imports no `rusqlit
 fold cannot drift: it is not a fourth fold.
 
 **What runs in the core.** A `core` build of the library containing the pure modules and one
-new module, `console`, that holds the view models (theater lanes, agent transcripts, courtroom
+new module, `console`, that holds the view models (theater lanes, agent transcripts, review
 boards, plan instruments, briefing sentences, next steps, needs-you items, health signals, the
 statusline, the palette commands, the scrub track) and the map engine spec 84 defines
 (districts, degree rank, semantic zoom budget, label placement, hit testing). The same
@@ -413,6 +416,23 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                gone, or why it cannot be told; or why the records
                                                could not be read. Asked for only while the
                                                Knowledge view shows that record
+   GET /api/console/room?spec=&at=      --->  every meeting held on a spec of the dash's own
+                                               project, in whichever clone: each with its spec, how
+                                               it stands (open, settled or closed by its author)
+                                               and when something was last recorded in it, the open
+                                               ones first and then the last spoken in; and one of
+                                               them whole, on the `spec` named or, where none is,
+                                               the one last spoken in: each turn, request, decision,
+                                               question and answer in the order recorded, with who
+                                               and when, and between them where the text changed and
+                                               where the meeting ended; or why they could not be
+                                               read. With `at`, a place on the log, all of it is
+                                               as it stood there, and a meeting begun later is not
+                                               listed. The dash keeps what it read, and an asking
+                                               reads what was recorded since. No log is made by the
+                                               asking. Asked for while the Conference room is
+                                               shown, again 3 seconds after each answer, and at
+                                               a moment once
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -528,37 +548,67 @@ the selected agent's transcript, the session itself, in order:
 The header carries the spawn id, the persona, done or working with the age since the last
 turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view at the head.
 
-#### 6.3 Courtroom
+#### 6.3 Conference room
 
 ```
-   [u90c1] [u90c2] [u90c3]     round 1 x   round 2 x   round 3 o          line-free audit guard
-   +------------------------------------------+-----------------------------------------------+
-   | Lens:SDET   sdet-u90c2-r3-...  file:line | Lens:Architecture  arch-u90c2-r2-...  file:line|
-   | The report still cites live line numbers | render_section_1 reads MapEntry fields ...    |
-   |  UPHOLD  Reproduced by a pin-bump probe  |  UPHOLD  Same defect from the code side ...   |
-   +------------------------------------------+-----------------------------------------------+
-   | REJECT   Adjudicator . round 2   00:31 . cause: genuine-defect                            |
-   | Round 2 delivered section 2 only; sections 1, 4.3 and 6 still read live lines ...        |
-   +--------------------------------------------------------------------------------------------+
-   Decisions governing this unit:  op-u90c2-round-3-delivers-the-whole-line-free-clause ...
-   [code pane: tests/boundary_audit.rs around line 54]
-   Finding audit: 2 rejects . same cause through 2 paths (report rendering) . 0 new causes
+   Meetings                    specs/236-the-conference-room-....md
+   > specs/236-...  Open       Open
+     last word 14:02
+     specs/231-...  Settled    critic    remark           13:40   What is drawn of a lost seat? ...
+     last word 11:17           builder   for the author   13:41   For the author: two readings ...
+     specs/229-...  Closed     mia       decision d-236   13:55   The error is drawn, then the turn.
+     by its author                       Their last words were open then: critic builder
+                               --- The text changed here, from ff02... to 91ab... ------- 13:55 ---
+   Decisions                   critic    nothing to add   14:01   Nothing to add.
+     decision d-236            docs      orchestrator's message-41c...   14:02   Does it touch the dash?
+     The error is drawn, ...             The seats were not given this.
+     mia, 13:55                builder   asked for a turn, no answer yet   14:02
 ```
 
-A unit tab row and a round row (each round's button carries its outcome dot). The board holds
-one card per `ReviewFinding` of that unit and round (the lens as the colour stripe, the finding
-id, the `about` location as a link that opens the code pane), threaded with the adversary's
-stance on it, then the verdict card: the round's outcome from the log (`UnitFailed` cause
-`reject`, or the unit reaching `reviewed`) with the adjudicator's ruling text and cause, or a
-"deliberating" card with the adjudicator's latest turn while the round is live. Below: the
-`DecisionMade` records that govern the unit (operator rulings first), and the **finding
-audit**: for a unit with two or more rejects, the core groups the rejecting rounds' findings
-by the code location and the wording they share and reports whether the rejects are one cause
-reached through different paths or genuinely new defects - the question an operator must
-answer before spending another round.
+Every meeting `rigger critique` held on a spec, one for each spec whichever clone and call held it, as
+`MeetingRecord` reads it, the reading `rigger critique` and `rigger run` go by. The list stands beside, the open
+ones first and then the last spoken in. Whether a meeting is open, settled or closed by its author is said of
+the last text a turn was asked on, with the seats that were asked then, so a workflow changed since changes no
+past meeting; open says that the record holds no end, never that a call is running.
+
+The transcript holds, in the order they were recorded, each turn with its seat, its time and its words whole,
+and each request, decision, question and answer the seats are given, with who recorded it or that this is
+not recorded. Between them stand where the text changed and where the meeting ended. A turn made on an
+earlier text, or asked for before an end and recorded after it, says so. A session that left an error on
+record stands as that error, before the turn its seat was asked for again; a session that ended with nothing on
+record leaves nothing to draw, and only the terminal of its call says why. While a meeting is open, a seat
+whose last request has no result reads as asked for, with no answer yet.
+
+The decisions stand in a list of their own, to the right of the transcript, under the meetings where the
+window is narrower: each decision, request, close and answer that says something, named for what it is, and
+each leads to the message that made it. That message names each seat whose last word held the text open when
+it was recorded, and leads to those words; it says that they were open then, never that the decision answers
+them.
+
+A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
+number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
+from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
+seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
+drawn.
+
+With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
+it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
+message's. The room says that a meeting held before turns were recorded is not listed, and with no meeting
+it names the command that holds one. It is read only. In a saved copy it needs the dashboard.
+
+Live, the room asks for itself again 3 seconds after each answer, so what anybody records of a meeting appears
+with no reload, and the meeting shown stays the one shown. A reader whose last message is in sight is kept at
+the last; one further up is not moved and is told that more was said below. An addressed message is gone to
+when its address is opened, never as the room is read again. A read that fails leaves what was drawn and says
+since when and why, and the next that succeeds shows all that was recorded meanwhile. With the slider back at a
+moment the room shows what was recorded by then and nothing later: the meetings begun by then, how each stood,
+its messages and its decisions.
+
+The reviews of a run's pieces have no view: the board of findings, stances and rulings that spec 96 describes
+is not built.
 
 **The review record's shape.** So that the thread is a join and not a text search, the review
-personas record in the shapes the courtroom reads: a lens records one `ReviewFinding` per
+personas record in the shapes such a board would read: a lens records one `ReviewFinding` per
 finding with `about` the code location; the adversary records one `ReviewFinding` per stance
 with `about` the finding id it weighs, `by` the adversary, and a summary that begins `UPHOLD`
 or `REFUTE`; the adjudicator records its ruling as one `DecisionMade` whose id is
@@ -577,7 +627,7 @@ Proof / Concepts / Memory chips), Files, Concepts. The console adds exactly one 
 in-flight unit's blast radius (`BlastRadiusComputed` precise and safe file lists, plus
 `FileTouched` since the unit started, plus the files the unit's transcript edits) with the
 amber ring the legend names, and pulses the files a building unit is editing. The Memory chips
-hand off to the Courtroom (a finding chip opens its unit and round). The map engine runs in
+open the record they stand for. The map engine runs in
 the core; the page draws.
 
 The tab draws the code as groups today, read by code until the owner chooses files or concepts: a
@@ -746,9 +796,9 @@ approve), integrations (accent, taller) and the plan approval, each with a toolt
 are wall-clock hours. Dragging scrubs; the play button replays from the cursor at five events
 per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
 event; `LIVE` shows at the head with the head time and position, and a replay position shows how far before live it is. The URL
-carries the view, the selection and the position (`#/court/u90c2/2?at=3146150`), so a moment
+carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
-(`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent or a round, to live, or to a
+(`Ctrl/Cmd-K`) jumps to a view or an agent, to live, or to a
 replay from the start; the digits 0-6 switch views.
 
 After the commands that match, the palette lists the parts of the code the typed words name, under
@@ -871,7 +921,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 | 94 | The console shell and the live data plane: the served page (shell, tabs, dock frame, health strip, statusline, scrubber, palette, theme, embedded fonts), the snapshot and stream endpoints, the position-addressed fold in the page, replay and the shareable URL, the statusline command and its editor registration |
 | 99 | The agent's session is in the log: transcript sources, the turn records and usage in the progress store, the live tailer, ingestion at result and step time, usage on `SpawnResult`, `StepTaken` recorded by every step |
 | 95 | Theater, Agents and the dock: lanes and phase cells, agent cards with transcript-derived activity, the drive lane, the transcript view with prompt, turns, gate evidence, diff and result, Next and Needs-you and Run |
-| 96 | Courtroom and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit; the DAG with critical path, the instruments with provenance-named ETA, token burn, the gates table |
+| 96 | The review of a piece, which has no view yet, and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit; the DAG with critical path, the instruments with provenance-named ETA, token burn, the gates table |
 | 97 | Briefing, Fleet and attention: the generated brief, the fleet board over the registry with per-instance folds, the cross-project inbox, notifications, the guarded action set |
 | 98 | The Knowledge tab absorbs the inspector: the three lenses in the console with the run-activity overlay and the Memory hand-off. The old dashboard page went with spec 307, and `rigger dash` serves the console |
 
