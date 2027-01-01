@@ -1,5 +1,8 @@
 # 197 - The dock reads the run's frontier
 
+Spec 322 replaces this spec's idle entry, its rule for which agents are at work and its rule for
+a run held by an outage whose driver died. Left here: `RunHeld.probed`.
+
 ## Goal
 
 Nothing the console folds says whether a run still moves. `console::dock`
