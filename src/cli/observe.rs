@@ -11,6 +11,7 @@ use rigger_domain::run::accounts::{self, Checked, Closing};
 use rigger_domain::run::landing::{self, Landing, Shown};
 use rigger_domain::watch::DASH_SAYS_WRONG;
 use rigger_process::host::{clone_is_gone, is_this_machine};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
@@ -432,10 +433,7 @@ fn status_over(
     let landings = Landings::default();
     // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
     // it from git, which this only asks: `rigger watch` is what records one.
-    let shown = || {
-        let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
-        landings.shown(&root, run_events, as_of)
-    };
+    let shown = || landings.shown_as_of(&root, run_events);
     let decisions = || {
         over_the_run_store_at(loc, selection, |store| {
             Ok(runscope::read_decisions(store, conductor::STREAM)?)
@@ -452,21 +450,12 @@ fn status_over(
 
     // The run's matters (spec 322), from the same reads: what has stopped in it or waits, who has it and
     // when it becomes the owner's. Git is asked what it shows only of a run that is handed over.
-    let beats = rigger::liveness::beat_times(&prog_events);
-    let marker_root = marker_root(&root, &defaults.workdir);
     let handed_over = release.as_ref().map(|release| (release, shown()));
-    let matters = matters::of(&matters::Reading {
-        events: run_events,
-        waiting: &rigger::questions::waiting(&read),
-        now,
-        touched: &rigger::liveness::marker_touches(run_events, &marker_root, &run_id, &wave),
-        beats: &beats,
-        release: handed_over
-            .as_ref()
-            .map(|(release, shown)| (*release, shown)),
-        way_on: &relaunch::way_on(&loc.dir, &state),
-        allowed: config::AllowedTimes::of(&defaults),
-    })?;
+    let handed_over = handed_over
+        .as_ref()
+        .map(|(release, shown)| (*release, shown));
+    let waiting = rigger::questions::waiting(&read);
+    let matters = matters_of(loc, run_events, &prog_events, &waiting, handed_over, now)?;
 
     if json {
         // The dashboard truth is APPENDED to the in-flight-agent array rather than wrapping
@@ -500,7 +489,8 @@ fn status_over(
     // every other line, so the hold is the first thing an operator reads.
     // The hold's detail follows, each line indented: what whoever resolves it reads first.
     if let Some(hold) = &console_state.hold {
-        println!("{}", held_line(hold, beats.last().copied(), now));
+        let last_beat = rigger::liveness::beat_times(&prog_events).last().copied();
+        println!("{}", held_line(hold, last_beat, now));
         for line in hold.latest.detail.lines() {
             println!("  {line}");
         }
@@ -608,6 +598,35 @@ fn status_over(
         println!("{line}");
     }
     Ok(())
+}
+
+/// The matters at `now` ([`matters::of`], spec 322) of the run whose records are `events`, the current
+/// one of the project whose store is at `loc`: what `rigger status` lists and the console's dock is
+/// sent. `progress` is that run's progress, `waiting` what its pieces wait on, and `release` its
+/// hand-over where it has one, with what git shows of its work. When each agent's marker was touched,
+/// the times the project allows and what sets the run going are read here, and no lock is taken.
+pub(super) fn matters_of(
+    loc: &StoreLocation,
+    events: &[Event],
+    progress: &[Event],
+    waiting: &BTreeMap<String, rigger::questions::Waiting>,
+    release: Option<(&ledger::ReleaseReady, &Shown)>,
+    now: SystemTime,
+) -> Result<Vec<Matter>, serde_json::Error> {
+    let (defaults, _) = workflow_defaults(loc);
+    let marker_root = marker_root(&loc.repo_root(), &defaults.workdir);
+    let run = runscope::current_run_id(events).unwrap_or_default();
+    let wave = spawn::step_result(events)?.wave;
+    matters::of(&matters::Reading {
+        events,
+        waiting,
+        now,
+        touched: &rigger::liveness::marker_touches(events, &marker_root, &run, &wave),
+        beats: &rigger::liveness::beat_times(progress),
+        release,
+        way_on: &relaunch::way_on(&loc.dir, &ledger::project(events)?),
+        allowed: config::AllowedTimes::of(&defaults),
+    })
 }
 
 /// What `rigger status` says each piece of the run of `events`, which fold to `state`, changed (spec
