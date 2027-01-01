@@ -37,6 +37,7 @@ use rigger::conductor::{
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
+use rigger::metrics::{meeting_ends, MeetingEnd};
 use rigger::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use rigger_conductor::prompt_surface::{
@@ -45,6 +46,7 @@ use rigger_conductor::prompt_surface::{
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
 use rigger_domain::prompt_surface::{fill, PART_MEMBERS, PART_STANDS, PART_SYSTEM, PART_WHOLE};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
@@ -1481,9 +1483,11 @@ fn a_meeting_outlives_the_sessions_of_its_seats() {
 /// line under the review's counts says how many were held, how many settled, in how many of those the builder
 /// changed the code, how many went to the decider and the turns each took, a turn lost with its session being
 /// none; a settled piece is counted approved, and an attempt that failed in the room on a gate or on a file
-/// left unanswered is no reject.
+/// left unanswered is no reject. The run's record says of each attempt's meeting how it ended, and by what
+/// cause where the attempt failed with no ruling, a lane's mark naming none.
 #[test]
 fn rigger_stats_says_what_the_meetings_of_a_run_did() {
+    use MeetingEnd::{Approved, Failed, SentBack, Settled};
     let answered: &[(&str, &[&str])] = &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])];
     let silent: Vec<(usize, &[&str])> = (0..8).map(|n| (n, &[][..])).collect();
     let once = Play {
@@ -1495,12 +1499,15 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
         leaves: MENDS,
         ..once
     };
+    let settled = || vec![(0, Settled)];
+    let failed_on = |cause: &str| vec![(0, Failed(Some(cause.to_string())))];
     let rows = [
         (
             "nothing to add at once",
             once,
             "1 approved / 0 rejected",
             "1 held: 1 settled (0 changed by the builder), 0 went to the decider; 3.0 turns each",
+            settled(),
         ),
         (
             "a point the builder says no to",
@@ -1510,6 +1517,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 0 rejected",
             "1 held: 1 settled (0 changed by the builder), 0 went to the decider; 7.0 turns each",
+            settled(),
         ),
         (
             "a change, a session lost on the way",
@@ -1519,6 +1527,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 0 rejected",
             "1 held: 1 settled (1 changed by the builder), 0 went to the decider; 7.0 turns each",
+            settled(),
         ),
         (
             "a change, its driver dead before its gates started",
@@ -1528,6 +1537,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 0 rejected",
             "1 held: 1 settled (1 changed by the builder), 0 went to the decider; 7.0 turns each",
+            settled(),
         ),
         (
             "a decider's reject, then a meeting that settles",
@@ -1539,6 +1549,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 1 rejected",
             "2 held: 1 settled (0 changed by the builder), 1 went to the decider; 3.0 turns each",
+            vec![(0, SentBack), (1, Settled)],
         ),
         (
             "a change left red through every ask",
@@ -1548,6 +1559,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "0 approved / 0 rejected",
             "1 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
+            failed_on("gate:mended"),
         ),
         (
             "a file left unanswered through every ask",
@@ -1557,6 +1569,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "0 approved / 0 rejected",
             "1 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
+            failed_on("unanswered"),
         ),
         (
             "two lanes, the first rejected and the second settled on a change",
@@ -1575,6 +1588,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 1 rejected",
             "2 held: 1 settled (1 changed by the builder), 1 went to the decider; 7.0 turns each",
+            vec![(0, SentBack), (1, Settled)],
         ),
         (
             "two lanes, the first left red through every ask and the second settled",
@@ -1585,6 +1599,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 0 rejected",
             "2 held: 1 settled (0 changed by the builder), 0 went to the decider; 7.0 turns each",
+            vec![(0, Failed(None)), (1, Settled)],
         ),
         (
             "two lanes that both settled, the first then red at the door",
@@ -1595,9 +1610,36 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 0 rejected",
             "2 held: 2 settled (0 changed by the builder), 0 went to the decider; 3.0 turns each",
+            vec![(0, Settled), (1, Settled)],
+        ),
+        (
+            "two lanes, each left red through every ask",
+            Play {
+                says: &[("lens:arch", &[POINT]), (BUILDER, &[ANSWER])],
+                leaves: &[
+                    (BUILDER, 0, "change.rs", BROKEN),
+                    (BUILDER, 8, "change.rs", BROKEN),
+                ],
+                is_raced: true,
+                ..once
+            },
+            "0 approved / 0 rejected",
+            "2 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
+            vec![(0, Failed(None)), (1, Failed(None))],
+        ),
+        (
+            "a point held for the decider, who approves",
+            Play {
+                says: &[("lens:arch", &[HELD])],
+                verdict: APPROVES,
+                ..once
+            },
+            "1 approved / 0 rejected",
+            "1 held: 0 settled (0 changed by the builder), 1 went to the decider; 3.0 turns each",
+            vec![(0, Approved)],
         ),
     ];
-    for (name, play, review, meetings) in rows {
+    for (name, play, review, meetings, ends) in rows {
         let met = meet(play);
         let stats = run_rigger_ok(met.project.path(), &["stats"]);
         let said: Vec<&str> = stats.lines().skip(3).take(2).collect();
@@ -1606,6 +1648,10 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             format!("  meetings           {meetings}"),
         ];
         assert_eq!(said, expected, "{name}: {stats}\n{}", met.output);
+        let of_the_piece = |(attempt, end)| (("solo".to_string(), attempt), end);
+        let ends: BTreeMap<_, _> = ends.into_iter().map(of_the_piece).collect();
+        let ended = meeting_ends(&read_run_events(met.project.path()));
+        assert_eq!(ended, ends, "{name}: {}", met.output);
     }
 }
 
