@@ -710,6 +710,8 @@ struct ByType<'a, S> {
 
 /// What a linking holds from one record to the next.
 struct Linking {
+    /// The mark it goes on from, and then the last one it made.
+    marked: Revision,
     /// Where the links stand once the records passed over are linked.
     page: Page,
     /// The links not appended yet: for each its stream, the revision it names and itself.
@@ -725,6 +727,7 @@ impl Linking {
     /// One that goes on from `mark`.
     fn from(mark: Page) -> Self {
         Linking {
+            marked: mark.end,
             page: mark,
             waiting: Vec::new(),
             ends: BTreeMap::new(),
@@ -837,8 +840,8 @@ where
         self.link(&mut linking);
     }
 
-    /// Take `record`, the next one of the stream, into `linking`, which links once it has passed a whole
-    /// [`LINKED_AT_ONCE`], so as many together at most.
+    /// Take `record`, the next one of the stream, into `linking`, which links once it has passed
+    /// [`LINKED_AT_ONCE`] of them since its mark.
     fn pass(&self, linking: &mut Linking, record: Record) {
         if linking.stopped {
             return;
@@ -853,7 +856,7 @@ where
             let pages = pages_stream(self.stream);
             linking.waiting.push((pages, at, page));
         }
-        if (at + 1) % LINKED_AT_ONCE == 0 {
+        if at - linking.marked == LINKED_AT_ONCE {
             self.link(linking);
         }
     }
@@ -863,6 +866,7 @@ where
     fn link(&self, linking: &mut Linking) {
         if !linking.stopped && !linking.waiting.is_empty() {
             linking.stopped = self.link_all(linking).is_err();
+            linking.marked = linking.page.end;
         }
     }
 
