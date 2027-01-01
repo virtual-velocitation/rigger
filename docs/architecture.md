@@ -1224,8 +1224,12 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   the session's silence from the message last given, and closes its launch once, when the session
   ends. A host that keeps no session open inherits the default, one `spawn` a turn, and the meeting
   starts a new session, handed the record, for every turn. A seat whose session is lost in mid turn is
-  started again so; lost twice with no turn between, it ends the call with that error. The meeting that
-  reviews a unit (section 3.2) is held by the same loop (`crates/rigger-conductor/src/room.rs`), and
+  started again so; lost twice with no turn between, it ends the call with that error. Each turn lost is on
+  the critique's stream as a failed result with the reason the call prints, and so is the turn of every other
+  session that had failed by itself before such an error ended the call, one that has printed its error
+  result and not exited among them, which the host gives two seconds and then ends; a turn the call itself
+  ended has no result. The meeting that reviews a unit (section 3.2) is held by the same loop
+  (`crates/rigger-conductor/src/room.rs`), and
   there a second loss running is an outage of the attempt, uncharged, whose rerun goes on with the same
   meeting from the record. A call holds one
   lock file a spec, `critique-<hash of the spec's path>.lock` in the clone's `.rigger/`, for its life:

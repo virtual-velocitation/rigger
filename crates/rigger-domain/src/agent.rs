@@ -478,8 +478,9 @@ pub enum Next {
 pub trait Room: Sync {
     /// What the session is given now. A host asks with `working` false once a turn of the session
     /// has ended, its result recorded, and again while the session is idle; and with `working`
-    /// true while a turn is under way, when a session is given nothing and only [`Next::End`] is
-    /// acted on.
+    /// true while a turn is under way, from the session's start on, when a session is given nothing
+    /// and only [`Next::End`] is acted on. It asks no more once it has seen the session fail, so a
+    /// room that never told it of its end did not end that session.
     fn next(&self, working: bool) -> Next;
 }
 

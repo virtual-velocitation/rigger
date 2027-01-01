@@ -8796,6 +8796,9 @@ fn decomposes_the_real_spec_01_into_per_criterion_units() {
     for g in cfg.workflow.gates.values_mut() {
         g.run = "true".into();
     }
+    // The stub below answers a review of steps and records no turn of a meeting, which is how this
+    // repo reviews its units; neither is under test here.
+    cfg.workflow.defaults.review.meeting = false;
     let spec_text = std::fs::read_to_string("../../specs/01-observability.md")
         .expect("the real spec 01 must be present");
     let criteria = crate::spec::extract_criteria(&spec_text);

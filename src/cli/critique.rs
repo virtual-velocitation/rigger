@@ -10,7 +10,8 @@
 //! a call lives, no other in its clone holds the same spec's meeting ([`hold_meeting`]), and nothing
 //! reaps what its sessions use ([`LiveCritiques`]). The loop that holds the open sessions, and starts a
 //! seat again whose session is lost in mid turn, is the one a piece's meeting is held by too
-//! ([`room::hold`]); what a spec's meeting asks of it is here ([`SpecMeeting`]). The author is in the room
+//! ([`room::hold`]); what a spec's meeting asks of it is here ([`SpecMeeting`]), the record of each turn lost
+//! so among it: a failed result with the reason the call prints. The author is in the room
 //! too: what waits for them is printed, their decisions are given to the seats, and a text they change is
 //! taken with the next of those ([`OnTable`]) and settled in the same call.
 
@@ -25,7 +26,7 @@ use rigger::driver::{claude_code, replay};
 use rigger::eventstore::{from_nanos, Event, Position, Watch};
 use rigger::liveness;
 use rigger::review::{self, Meeting, MeetingRecord};
-use rigger::spawn::{unit_of, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::spawn::{unit_of, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use rigger_conductor::room::{self, speaking, Asked, Session, Step};
 use rigger_domain::agent::Error as AgentError;
 use rigger_domain::quoting::single_quoted;
@@ -224,7 +225,8 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// scratch root ([`remove_critique_scratch`]). It ends by saying where the meeting stands
 /// ([`standing`]) on the text it was last held on, and what else the spec's file holds by then
 /// ([`SeatHost::file_holds_another`]), and exits 0 whichever that is; a seat whose session is lost in
-/// mid turn twice running ends it there with an error.
+/// mid turn twice running ends it there with an error, each turn lost on record as failed with the reason
+/// printed.
 pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let parsed = parse_critique_args(args)?;
     let site = Site::here();
@@ -613,6 +615,14 @@ impl room::Meeting for SpecMeeting<'_> {
     fn log(&self, line: &str) {
         eprintln!("{line}");
     }
+
+    /// Record it as the turn's failed result, on the critique's own stream, unless one stands already: a
+    /// silence stop's fault, or a turn that ended with no words.
+    fn lost(&self, id: &str, why: &str) -> Result<(), AgentError> {
+        let failed = SpawnResult::failed(id, why);
+        spawn_store::record_result_if_absent(self.host.critiques, &failed)?;
+        Ok(())
+    }
 }
 
 impl SeatHost<'_> {
@@ -945,7 +955,6 @@ mod tests {
 
     use crate::test_support::{cfg_for, test_spawn_host, CountedRead, ReadCountingStore};
     use rigger::eventstore::sqlite::Store;
-    use rigger::spawn::SpawnResult;
     use rigger_domain::agent::{AgentResult, Next, Room};
     use std::sync::mpsc::channel;
 

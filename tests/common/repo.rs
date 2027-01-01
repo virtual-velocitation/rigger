@@ -228,8 +228,20 @@ pub fn end_critique_stub_after_each_turn(work: &Path, ends: StubEnds) {
 /// nothing said, at each of `turns` in order: the seat's turns counted from 0 over every session, a turn
 /// a session died in being asked again under the same number, so one named twice running is lost twice.
 pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
+    write_ending_turns(work, &format!("dies-{seat}"), turns);
+}
+
+/// Have the API refuse a session of `seat` under the critique stub in `work` at each of `turns`, counted as
+/// [`critique_stub_dies`] counts them: it prints an `is_error` result of the class `rate_limit`, and exits in
+/// failure, unless [`hold_critique_refusal`] holds it there.
+pub fn critique_stub_refused(work: &Path, seat: &str, turns: &[usize]) {
+    write_ending_turns(work, &format!("refused-{seat}"), turns);
+}
+
+/// Write the `turns` at which a session of the critique stub in `work` ends as its file `name` says.
+fn write_ending_turns(work: &Path, name: &str, turns: &[usize]) {
     let lines: String = turns.iter().map(|turn| format!("{turn}\n")).collect();
-    std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
+    std::fs::write(work.join("bin").join(name), lines).unwrap();
 }
 
 /// Have the turn `turn` of `seat` under the critique stub in `work`, counted from 0 over every session of
@@ -330,6 +342,12 @@ pub fn hold_critique_turns(work: &Path, seat: Option<&str>) -> StubHold {
     };
     std::fs::write(&hold.hold, "").unwrap();
     hold
+}
+
+/// Hold a session of `seat` under the critique stub in `work` that the API refused ([`critique_stub_refused`])
+/// past its error result, so that it does not exit by itself.
+pub fn hold_critique_refusal(work: &Path, seat: &str) -> StubHold {
+    hold_critique_turns(work, Some(&format!("refused-{seat}")))
 }
 
 /// Hold the critique stub under `work`, then on a thread run `act` once a turn is held and
