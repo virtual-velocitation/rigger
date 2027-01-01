@@ -717,7 +717,8 @@ impl RunCtx<'_> {
     /// as `events` hold it and a reviewer is given it: a speculation lane's own, that at `attempt`, where
     /// it `is_lane`, else the unit's newest. The check-in's, which is never raced, is the run's closing
     /// account, given with the run it is of. Either is followed by what it answers about each file the
-    /// change leaves changed ([`Self::answers_block`], spec 221).
+    /// change leaves changed ([`Self::answers_block`], spec 221) and what there is of the parts of the
+    /// project those are in ([`Self::parts_block`]).
     fn account_told(
         &self,
         st: &Stage,
@@ -726,22 +727,28 @@ impl RunCtx<'_> {
         is_lane: bool,
         events: &[Event],
     ) -> Result<String, Error> {
-        let (told, files) = if self.owes_the_runs_account(st) {
+        let (told, files, parts) = if self.owes_the_runs_account(st) {
             let Some(account) = accounts::of_run(events) else {
                 return Ok(String::new());
             };
             let told = closing_block(&account) + &self.run_plan(st, events);
-            (told, account.files)
+            (told, account.files, account.parts)
         } else {
             let lane = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
             let account = match is_lane {
                 true => accounts::account_of(events, &lane),
                 false => accounts::of_piece(events, &st.name),
             };
-            let told = account_block(account.as_slice());
-            (told, account.map(|told| told.files).unwrap_or_default())
+            let Some(account) = account else {
+                return Ok(String::new());
+            };
+            let told = account_block(std::slice::from_ref(&account));
+            (told, account.files, account.parts)
         };
-        Ok(told + &self.answers_block(events, dir, &st.name, &files)?)
+        let answers = self.answers_block(events, dir, &st.name, &files)?;
+        let paths: Vec<&str> = files.iter().map(|answer| &*answer.path).collect();
+        let parts = self.parts_block(events, dir, &[(&st.name, &parts)], &paths)?;
+        Ok(told + &answers + &parts)
     }
 
     /// What the seats and the decider of the meeting on `st`'s unit at `attempt` are given of what the
@@ -1657,7 +1664,8 @@ impl RunCtx<'_> {
 
     /// The accounts of every piece that landed on the run branch a standalone review stage reads at `dir`
     /// ([`account_block`]), by piece id, then what each answers about the files it changed
-    /// ([`Self::answers_block`]).
+    /// ([`Self::answers_block`]), then what there is of the parts of the project they are in
+    /// ([`Self::parts_block`]); empty where none that landed has one.
     fn landed_accounts(&self, dir: &str) -> Result<String, Error> {
         let events = self.read_current_run()?;
         let run = ledger::project(&events).map_err(infra_fault)?;
@@ -1665,9 +1673,19 @@ impl RunCtx<'_> {
         let accounts: Vec<_> = landed
             .filter_map(|unit| accounts::of_piece(&events, &unit.id))
             .collect();
+        if accounts.is_empty() {
+            return Ok(String::new());
+        }
         let answers = (accounts.iter())
             .map(|account| self.answers_block(&events, dir, &account.unit, &account.files));
-        Ok(account_block(&accounts) + &answers.collect::<Result<String, _>>()?)
+        let answers: String = answers.collect::<Result<_, _>>()?;
+        let parts: Vec<_> = (accounts.iter())
+            .map(|account| (&*account.unit, &account.parts[..]))
+            .collect();
+        let files = accounts.iter().flat_map(|account| &account.files);
+        let paths: Vec<&str> = files.map(|answer| &*answer.path).collect();
+        let parts = self.parts_block(&events, dir, &parts, &paths)?;
+        Ok(account_block(&accounts) + &answers + &parts)
     }
 
     /// The standalone-review-stage loop, factored out of [`Self::run_fan_out_stage`]

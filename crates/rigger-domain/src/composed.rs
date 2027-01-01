@@ -530,6 +530,10 @@ pub trait CodeHalf: Neighbors {
     }
     /// The groupings of the view the half resolves.
     fn groupings(&self) -> &Groupings;
+    /// The view the half resolves; none for a half resolved whole, which keeps none.
+    fn view(&self) -> Option<&dyn CodeView> {
+        None
+    }
     /// The half's whole graph ([`Neighbors::whole`]), moved out of the half where it is held
     /// rather than copied: afterwards the half answers only [`Self::concepts_of`] and
     /// [`Self::groupings`].
@@ -1773,6 +1777,10 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
                 other => other,
             },
         )
+    }
+    fn code_view(&self) -> Option<&dyn CodeView> {
+        let withholds = self.label.compared.withholds_code();
+        self.code.view().filter(|_| !withholds)
     }
     fn definition_end(&self, site: &EntitySite) -> Result<Option<u32>, Error> {
         let at = recorded_at(site).filter(|_| !self.label.compared.withholds_code());

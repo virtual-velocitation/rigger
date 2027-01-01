@@ -42,7 +42,7 @@ use crate::spawn::{
 use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
-use rigger_domain::code_view::AdvanceCodeStore;
+use rigger_domain::code_view::{AdvanceCodeStore, Head};
 use rigger_domain::glob::any_glob_matches;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
@@ -3008,8 +3008,8 @@ pub struct Deps<'a> {
     pub log: &'a (dyn Fn(&str) + Sync),
     /// THE ONE EMIT GUARD every emit surface runs: judges an event an agent's spawn emits, built
     /// with its stamps, against the store BEFORE it is appended, answering why it refuses one, and
-    /// records what an answer about a file does not say of itself; its home's doc is the one list of
-    /// what it refuses and records. Injected because its home, the graph adapter's
+    /// records what an answer about a file and an account of a part do not say of themselves; its home's
+    /// doc is the one list of what it refuses and records. Injected because its home, the graph adapter's
     /// `contextgraph::check_emit`, is a crate the conductor may not name (the dependency direction the
     /// boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
@@ -3026,10 +3026,17 @@ pub struct Deps<'a> {
 }
 
 /// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream, the
-/// event as built with its stamps, which the guard completes where it answers about files, and what of
-/// every run's work is on the main line, answering why it is refused.
-pub type EmitGuard =
-    dyn Fn(&dyn EventStore, &str, &mut Event, &dyn MainLine) -> Result<(), String> + Sync;
+/// event as built with its stamps, which the guard completes where it answers about files or tells of
+/// parts of the project, what of every run's work is on the main line, and the code view of the emitter's
+/// tree, opened only where it is called, answering why it is refused.
+pub type EmitGuard = dyn Fn(
+        &dyn EventStore,
+        &str,
+        &mut Event,
+        &dyn MainLine,
+        &dyn Fn() -> Result<Head, String>,
+    ) -> Result<(), String>
+    + Sync;
 
 impl<'a> Deps<'a> {
     /// The store every event the run appends goes through: [`Deps::store`], folding each append
@@ -4295,8 +4302,9 @@ impl RunCtx<'_> {
     /// What the prompt of the writer of `st` closes with ahead of its hand-over contract, for the
     /// account it `owes` (spec 218): the ask for it, after what this run planned and what each of its
     /// pieces says of itself ([`run_plan_block`]), which `run` holds, where it is the run's. A writer with
-    /// a tree of its own, `wt`, is asked with it for an answer about each file it changes, and given what
-    /// is on record of those it is grounded on ([`Self::files_ask`], spec 221). The first is what its
+    /// a tree of its own, `wt`, is asked with it for an answer about each file it changes and what the parts
+    /// of the project it changes the purpose of are for, and given what is on record of those it is
+    /// grounded on ([`Self::files_ask`], spec 221). The first is what its
     /// prompt alone opens on, the second what its resumed task repeats.
     fn account_ask(
         &self,

@@ -13,7 +13,7 @@ use rigger_domain::ledger::{names_an_item, REVIEW_BRANCHES};
 use rigger_domain::reply::{escaped_list, normalize_ws};
 use rigger_domain::run::landing::{landed_pieces, Brought, PieceWork};
 use rigger_domain::run::part_accounts::count::{FileLine, Reached};
-use rigger_domain::run::part_accounts::{Changed, MainLine, Named, Renames};
+use rigger_domain::run::part_accounts::{Changed, MainLine, Named, Renames, Touched};
 use rigger_domain::run::{current_run_base, current_run_base_tip};
 
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
@@ -5766,6 +5766,11 @@ impl MainLine for InRepo<'_> {
         let InRepo(repo) = self;
         (!repo.is_empty()).then(|| names(repo, base, path).ok())?
     }
+
+    fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
+    }
 }
 
 impl FileLine for InRepo<'_> {
@@ -5875,6 +5880,45 @@ fn names(dir: &str, base: &str, path: &str) -> Result<Vec<Named>, Error> {
         since: None,
     });
     Ok(names)
+}
+
+/// What each commit of `base`'s own first-parent line after its commit `since` changed, the oldest first
+/// ([`MainLine::touched`]), in the repository at `dir`, a merge by what it brought; none where `base` does not
+/// hold that commit. Renames are found as [`diffed`] finds them.
+fn touched(dir: &str, base: &str, since: &str) -> Result<Option<Vec<Touched>>, Error> {
+    if !in_history(dir, since, base)? {
+        return Ok(None);
+    }
+    // What no path begins with, before each commit.
+    const MARK: char = '\u{1}';
+    let args = [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--reverse",
+        "-M",
+        "-l0",
+        "--name-status",
+        "-z",
+        "--no-show-signature",
+        "--format=%x01%H",
+        &format!("{since}..{base}"),
+        "--",
+    ];
+    let told = git(dir, &args)?;
+    let step = |told: &str| {
+        let (by, files) = told.split_once('\0')?;
+        let files = name_status_entries(files.strip_prefix('\n').unwrap_or(files))?;
+        Some(Touched {
+            by: by.to_string(),
+            files: (files.into_iter())
+                .map(|(_, was, path)| (was, path))
+                .collect(),
+        })
+    };
+    let steps: Option<Vec<Touched>> = told.split(MARK).skip(1).map(step).collect();
+    let steps = steps.ok_or_else(|| git_failed(&args, "its answer ends inside an entry"))?;
+    Ok(Some(steps))
 }
 
 /// What became of the file that had `names` ([`names`]) on `base` after its commit `since`
@@ -6058,6 +6102,10 @@ impl MainLine for InTree<'_> {
 
     fn names(&self, base: &str, path: &str) -> Option<Vec<Named>> {
         InRepo(self.repo).names(base, path)
+    }
+
+    fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
+        InRepo(self.repo).touched(base, since)
     }
 
     fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>> {

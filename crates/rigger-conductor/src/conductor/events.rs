@@ -143,8 +143,9 @@ impl RunCtx<'_> {
     /// callback - built like [`emit_meta`](RunCtx::emit_meta), stamped with who acts, `actor`
     /// ([`contextgraph::META_ACTOR`]), and its `spawn` id ([`META_SPAWN`]), then judged by the one
     /// emit guard every emit surface runs ([`Deps::check_emit`]) before it is appended, which
-    /// records with each answer it gives about a file which account of that file existed for a writer in
-    /// the tree at `dir`, the spawn's own. A record
+    /// records with each answer it gives about a file, and each account of a part of the project, which
+    /// account of that existed for a writer in the tree at `dir`, the spawn's own, and the members the part
+    /// has in that tree's graph. A record
     /// the guard refuses lands nothing, and the refusal is the callback's error, so it is the
     /// spawn's, marked with [`EMIT_REFUSED_MARKER`]: the implementer's attempt is charged with it,
     /// and every other author's spawn re-runs once told why ([`rerun_once_on_refusal`]); neither is
@@ -163,7 +164,8 @@ impl RunCtx<'_> {
     ) -> Result<(), Error> {
         let stamps = [(contextgraph::META_ACTOR, actor), (META_SPAWN, spawn)];
         let mut ev = event_with_meta(type_, payload, &stamps)?;
-        (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &self.line_in(dir))
+        let (line, head) = (self.line_in(dir), || self.head_in(dir));
+        (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &line, &head)
             .map_err(|refusal| Error(format!("{EMIT_REFUSED_MARKER}{refusal}")))?;
         self.append_and_fold(ev)
             .map(|_| ())

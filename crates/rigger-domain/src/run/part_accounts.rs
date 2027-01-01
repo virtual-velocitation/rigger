@@ -1,5 +1,5 @@
-//! WHAT A FILE IS FOR (spec 221), the one read of it: of the accounts the writers of any run told of a
-//! file ([`Answer`]), the one that stands, which is the latest on the main line whenever rigger found it
+//! WHAT A FILE, OR A WHOLE PART OF THE PROJECT, IS FOR (spec 221). Of a file this is the one read of it: of
+//! the accounts the writers of any run told of a file ([`Answer`]), the one that stands, which is the latest on the main line whenever rigger found it
 //! there, but that what a writer knew of the file alone never stands over a whole account; with who
 //! reviewed it, who confirmed it since and the disputes standing on it; those that are pending, not being
 //! on the main line; and those it replaced or that landed beside it ([`Accounts::of`]). By the same rules it
@@ -13,6 +13,8 @@
 //! since the account that stands landed, and whether the main line deleted it ([`Accounts::show`],
 //! [`count`]). What `rigger reset --runs` moves off the log changes no answer. It is pure and compiles in
 //! the `core` lane, so the terminal and an agent are told the same words ([`FileAccount::lines`]).
+//! What a group of the code, a concept or the system is for stands by the same rules, over those accounts
+//! that are of it ([`parts`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -44,9 +46,9 @@ pub mod parts;
 
 use count::{FileLine, Since};
 
-/// What git shows of the work of runs, and of the names of a file, on the main line, which is the base each
-/// run recorded. `None` is that it
-/// cannot tell, as where it fails or this clone lacks the base.
+/// What git shows of the work of runs, of the names of a file and of the files each commit changed, on the
+/// main line, which is the base each run recorded. `None` is that it cannot tell, as where it fails or this
+/// clone lacks the base.
 pub trait MainLine {
     /// Each piece of the run whose records are `run` whose work stands on that run's branch
     /// ([`landed_pieces`]) and that the run's base holds, with the commit of the base that brought it. One
@@ -61,6 +63,9 @@ pub trait MainLine {
     /// The names the file at `path` of the main line `base`, or the last that was there, has had on that
     /// line's own commits, its latest first: `path` itself where that line never renamed it.
     fn names(&self, base: &str, path: &str) -> Option<Vec<Named>>;
+    /// What each commit of the main line `base` after its commit `since` changed, the oldest first; it
+    /// cannot tell where this clone lacks `since` or `base` does not hold it.
+    fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>>;
 }
 
 /// A path a file had on the main line, and the commit of that line that gave it that name, none where it
@@ -69,6 +74,15 @@ pub trait MainLine {
 pub struct Named {
     pub path: String,
     pub since: Option<String>,
+}
+
+/// What one commit of the main line changed ([`MainLine::touched`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touched {
+    pub by: String,
+    /// Each file's path before it, where it renamed the file, and its path after, or the one it had where
+    /// the commit deleted it.
+    pub files: Vec<(Option<String>, String)>,
 }
 
 /// What one step to a writer's tree renamed ([`MainLine::renamed`]).
@@ -382,11 +396,13 @@ struct OnLine<'a> {
     tip: &'a str,
 }
 
-/// What one piece answers about a file.
+/// What one piece says of a file or a part.
 struct Said<'a> {
     run: &'a Run,
     handed_back: &'a HandedBack,
-    answer: &'a Answer,
+    says: &'a Says,
+    /// Which account of it existed for the piece's writer.
+    over: &'a Existed,
     /// Where the piece is on the main line, `None` where it is not.
     on_line: Option<OnLine<'a>>,
 }
@@ -471,7 +487,8 @@ impl Run {
             Some(Said {
                 run: self,
                 handed_back,
-                answer,
+                says: &answer.says,
+                over: &answer.over,
                 on_line,
             })
         };
@@ -486,11 +503,11 @@ impl Run {
 }
 
 impl Said<'_> {
-    /// The account of its file this gives, if any. What a writer knew of a file that had an account is no
-    /// answer at all.
+    /// The account of its file or part this gives, if any. What a writer knew of a file that had an account
+    /// is no answer at all.
     fn account(&self) -> Option<Account> {
-        let had_one = matches!(self.answer.over, Existed::Account(_));
-        let (form, words) = match &self.answer.says {
+        let had_one = matches!(self.over, Existed::Account(_));
+        let (form, words) = match self.says {
             Says::Account(words) => (Form::Whole, words),
             Says::Only(words) if !had_one => (Form::Only, words),
             Says::Generated(words) => (Form::Generated, words),
@@ -521,7 +538,7 @@ impl Said<'_> {
 
     /// Whether it says what its writer knew of the file alone.
     fn is_of_a_part(&self) -> bool {
-        matches!(self.answer.says, Says::Only(_))
+        matches!(self.says, Says::Only(_))
     }
 
     /// The place of its piece in the order its run landed its pieces in, where that is the run `run` and it
@@ -538,8 +555,8 @@ impl Said<'_> {
 
     /// Whether it says of the very account that is `whose` that it holds, or what of it does not.
     fn is_of(&self, whose: &Whose) -> bool {
-        let is_of_it = matches!(&self.answer.over, Existed::Account(of) if of == whose);
-        is_of_it && matches!(self.answer.says, Says::Holds | Says::NoLonger(_))
+        let is_of_it = matches!(self.over, Existed::Account(of) if of == whose);
+        is_of_it && matches!(self.says, Says::Holds | Says::NoLonger(_))
     }
 
     /// Whether it counts as an answer about the account that is `whose` on the main line: it is one
@@ -571,20 +588,15 @@ impl<'l> Accounts<'l> {
             return Ok(None);
         }
         let paths: BTreeSet<&str> = paths.iter().copied().collect();
-        let starts = TypeSelection::Only(&[TYPE_RUN_STARTED]);
-        let starts = store.read_stream_typed(stream, 0, starts)?;
-        let newest = standing_starts(&starts, |_, _| false);
-        let base_of = |start: &Event| current_run_base(std::slice::from_ref(start));
         let mut names: Vec<(String, String, Vec<Named>)> = Vec::new();
-        let mut started: Vec<(&Event, String)> = Vec::new();
-        for (start, id) in starts.iter().filter_map(|e| Some((e, started_run(e)?))) {
+        let answers = |start: &Event, id: &str| {
             let its: Vec<&String> = (answered.iter().filter(|(run, _)| *run == id))
                 .map(|(_, path)| path)
                 .collect();
             if its.is_empty() {
-                continue;
+                return false;
             }
-            let base = base_of(start).unwrap_or_default();
+            let base = current_run_base(std::slice::from_ref(start)).unwrap_or_default();
             if !names.iter().any(|(of, ..)| *of == base) {
                 names.extend(paths.iter().map(|path| {
                     let named = names_of(line, &base, path);
@@ -592,11 +604,31 @@ impl<'l> Accounts<'l> {
                 }));
             }
             let mut asked = names.iter().filter(|(of, ..)| *of == base);
-            if asked.any(|(.., named)| named.iter().any(|name| its.contains(&&name.path))) {
-                started.push((start, id));
-            }
-        }
-        let Some((first, _)) = started.first() else {
+            asked.any(|(.., named)| named.iter().any(|name| its.contains(&&name.path)))
+        };
+        let accounts = Self::of_runs(store, stream, line, &decisions, answers)?;
+        Ok(accounts.map(|accounts| Accounts { names, ..accounts }))
+    }
+
+    /// What the runs on `stream` of `store` say that `are_asked` picks, by the start and the id of each;
+    /// `None` where it picks none. Every run's start is read, and only where one is picked the rest of the
+    /// records from the first of those, beside `decisions`, those of the whole log.
+    fn of_runs(
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+        decisions: &[Event],
+        mut are_asked: impl FnMut(&Event, &str) -> bool,
+    ) -> Result<Option<Self>, Error> {
+        let starts = TypeSelection::Only(&[TYPE_RUN_STARTED]);
+        let starts = store.read_stream_typed(stream, 0, starts)?;
+        let newest = standing_starts(&starts, |_, _| false);
+        let runs = starts
+            .iter()
+            .filter_map(|start| Some((start, started_run(start)?)));
+        let asked: Vec<(&Event, String)> =
+            runs.filter(|(start, id)| are_asked(start, id)).collect();
+        let Some((first, _)) = asked.first() else {
             return Ok(None);
         };
         let life = TypeSelection::Only(&LIFE_TYPES);
@@ -604,18 +636,20 @@ impl<'l> Accounts<'l> {
         let since = decisions.iter().filter(|e| e.revision > first.revision);
         events.extend(since.cloned());
         events.sort_by_key(|event| event.position);
-        let landings = decisions.into_iter().filter(landing::is_a_landing);
-        let landings: Vec<Event> = landings.collect();
+        let landings = decisions
+            .iter()
+            .filter(|event| landing::is_a_landing(event));
+        let landings: Vec<Event> = landings.cloned().collect();
         let run = |(start, id): (&Event, String)| {
             let records = records_of(&events, &id);
             let handed_back = handed_back(&records, !newest.contains(&start));
             Run::of(id, records, handed_back, &landings)
         };
-        let runs = started.into_iter().map(run).collect();
+        let runs = asked.into_iter().map(run).collect();
         Ok(Some(Accounts {
             line,
             runs,
-            names,
+            names: Vec::new(),
             landings,
         }))
     }
@@ -643,7 +677,11 @@ impl<'l> Accounts<'l> {
     /// WHAT THE FILE `path`, one of those read, IS FOR. One that does not stand was replaced, unless it is of
     /// what its writer knew alone and none that stands, or may, is known to be later.
     pub fn of(&self, path: &str) -> FileAccount {
-        let said = self.said(path);
+        self.told_of(&self.said(path))
+    }
+
+    /// What is told of the file or the part of which the runs say `said`, as [`Accounts::of`] has it.
+    fn told_of(&self, said: &[Said]) -> FileAccount {
         let (on_line, off): (Vec<_>, Vec<_>) = (said.iter())
             .filter(|one| one.account().is_some())
             .partition(|one| one.on_line.is_some());
@@ -680,17 +718,30 @@ impl<'l> Accounts<'l> {
     /// What exists for `writer` ([`existing`]) of the file that has had `names` in its tree
     /// ([`Writer::names`]), each one of those read.
     fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
-        let said = self.said_to(writer, names);
+        let on_main = || writer.on_main(names).map(|name| self.of(name).standing);
+        self.exists(writer, &self.said_to(writer, names), || {
+            on_main().unwrap_or_default()
+        })
+    }
+
+    /// What exists for `writer` of the file or the part of which the runs say `said` to it: the account of
+    /// the last piece of its own run to have landed one there, a whole one where any did, else the one that
+    /// stands on the main line, which `on_main` answers.
+    fn exists(
+        &self,
+        writer: &Writer,
+        said: &[Said],
+        on_main: impl FnOnce() -> Standing,
+    ) -> Standing {
         let told = said.iter().filter(|one| one.account().is_some());
         let landed = told.filter_map(|one| Some((one.landed_in(&writer.run)?, one)));
         let last = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at));
         if let Some(account) = last.and_then(|(_, last)| last.account()) {
-            return Standing::Stands(self.given(writer, account, Sight::Clear, &said));
+            return Standing::Stands(self.given(writer, account, Sight::Clear, said));
         }
-        let standing = writer.on_main(names).map(|name| self.of(name).standing);
-        match standing.unwrap_or_default() {
+        match on_main() {
             Standing::Stands(Stands { account, sight, .. }) => {
-                Standing::Stands(self.given(writer, account, sight, &said))
+                Standing::Stands(self.given(writer, account, sight, said))
             }
             Standing::NotRecorded => writer.none_found(),
             untold => untold,
@@ -784,11 +835,17 @@ impl<'l> Accounts<'l> {
 }
 
 /// The names the file `path` has had on `base` ([`MainLine::names`]): that path alone where git cannot tell,
-/// or where `base` is no main line, naming an item ([`names_an_item`]) or nothing.
+/// or where `base` is no main line.
 fn names_of(line: &dyn MainLine, base: &str, path: &str) -> Vec<Named> {
-    let is_one = !base.is_empty() && !names_an_item(base);
-    let named = is_one.then(|| line.names(base, path)).flatten();
+    let named = is_a_main_line(base)
+        .then(|| line.names(base, path))
+        .flatten();
     named.unwrap_or_else(|| only(path))
+}
+
+/// Whether the base a run recorded is a main line: it names no item ([`names_an_item`]), and something.
+fn is_a_main_line(base: &str) -> bool {
+    !base.is_empty() && !names_an_item(base)
 }
 
 /// The names of a file that had none but `path`.
@@ -802,9 +859,9 @@ fn only(path: &str) -> Vec<Named> {
 /// What the writer of `one` saw of `before`, the latest of those it replaced.
 fn sight_of(one: &Said, before: &[&Said]) -> Sight {
     let before = before.iter().map(|one| one.whose());
-    let was_given = |whose: &Whose| matches!(&one.answer.over, Existed::Account(of) if of == whose);
+    let was_given = |whose: &Whose| matches!(one.over, Existed::Account(of) if of == whose);
     let unseen: Vec<Whose> = before.filter(|whose| !was_given(whose)).collect();
-    match one.answer.over {
+    match one.over {
         _ if unseen.is_empty() => Sight::Clear,
         Existed::Untold => Sight::Untold,
         _ => Sight::Without(unseen),
@@ -815,7 +872,7 @@ fn sight_of(one: &Said, before: &[&Said]) -> Sight {
 fn answers_to<'s>(answers: impl Iterator<Item = &'s Said<'s>>) -> (Vec<Told>, Vec<(Told, String)>) {
     let (mut confirmed, mut disputed) = (Vec::new(), Vec::new());
     for answer in answers {
-        match &answer.answer.says {
+        match answer.says {
             Says::NoLonger(part) => disputed.push((answer.told(), part.clone())),
             _ => confirmed.push(answer.told()),
         }

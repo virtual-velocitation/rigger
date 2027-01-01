@@ -1297,6 +1297,7 @@ fn migrate_project_identity(
                 &store,
                 conductor::STREAM,
                 &rigger::worktree::InRepo(""),
+                &|| Err("this record tells of no part of the project".to_string()),
                 || contextgraph::wired(graph.map(|g| g as &dyn RecordFold)),
                 &args,
             )

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::code_facts::MentionKind;
-use crate::code_view::{Head, Tests, ViewFilter};
+use crate::code_view::{CodeView, Head, Tests, ViewFilter};
 use crate::eventstore::{Event, Position};
 
 // THE QUERY ENGINE MOVES WITH THE OPS (spec 93 criterion 5): the pure graph query functions
@@ -1183,6 +1183,14 @@ pub trait ContextGraph: Send + Sync {
     /// comment either; the caller then bounds the body itself. The default answers `None`.
     fn definition_end(&self, _site: &EntitySite) -> Result<Option<u32>, Error> {
         Ok(None)
+    }
+
+    /// The code view this graph was read from, when it describes the caller's tree: what a reader of
+    /// the groups and the concepts as they are stored reads them off
+    /// ([`Parts`](crate::run::part_accounts::parts::Parts)), since the concepts of the graph hold
+    /// records besides. The default answers `None`.
+    fn code_view(&self) -> Option<&dyn CodeView> {
+        None
     }
 
     /// The doc comment of `node`, a code file or the production definition a code entity records

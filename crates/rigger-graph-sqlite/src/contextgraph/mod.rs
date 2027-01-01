@@ -20,7 +20,10 @@ use crate::eventstore::{Event, EventStore, TypeSelection};
 use crate::spawn::{unit_role_of, META_SPAWN};
 pub use rigger_domain::contextgraph::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::run;
+use rigger_domain::{
+    code_view::Head,
+    run::{self, accounts::PartKind, part_accounts::parts},
+};
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 #[derive(Deserialize)]
@@ -175,7 +178,7 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
 /// then a decision whose `account` is malformed, blank, or not its piece's writer's or its run's
-/// check-in's, or whose answers about files cannot be read
+/// check-in's, or whose answers about files or accounts of parts of the project cannot be read
 /// ([`rigger_domain::run::accounts::refuse_emit`]),
 /// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
 /// ([`rigger_domain::run::landing::refuse_emit`]),
@@ -187,7 +190,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// that lacks a part, claims or rules something, takes the id of any record or names no question,
 /// and a claim on one already asked that names no question, rules something or takes the id of any
 /// record ([`rigger_domain::questions::refuse_emit`]),
-/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
+/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), and last an
+/// account of a part that names a member of none, or of several, or the part of another
+/// ([`run::part_accounts::parts::recorded`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
@@ -202,13 +207,17 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// Of an account it refuses nothing of that answers about files, it records with each answer which account of
 /// that file existed for its writer ([`run::accounts::say_what_existed`]), as `line` shows what of every
 /// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
-/// told of those files besides ([`run::part_accounts::existing`]).
+/// told of those files besides ([`run::part_accounts::existing`]). So of one that tells what parts of the
+/// project are for, with the members each group and concept has ([`run::accounts::say_of_parts`]) in the
+/// graph of the writer's tree, which `head` opens for that emit alone; where it cannot be read the emit is
+/// taken and says so.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(
     store: &dyn EventStore,
     stream: &str,
     event: &mut Event,
     line: &dyn run::part_accounts::MainLine,
+    head: &dyn Fn() -> Result<Head, String>,
 ) -> Result<(), String> {
     if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
     {
@@ -237,9 +246,12 @@ pub fn check_emit(
     rigger_domain::obligations::refuse_emit(event, run)?;
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
-    // An account is a run's spawn's, so what it answers is of the run read.
-    let answers = run::accounts::answers_of(event);
-    let writer = (!answers.is_empty())
+    // An account is a run's spawn's, so what it says is of the run read.
+    let (answers, told) = (
+        run::accounts::answers_of(event),
+        run::accounts::parts_of(event),
+    );
+    let writer = (!answers.is_empty() || !told.is_empty())
         .then(|| run::part_accounts::Writer::of(line, run.unwrap_or_default()));
     if let Some((emitter, events)) = read {
         refuse_another_authors_id(&emitter, event, events, starts)?;
@@ -247,13 +259,24 @@ pub fn check_emit(
     let Some(writer) = writer else {
         return Ok(());
     };
-    let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
-    let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
-    let exists = exists.map_err(|e| e.to_string())?;
-    run::accounts::say_what_existed(event, |path| {
-        let at = paths.iter().position(|of| *of == path);
-        at.map_or_else(Default::default, |at| exists[at].existed())
-    });
+    if !told.is_empty() {
+        let has_members = told.iter().any(|one| one.of != PartKind::System);
+        let head = has_members.then(head).and_then(Result::ok);
+        let graph = head.as_ref().and_then(parts::Parts::of_head);
+        let recorded = parts::recorded(store, stream, line, &writer, graph.as_ref(), &told);
+        let recorded = recorded.map_err(|e| e.to_string())?;
+        let recorded = recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?;
+        run::accounts::say_of_parts(event, &recorded);
+    }
+    if !answers.is_empty() {
+        let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
+        let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
+        let exists = exists.map_err(|e| e.to_string())?;
+        run::accounts::say_what_existed(event, |path| {
+            let at = paths.iter().position(|of| *of == path);
+            at.map_or_else(Default::default, |at| exists[at].existed())
+        });
+    }
     Ok(())
 }
 

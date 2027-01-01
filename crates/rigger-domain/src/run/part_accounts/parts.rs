@@ -1,3 +1,755 @@
+//! WHAT A GROUP OF THE CODE, A CONCEPT OR THE SYSTEM IS FOR (spec 221), by the same rules of landing, review
+//! and replacement as what a file is for ([`super`]), over what the writers of any run told of such a part
+//! ([`PartAnswer`]). The graph numbers its groups and concepts anew as the code moves, so an account is of
+//! the one that is mostly what it was written for: at least four fifths of its members that still exist are
+//! in it, and they are at least four fifths of its own ([`are_mostly`]). Nothing is kept in the graph for
+//! that: each read compares the members recorded with the account, by the names the main line has given their
+//! files since, with those the graph holds now ([`Parts`]). A part of no account lists those that had a
+//! member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it answers what is recorded with an
+//! account of a part as it is emitted ([`recorded`]) and what the writer of a piece and its reviewers are
+//! given ([`PartAccounts::known`]). Git is the caller's to ask ([`MainLine`]), and the graph the caller's to
+//! open.
+
+use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::iter;
+
+use super::count::FileLine;
+use super::{is_a_main_line, lines_of, Accounts, MainLine, OnLine, Place, Run, Said, Standing};
+use super::{Touched, Writer};
+use crate::code_facts::Half;
+use crate::code_view::{Cluster, CodeView, Head};
+use crate::contextgraph::query::{entity_id, referenced_id, split_id};
+use crate::eventstore::{Error, Event, EventStore};
+use crate::prompt_surface::{
+    fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_IN_SEVERAL, ACCOUNT_REFUSED_PART,
+    ACCOUNT_REFUSED_TWICE, PART_BEFORE, PART_BEFORE_UNREAD, PART_EARLIER, PART_FILES,
+    PART_FILES_UNTOLD, PART_MEMBERS, PART_NAMED, PART_PENDING, PART_REPLACED, PART_STANDS,
+    PART_SYSTEM, PART_UNORDERED, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
+};
+use crate::run::accounts::{parts_of, refused_at, Existed, HandedBack, PartAnswer, PartKind};
+use crate::run::live::said_run;
+use crate::run::{current_run_base_tip, read_decisions};
+
+/// What a reader asks for the system by.
+const THE_SYSTEM: &str = ".";
+
+/// What the address of an account of a part begins with. Its run, its piece and its place among the parts
+/// that piece told of, the first being 1, follow, a slash between each two.
+const ADDRESS: &str = "account:";
+
+/// The groups and the concepts of one tree, as its graph has them.
+pub struct Parts<'v> {
+    view: &'v dyn CodeView,
+    files: HashSet<&'v str>,
+    /// Each node that is in a group, and each that is in a concept, with that.
+    grouped: HashMap<&'v str, &'v Cluster>,
+    conceived: HashMap<&'v str, &'v Cluster>,
+    /// The ids of the concepts that cite each file, or a line of it, once asked for.
+    cited: OnceCell<HashMap<String, HashSet<&'v str>>>,
+}
+
+/// A part of the project.
+#[derive(Clone, Copy)]
+pub struct Part<'v> {
+    pub of: PartKind,
+    /// The group or the concept it is, none for the system.
+    pub cluster: Option<&'v Cluster>,
+}
+
+impl Part<'_> {
+    const SYSTEM: Self = Part {
+        of: PartKind::System,
+        cluster: None,
+    };
+
+    /// How it is called to a reader.
+    pub fn named(&self) -> String {
+        let Some(Cluster { id, label, .. }) = self.cluster else {
+            return PART_SYSTEM.to_string();
+        };
+        let slots = [("of", self.of.word()), ("id", id), ("name", label)];
+        fill(PART_NAMED, &slots)
+    }
+}
+
+impl<'v> Parts<'v> {
+    pub fn of(view: &'v dyn CodeView) -> Self {
+        let of_each = |clusters: &'v [Cluster]| {
+            let members = |of: &'v Cluster| of.members.iter().map(move |id| (&**id, of));
+            clusters.iter().flat_map(members).collect()
+        };
+        Parts {
+            view,
+            files: view.files().map(|file| file.path).collect(),
+            grouped: of_each(&view.groupings().communities),
+            conceived: of_each(&view.groupings().concepts),
+            cited: OnceCell::new(),
+        }
+    }
+
+    /// Those of the tree a reader of `head` is in; none where the head does not describe it.
+    pub fn of_head(head: &'v Head) -> Option<Self> {
+        (!head.compared.withholds_code()).then(|| Parts::of(&*head.view))
+    }
+
+    /// The groups, or the concepts, in the order the graph numbers them; the system is neither.
+    fn each(&self, of: PartKind) -> &'v [Cluster] {
+        match of {
+            PartKind::Group => &self.view.groupings().communities,
+            PartKind::Concept => &self.view.groupings().concepts,
+            PartKind::System => &[],
+        }
+    }
+
+    /// The group or the concept whose id is `id`.
+    fn part(&self, id: &str) -> Option<Part<'v>> {
+        [PartKind::Group, PartKind::Concept]
+            .into_iter()
+            .find_map(|of| {
+                let cluster = self.each(of).iter().find(|cluster| cluster.id == id)?;
+                Some(Part {
+                    of,
+                    cluster: Some(cluster),
+                })
+            })
+    }
+
+    /// The group, or the concept, that holds the node `id`, with that node's id.
+    fn holder(&self, of: PartKind, id: &str) -> Option<(&'v str, &'v Cluster)> {
+        let held = match of {
+            PartKind::Group => &self.grouped,
+            PartKind::Concept => &self.conceived,
+            PartKind::System => return None,
+        };
+        held.get_key_value(id).map(|(id, cluster)| (*id, *cluster))
+    }
+
+    /// THE PARTS `ids` ARE IN, each once, the groups before the concepts ([`Parts::with`]).
+    pub fn around(&self, ids: &[&str]) -> Vec<Part<'v>> {
+        let kinds = [PartKind::Group, PartKind::Concept].into_iter();
+        kinds.flat_map(|of| self.with(of, ids)).collect()
+    }
+
+    /// The parts that are `of` in which one of `ids` is, in the order the graph numbers them: the one that
+    /// holds it, or, of a file of code, every concept that cites it or a line of it.
+    fn with(&self, of: PartKind, ids: &[&str]) -> Vec<Part<'v>> {
+        let is_code = |id: &str| {
+            let facts = self.view.intent_facts(id);
+            facts.is_some_and(|facts| facts.half == Half::Code)
+        };
+        let mut found: HashSet<&str> = HashSet::new();
+        for id in ids {
+            if of == PartKind::Concept && is_code(id) {
+                let cited = self.cited.get_or_init(|| self.cited());
+                found.extend(cited.get(*id).into_iter().flatten());
+            } else {
+                found.extend(self.holder(of, id).map(|(_, cluster)| &*cluster.id));
+            }
+        }
+        let clusters = self.each(of).iter();
+        let found = clusters.filter(|cluster| found.contains(&*cluster.id));
+        found
+            .map(|cluster| Part {
+                of,
+                cluster: Some(cluster),
+            })
+            .collect()
+    }
+
+    /// For each file that a document or a comment of a concept cites, or a line of it, the ids of those
+    /// concepts. What the graph took into no concept, as a test, is cited by none.
+    fn cited(&self) -> HashMap<String, HashSet<&'v str>> {
+        let mut cited: HashMap<String, HashSet<&str>> = HashMap::new();
+        for file in self.view.files().filter(|file| file.intent) {
+            let Some(facts) = self.view.intent_facts(file.path) else {
+                continue;
+            };
+            let links = facts.doc_links.iter();
+            for link in links.filter(|link| self.conceived.contains_key(&*link.to)) {
+                if let Some(by) = self.conceived.get(&*link.from) {
+                    let of = cited.entry(referenced_id(&link.to).to_string());
+                    of.or_default().insert(&by.id);
+                }
+            }
+        }
+        cited
+    }
+
+    /// The part `told`, an account `writer` gives, is of: the one its member is in, by the name that has or,
+    /// where a step to the writer's tree renamed its file, the last one before that which is in any; or why
+    /// it is of none.
+    fn named(&self, writer: &Writer, told: &PartAnswer) -> Result<Part<'v>, String> {
+        let back = |(was, now)| (now, was);
+        let steps = writer.steps().iter();
+        let steps = steps.map(|step| pairs(&step.files).map(back).collect());
+        let names = names_by(&told.member, &steps.collect::<Vec<Step>>());
+        let found = names.iter().map(|name| self.with(told.of, &[name]));
+        let found = { found }.find(|found| !found.is_empty());
+        match found.as_deref().unwrap_or_default() {
+            [part] => Ok(*part),
+            [] => {
+                let slots = [("member", &*told.member), ("of", told.of.word())];
+                Err(fill(ACCOUNT_REFUSED_IN_NONE, &slots))
+            }
+            several => {
+                let several = several.iter().filter_map(|part| part.cluster);
+                let several: Vec<&str> = several.map(|cluster| &*cluster.id).collect();
+                let slots = [("member", &*told.member), ("parts", &several.join(", "))];
+                Err(fill(ACCOUNT_REFUSED_IN_SEVERAL, &slots))
+            }
+        }
+    }
+
+    /// The file the node `id` is, or is in, of those the tree holds.
+    fn file_of(&self, id: &str) -> Option<&'v str> {
+        let whole = referenced_id(split_id(id).0);
+        let before = whole.split_once('#').map_or(whole, |(file, _)| file);
+        let named = [whole, before].into_iter();
+        { named }.find_map(|file| self.files.get(file).copied())
+    }
+
+    /// The files in `part`.
+    fn files_in(&self, part: Part) -> HashSet<&'v str> {
+        match part.cluster {
+            Some(cluster) => {
+                let files = cluster.members.iter().filter_map(|id| self.file_of(id));
+                files.collect()
+            }
+            None => self.files.clone(),
+        }
+    }
+
+    /// How many of `members`, each by the names it has had, the tree holds by one of them.
+    fn held(&self, members: &[Vec<Cow<str>>]) -> usize {
+        let mut ids: HashMap<&str, HashSet<String>> = HashMap::new();
+        let mut is_held = |id: &Cow<str>| {
+            let file = self.file_of(id);
+            file.is_some_and(|file| {
+                let ids = ids.entry(file).or_insert_with(|| self.ids_in(file));
+                ids.contains(&**id)
+            })
+        };
+        let held = members
+            .iter()
+            .filter(|names| names.iter().any(&mut is_held));
+        held.count()
+    }
+
+    /// The ids of the file `file` and of each definition, document and comment in it.
+    fn ids_in(&self, file: &str) -> HashSet<String> {
+        let facts = self.view.file(file);
+        let inside = facts.iter().flat_map(|facts| {
+            let defs = facts.defs.iter().map(|def| entity_id(file, &def.local));
+            defs.chain(facts.doc_concepts.iter().map(|told| told.id.clone()))
+        });
+        iter::once(file.to_string()).chain(inside).collect()
+    }
+}
+
+/// What one step renamed: each file's path before it, and after.
+type Step<'s> = Vec<(&'s str, &'s str)>;
+
+fn pairs(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().map(|(was, now)| (&**was, &**now))
+}
+
+/// The names the node `id` has had as `steps`, one after another, renamed its file, the first being `id`.
+fn names_by<'n>(id: &'n str, steps: &[Step]) -> Vec<Cow<'n, str>> {
+    let mut names = vec![Cow::Borrowed(id)];
+    for step in steps {
+        let last = names.last().map_or(id, |name| &**name);
+        let renamed = step.iter().find_map(|(was, now)| {
+            let rest = last.strip_prefix(was)?;
+            let is_of_it = rest.is_empty() || rest.starts_with([':', '#']);
+            is_of_it.then(|| format!("{now}{rest}"))
+        });
+        names.extend(renamed.map(Cow::Owned));
+    }
+    names
+}
+
+/// Whether `some` of `all` are mostly those: at least four fifths.
+fn are_mostly(some: usize, all: usize) -> bool {
+    some * 5 >= all * 4
+}
+
+/// What came onto the main line `base` after its commit `commit`, as far as `since` tells.
+fn after<'s>(since: &'s [After], base: &str, commit: &str) -> Option<&'s [Touched]> {
+    since
+        .iter()
+        .filter(|after| after.base == base)
+        .find_map(|after| {
+            if after.commit == commit {
+                return Some(&after.touched[..]);
+            }
+            let at = after.touched.iter().position(|step| step.by == commit)?;
+            Some(&after.touched[at + 1..])
+        })
+}
+
+/// What every run on the log that told what a part of the project is for says of such parts.
+pub struct PartAccounts<'l> {
+    accounts: Accounts<'l>,
+    /// What came onto the main lines since those runs began.
+    since: Vec<After>,
+}
+
+/// What each commit of the main line `base` after its commit `commit` changed, the oldest first.
+struct After {
+    base: String,
+    commit: String,
+    touched: Vec<Touched>,
+}
+
+/// What one piece tells of one part, `nth` of those it told of, the first being 1.
+struct Entry<'a> {
+    said: Said<'a>,
+    told: &'a PartAnswer,
+    nth: usize,
+}
+
+/// What an account of a part is to a part there is now.
+enum Fit {
+    /// Its own, of whose members so many are there, the system having none.
+    Own(Option<Share>),
+    /// One of a part that was, of whose members it has some.
+    Before(Share),
+    /// One whose members could not be read, and that names a member of it.
+    Unread,
+    Apart,
+}
+
+/// How many members an account was written for, how many of them are in a part now, and how many others
+/// are.
+#[derive(Clone, Copy)]
+struct Share {
+    written: usize,
+    here: usize,
+    others: usize,
+}
+
+impl Share {
+    fn line(self) -> String {
+        let slots = [
+            ("written", &*self.written.to_string()),
+            ("here", &self.here.to_string()),
+            ("others", &self.others.to_string()),
+        ];
+        fill(PART_MEMBERS, &slots)
+    }
+}
+
+/// What a reader asks for.
+pub enum Asked<'v, 'a> {
+    /// What a part of the project is for.
+    Part(Part<'v>),
+    /// The one account of a part at an address, less [`ADDRESS`].
+    At(&'a str),
+    /// What the file at a path is for.
+    File(&'a str),
+}
+
+impl<'v, 'a> Asked<'v, 'a> {
+    /// What `text` asks for that is no file: the system by `.`, a group or a concept of `graph` by its id, or
+    /// an account by its address; none where it is none of these. `graph` is none where it cannot be read.
+    pub fn of(graph: Option<&Parts<'v>>, text: &'a str) -> Option<Self> {
+        if text == THE_SYSTEM {
+            return Some(Asked::Part(Part::SYSTEM));
+        }
+        let at = text.strip_prefix(ADDRESS).map(Asked::At);
+        at.or_else(|| graph?.part(text).map(Asked::Part))
+    }
+}
+
+/// WHAT A PERSON OR AN AGENT IS TOLD WHERE THEY ASK FOR `asked`, line by line; none for an address no account
+/// has, and for a file nothing was told of ([`Accounts::show`]). `graph` is none where that cannot be read.
+/// Of a part the decisions of the whole log are read, and only where one of them tells of a part the rest of
+/// the records from the first run that did.
+pub fn show(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn FileLine,
+    graph: Option<&Parts>,
+    asked: &Asked,
+) -> Result<Option<Vec<String>>, Error> {
+    let accounts = || PartAccounts::read(store, stream, line);
+    Ok(match asked {
+        Asked::File(path) => Accounts::show(store, stream, line, path)?.map(|told| told.lines()),
+        Asked::At(address) => accounts()?.and_then(|accounts| accounts.at(address)),
+        Asked::Part(part) => Some(match accounts()? {
+            Some(accounts) => accounts.of(graph, *part),
+            None => Standing::NotRecorded.lines(),
+        }),
+    })
+}
+
+/// The members a part had for the writer of an account of it, and which account of it existed
+/// ([`super::super::accounts::say_of_parts`]).
+pub type Recorded = (Option<Vec<String>>, Existed);
+
+/// WHAT RIGGER RECORDS WITH EACH OF `told`, what `writer` says parts of the project are for: the members the
+/// part has in `graph`, that of its tree, none of the system, and which account of it exists for that writer,
+/// by the rules of what does of a file ([`super::existing`]). Where the graph cannot be read, `graph` being
+/// none, the members of a group or a concept are none, and which account exists can be told only where no
+/// account of any part of that kind is on record. One that names no one part, or the part of another before
+/// it, is refused, in the words answered.
+pub fn recorded(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    writer: &Writer,
+    graph: Option<&Parts>,
+    told: &[PartAnswer],
+) -> Result<Result<Vec<Recorded>, String>, Error> {
+    let accounts = PartAccounts::read(store, stream, line)?;
+    let mut named: Vec<&str> = Vec::new();
+    let mut each = Vec::new();
+    for (at, one) in told.iter().enumerate() {
+        let part = match graph {
+            _ if one.of == PartKind::System => Ok(Some(Part::SYSTEM)),
+            Some(graph) => graph.named(writer, one).map(Some),
+            None => Ok(None),
+        };
+        let part = match part {
+            Ok(part) => part,
+            Err(why) => return Ok(Err(refused_at(ACCOUNT_REFUSED_PART, at, &why))),
+        };
+        let cluster = part.and_then(|part| part.cluster);
+        if let Some(Cluster { id, .. }) = cluster {
+            if named.contains(&&**id) {
+                let twice = refused_at(ACCOUNT_REFUSED_PART, at, ACCOUNT_REFUSED_TWICE);
+                return Ok(Err(twice));
+            }
+            named.push(id);
+        }
+        let existed = match (&accounts, part) {
+            (None, _) => Existed::None,
+            (Some(accounts), Some(part)) => accounts.exists(graph, part, writer).0.existed(),
+            (Some(accounts), None) if accounts.entries(one.of).is_empty() => Existed::None,
+            (Some(_), None) => Existed::Untold,
+        };
+        each.push((cluster.map(|cluster| cluster.members.clone()), existed));
+    }
+    Ok(Ok(each))
+}
+
+impl<'l> PartAccounts<'l> {
+    /// What the runs on `stream` of `store` tell of parts of the project, `line` answering what git shows;
+    /// `None` where no decision tells of any, by which alone that is read.
+    pub fn read(
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+    ) -> Result<Option<Self>, Error> {
+        let decisions = read_decisions(store, stream)?;
+        let tell = decisions.iter().filter(|event| !parts_of(event).is_empty());
+        let runs: BTreeSet<&str> = tell.filter_map(|event| said_run(event).flatten()).collect();
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        let tells = |_: &Event, id: &str| runs.contains(id);
+        let Some(accounts) = Accounts::of_runs(store, stream, line, &decisions, tells)? else {
+            return Ok(None);
+        };
+        let mut since: Vec<After> = Vec::new();
+        for run in accounts.runs.iter().filter(|run| is_a_main_line(&run.base)) {
+            let Some(commit) = current_run_base_tip(&run.records) else {
+                continue;
+            };
+            // What came after an earlier run began, which is asked first, holds what came after a later one.
+            if after(&since, &run.base, &commit).is_none() {
+                let base = run.base.clone();
+                let touched = line.touched(&base, &commit);
+                since.extend(touched.map(|touched| After {
+                    base,
+                    commit,
+                    touched,
+                }));
+            }
+        }
+        Ok(Some(PartAccounts { accounts, since }))
+    }
+
+    /// What the pieces of every run tell of the parts that are `of`.
+    fn entries(&self, of: PartKind) -> Vec<Entry<'_>> {
+        let mut entries = Vec::new();
+        for run in &self.accounts.runs {
+            for handed_back in &run.handed_back {
+                let told = handed_back.parts.iter().zip(1..);
+                let told = told.filter(|(told, _)| told.of == of);
+                entries.extend(told.map(|(told, nth)| self.entry(run, handed_back, told, nth)));
+            }
+        }
+        entries
+    }
+
+    /// `told`, the `nth` of what `handed_back`, a hand-back of a piece of `run`, tells of parts.
+    fn entry<'a>(
+        &self,
+        run: &'a Run,
+        handed_back: &'a HandedBack,
+        told: &'a PartAnswer,
+        nth: usize,
+    ) -> Entry<'a> {
+        let said = Said {
+            run,
+            handed_back,
+            says: &told.says,
+            over: &told.over,
+            on_line: run.on_line(self.accounts.line, &handed_back.unit),
+        };
+        Entry { said, told, nth }
+    }
+
+    /// The account at `address`, less [`ADDRESS`], with what it was written for, line by line.
+    fn at(&self, address: &str) -> Option<Vec<String>> {
+        let (run, rest) = address.split_once('/')?;
+        let (unit, nth) = rest.rsplit_once('/')?;
+        let run = self.accounts.runs.iter().find(|of| of.id == run)?;
+        let mut handed_back = run.handed_back.iter();
+        let handed_back = handed_back.find(|of| of.unit == unit)?;
+        let nth: usize = nth.parse().ok()?;
+        let told = handed_back.parts.get(nth.checked_sub(1)?)?;
+        let Entry { said, .. } = self.entry(run, handed_back, told, nth);
+        let called = match &said.on_line {
+            None => PART_PENDING,
+            Some(OnLine {
+                place: Place::Untold,
+                ..
+            }) => PART_UNORDERED,
+            Some(_) => PART_STANDS,
+        };
+        let mut lines = said.account()?.lines(called);
+        let part = told.named();
+        match &told.members {
+            _ if told.of == PartKind::System => {}
+            Some(members) => {
+                let slots = [("part", &*part), ("written", &members.len().to_string())];
+                lines.push(fill(PART_WRITTEN_FOR, &slots));
+            }
+            None => lines.push(fill(PART_WRITTEN_FOR_UNREAD, &[("part", &part)])),
+        }
+        Some(lines)
+    }
+
+    /// WHAT `part` OF `graph` IS FOR, line by line: the account that stands of those that are its own, as
+    /// [`Accounts::of`] has it of a file's, with how many of the members it was written for are there, and
+    /// how many of the files in it changed since; those pending and replaced; and, where none is on the main
+    /// line, those of the parts that were, the newest told first.
+    fn of(&self, graph: Option<&Parts>, part: Part) -> Vec<String> {
+        let (mut own, mut shares, mut before) = (Vec::new(), Vec::new(), Vec::new());
+        for entry in self.entries(part.of) {
+            let at = entry.said.handed_back.at;
+            match self.fit(graph, part, &entry, None) {
+                Fit::Own(share) => {
+                    own.push(entry.said);
+                    shares.push(share);
+                }
+                Fit::Before(share) => before.push((at, entry.before(Some(share)))),
+                Fit::Unread => before.push((at, entry.before(None))),
+                Fit::Apart => {}
+            }
+        }
+        let told = self.accounts.told_of(&own);
+        let mut lines = told.standing.lines();
+        if let Standing::Stands(stands) = &told.standing {
+            let whose = &stands.account.told.whose;
+            let each = own.iter().zip(shares);
+            for (said, share) in each.filter(|(said, _)| said.whose() == *whose) {
+                lines.extend(share.map(Share::line));
+                lines.push(self.changed(graph, part, said));
+            }
+        }
+        lines.extend(lines_of(PART_PENDING, &told.pending));
+        lines.extend(lines_of(PART_REPLACED, &told.replaced));
+        if told.standing == Standing::NotRecorded {
+            before.sort_by_key(|(at, _)| Reverse(*at));
+            lines.extend(before.into_iter().map(|(_, line)| line));
+        }
+        lines
+    }
+
+    /// WHAT IS GIVEN TO `writer`, whose files are `paths`, and to its reviewers: of the system, and of each
+    /// group and concept of `graph` those files are in ([`Parts::around`]), by any name they had in its tree,
+    /// the account that exists for it, by the name of the part and line by line; those of which none does
+    /// left out, and every group and concept where the graph cannot be read, `graph` being none.
+    pub fn known(
+        &self,
+        graph: Option<&Parts>,
+        writer: &Writer,
+        paths: &[&str],
+    ) -> Vec<(String, Vec<String>)> {
+        let names: Vec<&str> = (paths.iter()).flat_map(|path| writer.names(path)).collect();
+        let around = graph.map(|graph| graph.around(&names));
+        let parts = iter::once(Part::SYSTEM).chain(around.into_iter().flatten());
+        let given = |part: Part| {
+            let (standing, share) = self.exists(graph, part, writer);
+            let has_one = match &standing {
+                Standing::Stands(_) => true,
+                Standing::CannotTell(each) => !each.is_empty(),
+                Standing::NotRecorded => false,
+            };
+            let mut lines = standing.lines();
+            lines.extend(share.map(Share::line));
+            has_one.then(|| (part.named(), lines))
+        };
+        parts.filter_map(given).collect()
+    }
+
+    /// Which account of `part` of `graph` exists for `writer`, as [`Accounts::exists`] has it of a file's,
+    /// and how it fits that part, where one stands.
+    fn exists(
+        &self,
+        graph: Option<&Parts>,
+        part: Part,
+        writer: &Writer,
+    ) -> (Standing, Option<Share>) {
+        let entries = self.entries(part.of);
+        if entries.is_empty() {
+            return (Standing::NotRecorded, None);
+        }
+        let (mut own, mut shares) = (Vec::new(), Vec::new());
+        for entry in entries {
+            if let Fit::Own(share) = self.fit(graph, part, &entry, Some(writer)) {
+                own.push(entry.said);
+                shares.push(share);
+            }
+        }
+        let on_main = || self.accounts.told_of(&own).standing;
+        let standing = self.accounts.exists(writer, &own, on_main);
+        let share = match &standing {
+            Standing::Stands(stands) => {
+                let is_its = |said: &Said| said.whose() == stands.account.told.whose;
+                let at = own.iter().position(is_its);
+                at.and_then(|at| shares[at])
+            }
+            _ => None,
+        };
+        (standing, share)
+    }
+
+    /// What the account `entry` is to `part` of `graph`: each of its members counts by the last name its file
+    /// has had on the main line since its run began, and then in the tree of `writer`, where one reads, that
+    /// is in a part of that kind, as the graph may be of a tree from before some of them.
+    fn fit(
+        &self,
+        graph: Option<&Parts>,
+        part: Part,
+        entry: &Entry,
+        writer: Option<&Writer>,
+    ) -> Fit {
+        let Some((graph, cluster)) = graph.zip(part.cluster) else {
+            return Fit::Own(None);
+        };
+        let run = entry.said.run;
+        let began = current_run_base_tip(&run.records);
+        let since = began.and_then(|began| after(&self.since, &run.base, &began));
+        let on_main = since.unwrap_or_default().iter().map(|step| {
+            let files = step.files.iter();
+            let renamed = files.filter_map(|(was, now)| Some((was.as_deref()?, &**now)));
+            renamed.collect::<Step>()
+        });
+        let in_tree = writer.map_or(&[][..], Writer::steps).iter().rev();
+        let in_tree = in_tree.map(|step| pairs(&step.files).collect());
+        let steps: Vec<Step> = on_main
+            .chain(in_tree)
+            .filter(|step| !step.is_empty())
+            .collect();
+
+        let Some(members) = &entry.told.members else {
+            let names = names_by(&entry.told.member, &steps);
+            let found = names.iter().rev().map(|name| graph.with(part.of, &[name]));
+            let found = { found }.find(|found| !found.is_empty());
+            let mut found = found.into_iter().flatten();
+            let is_there = |of: Part| of.cluster.is_some_and(|of| of.id == cluster.id);
+            return match found.any(is_there) {
+                true => Fit::Unread,
+                false => Fit::Apart,
+            };
+        };
+        let (mut here, mut apart, mut in_none) = (HashSet::new(), HashSet::new(), Vec::new());
+        for id in members {
+            let names = names_by(id, &steps);
+            let holder = names
+                .iter()
+                .rev()
+                .find_map(|name| graph.holder(part.of, name));
+            match holder {
+                Some((id, of)) if of.id == cluster.id => drop(here.insert(id)),
+                Some((id, _)) => drop(apart.insert(id)),
+                None => in_none.push(names),
+            }
+        }
+        let share = Share {
+            written: members.len(),
+            here: here.len(),
+            others: cluster.members.len() - here.len(),
+        };
+        let here = here.len();
+        let still_there = || here + apart.len() + graph.held(&in_none);
+        if here == 0 {
+            Fit::Apart
+        } else if are_mostly(here, cluster.members.len()) && are_mostly(here, still_there()) {
+            Fit::Own(Some(share))
+        } else {
+            Fit::Before(share)
+        }
+    }
+
+    /// How many of the files in `part` of `graph` the main line changed since the piece of `said` came onto
+    /// it.
+    fn changed(&self, graph: Option<&Parts>, part: Part, said: &Said) -> String {
+        let place = match &said.on_line {
+            Some(OnLine {
+                place: Place::At(commit),
+                ..
+            }) => Some(commit),
+            _ => None,
+        };
+        let base = &said.run.base;
+        let touched = place.and_then(|commit| {
+            let known = after(&self.since, base, commit).map(Cow::Borrowed);
+            known.or_else(|| self.accounts.line.touched(base, commit).map(Cow::Owned))
+        });
+        let Some((graph, touched)) = graph.zip(touched) else {
+            return PART_FILES_UNTOLD.to_string();
+        };
+        let files = touched.iter().flat_map(|step| &step.files);
+        let named = files.flat_map(|(was, now)| was.iter().chain([now]));
+        let named: HashSet<&str> = named.map(String::as_str).collect();
+        let files = graph.files_in(part);
+        let slots = [
+            ("changed", &*files.intersection(&named).count().to_string()),
+            ("files", &files.len().to_string()),
+        ];
+        fill(PART_FILES, &slots)
+    }
+}
+
+impl Entry<'_> {
+    /// How it is listed for a part that is not the one it was written of: with how many of its members are
+    /// there, none where they could not be read, and the address that reads it.
+    fn before(&self, share: Option<Share>) -> String {
+        let called = match self.said.on_line {
+            Some(_) => PART_EARLIER,
+            None => PART_PENDING,
+        };
+        let (run, unit) = (&self.said.run.id, &self.said.handed_back.unit);
+        let address = format!("{ADDRESS}{run}/{unit}/{}", self.nth);
+        let part = self.told.named();
+        let slots = [("account", called), ("part", &part), ("address", &address)];
+        let Some(Share { written, here, .. }) = share else {
+            return fill(PART_BEFORE_UNREAD, &slots);
+        };
+        let (written, here) = (written.to_string(), here.to_string());
+        let counts = [("written", &*written), ("here", &*here)];
+        fill(PART_BEFORE, &[&slots[..], &counts].concat())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{began, landing, log, over, telling, tells};

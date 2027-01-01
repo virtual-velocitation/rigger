@@ -1,11 +1,15 @@
-//! THE ANSWERS A WRITER OWES ABOUT THE FILES ITS WORK CHANGED (spec 221): what it is asked at its launch
-//! ([`RunCtx::files_ask`]), which of those files its account leaves with no answer that fits
-//! ([`RunCtx::silent_files`]), as it hands back and after each turn of a meeting, what it is told of each
-//! ([`RunCtx::silent_block`]), and what its reviewers are given of those it answered
-//! ([`RunCtx::answers_block`]). Which account of a file exists for the writer, and whether an answer fits
-//! it, is the domain's to say ([`part_accounts`]), over what git shows of the writer's tree.
+//! THE ANSWERS A WRITER OWES ABOUT THE FILES ITS WORK CHANGED, AND WHAT IT SAYS PARTS OF THE PROJECT ARE FOR
+//! (spec 221): what it is asked and given at its launch ([`RunCtx::files_ask`]), which of those files its
+//! account leaves with no answer that fits ([`RunCtx::silent_files`]), as it hands back and after each turn
+//! of a meeting, what it is told of each ([`RunCtx::silent_block`]), and what its reviewers are given of
+//! those it answered ([`RunCtx::answers_block`]) and of the parts ([`RunCtx::parts_block`]), for want of an
+//! account of which no hand-back is refused. Which account of a file or a part exists for the writer, and
+//! whether an answer fits it, is the domain's to say ([`part_accounts`]), over what git shows of the
+//! writer's tree and the graph has in it.
 
+use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
+use rigger_domain::run::part_accounts::parts::{PartAccounts, Parts};
 use rigger_domain::run::part_accounts::{self, Standing, Stands, Writer};
 
 use super::*;
@@ -19,13 +23,13 @@ pub(super) fn account_files(has_tree: bool) -> String {
     }
 }
 
-/// What is on record of the file `path`, as `told` says it line by line.
+/// What is on record of the file or the part `path`, as `told` says it line by line.
 fn on_record(path: &str, told: &[String]) -> String {
     let slots = [("path", &*debug_escaped(path)), ("told", &indented(told))];
     fill(FILE_ON_RECORD, &slots)
 }
 
-/// Each of `lines` on a line of its own, set in under the file it is of.
+/// Each of `lines` on a line of its own, set in under the file or the part it is of.
 fn indented(lines: &[String]) -> String {
     lines.iter().map(|line| format!("  {line}\n")).collect()
 }
@@ -55,9 +59,33 @@ impl RunCtx<'_> {
         part_accounts::existing(self.deps.store, STREAM, &line, &writer, paths).map_err(infra_fault)
     }
 
-    /// What the writer of `st` at `dir` is asked about the files its work changes, and what is on record of
-    /// each file it is grounded on that has an account, or may: the one that exists for it, with any dispute
-    /// on it, or that it could not be told.
+    /// What is on record of the system, and of each group and concept that one of `paths` is in, for the
+    /// writer at `dir`, a writer of the run whose records are `run`, those with an account alone
+    /// ([`PartAccounts::known`]). The graph is opened only where some record tells of a part, and where it
+    /// cannot be read the system's account is all there is.
+    fn parts_on_record(&self, run: &[Event], dir: &str, paths: &[&str]) -> Result<String, Error> {
+        let line = self.line_in(dir);
+        let accounts = PartAccounts::read(self.deps.store, STREAM, &line).map_err(infra_fault)?;
+        let Some(accounts) = accounts else {
+            return Ok(String::new());
+        };
+        let head = self.head_in(dir).ok();
+        let graph = head.as_ref().and_then(Parts::of_head);
+        let known = accounts.known(graph.as_ref(), &Writer::of(&line, run), paths);
+        let known = known.iter().map(|(part, told)| on_record(part, told));
+        Ok(known.collect())
+    }
+
+    /// The code view of the head as the tree at `dir` reads it, or why there is none.
+    pub(super) fn head_in(&self, dir: &str) -> Result<Head, String> {
+        let context = self.deps.context.ok_or("no context graph is wired")?;
+        context.head_in(Path::new(dir))
+    }
+
+    /// What the writer of `st` at `dir` is asked about the files its work changes and the parts of the
+    /// project it changes the purpose of; and what is on record of each file it is grounded on that has an
+    /// account, or may: the one that exists for it, with any dispute on it, or that it could not be told;
+    /// and so of the parts those files are in ([`Self::parts_on_record`]).
     pub(super) fn files_ask(&self, st: &Stage, run: &[Event], dir: &str) -> Result<String, Error> {
         let seed = self.grounded_seed(st);
         let paths: Vec<&str> = seed.iter().map(String::as_str).collect();
@@ -66,11 +94,14 @@ impl RunCtx<'_> {
             .filter(|(_, standing)| *standing != Standing::NotRecorded)
             .map(|(path, standing)| on_record(path, &standing.lines()))
             .collect();
-        let known = match known.is_empty() {
-            true => known,
-            false => fill(FILES_KNOWN, &[("files", &known)]),
+        let parts = self.parts_on_record(run, dir, &paths)?;
+        let of_any = |text: &str, slot: &str, known: &str| match known.is_empty() {
+            true => String::new(),
+            false => fill(text, &[(slot, known)]),
         };
-        Ok(FILES_ASK.to_string() + &known)
+        let files = of_any(FILES_KNOWN, "files", &known);
+        let parts = of_any(PARTS_KNOWN, "parts", &parts);
+        Ok([FILES_ASK, PARTS_ASK, &files, &parts].concat())
     }
 
     /// WHICH FILES THE WRITER THAT RAN AS `spawn` LEFT CHANGED IN ITS TREE `wt` WITH NO ANSWER THAT FITS, by
@@ -101,8 +132,7 @@ impl RunCtx<'_> {
     /// Take out of `changed` each file the graph reads as test code in the tree at `dir`, a test module that
     /// product code declares included. Where there is no graph to read, none is known to be a test.
     fn drop_tests(&self, dir: &str, changed: &mut Vec<part_accounts::Changed>) {
-        let head = |context: &dyn OpenGraph| context.head_in(Path::new(dir)).ok();
-        if let Some(head) = self.deps.context.and_then(head) {
+        if let Ok(head) = self.head_in(dir) {
             let graph = Resolver::new(&*head.view);
             changed.retain(|file| !graph.is_test_file(&file.path));
         }
@@ -172,5 +202,37 @@ impl RunCtx<'_> {
         });
         let slots = [("unit", unit), ("answers", &told.collect::<String>())];
         Ok(fill(REVIEW_ANSWERS, &slots))
+    }
+
+    /// What a reviewer of work in the tree at `dir` is given of the parts of the project: to look for an
+    /// account of one that is owed, each of those `told`, by the piece that wrote it, and what is on record
+    /// of the parts that `files`, which the work changed, are in ([`Self::parts_on_record`]).
+    pub(super) fn parts_block(
+        &self,
+        run: &[Event],
+        dir: &str,
+        told: &[(&str, &[accounts::PartAnswer])],
+        files: &[&str],
+    ) -> Result<String, Error> {
+        let of_piece = |(unit, parts): &(&str, &[accounts::PartAnswer])| -> String {
+            let one = |part: &accounts::PartAnswer| {
+                let (_, words) = part.says.told();
+                let slots = [
+                    ("unit", *unit),
+                    ("part", &*debug_escaped(&part.named())),
+                    ("words", &normalize_ws(words)),
+                ];
+                fill(REVIEW_PART, &slots)
+            };
+            parts.iter().map(one).collect()
+        };
+        let written: String = told.iter().map(of_piece).collect();
+        let parts = self.parts_on_record(run, dir, files)?;
+        let or_none = |told: String| match told.is_empty() {
+            true => REVIEW_PARTS_NONE.to_string(),
+            false => told,
+        };
+        let slots = [("written", &*or_none(written)), ("parts", &or_none(parts))];
+        Ok(fill(REVIEW_PARTS, &slots))
     }
 }

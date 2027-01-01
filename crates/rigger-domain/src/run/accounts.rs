@@ -4,7 +4,8 @@
 //! `account` says of what it is, a piece with what was asked and not done or a run with what it
 //! planned, delivered and changed; no event type is added. Beside that an account of either kind may say
 //! of each file its change left changed what the file is for, or whether the account that exists of it
-//! still holds ([`Answer`], spec 221), which [`super::part_accounts`] reads over every run. This module
+//! still holds ([`Answer`], spec 221), and what a group of the code, a concept or the system is for
+//! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. This module
 //! declares the record's shape, the emit guard's step that refuses a malformed one or another's
 //! ([`refuse_emit`]), and the one read of each fact for a run: the account a hand-back carries
 //! ([`account_of`], [`closing_of`]), a piece's newest ([`of_piece`]), every piece's ([`pieces`]), the
@@ -32,8 +33,9 @@ use crate::ledger::{
 };
 use crate::prompt_surface::{
     debug_escaped, fill, ACCOUNT_REFUSED_CLOSER, ACCOUNT_REFUSED_CLOSING_SHAPE,
-    ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_FILE, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_SHAPE,
-    ACCOUNT_REFUSED_WRITER,
+    ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_FILE, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_PART,
+    ACCOUNT_REFUSED_PARTS, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_TWICE, ACCOUNT_REFUSED_WRITER,
+    PART_SYSTEM, PART_WITH,
 };
 use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
@@ -61,24 +63,32 @@ pub fn settlers(reviewed: &Value) -> Option<&str> {
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
 
-/// The key of an account that holds its answers about files, and that of one answer which says which
-/// account existed for its writer.
+/// The keys of an account that hold its answers about files and its accounts of parts of the project, and
+/// that of one entry of either which says which account existed for its writer.
 const FILES_KEY: &str = "files";
+const PARTS_KEY: &str = "parts";
 const OVER_KEY: &str = "over";
 
+/// The key of an account of a part that holds the members that had for its writer, and what it holds where
+/// the graph could not give them.
+const MEMBERS_KEY: &str = "members";
+const MEMBERS_UNREAD: &str = "could not be read";
+
 /// A piece's account: the piece, what its change does and why, what was asked and not done, empty
-/// where all of it was, and its answers about the files it left changed.
+/// where all of it was, its answers about the files it left changed, and what it says parts of the
+/// project are for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceAccount {
     pub unit: String,
     pub summary: String,
     pub not_done: String,
     pub files: Vec<Answer>,
+    pub parts: Vec<PartAnswer>,
 }
 
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
-/// of it is done and what was changed or dropped, each in words, and its check-in's answers about the
-/// files that left changed itself.
+/// of it is done and what was changed or dropped, each in words, its check-in's answers about the
+/// files that left changed itself, and what it says parts of the project are for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunAccount {
     pub run: String,
@@ -87,6 +97,7 @@ pub struct RunAccount {
     pub delivered: String,
     pub changed: String,
     pub files: Vec<Answer>,
+    pub parts: Vec<PartAnswer>,
 }
 
 /// What the writer of a change says of one file it left changed (spec 221).
@@ -98,6 +109,53 @@ pub struct Answer {
     /// Which account of the file existed for the writer, as rigger recorded it with the answer
     /// ([`say_what_existed`]).
     pub over: Existed,
+}
+
+/// What the writer of a change says a part of the project is for (spec 221).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartAnswer {
+    pub of: PartKind,
+    /// The id in the graph of one member of it, by which its writer named it; empty for the system.
+    pub member: String,
+    /// An account, which is all there is to say of a part.
+    pub says: Says,
+    /// Which account of the part existed for the writer, as rigger recorded it ([`say_of_parts`]).
+    pub over: Existed,
+    /// Its members in the graph of its writer, as rigger recorded them; none for the system, and where the
+    /// graph could not give them.
+    pub members: Option<Vec<String>>,
+}
+
+impl PartAnswer {
+    /// How its part is called by what its writer said of that alone.
+    pub fn named(&self) -> String {
+        match self.of {
+            PartKind::System => PART_SYSTEM.to_string(),
+            of => fill(PART_WITH, &[("of", of.word()), ("member", &self.member)]),
+        }
+    }
+}
+
+/// Which kind of part of the project an account is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartKind {
+    /// A group of the code, which the graph makes of what calls and uses what.
+    Group,
+    /// A concept, which it makes of documents and comments and the code they cite.
+    Concept,
+    System,
+}
+
+impl PartKind {
+    /// Its name, as an entry of `parts` and a reader of the graph have it.
+    pub fn word(self) -> &'static str {
+        match self {
+            PartKind::Group => "group",
+            PartKind::Concept => "concept",
+            PartKind::System => "system",
+        }
+    }
 }
 
 /// What an [`Answer`] says of its file, in words where it has any.
@@ -138,7 +196,7 @@ pub struct Whose {
     pub unit: String,
 }
 
-/// Which account of a file existed for the writer of an [`Answer`] about it.
+/// Which account of a file or a part existed for the writer of an entry about it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Existed {
@@ -161,6 +219,14 @@ struct OfFile {
     only: Option<String>,
     not_recorded: Option<bool>,
     generated: Option<String>,
+}
+
+/// An entry of `parts`. Unknown keys are admitted and ignored.
+#[derive(Deserialize)]
+struct OfPart {
+    of: PartKind,
+    member: Option<String>,
+    account: String,
 }
 
 /// An account of either kind.
@@ -211,7 +277,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
         return Ok(None);
     };
     let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-    let refused = |shape: &str, why: &str| fill(shape, &[("id", &id), ("why", why)]);
+    let refused = |shape: &str, why: &str| refusal(event, shape, why);
     let Kind { of } =
         object_of(account.clone()).map_err(|why| refused(ACCOUNT_REFUSED_SHAPE, &why))?;
     let summary = payload["summary"].as_str().unwrap_or_default().to_string();
@@ -221,6 +287,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
     };
     let writes = stamp(event).filter(|by| is_writer(by)).and_then(unit_of);
     let files = || answers(account).unwrap_or_default();
+    let parts = || part_answers(account).unwrap_or_default();
     match of {
         Of::Piece => {
             let OfPiece { unit, not_done } =
@@ -235,6 +302,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 summary,
                 not_done,
                 files: files(),
+                parts: parts(),
             })))
         }
         Of::Run => {
@@ -260,6 +328,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 delivered: of.delivered,
                 changed: of.changed,
                 files: files(),
+                parts: parts(),
             })))
         }
     }
@@ -268,23 +337,51 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
 /// The answers about files `account` carries, none where it carries no `files`, or why they cannot be
 /// read.
 fn answers(account: &Value) -> Result<Vec<Answer>, String> {
-    let mut answers: Vec<Answer> = Vec::new();
-    let Some(files) = carried(account, FILES_KEY) else {
-        return Ok(answers);
+    let repeats = |one: &Answer, other: &Answer| {
+        (other.path == one.path).then(|| format!("it is the second of {:?}", one.path))
     };
-    let files = files.as_array().ok_or("it is no list")?;
-    for (at, entry) in files.iter().enumerate() {
-        let refused = |why: String| {
-            let slots = [("at", &*at.to_string()), ("why", &why)];
-            fill(ACCOUNT_REFUSED_FILE, &slots)
-        };
-        let one = answer(entry).map_err(refused)?;
-        if answers.iter().any(|other| other.path == one.path) {
-            return Err(refused(format!("it is the second of {:?}", one.path)));
+    entries(account, FILES_KEY, ACCOUNT_REFUSED_FILE, answer, repeats)
+}
+
+/// What `account` says parts of the project are for, nothing where it carries no `parts`, or why it cannot
+/// be read.
+fn part_answers(account: &Value) -> Result<Vec<PartAnswer>, String> {
+    let repeats = |one: &PartAnswer, other: &PartAnswer| {
+        let is_one = (one.of, &one.member) == (other.of, &other.member);
+        is_one.then(|| ACCOUNT_REFUSED_TWICE.to_string())
+    };
+    let text = ACCOUNT_REFUSED_PART;
+    entries(account, PARTS_KEY, text, part_answer, repeats)
+}
+
+/// What `read` makes of each entry of the list `account` carries under `key`, none where it carries none;
+/// or why one cannot be read, or what `repeats` says of one against one before it, in `text`, which names
+/// its place.
+fn entries<T>(
+    account: &Value,
+    key: &str,
+    text: &str,
+    read: impl Fn(&Value) -> Result<T, String>,
+    repeats: impl Fn(&T, &T) -> Option<String>,
+) -> Result<Vec<T>, String> {
+    let mut entries: Vec<T> = Vec::new();
+    let Some(list) = carried(account, key) else {
+        return Ok(entries);
+    };
+    for (at, entry) in list.as_array().ok_or("it is no list")?.iter().enumerate() {
+        let refused = |why: String| refused_at(text, at, &why);
+        let one = read(entry).map_err(refused)?;
+        if let Some(why) = entries.iter().find_map(|other| repeats(&one, other)) {
+            return Err(refused(why));
         }
-        answers.push(one);
+        entries.push(one);
     }
-    Ok(answers)
+    Ok(entries)
+}
+
+/// `text`, of an entry that cannot be taken, filled with its place in its list and why.
+pub(super) fn refused_at(text: &str, at: usize, why: &str) -> String {
+    fill(text, &[("at", &at.to_string()), ("why", why)])
 }
 
 /// The answer `entry` of `files` is, or what it lacks or has too much of.
@@ -318,12 +415,39 @@ fn answer(entry: &Value) -> Result<Answer, String> {
     let (Some(says), None) = (said.next(), said.next()) else {
         return Err("it has not exactly one answer".to_string());
     };
-    let over = entry.get(OVER_KEY).cloned().unwrap_or_default();
     Ok(Answer {
         path: of.path,
         says: says?,
-        over: serde_json::from_value(over).unwrap_or_default(),
+        over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
     })
+}
+
+/// What `entry` of `parts` says, or what it lacks.
+fn part_answer(entry: &Value) -> Result<PartAnswer, String> {
+    let of: OfPart = object_of(entry.clone())?;
+    let member = match of.of {
+        PartKind::System => String::new(),
+        _ => of.member.unwrap_or_default(),
+    };
+    if member.trim().is_empty() && of.of != PartKind::System {
+        return Err("it names no `member`".to_string());
+    }
+    if of.account.trim().is_empty() {
+        return Err("its `account` is empty".to_string());
+    }
+    Ok(PartAnswer {
+        of: of.of,
+        member,
+        says: Says::Account(of.account),
+        over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
+        members: recorded_under(entry, MEMBERS_KEY),
+    })
+}
+
+/// What rigger recorded with `entry` under `key`; none where it recorded nothing there, or that it could
+/// not tell.
+fn recorded_under<T: DeserializeOwned>(entry: &Value, key: &str) -> Option<T> {
+    serde_json::from_value(entry.get(key)?.clone()).ok()
 }
 
 /// Whether `path` names a file as git does: from the top of the repository, each part of it one of a
@@ -335,27 +459,60 @@ pub fn is_a_path(path: &str) -> bool {
 /// What `event`, an account, answers about files: nothing where it is none, answers nothing or what it
 /// answers cannot be read.
 pub fn answers_of(event: &Event) -> Vec<Answer> {
-    read_answers(event).unwrap_or_default()
+    read_of(event, answers).unwrap_or_default()
 }
 
-/// The answers about files `event` carries in its `account`, or why they cannot be read.
-fn read_answers(event: &Event) -> Result<Vec<Answer>, String> {
+/// What `event`, an account, says parts of the project are for, as [`answers_of`] has its answers.
+pub fn parts_of(event: &Event) -> Vec<PartAnswer> {
+    read_of(event, part_answers).unwrap_or_default()
+}
+
+/// What `read` makes of the `account` `event` carries, nothing where it carries none, or why it cannot be
+/// read.
+fn read_of<T>(
+    event: &Event,
+    read: impl Fn(&Value) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
     let payload = payload(event).unwrap_or_default();
-    carried(&payload, ACCOUNT_KEY).map_or(Ok(Vec::new()), answers)
+    carried(&payload, ACCOUNT_KEY).map_or(Ok(Vec::new()), read)
 }
 
 /// Record with each answer about a file that `event` carries which account of that file existed for its
 /// writer, which `existed` answers by its path, whatever the writer said of it itself.
 pub fn say_what_existed(event: &mut Event, existed: impl Fn(&str) -> Existed) {
-    let mut payload = payload(event).unwrap_or_default();
-    let account = payload.get_mut(ACCOUNT_KEY);
-    let files = account.and_then(|account| account.get_mut(FILES_KEY)?.as_array_mut());
-    let Some(files) = files else {
-        return;
-    };
-    for entry in files {
+    change_each(event, FILES_KEY, |_, entry| {
         let over = existed(entry["path"].as_str().unwrap_or_default());
         entry[OVER_KEY] = json!(over);
+    });
+}
+
+/// Record with each account of a part that `event` carries, `told` having one for each in their order, the
+/// members that part had for its writer, none where they could not be read, and which account of it
+/// existed, whatever the writer said of either itself. The system has no members to record.
+pub fn say_of_parts(event: &mut Event, told: &[(Option<Vec<String>>, Existed)]) {
+    change_each(event, PARTS_KEY, |at, entry| {
+        let (members, over) = &told[at];
+        entry[OVER_KEY] = json!(over);
+        match members {
+            Some(members) => entry[MEMBERS_KEY] = json!(members),
+            None if entry["of"] != PartKind::System.word() => {
+                entry[MEMBERS_KEY] = json!(MEMBERS_UNREAD);
+            }
+            None => drop(entry.as_object_mut().map(|of| of.remove(MEMBERS_KEY))),
+        }
+    });
+}
+
+/// Change each entry of the list the `account` of `event` carries under `key` by `change`, which is given
+/// its place; an event that carries none stays as it is.
+fn change_each(event: &mut Event, key: &str, mut change: impl FnMut(usize, &mut Value)) {
+    let mut payload = payload(event).unwrap_or_default();
+    let account = payload.get_mut(ACCOUNT_KEY);
+    let Some(list) = account.and_then(|account| account.get_mut(key)?.as_array_mut()) else {
+        return;
+    };
+    for (at, entry) in list.iter_mut().enumerate() {
+        change(at, entry);
     }
     event.data = payload.to_string().into_bytes();
 }
@@ -432,7 +589,8 @@ fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
 /// The emit guard's account step: it refuses a `DecisionMade` whose `account` is malformed, that
 /// leaves words it owes blank or that the writer of its piece did not record ([`read`]), a closing
 /// account of another run than the one the read `run` holds or by another than its check-in's writer,
-/// and an account of either kind whose answers about files cannot be read ([`answers`]).
+/// and an account of either kind whose answers about files ([`answers`]) or whose accounts of parts
+/// ([`part_answers`]) cannot be read.
 pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
     let Some(account) = read(event)? else {
         return Ok(());
@@ -443,10 +601,21 @@ pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
             return Err(refuse_closer(event, &account.run));
         }
     }
-    read_answers(event).map(drop).map_err(|why| {
-        let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-        fill(ACCOUNT_REFUSED_FILES, &[("id", &id), ("why", &why)])
-    })
+    read_of(event, answers).map_err(|why| refusal(event, ACCOUNT_REFUSED_FILES, &why))?;
+    let parts = read_of(event, part_answers).map(drop);
+    parts.map_err(|why| refuse_parts(event, &why))
+}
+
+/// The emit guard's refusal of `event`, an account one of whose accounts of parts cannot be taken, for
+/// `why`, which names it.
+pub fn refuse_parts(event: &Event, why: &str) -> String {
+    refusal(event, ACCOUNT_REFUSED_PARTS, why)
+}
+
+/// `text`, the emit guard's refusal of `event`, for `why`.
+fn refusal(event: &Event, text: &str, why: &str) -> String {
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    fill(text, &[("id", &id), ("why", why)])
 }
 
 /// The account of a piece `event` is, if any.
@@ -754,7 +923,7 @@ fn reviewers(
 }
 
 /// The account of the last hand-back taken of a piece, or of a run's check-in, as what it answers about
-/// files stands by it.
+/// files and says of parts stands by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HandedBack {
     pub unit: String,
@@ -762,6 +931,7 @@ pub(super) struct HandedBack {
     pub by: String,
     pub at: SystemTime,
     pub answers: Vec<Answer>,
+    pub parts: Vec<PartAnswer>,
     pub review: Review,
 }
 
@@ -827,6 +997,7 @@ pub(super) fn handed_back(run: &[Event], is_over: bool) -> Vec<HandedBack> {
             by: by.to_string(),
             at: run[at].recorded_at,
             answers: answers_of(&run[at]),
+            parts: parts_of(&run[at]),
             review,
             unit,
         })

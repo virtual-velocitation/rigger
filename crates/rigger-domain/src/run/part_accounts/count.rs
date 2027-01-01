@@ -129,8 +129,8 @@ pub(super) fn since(
     for (at, run) in runs.iter().enumerate().filter(|(_, run)| run.id != own.id) {
         let said = run.said(line, accounts.names_on(&run.base, path));
         let is_placed = owners.iter().any(|runs| runs.contains(&at));
-        let mut cannot_be_told = is_placed
-            && (said.iter()).any(|one| one.is_there() && one.answer.over == Existed::Untold);
+        let mut cannot_be_told =
+            is_placed && (said.iter()).any(|one| one.is_there() && *one.over == Existed::Untold);
         for one in &said {
             let Some(its) = unplaced(line, one, &landed, names, &of_none, is_placed) else {
                 continue;
