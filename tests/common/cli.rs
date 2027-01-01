@@ -13,6 +13,7 @@ use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision};
 use rigger::lockfile::HeldLock;
+use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
     fill, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE, QUESTION_CHOICE,
@@ -20,7 +21,10 @@ use rigger_domain::prompt_surface::{
 };
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, OwnedChild, NOTHING, STAMPS};
+use super::fixtures::{
+    dated_ago, git_ok_with_identity, git_out, landed_run, run_held_event, write_file, OwnedChild,
+    NOTHING, STAMPS,
+};
 use super::served::{
     body_of, http_answer, http_probe, served_ok_json, started_dash, started_dash_saying,
     EPHEMERAL_DASH,
@@ -295,6 +299,81 @@ pub fn status_agents(root: &Path) -> Vec<serde_json::Value> {
     (printed.into_iter())
         .filter(|entry| entry.get("id").is_some())
         .collect()
+}
+
+/// What `rigger status --json` appends to the agents it lists for `root`.
+pub fn beside_the_agents(root: &Path) -> Vec<serde_json::Value> {
+    let printed = run_rigger_ok(root, &["status", "--json"]);
+    let printed: Vec<serde_json::Value> = serde_json::from_str(printed.trim()).unwrap();
+    let entries = printed.into_iter();
+    entries
+        .skip_while(|entry| entry.get("id").is_some())
+        .collect()
+}
+
+/// The matter of the agent `agent`, at work in a run with no driver there, which has shown no sign of
+/// life since `since`: nobody's yet, and the owner's at `at` by the short time its project sets, with
+/// `way_on` to run.
+pub fn a_silent_agent(
+    agent: &str,
+    since: SystemTime,
+    at: SystemTime,
+    is_owners: bool,
+    way_on: String,
+) -> Matter {
+    Matter {
+        kind: Kind::NoSignOfLife,
+        about: About::Agents(vec![agent.to_string()]),
+        since,
+        who: Who::NobodyYet,
+        due: Due {
+            at,
+            length: Length::Short,
+            of_project: true,
+            is_owners,
+        },
+        commands: vec![way_on],
+        caution: None,
+    }
+}
+
+/// The branch the work of [`seed_a_finished_run`]'s run is on.
+pub const FINISHED_ITEM: &str = "rigger/item/x";
+
+/// Record a finished run of the repository at `root`, its work one commit on [`ITEM`] past the `main`
+/// that is checked out, and its base named `base`.
+pub fn seed_a_finished_run(root: &Path, base: &str) {
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    seed_store(root);
+    let start = git_out(root, &["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", FINISHED_ITEM]);
+    write_file(&root.join("work"), b"work");
+    git(&["add", "work"]);
+    git(&["commit", "-q", "-m", "work"]);
+    let work = git_out(root, &["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    for event in landed_run(base, &start, &work) {
+        seed_on_the_run(root, event);
+    }
+}
+
+/// The matter of the finished run of `events`, landed by `commands`, at rigger's own long time.
+pub fn ready_to_merge(events: &[Event], is_owners: bool, commands: Vec<String>) -> Matter {
+    let since = events.last().unwrap().recorded_at;
+    Matter {
+        kind: Kind::ReadyToMerge,
+        about: About::Run,
+        since,
+        who: Who::NobodyYet,
+        due: Due {
+            at: since + rigger::watch::DEAD_DRIVER_QUIET_BOUND,
+            length: Length::Long,
+            of_project: false,
+            is_owners,
+        },
+        commands,
+        caution: Some(MERGED_IN_ALTERED_FORM),
+    }
 }
 
 /// Run `rigger <args...>` in `cwd` with `envs` set ([`run_rigger_envs`]), asserting it exits 0

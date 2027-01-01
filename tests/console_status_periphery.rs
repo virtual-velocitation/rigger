@@ -29,21 +29,21 @@ use common::cli::run_rigger;
 use common::cli::seed_run_events;
 use common::cli::temp_store_project;
 use common::cli::{
-    a_run_ended_mid_unit, backdate_store_file_by, current_run_progress_events, driver_record,
-    held_line_parts, plant_marker, release_the_unit, run_rigger_envs, run_rigger_ok, seed_a_run,
-    seed_a_supervisor_beat, seed_on_the_run, seed_store, start_run, step_lock_free, write_scaffold,
-    ISOLATED_WORKER, POLLS_BESIDE_A_RUN,
+    a_run_ended_mid_unit, a_silent_agent, backdate_store_file_by, beside_the_agents,
+    current_run_progress_events, driver_record, held_line_parts, plant_marker, ready_to_merge,
+    release_the_unit, run_rigger_envs, run_rigger_ok, seed_a_finished_run, seed_a_run,
+    seed_a_supervisor_beat, seed_on_the_run, start_run, step_lock_free, write_scaffold,
+    FINISHED_ITEM, ISOLATED_WORKER, POLLS_BESIDE_A_RUN,
 };
 use common::fixtures::{
     a_harm, a_question, add_origin_main, claiming, cleanup, dated_ago, ended_unmerged, ev,
-    git_ok_with_identity, git_out, hold_naming, landed_run, on_piece, raising, requested_spawn,
-    run_held_event, temp_git_project_with_commit, wait_until_for, write_file,
+    git_ok_with_identity, hold_naming, on_piece, raising, requested_spawn, run_held_event,
+    temp_git_project_with_commit, wait_until_for, write_file,
 };
 use rigger::contextgraph::TYPE_DECISION_MADE;
-use rigger::eventstore::Event;
 use rigger::ledger::{self, AttentionEntry, HandOver, ATTENTION_HELD, ATTENTION_RELEASED};
 use rigger::liveness;
-use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
+use rigger::matters::Matter;
 use rigger::operator_lines::{
     a_start_sets_it_going, NOTHING_NEEDS_YOU, NOT_YOURS_YET, STATUS_SETS_IT_GOING,
 };
@@ -595,16 +595,6 @@ fn from_needs_you(root: &Path) -> Vec<String> {
     after.lines().map(str::to_string).collect()
 }
 
-/// What `rigger status --json` appends to the agents it lists for `root`.
-fn beside_the_agents(root: &Path) -> Vec<Value> {
-    let printed = run_rigger_ok(root, &["status", "--json"]);
-    let printed: Vec<Value> = serde_json::from_str(printed.trim()).unwrap();
-    let entries = printed.into_iter();
-    entries
-        .skip_while(|entry| entry.get("id").is_some())
-        .collect()
-}
-
 /// `lines`, each indented as `rigger status` lists one.
 fn listed(lines: Vec<String>) -> Vec<String> {
     lines.iter().map(|line| format!("  {line}")).collect()
@@ -667,20 +657,8 @@ fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_
             Some(_) => std::fs::metadata(&marker).unwrap().modified().unwrap(),
             None => last_beat,
         };
-        let matter = Matter {
-            kind: Kind::NoSignOfLife,
-            about: About::Agents(vec![AGENT.to_string()]),
-            since,
-            who: Who::NobodyYet,
-            due: Due {
-                at: since + allowed,
-                length: Length::Short,
-                of_project: true,
-                is_owners,
-            },
-            commands: vec![a_start_sets_it_going(SPEC)],
-            caution: None,
-        };
+        let way_on = a_start_sets_it_going(SPEC);
+        let matter = a_silent_agent(AGENT, since, since + allowed, is_owners, way_on);
 
         let console = rigger::console::fold(&read_run_events(root), 3, root).unwrap();
         let dock = console.dock.lines();
@@ -735,45 +713,6 @@ fn a_run_whose_piece_waits_for_a_question_from_before_it_is_not_nothing_moving()
     }
 }
 
-/// The branch the work of [`seed_a_finished_run`]'s run is on.
-const ITEM: &str = "rigger/item/x";
-
-/// Record a finished run of the repository at `root`, its work one commit on [`ITEM`] past the `main`
-/// that is checked out, and its base named `base`.
-fn seed_a_finished_run(root: &Path, base: &str) {
-    let git = |args: &[&str]| git_ok_with_identity(root, args);
-    seed_store(root);
-    let start = git_out(root, &["rev-parse", "HEAD"]);
-    git(&["checkout", "-q", "-b", ITEM]);
-    write_file(&root.join("work"), b"work");
-    git(&["add", "work"]);
-    git(&["commit", "-q", "-m", "work"]);
-    let work = git_out(root, &["rev-parse", "HEAD"]);
-    git(&["checkout", "-q", "main"]);
-    for event in landed_run(base, &start, &work) {
-        seed_on_the_run(root, event);
-    }
-}
-
-/// The matter of the finished run of `events`, landed by `commands`, at rigger's own long time.
-fn ready_to_merge(events: &[Event], is_owners: bool, commands: Vec<String>) -> Matter {
-    let since = events.last().unwrap().recorded_at;
-    Matter {
-        kind: Kind::ReadyToMerge,
-        about: About::Run,
-        since,
-        who: Who::NobodyYet,
-        due: Due {
-            at: since + rigger::watch::DEAD_DRIVER_QUIET_BOUND,
-            length: Length::Long,
-            of_project: false,
-            is_owners,
-        },
-        commands,
-        caution: Some(MERGED_IN_ALTERED_FORM),
-    }
-}
-
 /// GIVEN a finished run whose work is not on its base, in a repository with no remote, WHEN the
 /// operator reads `rigger status`, THEN the matter says it is ready to merge, with the commands that
 /// land it and the caution, apart from what needs him until rigger's own long time has run out and
@@ -793,7 +732,12 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
         let events = read_run_events(root);
         let release = ledger::project(&events)
             .unwrap()
-            .release_ready(ITEM, "main", || Some(HandOver::Merge), || Some(vec![]))
+            .release_ready(
+                FINISHED_ITEM,
+                "main",
+                || Some(HandOver::Merge),
+                || Some(vec![]),
+            )
             .unwrap();
         let commands = release.pr_command.lines().map(str::to_string).collect();
         let matter = ready_to_merge(&events, is_owners, commands);
@@ -807,7 +751,7 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
         assert_eq!(beside_the_agents(root), [matter.json()], "{is_owners}");
     }
 
-    git(&["merge", "-q", ITEM]);
+    git(&["merge", "-q", FINISHED_ITEM]);
     assert_eq!(from_needs_you(root)[0], format!("  {NOTHING_NEEDS_YOU}"));
     let status = from_needs_you(root);
     assert!(!status.contains(&NOT_YOURS_YET.to_string()), "{status:?}");
@@ -830,7 +774,12 @@ fn a_run_handed_over_by_a_pull_request_is_a_matter_once_its_base_is_fetched() {
 
     let release = ledger::project(&read_run_events(root))
         .unwrap()
-        .release_ready(ITEM, BASE, || Some(HandOver::PullRequest), || Some(vec![]))
+        .release_ready(
+            FINISHED_ITEM,
+            BASE,
+            || Some(HandOver::PullRequest),
+            || Some(vec![]),
+        )
         .unwrap();
     let matter = |is_owners| {
         let commands = release.pr_command.lines().map(str::to_string).collect();
