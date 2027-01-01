@@ -2366,9 +2366,10 @@ fn over_the_backend<T>(
 type OpenStore =
     dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
 
-/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
-/// first look, where the look before failed, and where the clone's record is another by now, and is kept
-/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
+/// A store as a reader that asks it again and again opens it, a loop of a `rigger watch` look after look
+/// and the dash request after request: a server's is opened at the first look, where the look before
+/// failed, and where the clone's record is another by now, and is kept open otherwise. A local file is
+/// opened for each look, since a reset may put another in its place.
 struct KeptStore {
     open: Box<OpenStore>,
     /// The server's store the last look read, with the selection it was opened by.
@@ -2392,11 +2393,23 @@ impl KeptStore {
         selection: &StoreSelection,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
+        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, act);
+        self.over_backend(selection, &loc.record(), over)
+    }
+
+    /// `act`, one look, over the whole store [`resolve_store`] answers for `selection` and the log file at
+    /// `path`.
+    fn over_backend<T>(
+        &mut self,
+        selection: &StoreSelection,
+        path: &str,
+        act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let backend = match self.kept.take().filter(|(of, _)| of == selection) {
             Some((_, backend)) => backend,
-            None => (self.open)(selection, &loc.record())?,
+            None => (self.open)(selection, path)?,
         };
-        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        let read = act(backend.as_ref())?;
         if !selection.is_sqlite() {
             self.kept = Some((selection.clone(), backend));
         }

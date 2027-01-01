@@ -8,9 +8,10 @@ use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
 use rigger_domain::review::Meetings;
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
+use rigger_domain::run::read::HeldRun;
 use rigger_process::host::clone_is_gone;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
 /// and its production default. The crate's own integration test sets the env small so the
@@ -36,8 +37,9 @@ const DASH_REAP_STALE_ENV: &str = "RIGGER_DASH_REAP_STALE_SECS";
 ///
 /// Composition mirrors the sibling operator reads (`stats`, `graph`): it reads the root's
 /// `events.db` + `graph.db`, resolved as every reader resolves its store ([`store_to_read_in`]),
-/// and re-reads them on EACH request, so the page reflects the run
-/// as it advances. An ABSENT `events.db` reads as an empty run (guarded BEFORE
+/// and answers each request as they stand then, so the page reflects the run
+/// as it advances: it holds the run it read, and reads what was recorded since ([`HeldRead`]).
+/// An ABSENT `events.db` reads as an empty run (guarded BEFORE
 /// [`Store::open`], which would otherwise create it), so an operator can launch the dash
 /// first and watch the run populate it. The context graph is best-effort: a grep-only run
 /// never builds one, and an absent or unreadable `graph.db` yields an empty graph rather
@@ -382,19 +384,25 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // Fresh projection inputs on every request. Reading (not holding an open handle) is
-    // what lets the dash start before the store exists and pick the run up once it does. The
-    // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
-    // dash's own project by default, an attached instance's stores when one is selected, or an
-    // empty state for a since-gone selector (an empty store renders empty, never an error).
+    // The projection inputs as they stand at every request. The selected instance (spec 50,
+    // criterion 3) chooses WHICH store is read: the dash's own project by default, whose run is held
+    // from one request to the next, so each reads what was recorded since (spec 242), an attached
+    // instance's stores, read whole, when one is selected, or an empty state for a since-gone selector
+    // (an empty store renders empty, never an error). The dash starts before the store exists and picks
+    // the run up once it does, since an absent log is asked for again at each request.
     let provider = {
         let registry_dir = registry_dir.clone();
         let clone = clone_stamp(&loc);
+        let held = Mutex::new(HeldRead::default());
         move |instance: Option<&str>| -> Result<dash::DashInputs, String> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
                 DashAttach::Local => {
-                    let read =
-                        dash_read_run(&events_db, &identity, &clone).map_err(|e| e.to_string())?;
+                    // A request that panicked left what is held as it was before it.
+                    let read = {
+                        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                        dash_read_run(&events_db, &identity, &clone, &mut held)
+                            .map_err(|e| e.to_string())?
+                    };
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
@@ -687,15 +695,45 @@ fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     }
 }
 
-/// Read the run of the clone `clone` names, the one the dash was started from, from `events_db` under
-/// `identity`, whichever other clone's run is newer (spec 215), with the questions of every other run
-/// ([`runscope::read::read_run_with_questions`], spec 206) and none of those runs' other records. An
-/// absent db is an empty run and NO file is created (the guard precedes [`Store::open`], which would
-/// otherwise fabricate one).
+/// The run the dash answers a page's stream, its snapshot and its list of agents from, held from one
+/// request to the next with the store it is read from (spec 242): one for all its pages.
+#[derive(Default)]
+struct HeldRead {
+    store: KeptStore,
+    run: HeldRun,
+}
+
+impl HeldRead {
+    /// The run of the clone `clone` names, the one the dash was started from, from the log `sel` selects,
+    /// a local one at `events_db`, under `identity`, whichever other clone's run is newer (spec 215), with
+    /// the questions of every other run and none of those runs' other records ([`HeldRun::read`]). An
+    /// absent log holds nothing and no file is created, as [`with_project_store`] reads one. A request that
+    /// fails leaves what is held, and the next reads what it missed.
+    fn read(
+        &mut self,
+        sel: &StoreSelection,
+        events_db: &str,
+        identity: &str,
+        clone: &Stamp,
+    ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+        if sel.log_absent(events_db) {
+            return Ok(Vec::new());
+        }
+        let run = &mut self.run;
+        self.store.over_backend(sel, events_db, |backend| {
+            let store = Namespaced::new(backend, identity).stamped(Some(clone.clone()));
+            Ok(run.read(&store, conductor::STREAM)?.to_vec())
+        })
+    }
+}
+
+/// What `held` answers of the dash's own project ([`HeldRead::read`]), from the store its configuration
+/// selects at this request.
 fn dash_read_run(
     events_db: &str,
     identity: &str,
     clone: &Stamp,
+    held: &mut HeldRead,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     // Resolve WHICH backend through the one authority, and SURFACE a genuine selection failure
     // (an unreadable `.rigger/store.conn`, an unreadable/malformed `workflow.yml`, an invalid
@@ -705,12 +743,7 @@ fn dash_read_run(
     // different-user / permission edge §48 contemplates), so the dashboard read reports an empty run
     // against a live server (d-u2rr-observer-selection-loud, spec-19c loud-failure-surfacing).
     let sel = store_selection(None, None)?;
-    let read =
-        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
-    Ok(
-        with_project_store(events_db, identity, &sel, Some(clone.clone()), read)?
-            .unwrap_or_default(),
-    )
+    held.read(&sel, events_db, identity, clone)
 }
 
 /// The read of the decisions recorded since the run of `run` started, where a landing of it recorded

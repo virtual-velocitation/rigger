@@ -14,12 +14,17 @@
 //! any of its records but the knowledge the read carries over ([`own_and_carried`]), but those that
 //! answer which runs are live ([`read_live_starts`]), what the ones other clones have are at work on
 //! ([`read_live_elsewhere`]) and what each makes its clone listen to ([`read_listening`]).
+//!
+//! A READER THAT ASKS AGAIN AND AGAIN, as the dashboard does, holds what it read and reads on from there
+//! ([`HeldRun`], spec 242).
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use crate::eventstore::{newest_of_group, Error, Event, EventStore, Revision, TypeSelection};
+use crate::eventstore::{
+    newest_of_group, Error, Event, EventStore, Position, Revision, TypeSelection,
+};
 use crate::hold_probe::{owed_probe, OwedProbe};
 use crate::labels::{Kind, Label, Listens};
 use crate::ledger::{
@@ -95,13 +100,127 @@ pub fn read_run(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Erro
 /// [`read_run`] with only the questions, answers and claims of the other runs in
 /// place of all their knowledge ([`EventStore::read_question_records`], spec 206), a log prefix as
 /// it is: what `rigger status` and the dashboard fold, which show the run and the questions about
-/// it. The question folds ([`crate::questions::asked`] and those over it) answer the same over
-/// either read.
+/// it, the dashboard for its own project as it holds it ([`HeldRun`]). The question folds
+/// ([`crate::questions::asked`] and those over it) answer the same over either read.
 pub fn read_run_with_questions(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    let carried = || store.read_question_records(stream);
-    let read = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
-    Ok(own_and_carried(read, store.whose(), concerns_a_question))
+    Ok(Held::first(store, stream)?.run)
+}
+
+/// THE RUN HELD BY A READER THAT ASKS FOR IT AGAIN AND AGAIN (spec 242): each asking is answered what
+/// [`read_run_with_questions`] would answer then, and after the first from what was recorded on the
+/// stream since the one before, read by the stream alone, never by type.
+#[derive(Default)]
+pub struct HeldRun {
+    /// `None` before the first asking.
+    held: Option<Held>,
+}
+
+impl HeldRun {
+    /// The run of the reader `store` is for, as it stands on `stream`. An asking that fails leaves what is
+    /// held, and the next reads what it missed.
+    pub fn read(&mut self, store: &dyn EventStore, stream: &str) -> Result<&[Event], Error> {
+        let stands = match &mut self.held {
+            Some(held) => held.go_on(store, stream)?,
+            None => false,
+        };
+        if !stands {
+            self.held = Some(Held::first(store, stream)?);
+        }
+        Ok(self.held.as_ref().map_or(&[], |held| &held.run))
+    }
+}
+
+/// What a [`HeldRun`] holds.
+struct Held {
+    /// The run and the questions it carries over, as they are answered.
+    run: Vec<Event>,
+    /// Each start read, another run's included: whose a later record is, and whether any run has started,
+    /// are told by these, and `run` holds its own alone.
+    starts: Vec<Event>,
+    /// The record the next read goes on from, `None` for the stream's start: none that `run` or `starts`
+    /// lacks stands before it.
+    last: Option<Place>,
+}
+
+/// Where a record stands on its stream, and by its id which one does.
+#[derive(Clone, PartialEq)]
+struct Place {
+    revision: Revision,
+    position: Position,
+    id: String,
+}
+
+impl Place {
+    fn of(event: &Event) -> Self {
+        Place {
+            revision: event.revision,
+            position: event.position,
+            id: event.id.clone(),
+        }
+    }
+}
+
+/// How many records [`Held::go_on`] is handed at once.
+const BATCH: usize = 500;
+
+impl Held {
+    /// THE FIRST READ: the run from its boundary, and the questions of every run.
+    fn first(store: &dyn EventStore, stream: &str) -> Result<Self, Error> {
+        let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+        let carried = || store.read_question_records(stream);
+        let (log, last) = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+        Ok(Held::of(log, last, store.whose()))
+    }
+
+    /// What is held of `log`, read up to `last`, for whoever `whose` names.
+    fn of(log: Vec<Event>, last: Option<Place>, whose: Option<&Stamp>) -> Self {
+        let starts = log.iter().filter(|event| event.type_ == TYPE_RUN_STARTED);
+        Held {
+            starts: starts.cloned().collect(),
+            run: own_and_carried(log, whose, concerns_a_question),
+            last,
+        }
+    }
+
+    /// Read into what is held what was recorded since, and answer whether it is now what a first read
+    /// gives. It is not, and is left as it was, where the record it goes on from is gone or another stands
+    /// there, so the log is another or an earlier copy of itself; where the stream's last record is one
+    /// this read does not reach, at a revision below that record's; and where the run answered is another
+    /// by now, since what was read of that one may have been left out as another run's.
+    fn go_on(&mut self, store: &dyn EventStore, stream: &str) -> Result<bool, Error> {
+        let from = self.last.as_ref().map_or(0, |last| last.revision);
+        let (mut since, mut newest) = (Vec::new(), None);
+        store.read_stream_batched(stream, from, BATCH, &mut |events, head| {
+            since.extend_from_slice(events);
+            newest = Some(head);
+            Ok(())
+        })?;
+        let last = since.iter().max_by_key(|event| event.position);
+        let last = last.map(Place::of);
+        let is_gone = self.last.is_some() && since.first().map(Place::of) != self.last;
+        if is_gone || newest > last.as_ref().map(|last| last.position) {
+            return Ok(false);
+        }
+        let from = self.last.as_ref().map(|last| last.position);
+        since.retain(|event| {
+            Some(event.position) > from && !PERCEPTION_TYPES.contains(&event.type_.as_str())
+        });
+        // What a first read took past that record was read again now, and is held only as it stands now.
+        let held = self.run.iter().chain(&self.starts);
+        let held: Vec<_> = held.filter(|e| Some(e.position) <= from).collect();
+        if since.is_empty() && held.len() == self.run.len() + self.starts.len() {
+            self.last = last;
+            return Ok(true);
+        }
+        let held = held.into_iter().cloned().collect();
+        let next = Held::of(merged_by_position(held, since), last, store.whose());
+        let start = |held: &Held| super::current_run_start(&held.run).map(Place::of);
+        let is_one_run = start(&next) == start(self);
+        if is_one_run {
+            *self = next;
+        }
+        Ok(is_one_run)
+    }
 }
 
 /// THE RECORDS OF ONE ID: each decision, lesson and finding ([`CARRY_OVER_TYPES`]) on `stream`
@@ -137,7 +256,7 @@ pub fn read_run_at_head(
 ) -> Result<(Vec<Event>, Option<Revision>), Error> {
     let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
     let carried = || store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES));
-    let read = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+    let (read, _) = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
     let head = read.iter().map(|e| e.revision).max();
     Ok((own_and_carried(read, store.whose(), is_carried), head))
 }
@@ -227,7 +346,7 @@ pub fn read_live_run_of(
     clone: &Stamp,
 ) -> Result<Option<String>, Error> {
     let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    let since = read_from_boundary(store, stream, Some(clone), of_a_run, || Ok(Vec::new()))?;
+    let (since, _) = read_from_boundary(store, stream, Some(clone), of_a_run, || Ok(Vec::new()))?;
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
     Ok(own.and_then(started_run))
@@ -422,7 +541,7 @@ fn read_own(
     whose: Option<&Stamp>,
     selection: TypeSelection<'_>,
 ) -> Result<Vec<Event>, Error> {
-    let read = read_from_boundary(store, stream, whose, selection, || Ok(Vec::new()))?;
+    let (read, _) = read_from_boundary(store, stream, whose, selection, || Ok(Vec::new()))?;
     Ok(own_and_carried(read, whose, |_| false))
 }
 
@@ -440,13 +559,18 @@ fn read_own(
 /// found among them all; where there is none, the starts alone are read, which say that others' runs
 /// did start. With no run started the whole stream is the run, and `carried` is not read. For a
 /// `whose` of nobody the boundary is the record's newest start, and no group is asked.
+///
+/// Beside them, the record a later read may go on from, `None` for the stream's start: the last one read.
+/// Where that would pass over what landed between the calls, as it may where the own start was found only
+/// after `carried` was read, and where none was, it is the newest start, which stood before `carried` was
+/// read.
 fn read_from_boundary(
     store: &dyn EventStore,
     stream: &str,
     whose: Option<&Stamp>,
     selection: TypeSelection<'_>,
     carried: impl FnOnce() -> Result<Vec<Event>, Error>,
-) -> Result<Vec<Event>, Error> {
+) -> Result<(Vec<Event>, Option<Place>), Error> {
     let grouped = match whose {
         Some(whose) => grouped_start(store, stream, whose)?,
         None => None,
@@ -456,26 +580,35 @@ fn read_from_boundary(
         None => store.last_position(stream, TYPE_RUN_STARTED)?,
     };
     let Some(mut boundary) = found else {
-        return store.read_stream_typed(stream, 0, selection);
+        let stream = store.read_stream_typed(stream, 0, selection)?;
+        let last = stream.last().map(Place::of);
+        return Ok((stream, last));
     };
     let carried = carried()?;
+    let mut reached = None;
     if let (Some(whose), None) = (whose, grouped) {
         let starts =
             |from| store.read_stream_typed(stream, from, TypeSelection::Only(&[TYPE_RUN_STARTED]));
         let own = |starts: &[Event]| own_run(starts, whose).map(|start| start.revision);
-        boundary = match own(&starts(boundary)?) {
+        let newest = starts(boundary)?;
+        reached = newest.first().map(Place::of);
+        boundary = match own(&newest) {
             Some(own) => own,
             None => {
                 let starts = starts(0)?;
                 match own(&starts) {
                     Some(own) => own,
-                    None => return Ok(merged_by_position(carried, starts)),
+                    None => return Ok((merged_by_position(carried, starts), reached)),
                 }
             }
         };
     }
     let run = store.read_stream_typed(stream, boundary, selection)?;
-    Ok(merged_by_position(carried, run))
+    let last = match reached {
+        Some(reached) if reached.revision < boundary => Some(reached),
+        _ => run.last().map(Place::of),
+    };
+    Ok((merged_by_position(carried, run), last))
 }
 
 /// The revision of the start the group of `whose`'s clone ([`Stamp::starts_group`]) holds for it
@@ -611,7 +744,6 @@ pub fn released_past(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eventstore::Position;
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
