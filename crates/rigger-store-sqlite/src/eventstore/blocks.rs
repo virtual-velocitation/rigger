@@ -577,6 +577,36 @@ mod tests {
         }
     }
 
+    /// The records of a block taken in are carried over wherever they lie among the due rows, as two
+    /// clones' runs interleave them: one the log holds after the last due row too, whether it stays in
+    /// the block being written or goes to the next.
+    #[test]
+    fn a_block_taken_in_keeps_its_records_past_the_last_due_row() {
+        let sealed = [start(2, "a"), start(5, "a")];
+        let due = [start(1, "b"), start(3, "b")];
+        let all = [&due[0], &sealed[0], &due[1], &sealed[1]].map(Event::clone);
+        let mut alone = empty();
+        reset(&mut alone, &sealed, ROOMY).unwrap();
+        let two = blocks(&alone).unwrap()[0].bytes_before;
+        // (the limit, the first and last position and the number of records of each block)
+        let cases = [
+            (ROOMY, vec![(1, 5, 4)]),
+            (two + 1, vec![(1, 3, 3), (5, 5, 1)]),
+        ];
+        for (limit, written) in cases {
+            let mut archive = empty();
+            reset(&mut archive, &sealed, limit).unwrap();
+            reset(&mut archive, &due, limit).unwrap();
+            let blocks = blocks(&archive).unwrap();
+            let found: Vec<_> = (blocks.iter())
+                .map(|block| (block.first, block.last, block.records))
+                .collect();
+            assert_eq!(found, written, "limit {limit}");
+            assert_eq!(read_of(&mut archive, None, ALL), Ok(all.to_vec()));
+            assert_eq!(read_of(&mut archive, Some("a"), ALL), Ok(sealed.to_vec()));
+        }
+    }
+
     /// A read opens the blocks their entries say may hold what it asks for, and no other: with every
     /// other block damaged it answers, and with one of them damaged it is refused, naming the block. A
     /// block that holds a record naming no run is among those of every run, since only the record's
