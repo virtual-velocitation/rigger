@@ -3583,7 +3583,7 @@ mod type_links {
         streams: BTreeMap<String, Vec<Stored>>,
         /// How many records it holds, each at the commit this was when it came.
         held: u64,
-        /// How many records the forward reads of a project's stream passed over.
+        /// How many records the forward and the newest-first reads of a project's stream passed over.
         passed: usize,
         /// How many appends it was asked for.
         appends: usize,
@@ -3782,6 +3782,28 @@ mod type_links {
             }))
         }
 
+        fn backward(
+            &self,
+            stream: &str,
+            at: StreamPosition<u64>,
+            count: usize,
+        ) -> impl Iterator<Item = Result<Stored, kurrentdb::Error>> {
+            let records = self.call(|log| {
+                let records = log.records(stream);
+                let upto = match at {
+                    StreamPosition::Start => 1,
+                    StreamPosition::Position(at) => at as usize + 1,
+                    StreamPosition::End => records.len(),
+                };
+                let newest = records.iter().take(upto).rev().take(count);
+                newest.cloned().collect::<Vec<_>>()
+            });
+            records.into_iter().map(|stored| {
+                self.server.log.lock().unwrap().passed += 1;
+                Ok(stored)
+            })
+        }
+
         fn forward(
             &self,
             stream: &str,
@@ -3833,8 +3855,22 @@ mod type_links {
             }
         }
 
-        /// What the reader `me` is handed of `types` from `from`, which links once it has passed over
+        /// What the steps `asks` takes answer the reader `me`, which links once it has passed over
         /// `links_after` records.
+        fn asked_by<T>(
+            &self,
+            me: usize,
+            links_after: usize,
+            asks: impl FnOnce(&ByType<Reader>) -> T,
+        ) -> T {
+            asks(&ByType {
+                server: &Reader { server: self, me },
+                stream: OWN,
+                links_after,
+            })
+        }
+
+        /// What that reader is handed of `types` from `from`.
         fn read_by(
             &self,
             me: usize,
@@ -3842,30 +3878,45 @@ mod type_links {
             from: Revision,
             types: &[&str],
         ) -> Result<Vec<Event>, kurrentdb::Error> {
-            let server = &Reader { server: self, me };
-            let by_type = ByType {
-                server,
-                stream: OWN,
-                links_after,
-            };
-            by_type.read(from, types)
+            self.asked_by(me, links_after, |by_type| by_type.read(from, types))
         }
     }
 
     impl Log {
-        /// What one read of `types` from `from` answers, and how many records of the project's stream it
-        /// passed over outside its links; the log is then as the read left it.
+        /// What the steps `asks` takes answer one reader, and how many records of the project's stream it
+        /// passed over outside its links; the log is then as the reader left it.
+        fn asked<T>(
+            &mut self,
+            links_after: usize,
+            asks: impl FnOnce(&ByType<Reader>) -> T,
+        ) -> (T, usize) {
+            self.passed = 0;
+            let server = Server::holding(std::mem::take(self));
+            let answer = server.asked_by(0, links_after, asks);
+            *self = server.log.into_inner().unwrap();
+            (answer, self.passed)
+        }
+
+        /// [`Log::asked`] of one read of `types` from `from`.
         fn read(
             &mut self,
             links_after: usize,
             from: Revision,
             types: &[&str],
         ) -> (Result<Vec<Event>, String>, usize) {
-            self.passed = 0;
-            let server = Server::holding(std::mem::take(self));
-            let read = server.read_by(0, links_after, from, types);
-            *self = server.log.into_inner().unwrap();
-            (read.map_err(|e| e.to_string()), self.passed)
+            let (read, passed) = self.asked(links_after, |by_type| by_type.read(from, types));
+            (read.map_err(|e| e.to_string()), passed)
+        }
+
+        /// [`Log::asked`] of one lookup of the newest record of `type_`.
+        fn look_up(&mut self, links_after: usize, type_: &str) -> (Option<Revision>, usize) {
+            let (newest, passed) = self.asked(links_after, |by_type| by_type.newest(type_));
+            (newest.unwrap(), passed)
+        }
+
+        /// What a lookup of `type_` answers: the revision of the last record of it in the project's stream.
+        fn newest(&self, type_: &str) -> Option<Revision> {
+            self.cut(0, &[type_]).last().map(|event| event.revision)
         }
 
         /// The log once its records are linked, in as many appends as the server takes before it refuses.
@@ -3969,11 +4020,8 @@ mod type_links {
         }
     }
 
-    /// THE SAME ANSWERS: whatever part of a log is linked, a read from each revision hands back the
-    /// project's stream from there cut to the types asked, whole, whether or not it links, and so does
-    /// the read after it.
-    #[test]
-    fn a_read_hands_back_the_stream_from_its_revision_cut_to_its_types_whatever_is_linked() {
+    /// The short logs every answer is the same on: each with the mark it has and what part of it is linked.
+    fn logs() -> Vec<(Log, Revision, &'static str)> {
         let types = ["A", "B", "A", "C", "B", "A"];
         let linked = || Log::of(types).linked_by(4);
         let with = |mut log: Log, stream: &str| {
@@ -3989,7 +4037,7 @@ mod type_links {
         let back = moved_back.records(&mark_stream(OWN))[0].clone();
         let (id, meta) = (Uuid::new_v4(), envelope(&back.custom_metadata));
         moved_back.put(&mark_stream(OWN), "$>", id, back.data, meta);
-        for (log, mark, case) in [
+        let logs = vec![
             (Log::default(), -1, "an empty log"),
             (Log::of(types), -1, "one with no links"),
             (linked(), 5, "one linked whole"),
@@ -4003,8 +4051,19 @@ mod type_links {
             (moved_back, 5, "a mark that says less than is true"),
             (shared.clone(), -1, "two projects, none linked"),
             (with(shared.linked_by(4), OWN), 11, "two, one linked"),
-        ] {
-            assert_eq!(log.mark(case), mark, "{case}: premise");
+        ];
+        for (log, mark, case) in &logs {
+            assert_eq!(log.mark(case), *mark, "{case}: premise");
+        }
+        logs
+    }
+
+    /// THE SAME ANSWERS: whatever part of a log is linked, a read from each revision hands back the
+    /// project's stream from there cut to the types asked, whole, whether or not it links, and so does
+    /// the read after it.
+    #[test]
+    fn a_read_hands_back_the_stream_from_its_revision_cut_to_its_types_whatever_is_linked() {
+        for (log, mark, case) in logs() {
             let end = log.records(OWN).len() as Revision;
             for links_after in [1, 4, LINKED_AFTER] {
                 for from in -1..=end + 1 {
@@ -4018,6 +4077,88 @@ mod type_links {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// So a lookup answers a type's newest record, before the mark or after it, and where its link stands
+    /// past a mark not yet moved, as each type's does under the mark that says less than is true; and so
+    /// does the lookup after it, the first one having linked or not.
+    #[test]
+    fn a_lookup_answers_the_newest_record_of_its_type_whatever_is_linked() {
+        for (log, mark, case) in logs() {
+            for links_after in [1, 4, LINKED_AFTER] {
+                for asked in ["A", "B", "C", "Never"] {
+                    let case = format!("{case}: {asked}, linking {links_after}");
+                    let mut log = log.clone();
+                    for lookup in ["first", "second"] {
+                        let (newest, _) = log.look_up(links_after, asked);
+                        assert_eq!(newest, log.newest(asked), "{lookup}, {case}");
+                        assert!(log.mark(&case) >= mark, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// WHEN A LOOKUP LINKS: where it would pass over a hundredth record after the mark, and then whole from
+    /// the mark, so a lookup after it passes over none; else it appends nothing and passes over no record
+    /// past the one it answers or the mark. Each row is how many records stand after the mark, which of
+    /// them, counted from the newest, is the newest of the type, if any is, how many the lookup passes over
+    /// and whether it links; over a log with no mark, and over one whose mark stands past two pages and
+    /// that holds the type at its start.
+    #[test]
+    fn a_lookup_links_the_stretch_after_the_mark_where_it_would_pass_over_a_hundred_records() {
+        for (after, at, passed, links) in [
+            (0, None, 0, false),
+            (1, None, 1, false),
+            (1, Some(1), 1, false),
+            (99, None, 99, false),
+            (99, Some(99), 99, false),
+            (100, Some(1), 1, false),
+            (100, Some(99), 99, false),
+            (100, Some(100), 99 + 100, true),
+            (100, None, 99 + 100, true),
+            (1_250, Some(50), 50, false),
+            (1_250, Some(700), 99 + 1_250, true),
+            (1_250, None, 99 + 1_250, true),
+        ] {
+            for standing in [0, 250] {
+                let case = format!("{after} after {standing}, the newest at {at:?}");
+                let start = (0..standing).map(|n| if n == 0 { "Rare" } else { "A" });
+                let mut log = Log::of(start);
+                log.read(1, 0, &["A"]).0.unwrap();
+                let rare = |n| if Some(after - n) == at { "Rare" } else { "A" };
+                log.grow(OWN, (0..after).map(rare));
+                let mark = standing as Revision - 1;
+                assert_eq!(log.mark(&case), mark, "{case}: premise");
+
+                let newest = match at {
+                    Some(at) => Some((standing + after - at) as Revision),
+                    None => (standing > 0).then_some(0),
+                };
+                let appends = log.appends;
+                assert_eq!(
+                    log.look_up(LINKED_AFTER, "Rare"),
+                    (newest, passed),
+                    "{case}"
+                );
+                assert_eq!(log.appends > appends, links, "{case}");
+                let marked = if links {
+                    mark + after as Revision
+                } else {
+                    mark
+                };
+                assert_eq!(log.mark(&case), marked, "{case}");
+
+                let appends = log.appends;
+                let passed = if links { 0 } else { passed };
+                assert_eq!(
+                    log.look_up(LINKED_AFTER, "Rare"),
+                    (newest, passed),
+                    "{case}"
+                );
+                assert_eq!(log.appends, appends, "{case}");
             }
         }
     }
@@ -4055,7 +4196,7 @@ mod type_links {
 
     /// AN INDEX THAT DOES NOT ADD UP IS NOT USED: where the mark, or the page a read needs, says less than
     /// every record up to its revision or nothing that reads, or another page stands in its place, the
-    /// read is answered from the stream, and hands back every record.
+    /// read is answered from the stream, and hands back every record. So is a lookup of a type's newest.
     #[test]
     fn a_mark_or_a_page_that_does_not_account_for_each_record_costs_a_read_no_record() {
         let mut whole = Log::of(grown(250));
@@ -4091,13 +4232,19 @@ mod type_links {
                         assert_eq!(handed.unwrap(), log.cut(from, asked), "{case}");
                     }
                 }
+                for asked in ["A", "B", "Never"] {
+                    let case = format!("{damage} at {at} of {stream}: the newest {asked}");
+                    let (newest, _) = log.clone().look_up(LINKED_AFTER, asked);
+                    assert_eq!(newest, log.newest(asked), "{case}");
+                }
             }
         }
     }
 
     /// A LINKING THAT ENDS ANYWHERE: with the appends from any one on refused, as where the reader was
     /// stopped there, or any one of them alone, the read answers as it does, the record reads the same,
-    /// and the next read links the rest. So for a read from before the mark's place and one from later.
+    /// and the next read links the rest. So for a read from before the mark's place, for one from later,
+    /// and for a lookup of a type's newest record, in each part the linking may have reached.
     #[test]
     fn a_linking_stopped_after_any_append_leaves_the_record_as_it_reads_and_the_next_finishes_it() {
         // A type met at each step, one at each but the last, and one in the middle alone.
@@ -4110,14 +4257,23 @@ mod type_links {
         // The pages, A, B and the mark; the pages, A, B, C and the mark; the pages, A and the mark.
         const APPENDS: usize = 12;
         let asked = ["B", "C"];
-        for from in [0, 1_200] {
+        let reads = [0, 1_200].map(Ok);
+        for links in reads.into_iter().chain(["B", "C", "Never"].map(Err)) {
             let alone = (0..APPENDS).map(|at| at..at + 1);
             for refuses in (0..=APPENDS).map(|at| at..usize::MAX).chain(alone) {
-                let case = format!("from {from}, refusing {refuses:?}");
+                let case = format!("{links:?}, refusing {refuses:?}");
                 let mut log = whole.clone();
                 log.refuses = refuses.clone();
-                let (read, _) = log.read(LINKED_AFTER, from, &asked);
-                assert_eq!(read.unwrap(), log.cut(from, &asked), "{case}");
+                match links {
+                    Ok(from) => {
+                        let (read, _) = log.read(LINKED_AFTER, from, &asked);
+                        assert_eq!(read.unwrap(), log.cut(from, &asked), "{case}");
+                    }
+                    Err(type_) => {
+                        let (newest, _) = log.look_up(LINKED_AFTER, type_);
+                        assert_eq!(newest, log.newest(type_), "{case}");
+                    }
+                }
                 let mark = match refuses.start {
                     0..4 => NO_STREAM,
                     4..9 => 999,
