@@ -424,8 +424,8 @@ running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
 the log's episodic rows of every ended run, each but the\n                              \
 newest of a clone that still stands, to\n                              \
-.rigger/episodes.db and reclaims the space they\n                              \
-held; rigger never deletes that file, so delete it,\n                              \
+.rigger/episodes.db, compressed, and reclaims the space\n                              \
+they held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
 runs' mechanics. Beside an archive this log did not\n                              \
 write, or one that cannot be opened, it moves nothing,\n                              \

@@ -274,9 +274,19 @@ The embedded sqlite store's archive is the `episodes.db` beside the log (spec 14
 unless the clone names a record elsewhere (spec 215): with no driver alive,
 `rigger reset --runs` moves the episodic rows of the runs that ended there, every run but the
 newest of each clone that still stands, in two ordered commits, and the log keeps every other row.
+The archive seals them in compressed blocks (spec 237), an agent's starts in blocks of their own and
+every other record in others, each block one zstd frame of up to 128 MB of records with a checksum. An
+index entry says each block's runs, types and positions, so a read opens the blocks it needs and no
+other, and a block that does not hold fails what reads it and is never passed over. A move takes the
+newest block of each kind in until it is full and writes a full one never again; it reads each block
+back, and commits it, before it removes a row or a block that held the records. The position and id of
+each sealed record stand beside the blocks: by them a move stopped between its commits is finished with
+nothing sealed twice. An archive from before the blocks holds a row for each record, reads as it is and
+is sealed by the next move; a rigger from before them fails on a sealed one, told that a newer rigger
+sealed it, since its `events` is a view of a table that does not exist.
 That archive is valid only beside the log that wrote it, and neither file records which log that is,
-so the pair is judged by the two whole files (spec 315, `is_the_logs_archive`): the archive is not the
-log's where it holds a row past the last position the log has handed out, or where the two hold events
+so the pair is judged by the positions and ids of the two whole files (spec 315, `is_the_logs_archive`):
+the archive is not the log's where it holds a record past the last position the log has handed out, or where the two hold events
 of different ids at one position. Beside such an archive, or one that cannot be opened,
 `rigger reset --runs` moves nothing, says so, runs its prune and every other mode given, and then ends
 as a failure, and a read joins none of its rows: `rigger stats --all` and `rigger replay` fail with the

@@ -733,7 +733,7 @@ stream that has only ever been appended to, the two always agree - whichever eve
 a later position also holds a higher revision. The delete of the derived events (`rigger reset
 --derived`, which `rigger setup` also runs once its migrated graph is in place) and the episode
 move of `rigger reset --runs` (which deletes the ended runs' episodic rows from the log once
-the `episodes.db` beside it holds them) are the two things that delete rows from a live stream, and
+the `episodes.db` beside it holds them, sealed in compressed blocks) are the two things that delete rows from a live stream, and
 deleting rows opens
 **revision holes**: numbers a surviving row no longer occupies. A write that computes its
 next revision from something other than the stream's current maximum (a build predating the
