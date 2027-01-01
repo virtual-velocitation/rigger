@@ -197,9 +197,10 @@ impl<'p> Run<'p> {
     fn lands_writing(&self, unit: &str, texts: &[String]) -> String {
         let before = git_answer(self.root, &["rev-parse", "--verify", "-q", &self.item()]);
         let before = before.unwrap_or_else(|| git_out(self.root, &["rev-parse", "main"]));
-        let write =
-            |text: &String| commits(self.root, &self.item(), || put(self.root, RATES, text));
-        let commit = texts.iter().map(write).last().unwrap();
+        for text in texts {
+            commits(self.root, &self.item(), || put(self.root, RATES, text));
+        }
+        let commit = git_out(self.root, &["rev-parse", &self.item()]);
         self.records(landed_as(unit, &commit, &before));
         commit
     }

@@ -505,6 +505,20 @@ written without sight of the one it replaced, where `over` names another; and wh
 since, each only where its `over` names that very account and its own piece is on the main line. It reads
 records `rigger reset --runs` keeps, so its answers outlast them.
 
+An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
+under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
+still read at its path, which says that the file is gone. The account that stands also says how many changes
+reached the file since it landed (`part_accounts::count`): how many with an answer, how many with none and
+how many of which neither can be told. A change is one other run, however many of its commits reached the
+file, or one commit of no run on record. A commit is a run's where it is on the own line of a piece of it,
+back to where the run's branch stood before that piece landed, or where it is the commit that brought one
+that changed the file; so the work of a piece handed back and merged by hand is nobody's. A run's change has
+an answer where one of its pieces said, of the very account that stands, that it holds or which part of it
+does not. It cannot be told where the run answered while it could not be told for which account, or where its
+place on the main line cannot be told, and then it is one change with the commits of no run that may be its.
+Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
+and the account is given all the same.
+
 ```mermaid
 flowchart LR
   S["spec"] --> RDY{"loop-ready?<br/>(enumerable<br/>Done-when criteria)"}

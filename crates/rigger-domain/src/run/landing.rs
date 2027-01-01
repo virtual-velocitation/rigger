@@ -208,14 +208,36 @@ pub fn landed_commits(run: &[Event]) -> impl Iterator<Item = String> + '_ {
         .filter(|commit| !commit.is_empty())
 }
 
-/// THE PIECES OF THE RUN WHOSE EVENTS ARE `run` WHOSE WORK STANDS ON ITS BRANCH: each unit by the last commit
-/// it put there ([`integrated`]), made on where that branch stood before the first merge of the attempt that
-/// landed it ([`merged`]), where a record says so. They stand in the order they came onto the branch: by
-/// that commit's merge, which another's may follow before the piece is recorded as landed, or by that
-/// record where none says. One a compensation took back since ([`taken_back`]) is none of them.
+/// THE PIECES OF THE RUN WHOSE EVENTS ARE `run` WHOSE WORK STANDS ON ITS BRANCH: each unit by the last of its
+/// [`landings`], unless a compensation took that back since ([`taken_back`]).
 pub fn landed_pieces(run: &[Event]) -> Vec<(String, PieceWork)> {
-    // Each piece with the place of the record it is ordered by, and each merge with its own.
-    let mut pieces: Vec<(usize, String, PieceWork)> = Vec::new();
+    let stands = landings(run).into_iter().filter(|landing| landing.stands);
+    stands.map(|of| (of.unit, of.work)).collect()
+}
+
+/// Every piece of work the units of the run whose events are `run` put on its branch, whether or not it
+/// stands there still ([`landings`]).
+pub fn every_piece(run: &[Event]) -> Vec<PieceWork> {
+    landings(run).into_iter().map(|of| of.work).collect()
+}
+
+/// One landing of a unit on its run's branch.
+struct UnitLanding {
+    /// The place among the run's events of the one it is ordered by.
+    at: usize,
+    unit: String,
+    work: PieceWork,
+    /// Whether it is its unit's last and none took it back.
+    stands: bool,
+}
+
+/// Each commit a unit of the run whose events are `run` put on its branch ([`integrated`]), made on where
+/// that branch stood before the first merge of the attempt that landed it ([`merged`]), where a record
+/// says so. They stand in the order they came onto the branch: by that commit's merge, which another's may
+/// follow before the piece is recorded as landed, or by that record where none says.
+fn landings(run: &[Event]) -> Vec<UnitLanding> {
+    let mut landings: Vec<UnitLanding> = Vec::new();
+    // Each merge with the place of its record.
     let mut merges: Vec<(usize, Merge)> = Vec::new();
     for (at, event) in run.iter().enumerate() {
         if let Some((unit, tip)) = integrated(event) {
@@ -229,17 +251,27 @@ pub fn landed_pieces(run: &[Event]) -> Vec<(String, PieceWork)> {
             });
             let from = first.map(|(_, merge)| merge.before.clone());
             let at = merge.map_or(at, |(at, _)| *at);
-            pieces.retain(|(_, of, _)| *of != unit);
-            pieces.push((at, unit, PieceWork { from, tip }));
+            stand_no_more(&mut landings, &unit);
+            landings.push(UnitLanding {
+                at,
+                unit,
+                work: PieceWork { from, tip },
+                stands: true,
+            });
         } else if let Some(back) = taken_back(event) {
-            pieces.retain(|(_, of, _)| *of != back);
+            stand_no_more(&mut landings, &back);
         } else {
             merges.extend(merged(event).map(|merge| (at, merge)));
         }
     }
-    pieces.sort_by_key(|(at, ..)| *at);
-    let pieces = pieces.into_iter();
-    pieces.map(|(_, unit, work)| (unit, work)).collect()
+    landings.sort_by_key(|landing| landing.at);
+    landings
+}
+
+/// None of `landings` of `unit` stands any more.
+fn stand_no_more(landings: &mut [UnitLanding], unit: &str) {
+    let its = landings.iter_mut().filter(|landing| landing.unit == unit);
+    its.for_each(|landing| landing.stands = false);
 }
 
 /// The one read of `event` as a landing: `None` for one that carries no `landed`, or a `null` one, and

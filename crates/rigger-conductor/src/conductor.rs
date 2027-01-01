@@ -4149,7 +4149,11 @@ impl RunCtx<'_> {
                         Worktree::revert_on_base(
                             &self.deps.repo,
                             commit,
-                            &format!("rigger: compensate {} (revert {commit})", comp.target),
+                            &format!(
+                                "rigger: compensate {} {}",
+                                comp.target,
+                                worktree::takes_back(commit)
+                            ),
                         )
                     })?;
                     done.push(commit.clone());

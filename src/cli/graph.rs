@@ -376,8 +376,7 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
         let repo = root.as_ref().ok().and_then(|root| root.to_str());
         let line = rigger::worktree::InRepo(repo.unwrap_or_default());
         let told = over_the_log(site, |store| {
-            let told = Accounts::read(store, conductor::STREAM, &line, &[path])?;
-            Ok(told.map(|told| told.of(path)))
+            Accounts::show(store, conductor::STREAM, &line, path)
         });
         told.map(Option::flatten)
     })?;

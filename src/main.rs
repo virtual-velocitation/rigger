@@ -230,7 +230,8 @@ rigger graph --lookup <term>... answer each term from the graph, your tree and i
 rigger graph --around <id>  print the context subgraph around a node\n  \
 rigger graph --show <entity> print an entity's definition site + line-numbered body\n                              \
 (the text half of lookup; resolves a full id, a bare name or a path);\n                              \
-of a file, also what it is for, who wrote that and who reviewed it\n  \
+of a file, also what it is for, who wrote that, who reviewed it\n                              \
+and how many changes reached the file since\n  \
 rigger graph build          advance the project's code store to the head, from a\n                              \
 cold checkout or a live one (no run required)\n  \
 rigger graph communities    print the code store's coupling communities, read-only\n                              \
