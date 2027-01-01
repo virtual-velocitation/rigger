@@ -321,9 +321,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                planned, where each piece stands, or each step of a
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
-                                               whether that is on record, whether it is
-                                               unfinished and no clone's current run, whether it
-                                               is its clone's latest, whether the archive was read
+                                               whether that is on record, what stands of its plan,
+                                               without which neither that the run is done nor its
+                                               pieces landed of planned is said, whether it is no
+                                               clone's current run and not known to be done,
+                                               whether it is its clone's latest, whether the
+                                               archive was read
                                                and how many of its records could not be read
    GET /api/console/run/feed?id=&after=&text=
                                         --->  at most 100 lines of that run's feed past the

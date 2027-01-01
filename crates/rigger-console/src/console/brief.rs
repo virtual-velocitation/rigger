@@ -34,7 +34,8 @@ pub struct Brief {
     pub elapsed_s: u64,
     /// How many agents it asked for.
     pub spawns: u64,
-    /// How many of its pieces landed, none while its plan is being made or names no piece.
+    /// How many of its pieces landed, none while its plan is being made or names no piece, nor where its
+    /// plan cannot be read ([`Brief::without_its_plan`]).
     pub tally: Option<Tally>,
     /// Whether the workflow it was driven by is on record. Without it every unit the run does not plan
     /// in is a piece.
@@ -105,6 +106,14 @@ impl Brief {
     /// Whether the run is done.
     pub fn is_done(&self) -> bool {
         self.next.states.contains(&State::Done)
+    }
+
+    /// This brief of a run whose plan cannot be read, which may have pieces its other records do not
+    /// name: neither that it is done nor how many landed of how many.
+    pub fn without_its_plan(mut self) -> Self {
+        self.tally = None;
+        self.next.states.retain(|state| *state != State::Done);
+        self
     }
 
     /// This brief of a run that nothing moves any more, which its own records cannot say: nothing is

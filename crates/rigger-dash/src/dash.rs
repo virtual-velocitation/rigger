@@ -29,6 +29,7 @@
 //!     on every path, is refused with `405`. The conductor stays the sole mutation
 //!     authority - control goes through the CLI, never the dash.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -91,7 +92,7 @@ use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
 use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::accounts::stages_of;
-use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::list::{plan_proposed, runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
@@ -1791,8 +1792,11 @@ impl FeedView {
 pub struct BriefView {
     pub latest: bool,
     pub archive: Archive,
-    /// Whether the run is not done and no clone's current one, a later run having taken its place or its
-    /// clone being gone, so that nothing moves it.
+    /// What stands of its plan, as its account says ([`AccountView::plan`]). Unless it is recorded the
+    /// brief does not say that the run is done nor how many of its pieces landed.
+    pub plan: Plan,
+    /// Whether the run is no clone's current one, a later run having taken its place or its clone being
+    /// gone, so that nothing moves it; not said of one that is done.
     pub no_clones_current: bool,
     #[serde(flatten)]
     pub brief: Brief,
@@ -1802,12 +1806,21 @@ impl BriefView {
     /// The brief of `run`, `configured_max_retries` being as [`serve_on`] takes it.
     pub fn of(run: &OpenedRun, configured_max_retries: u32) -> Result<Self, String> {
         let stages = stages_of(&run.events).as_ref().map(declared);
-        let brief = brief(&run.events, configured_max_retries, stages);
-        let brief = brief.map_err(|e| e.to_string())?;
+        let mut events = Cow::Borrowed(&run.events);
+        if let Some(proposed) = plan_proposed(&run.events) {
+            events.to_mut().insert(1, proposed);
+        }
+        let brief = brief(&events, configured_max_retries, stages);
+        let mut brief = brief.map_err(|e| e.to_string())?;
+        let plan = account(run).plan;
+        if plan != Plan::Recorded {
+            brief = brief.without_its_plan();
+        }
         let no_clones_current = !run.latest && !brief.is_done();
         Ok(BriefView {
             latest: run.latest,
             archive: run.archive.clone(),
+            plan,
             no_clones_current,
             brief: match no_clones_current {
                 true => brief.with_nothing_to_come(),
