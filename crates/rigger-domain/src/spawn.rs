@@ -1293,7 +1293,7 @@ pub fn has_ended_lenient(events: &[Event], id: &str) -> bool {
 }
 
 /// Whether `result`, the latest of its spawn, ended it ([`ended_by`]).
-fn is_an_end(result: &SpawnResult) -> bool {
+pub(crate) fn is_an_end(result: &SpawnResult) -> bool {
     !result.is_liveness_fault()
 }
 
