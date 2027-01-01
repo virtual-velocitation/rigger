@@ -96,6 +96,19 @@ fn riggers_own(root: &Path, about: &[&str], text: &str) -> Event {
     sent(root, meets, None, about, text)
 }
 
+/// Put `message 1` to `message <count>` on `root`'s record, each told by an orchestrator: their ids, in order.
+fn said_in_turn(root: &Path, count: usize) -> Vec<Value> {
+    let many: Vec<Event> = (1..=count)
+        .map(|n| sent(root, Act::Tells, None, &[], &format!("message {n}")))
+        .collect();
+    with_run_store(root, |store| {
+        store.append(STREAM, ExpectedRevision::Any, &many).unwrap();
+    });
+    (many.iter())
+        .map(|event| event.decode::<Value>().unwrap()["id"].clone())
+        .collect()
+}
+
 /// The decision `id`, no message, that supersedes `closes`.
 fn closing(id: &str, closes: &str) -> Value {
     json!({"id": id, "summary": "decided", "supersedes": closes})
@@ -368,16 +381,7 @@ fn messages_are_answered_a_page_at_a_time_from_either_side_of_a_place() {
     let root = dir.path();
     init_event_log(root);
     let text = |n: usize| format!("message {n}");
-    let many: Vec<Event> = (1..=450)
-        .map(|n| sent(root, Act::Tells, None, &[], &text(n)))
-        .collect();
-    let ids: Vec<Value> = many
-        .iter()
-        .map(|e| e.decode::<Value>().unwrap()["id"].clone())
-        .collect();
-    with_run_store(root, |store| {
-        store.append(STREAM, ExpectedRevision::Any, &many).unwrap();
-    });
+    let ids = said_in_turn(root, 450);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let place = |n: usize| place_of(root, &text(n));
@@ -774,6 +778,46 @@ fn an_ask_leads_to_what_closed_it_and_an_open_one_says_it_has_no_answer() {
     drive_page("#/messages", "UTC", true, &drive, claim);
 }
 
+/// A MEETING'S LINK ENDS AT THE MESSAGE: given one that stands in the meetings on two specs, when the reader
+/// follows each of its links, then the Conference room asks for that spec's meeting, and in what the dash
+/// answers of it that message alone is marked and brought into view.
+#[test]
+fn each_meeting_a_message_leads_to_opens_in_the_room_with_the_reader_on_it() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    said_by_each(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let rooms = [TEN, NINE].map(|spec| {
+        let url = format!("{ROOM}?spec={}", spec.replace('/', "%2F"));
+        let room = json_at(&served, &url);
+        json!([url, room])
+    });
+    let drive = format!(
+        r##"
+        const ROOMS = {rooms};
+        for (let n = 0; n < 2; n++) {{
+          await answered();
+          const both = rows().find(function(li){{ return li.kids[1].textContent === "on both?"; }});
+          const toRooms = links(both).filter(function(a){{ return a.getAttribute("href").startsWith("#/room/"); }});
+          same(toRooms.length, 2, "it leads to two");
+          broughtIntoView = null; toRooms[n].click(); await settle();
+          const ask = askedRoom[askedRoom.length - 1];
+          same(ask.url, ROOMS[n][0], "the meeting asked for");
+          ask(true, ROOMS[n][1]); await settle();
+          const marked = by("roomTranscript").kids.filter(function(li){{ return li.getAttribute("aria-current") === "true"; }});
+          same(marked.map(function(li){{ return li.kids[li.kids.length - 1].textContent; }}), ["on both?"], "it alone is marked");
+          same([broughtIntoView === marked[0], by("roomSaid").hidden], [true, true], "and the reader is on it");
+          tab("messages");
+        }}
+        "##,
+        rooms = json!(rooms),
+    );
+    let drive = over_the_messages(&answers_at(&served, &[""]), &drive);
+    let claim = "a meeting's link ends at the message";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
 /// RIGGER'S OWN, ONE AFTER ANOTHER, ARE ONE ROW: of one alone and then three in a row, the first is a row as
 /// any is, and the three are one that says three, closed, and opens to each in order with its words. The
 /// address of one of them opens it with the reader there; and once the newer ones after it are drawn too, they
@@ -958,6 +1002,77 @@ fn an_ask_closed_since_it_was_drawn_leads_to_what_closed_it_once_that_is_drawn()
     let claim = "an ask agrees with what closed it";
     let drive = over_the_messages(&answers, &drive);
     drive_page(&address, "UTC", true, &drive, claim);
+}
+
+/// A PAGE ASKED FOR THAT DOES NOT COME leaves what is drawn, and the address decides over it. Given the newest
+/// of 250 messages, when the read of the older ones fails, then the rows and their counts stand as they were
+/// beside why it failed, and the older are still a click away; and when the reader follows the address of a
+/// message before those come, then they are at that message in its own page, whatever comes of the older late.
+#[test]
+fn an_address_followed_while_a_page_is_awaited_is_where_the_reader_ends() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let ids = said_in_turn(root, 250);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let older = format!("?before={}", place_of(root, "message 51"));
+    let tenth = format!("?id={}", ids[9].as_str().unwrap());
+    let drive = format!(
+        r##"
+        const IDS = {ids}, OLDER = URL + "{older}", TENTH = URL + "{tenth}";
+        const drawnIds = function(){{ return rows().map(idOf); }};
+        await answered(); same(drawnIds(), IDS.slice(50), "the newest page");
+        by("messagesOlder").click(); await settle();
+        askedMessages.splice(0)[0](false, "no such store"); await settle();
+        same([drawnIds(), counted()], [IDS.slice(50), [200, 250, 50, 0]], "what was drawn stands");
+        same(by("messagesFailed").textContent.includes("no such store"), true, "and it says why");
+
+        by("messagesOlder").click(); await settle();
+        const late = askedMessages.splice(0);
+        same(late.map(function(ask){{ return ask.url; }}), [OLDER], "they are asked for again");
+        location.hash = "#/messages/" + IDS[9];
+        same(await answered(), [TENTH], "the message of the address is asked for");
+        const isThere = function(what){{ same([drawnIds(), counted(), marked()], [IDS.slice(0, 10), [10, 250, 0, 240], [IDS[9]]], what); }};
+        reached(IDS[9], "the reader is on it"); isThere("in its own page");
+        same(by("messagesFailed").hidden, true, "and no failure is said");
+        late[0](true, ANSWERS[OLDER]); await settle();
+        isThere("the older that come late join nothing");
+        same(broughtIntoView, null, "and move nobody");
+        "##,
+        ids = json!(ids),
+    );
+    let drive = over_the_messages(&answers_at(&served, &["", &older, &tenth]), &drive);
+    let claim = "an address followed decides over a page awaited";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// AN ID IS NAMED AS IT WAS WRITTEN, whatever it holds: at an address whose id holds a slash, a space, a mark
+/// of a query and markup, the page asks the dash for just that id, which the dash says is missing, and the
+/// view names it as text.
+#[test]
+fn an_address_of_any_id_is_asked_for_and_named_as_that_id() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], "one");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let id = "a/b c&at=1 <b>100%</b>";
+    let query = "?id=a%2Fb%20c%26at%3D1%20%3Cb%3E100%25%3C%2Fb%3E";
+    let answers = answers_at(&served, &[query]);
+    assert_eq!(answers[format!("{MESSAGES}{query}")]["missing"], id);
+    let drive = format!(
+        r##"
+        same(await answered(), [URL + "{query}"], "that id is asked for");
+        same([by("messagesMissing").hidden, by("messagesMissing").textContent.includes({id})], [false, true], "and named");
+        "##,
+        id = json!(id),
+    );
+    let drive = over_the_messages(&answers, &drive);
+    let address = "#/messages/a/b%20c%26at%3D1%20%3Cb%3E100%25%3C%2Fb%3E";
+    let claim = "an id is named as it was written";
+    drive_page(address, "UTC", true, &drive, claim);
 }
 
 /// WHAT STANDS WHERE NO MESSAGE DOES: with no log and with no message on it the view says so; at an address
