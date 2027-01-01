@@ -3,7 +3,8 @@
 //! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
 //! run's agent may not do; the runs with no landing to find; that `rigger status` and the dashboard
-//! offer a done run for release no longer once its landing is on record (spec 311); and that a run
+//! offer a done run for release no longer once its landing is on record (spec 311), and `rigger run`
+//! given again on it hands it over no longer once it has landed (spec 318); and that a run
 //! in a repository with no remote is landed by the commands it hands over, and each run is handed over
 //! for the base its start names (spec 231).
 
@@ -16,8 +17,8 @@ use common::cli::{
 };
 use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
-    add_origin_main, commit_definitions, ev, ev_value, git_ok_with_identity, git_out, stamped,
-    temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
+    add_origin_main, commit_definitions, ev, ev_value, git_answer, git_ok_with_identity, git_out,
+    stamped, temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
 };
 use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
 
@@ -45,7 +46,7 @@ fn project() -> (tempfile::TempDir, String) {
 /// answer that commit, `main` checked out again.
 fn work_on(root: &Path, on: &str, name: &str) -> String {
     let git = |args: &[&str]| git_ok_with_identity(root, args);
-    if common::fixtures::git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
+    if git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
         git(&["branch", on, "main"]);
     }
     git(&["checkout", "-q", on]);
@@ -478,17 +479,22 @@ fn a_running_watch_records_the_landing_once_every_pieces_work_is_fetched() {
 /// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
 fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
     let (dir, start) = project();
-    let root = dir.path();
-    pin_identity(root, "one-project");
+    pin_identity(dir.path(), "one-project");
+    let beside = clone_beside(dir.path());
+    (dir, start, beside)
+}
+
+/// A directory holding a clone, `ran`, of the project at `root`, on the same record.
+fn clone_beside(root: &Path) -> tempfile::TempDir {
     let beside = tempfile::tempdir().unwrap();
     let from = root.to_str().unwrap();
     git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
     let ran = beside.path().join("ran");
-    std::fs::create_dir(ran.join(".rigger")).unwrap();
-    pin_identity(&ran, "one-project");
+    std::fs::create_dir_all(ran.join(".rigger")).unwrap();
+    pin_identity(&ran, &run_stream_identity(root));
     let record = rigger_file(root, "events.db");
     write_store_conn(&ran, &format!("sqlite:{}", record.display()));
-    (dir, start, beside)
+    beside
 }
 
 /// `run`, each record stamped as made by the run, clone, host and person `whose` names.
@@ -898,5 +904,59 @@ fn a_finished_run_is_handed_over_for_the_base_its_start_names() {
             run_as_they_stand(root, &commands(&ended));
             assert_eq!(git_out(root, &["show", "trunk:work.txt"]), "work", "{case}");
         }
+    }
+}
+
+/// GIVEN a finished run, WHEN `rigger run` is given again before its work has landed, THEN it hands the
+/// run over as its first end did; WHEN git shows the work merged into the base and no landing is on
+/// record, or the base does not show it and its landing was recorded by hand, found by `rigger watch` or
+/// recorded in another clone, THEN `rigger run` given again hands over nothing (spec 318).
+#[test]
+fn rigger_run_given_again_hands_a_finished_run_over_only_until_it_has_landed() {
+    const COMMANDS: [&str; 2] = ["git switch trunk", "git merge rigger/item/x"];
+    let merge = |root: &Path| run_as_they_stand(root, &COMMANDS.map(str::to_string));
+    let found_by_rigger = |root: &Path| {
+        let start = git_out(root, &["rev-parse", "trunk"]);
+        merge(root);
+        run_rigger_ok(root, &["watch", "--once"]);
+        git_ok_with_identity(root, &["reset", "-q", "--hard", &start]);
+    };
+    let in_another_clone = |root: &Path, run: &str| {
+        let beside = clone_beside(root);
+        let ran = beside.path().join("ran");
+        record_by_hand(&ran, run);
+        let (_, record) = landings(root).remove(0);
+        assert_eq!(stamps(&record)[1], Some(clone_at(&ran).0.as_str()));
+    };
+    type Land<'a> = &'a dyn Fn(&Path, &str);
+    // (the case, how the run `run` of the project at `root` lands, whether its base then holds the work,
+    // how many landings are on record)
+    let cases: [(&str, Land, bool, usize); 4] = [
+        ("merged, none on record", &|root, _| merge(root), true, 0),
+        ("recorded by hand", &record_by_hand, false, 1),
+        (
+            "found by rigger",
+            &|root, _| found_by_rigger(root),
+            false,
+            1,
+        ),
+        ("recorded in another clone", &in_another_clone, false, 1),
+    ];
+    for (case, land, on_base, on_record) in cases {
+        let dir = on_trunk("the work", &[]);
+        let root = dir.path();
+        assert_eq!(commands(&finished(root, &[], &[])), COMMANDS, "{case}");
+        let run = current_run_id_of(root).expect("the finished run");
+        let again = finished(root, &[], &[]);
+        assert_eq!(commands(&again), COMMANDS, "{case}, not landed: {again}");
+
+        land(root, &run);
+        let held = git_answer(root, &["show", "trunk:work.txt"]);
+        assert_eq!(held, on_base.then(|| "work".to_string()), "{case}");
+        assert_eq!(landings(root).len(), on_record, "{case}");
+
+        let again = finished(root, &[], &[]);
+        assert_eq!(commands(&again), [""; 0], "{case}, landed: {again}");
+        assert_eq!(current_run_id_of(root), Some(run), "{case}: the same run");
     }
 }
