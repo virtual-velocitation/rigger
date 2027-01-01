@@ -298,8 +298,8 @@ pub fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
 const CRITIQUE_HOLD: &str = "critique-hold";
 const CRITIQUE_HELD: &str = "critique-held";
 
-/// A hold on turns of the critique stub: a turn it stops leaves its mark and waits until the hold is
-/// released.
+/// A hold on turns of the critique stub: a turn it stops leaves its session's pid as its mark and waits until
+/// the hold is released.
 pub struct StubHold {
     hold: PathBuf,
     held: PathBuf,
@@ -309,13 +309,22 @@ impl StubHold {
     /// Wait until a turn is held.
     pub fn await_held(&self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !self.held.exists() {
+        while self.pid().is_none() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no critique turn was held"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The process the hold stops, once one is.
+    pub fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.held)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     /// Release the hold: a turn it holds goes on, and no later one is stopped.

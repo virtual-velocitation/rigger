@@ -4,30 +4,34 @@
 //! the project, THEN the turns are asked for in exchanges, each seat has one session, what a turn was
 //! given is what the others said, what the builder changes there is gated, given to every reviewer and
 //! landed, the decider is called only for what the room could not settle, and `rigger status` names who
-//! checked the piece. `rigger validate` refuses a meeting with no builder; the
+//! checked the piece. So it ends too where a seat's session dies, where the driver does, where an operator
+//! holds the run, and where no session outlives its turn. `rigger validate` refuses a meeting with no builder; the
 //! panels no meeting can be held on are among those `review_steps_periphery` validates.
 
 use crate::common;
 use common::cli::{
-    emit_decision, init_event_log, install_fake_claude, project_of_agents, read_run_events,
-    rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_ok, seed_on_the_run,
-    temp_project, write_scaffold, NO_SPEC_ITEM,
+    emit_decision, hold_the_run, init_event_log, install_fake_claude, project_of_agents,
+    read_run_events, rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_ok,
+    seed_on_the_run, temp_project, write_scaffold, LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
     a_harm, a_question, claiming, ev_value, git_answer, git_ok, raising, released_event,
-    served_task, stand_in_launches, NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE,
+    served_task, stand_in_launches, wait_until_for, StandInLaunch, NOTHING, QUESTION_ID,
+    RECORD_EACH_LAUNCH, REJECT_FEATURE,
 };
+use common::is_running;
 use common::repo::{
-    critique_stub_given, critique_stub_leaves, critique_stub_seat, flag_value, hook_words,
-    words_in, write_critique_stub,
+    critique_stub_dies, critique_stub_given, critique_stub_leaves, critique_stub_seat,
+    end_critique_stub_after_each_turn, flag_value, hold_critique_turns, hook_words, words_in,
+    write_critique_stub, StubEnds, StubHold,
 };
 
 use rigger::conductor::{is_settle_record, unit_branch, unit_of_gate_key, META_WORKTREE_SHA};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
-use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD};
-use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
+use rigger::spawn::{spawn_role, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use std::path::PathBuf;
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
@@ -65,6 +69,9 @@ struct Met {
     fake: tempfile::TempDir,
     /// The stand-in that holds the seats of the meetings.
     seats: tempfile::TempDir,
+    /// The `PATH` that finds the stand-in first, and the scratch root of the run.
+    path: String,
+    scratch: tempfile::TempDir,
 }
 
 /// What a run of `solo` meets.
@@ -91,10 +98,21 @@ struct Play<'a> {
     leaves: &'a [(&'a str, usize, &'a str, &'a str)],
     /// Whether the piece is raced by a group of two lanes.
     is_raced: bool,
+    /// The turns a seat's session dies in ([`critique_stub_dies`]).
+    dies: &'a [(&'a str, &'a [usize])],
+    /// Whether every session of a seat ends by itself after each turn.
+    ends_each_turn: bool,
 }
 
 /// Run `solo` as `play` says.
 fn meet(play: Play) -> Met {
+    let mut met = set_up(play);
+    met.drive();
+    met
+}
+
+/// `solo` as `play` says, its run started where a write of it is `refused`, and [`Met::drive`] to go on with.
+fn set_up(play: Play) -> Met {
     let Play {
         max_retries,
         says,
@@ -105,16 +123,22 @@ fn meet(play: Play) -> Met {
         outage,
         leaves,
         is_raced,
+        dies,
+        ends_each_turn,
     } = play;
     let lanes = if is_raced { 2 } else { 1 };
     let first_verdict = first_verdict.unwrap_or(verdict);
+    let seats = tempfile::tempdir().unwrap();
+    let bin = seats.path().join("bin");
+    let (hold, held) = (bin.join("hold-mended"), bin.join("held-mended"));
+    let (hold, held) = (hold.display(), held.display());
     let workflow = format!(
         r#"defaults:
   grounder: nop
   max_retries: {max_retries}
 gates:
   ok: {{ run: "true", kind: core }}
-  mended: {{ run: "if grep -qs BROKEN change.rs; then echo '{IS_BROKEN}'; exit 1; fi", kind: core }}
+  mended: {{ run: "if [ -e change.rs ] && [ -e '{hold}' ]; then echo $$ > '{held}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi; if grep -qs BROKEN change.rs; then echo '{IS_BROKEN}'; exit 1; fi", kind: core }}
 stages:
   solo:
     agent: worker
@@ -127,13 +151,18 @@ stages:
     let agents = ["worker", "arch", "sdet", "hunter", "judge"].map(|id| (id, "Take your part."));
     let project = project_of_agents(&agents, &workflow);
     let root = project.path();
-    let seats = tempfile::tempdir().unwrap();
     write_critique_stub(seats.path(), &[NOTHING]);
     for (seat, words) in says {
         critique_stub_seat(seats.path(), seat, words);
     }
     for (seat, turn, path, holds) in leaves {
         critique_stub_leaves(seats.path(), seat, *turn, path, holds);
+    }
+    for (seat, turns) in dies {
+        critique_stub_dies(seats.path(), seat, turns);
+    }
+    if ends_each_turn {
+        end_critique_stub_after_each_turn(seats.path(), StubEnds::Answered);
     }
     init_event_log(root);
     let claim = if claims {
@@ -144,7 +173,7 @@ stages:
         ":".to_string()
     };
     // A turn of a meeting is taken by the seats' stand-in, which reads the messages that follow the first
-    // and prints its own frames, so the arm ends as an `exec` and frames nothing itself.
+    // and prints its own frames, so the arm ends as it, by an `exec`: the session ends when and as it does.
     let arms = format!(
         r#"  *"Take your part."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
@@ -153,9 +182,11 @@ stages:
     case "$RIGGER_SPAWN" in
     *'~turn'*)
         seat=${{RIGGER_SPAWN#solo/}}
-        {{ printf '%s\n' "$first"; cat; }} |
-            RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0" '{seats}' "$@" >&3
-        exec true ;;
+        mkfifo "$here/messages.$$"
+        exec 4<&0
+        {{ printf '%s\n' "$first"; cat; }} <&4 >"$here/messages.$$" 2>/dev/null 3>&- 4<&- &
+        export RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0"
+        exec '{seats}' "$@" <"$here/messages.$$" >&3 3>&- 4<&- ;;
     solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs ;;
     'solo/adjudicator#0') echo '{first_verdict}' ;;
     solo/adjudicator#*) echo '{verdict}' ;;
@@ -163,11 +194,20 @@ stages:
     esac
     ;;
 "#,
-        seats = seats.path().join("bin").join("claude").display(),
+        seats = bin.join("claude").display(),
     );
     let (fake, path) = install_fake_claude(&arms);
     let scratch = tempfile::tempdir().unwrap();
-    let envs = common::cli::fake_claude_env(&path, scratch.path());
+    let met = Met {
+        project,
+        out: String::new(),
+        output: String::new(),
+        fake,
+        seats,
+        path,
+        scratch,
+    };
+    let (root, envs) = (met.project.path(), met.envs());
     if let Some(refused) = refused {
         let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
         log.execute_batch(&format!(
@@ -188,18 +228,47 @@ stages:
             seed_on_the_run(root, mark.with_meta(META_REPLAY_KEY, &key));
         }
     }
-    let (out, err, _) = run_rigger_envs(root, &["run"], &envs);
-    let output = format!("stderr:\n{err}\nstdout:\n{out}");
-    Met {
-        project,
-        out,
-        output,
-        fake,
-        seats,
-    }
+    met
 }
 
 impl Met {
+    /// The environment that puts the stand-in first and the run's scratch where it is thrown away.
+    fn envs(&self) -> [(&str, &str); 2] {
+        common::cli::fake_claude_env(&self.path, self.scratch.path())
+    }
+
+    /// Drive the run to its end.
+    fn drive(&mut self) {
+        let (out, err, _) = run_rigger_envs(self.project.path(), &["run"], &self.envs());
+        self.ended(out, &err);
+    }
+
+    /// Keep what the driver that ended printed.
+    fn ended(&mut self, out: String, err: &str) {
+        self.output = format!("stderr:\n{err}\nstdout:\n{out}");
+        self.out = out;
+    }
+
+    /// Start a driver of the run, and wait until the turn of a seat, or the gate, that `hold` stops is at
+    /// work and the words of every turn of `others` are on record.
+    fn drive_until(&self, hold: &StubHold, others: &[String]) -> LiveCall {
+        let call = LiveCall::start(self.project.path(), &["run"], &self.envs());
+        hold.await_held();
+        self.await_spoken(others);
+        call
+    }
+
+    /// Wait until the words of every turn of `turns` are on record.
+    fn await_spoken(&self, turns: &[String]) {
+        let spoken = || {
+            let said = run_payloads(self.project.path(), TYPE_SPAWN_RESULT);
+            turns
+                .iter()
+                .all(|id| said.iter().any(|of| of["id"] == **id))
+        };
+        assert!(wait_until_for(2400, spoken), "{turns:?} are on record");
+    }
+
     fn launches(&self) -> PathBuf {
         self.fake.path().join("bin").join("launches")
     }
@@ -222,6 +291,31 @@ impl Met {
         let launches = stand_in_launches(&self.launches());
         let launch = launches.iter().find(|launch| launch.spawn == spawn);
         flag_value(&launch.expect(spawn).argv, flag).to_string()
+    }
+
+    /// Each session started, by the spawn it was started as, with the spawn that began the session it
+    /// continued, empty where it began its own; sorted.
+    fn sessions(&self) -> Vec<(String, String)> {
+        let launches = stand_in_launches(&self.launches());
+        let named = |argv: &[String], flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag);
+            at.map(|at| argv[at + 1].clone())
+        };
+        let began = |session: &String| {
+            let of = |launch: &&StandInLaunch| {
+                named(&launch.argv, "--session-id").as_ref() == Some(session)
+            };
+            let began = launches.iter().find(of);
+            began.map_or(format!("no launch began {session}"), |of| of.spawn.clone())
+        };
+        let sessions = launches.iter().map(|launch| {
+            let continued = named(&launch.argv, "--resume");
+            (
+                launch.spawn.clone(),
+                continued.as_ref().map(began).unwrap_or_default(),
+            )
+        });
+        sessions.collect()
     }
 
     /// Whether the run ended with the piece landed.
@@ -265,6 +359,8 @@ impl Met {
                 }
                 TYPE_SPAWN_REQUESTED => {
                     let id = id();
+                    // A seat asked again while it has a turn under way lost that turn with its driver.
+                    at_work.retain(|other| spawn_role(other) != spawn_role(&id));
                     let is_builder = |id: &String| id.contains(BUILDER);
                     let alone = match is_builder(&id) {
                         true => at_work.is_empty(),
@@ -774,6 +870,314 @@ fn a_decider_that_blames_the_infrastructure_is_asked_again_and_no_reviewer_is() 
     asked.extend(REVIEWERS.map(|seat| turn(seat, 0, 1)));
     asked.extend(["#0", "#0~retry3"].map(|ask| format!("solo/adjudicator{ask}")));
     assert_eq!(met.asked(), asked, "{output}");
+}
+
+/// What the builder's first answer leaves in a run whose meeting is cut short or held: [`MENDED`] in
+/// `change.rs`.
+const MENDS: &[(&str, usize, &str, &str)] = &[(BUILDER, 0, "change.rs", MENDED)];
+
+/// The gates of the piece, green.
+fn green() -> Vec<String> {
+    ["ok green", "mended green"].map(String::from).to_vec()
+}
+
+/// The turn `n` of every reviewer.
+fn reviewers(n: u32) -> Vec<String> {
+    REVIEWERS.map(|seat| turn(seat, 0, n)).to_vec()
+}
+
+/// The sessions [`Met::sessions`] tells of for `of`, each a spawn and the one whose session it continued, and
+/// for the piece's builder, the first of each reviewer's and the builder's first in the room.
+fn sessions_with(of: &[(String, String)]) -> Vec<(String, String)> {
+    let builds = format!("solo/{BUILDER}#0");
+    let mut sessions = vec![
+        (builds.clone(), String::new()),
+        (turn(BUILDER, 0, 1), builds),
+    ];
+    sessions.extend(reviewers(1).into_iter().map(|id| (id, String::new())));
+    sessions.extend_from_slice(of);
+    sessions.sort();
+    sessions
+}
+
+/// The turn `n` of `seat`, in a session that continues the one of its first.
+fn goes_on(seat: &str, n: u32) -> (String, String) {
+    (turn(seat, 0, n), turn(seat, 0, 1))
+}
+
+/// GIVEN a reviewer whose session dies in mid turn, or sessions that each end after one turn, WHEN the run is
+/// driven, THEN the piece lands uncharged, the builder's change with it: the seat is started again and
+/// asked anew, a second loss running being an outage of the attempt whose rerun goes on from the record, no
+/// turn that has its words is asked again, and a session started for a seat that has spoken continues its own.
+#[test]
+fn a_meeting_outlives_the_sessions_of_its_seats() {
+    let second = |others: &[&str], n| {
+        let others = others.iter().map(|seat| turn(seat, 0, 2));
+        others.chain([turn("lens:sdet", 0, n)]).collect::<Vec<_>>()
+    };
+    struct Row<'a> {
+        name: &'a str,
+        dies: &'a [usize],
+        ends_each_turn: bool,
+        /// The turns of the first exchange and of the second, sorted, and the sessions started past the
+        /// first of each seat.
+        exchanges: [Vec<String>; 2],
+        again: Vec<(String, String)>,
+        outages: usize,
+    }
+    let rows = [
+        Row {
+            name: "its first turn",
+            dies: &[0],
+            ends_each_turn: false,
+            exchanges: [
+                [reviewers(1), vec![turn("lens:sdet", 0, 2)]].concat(),
+                second(&["lens:arch", "adversary"], 3),
+            ],
+            again: vec![(turn("lens:sdet", 0, 2), String::new())],
+            outages: 0,
+        },
+        Row {
+            name: "a later turn",
+            dies: &[1],
+            ends_each_turn: false,
+            exchanges: [
+                reviewers(1),
+                [reviewers(2), vec![turn("lens:sdet", 0, 3)]].concat(),
+            ],
+            again: vec![goes_on("lens:sdet", 3)],
+            outages: 0,
+        },
+        Row {
+            name: "its first turn, twice running",
+            dies: &[0, 0],
+            ends_each_turn: false,
+            exchanges: [
+                [
+                    reviewers(1),
+                    vec![turn("lens:sdet", 0, 2), turn("lens:sdet", 0, 3)],
+                ]
+                .concat(),
+                second(&["lens:arch", "adversary"], 4),
+            ],
+            again: [
+                ["lens:arch", "adversary"].map(|seat| goes_on(seat, 2)),
+                [2, 3].map(|n| (turn("lens:sdet", 0, n), String::new())),
+            ]
+            .concat(),
+            outages: 1,
+        },
+        Row {
+            name: "no session outlives its turn",
+            dies: &[],
+            ends_each_turn: true,
+            exchanges: [reviewers(1), reviewers(2)],
+            again: REVIEWERS.map(|seat| goes_on(seat, 2)).to_vec(),
+            outages: 0,
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let met = meet(Play {
+            max_retries: 1,
+            says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+            verdict: APPROVES,
+            leaves: MENDS,
+            dies: &[("lens:sdet", row.dies)],
+            ends_each_turn: row.ends_each_turn,
+            ..Play::default()
+        });
+        let output = format!("{name}: {}", met.output);
+        assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+        assert_eq!(
+            met.holds(NO_SPEC_ITEM, "change.rs").as_deref(),
+            Some(MENDED.trim()),
+            "{output}"
+        );
+
+        let told = met.told();
+        let of_the_builder = told.iter().position(|id| *id == turn(BUILDER, 0, 1));
+        let (first, second) = told.split_at(of_the_builder.expect("the builder is asked"));
+        let sorted = |mut turns: Vec<String>| {
+            turns.sort();
+            turns
+        };
+        let [opens, closes] = row.exchanges;
+        let builds = vec![format!("solo/{BUILDER}#0")];
+        let (before, opened) = first.split_at(3);
+        assert_eq!(before, [builds, green()].concat(), "{output}");
+        assert_eq!(sorted(opened.to_vec()), sorted(opens), "{output}");
+        assert_eq!(second[1..3], green(), "{output}");
+        assert_eq!(sorted(second[3..].to_vec()), sorted(closes), "{output}");
+
+        assert_eq!(met.sessions(), sessions_with(&row.again), "{output}");
+        let marks = run_payloads(met.project.path(), TYPE_UNIT_STATUS);
+        let outages = marks.iter().filter(|mark| mark["status"] == OUTAGE).count();
+        assert_eq!(outages, row.outages, "{output}");
+    }
+}
+
+/// GIVEN a meeting whose driver dies with a reviewer at work, with the builder's change in the tree and in no
+/// commit, with a gate at work on that change, or with its decider still to be called, WHEN the operator runs
+/// the project again, THEN it ends as an unbroken run does: the change lands by the one decider, uncharged,
+/// no turn that has its words is asked again, no gate that has its verdict on that commit runs again, and a
+/// seat that has spoken goes on in its session.
+#[test]
+fn a_meeting_outlives_its_driver() {
+    let decides = "solo/adjudicator#0".to_string();
+    let built = || [vec![format!("solo/{BUILDER}#0")], green(), reviewers(1)].concat();
+    let answers = |n| vec![turn(BUILDER, 0, n)];
+    let others_again = || ["lens:arch", "adversary"].map(|seat| goes_on(seat, 2));
+    let all_again = || REVIEWERS.map(|seat| goes_on(seat, 2)).to_vec();
+    struct Row<'a> {
+        name: &'a str,
+        /// The seat that is at work, or the gate, as the driver dies, and the turns on record by then; or
+        /// none, and it dies as it asks for its decider.
+        at_work: Option<(&'a str, Vec<String>)>,
+        /// What ran on the piece and who was asked, in order, before the decider was.
+        told: Vec<String>,
+        again: Vec<(String, String)>,
+    }
+    let rows = [
+        Row {
+            name: "a reviewer at work",
+            at_work: Some((
+                "lens:sdet",
+                ["lens:arch", "adversary"]
+                    .map(|seat| turn(seat, 0, 1))
+                    .to_vec(),
+            )),
+            told: [
+                built(),
+                vec![turn("lens:sdet", 0, 2)],
+                answers(1),
+                green(),
+                [("lens:arch", 2), ("lens:sdet", 3), ("adversary", 2)]
+                    .map(|(seat, n)| turn(seat, 0, n))
+                    .to_vec(),
+            ]
+            .concat(),
+            again: [
+                &others_again()[..],
+                &[(turn("lens:sdet", 0, 2), String::new())],
+            ]
+            .concat(),
+        },
+        Row {
+            name: "the change in no commit",
+            at_work: Some((BUILDER, reviewers(1))),
+            told: [built(), answers(1), green(), answers(2), reviewers(2)].concat(),
+            again: [
+                all_again(),
+                vec![(turn(BUILDER, 0, 2), format!("solo/{BUILDER}#0"))],
+            ]
+            .concat(),
+        },
+        Row {
+            name: "a gate at work on the change",
+            at_work: Some(("mended", vec![turn(BUILDER, 0, 1)])),
+            told: [built(), answers(1), green(), reviewers(2)].concat(),
+            again: all_again(),
+        },
+        Row {
+            name: "the decider still to be called",
+            at_work: None,
+            told: [built(), answers(1), green(), reviewers(2)].concat(),
+            again: vec![],
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let mut met = set_up(Play {
+            max_retries: 1,
+            says: &[("lens:arch", &[POINT, HELD]), (BUILDER, &[ANSWER])],
+            verdict: APPROVES,
+            leaves: MENDS,
+            refused: row.at_work.is_none().then_some(&*decides),
+            ..Play::default()
+        });
+        if let Some((at_work, spoken)) = &row.at_work {
+            let hold = hold_critique_turns(met.seats.path(), Some(at_work));
+            let driver = met.drive_until(&hold, spoken);
+            let pid = hold.pid().unwrap();
+            #[cfg(unix)]
+            let held = common::OwnedPid::new(pid);
+            drop(driver);
+            // What a dead driver left at work may be ended with it or not; here it always is.
+            #[cfg(unix)]
+            drop(held);
+            let is_over = wait_until_for(2400, || !is_running(pid));
+            assert!(is_over, "{name}: what was at work has ended");
+            hold.release();
+            if *at_work == BUILDER {
+                // So what lands is what the builder cut short had changed.
+                let leaves = met.seats.path().join("bin/leaves");
+                std::fs::remove_dir_all(leaves).unwrap();
+            }
+        }
+        met.drive();
+        let output = format!("{name}: {}", met.output);
+        assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+        assert_eq!(
+            met.holds(NO_SPEC_ITEM, "change.rs").as_deref(),
+            Some(MENDED.trim()),
+            "{output}"
+        );
+        let told = [row.told, vec![decides.clone()]].concat();
+        assert_eq!(met.told(), told, "{output}");
+        let again = [row.again, vec![(decides.clone(), String::new())]].concat();
+        assert_eq!(met.sessions(), sessions_with(&again), "{output}");
+    }
+}
+
+/// GIVEN a run its operator holds while the builder answers, WHEN that turn ends, THEN it is recorded and
+/// nobody is asked for another until the operator releases the run, and the driver that waited then goes on
+/// in the sessions it kept open to land the piece.
+#[test]
+fn a_held_run_asks_no_seat_of_its_meeting_until_its_release() {
+    let mut met = set_up(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+        verdict: APPROVES,
+        leaves: MENDS,
+        ..Play::default()
+    });
+    let hold = hold_critique_turns(met.seats.path(), Some(BUILDER));
+    let call = met.drive_until(&hold, &reviewers(1));
+    hold_the_run(met.project.path());
+    hold.release();
+    met.await_spoken(&[turn(BUILDER, 0, 1)]);
+    // Long enough for a room that does not look at the hold to ask its reviewers.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    run_rigger_ok(met.project.path(), &["release"]);
+    let (out, err, _) = call.ended();
+    met.ended(out, &err);
+
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+    let of_the_hold = |event: &Event| match event.type_.as_str() {
+        TYPE_RUN_HELD | TYPE_RUN_RELEASED | TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
+            let said: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+            let id = said["id"].as_str().unwrap_or_default();
+            Some(format!("{} {id}", event.type_).trim_end().to_string())
+        }
+        _ => None,
+    };
+    let events = read_run_events(met.project.path());
+    let record: Vec<String> = events.iter().filter_map(of_the_hold).collect();
+    let held = record.iter().position(|of| of == TYPE_RUN_HELD).unwrap();
+    let asks = |id: String| format!("{TYPE_SPAWN_REQUESTED} {id}");
+    let expected = [
+        vec![
+            TYPE_RUN_HELD.to_string(),
+            format!("{TYPE_SPAWN_RESULT} {}", turn(BUILDER, 0, 1)),
+            TYPE_RUN_RELEASED.to_string(),
+        ],
+        reviewers(2).into_iter().map(asks).collect(),
+    ]
+    .concat();
+    assert_eq!(record[held..][..expected.len()], expected, "{output}");
+    assert_eq!(met.sessions(), sessions_with(&[]), "{output}");
 }
 
 /// GIVEN a stage whose review is a meeting, WHEN the operator validates it, THEN it is refused where no
