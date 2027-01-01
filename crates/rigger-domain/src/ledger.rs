@@ -301,9 +301,25 @@ pub struct RunState {
     pub needs: BTreeMap<String, Vec<String>>,
     /// The gates that run at the run's end, each until it passes after the last landing: the `deferred` of the same record.
     deferred: BTreeSet<String>,
-    /// How each gate last ended at the run's end, a pass or not, by its verdict ([`deferred_gate_of`])
+    /// How each gate last ended at the run's end, by its verdict ([`deferred_gate_of`])
     /// or the record of its failure, but for the outcomes a landing since left answering for nothing.
-    at_the_end: BTreeMap<String, bool>,
+    at_the_end: BTreeMap<String, AtTheEnd>,
+}
+
+/// How a gate last ended at the run's end, and when the store recorded that.
+#[derive(Clone, Copy)]
+enum AtTheEnd {
+    /// It passed: when it last did.
+    Passed(SystemTime),
+    /// It failed: when it first did since its last pass and since the last landing that left no
+    /// outcome of it.
+    Failed(SystemTime),
+}
+
+impl AtTheEnd {
+    fn passed(&self) -> bool {
+        matches!(self, AtTheEnd::Passed(_))
+    }
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -1107,6 +1123,16 @@ impl RunState {
         })
     }
 
+    /// Fold how `gate` ended at the run's end, as the record of `at` says it.
+    fn end_gate(&mut self, gate: String, pass: bool, at: SystemTime) {
+        let ended = match (pass, self.at_the_end.get(&gate)) {
+            (true, _) => AtTheEnd::Passed(at),
+            (false, Some(AtTheEnd::Failed(first))) => AtTheEnd::Failed(*first),
+            (false, _) => AtTheEnd::Failed(at),
+        };
+        self.at_the_end.insert(gate, ended);
+    }
+
     /// Fold one run event into the state.
     pub fn apply(&mut self, e: &Event) -> Result<(), serde_json::Error> {
         match e.type_.as_str() {
@@ -1208,14 +1234,14 @@ impl RunState {
                 // An outcome from before this landing is of another tree. Only the failure of a gate
                 // no plan names stands, as it does on a run from before plans named them.
                 self.at_the_end
-                    .retain(|gate, passed| !*passed && !self.deferred.contains(gate));
+                    .retain(|gate, ended| !ended.passed() && !self.deferred.contains(gate));
             }
             TYPE_SPEC_DEFECT => {
                 self.spec_defect = true;
             }
             TYPE_DEFERRED_GATE_FAILED => {
                 let failed: DeferredGateFailed = e.decode().unwrap_or_default();
-                self.at_the_end.insert(failed.gate, false);
+                self.end_gate(failed.gate, false, e.recorded_at);
             }
             TYPE_DAG_RECORDED => {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
@@ -1235,7 +1261,7 @@ impl RunState {
                 // A verdict of another shape says no outcome, and never fails the whole read.
                 let verdict = e.decode::<DeferredVerdict>();
                 if let Some(verdict) = verdict.filter(|v| is_verdict_at_the_end(key, &v.gate)) {
-                    self.at_the_end.insert(verdict.gate, verdict.pass);
+                    self.end_gate(verdict.gate, verdict.pass, e.recorded_at);
                 }
             }
             _ => {}
@@ -1274,7 +1300,7 @@ impl RunState {
     /// defers that has none recorded since the run's last landing, and each no plan names whose last
     /// outcome is a failure, as in a run from before plans named them.
     pub fn gates_to_pass(&self) -> BTreeSet<&str> {
-        let passed = |gate: &String| self.at_the_end.get(gate) == Some(&true);
+        let passed = |gate: &String| self.at_the_end.get(gate).is_some_and(AtTheEnd::passed);
         let gates = self.deferred.iter().chain(self.at_the_end.keys());
         (gates.filter(|gate| !passed(gate)).map(String::as_str)).collect()
     }
@@ -1283,7 +1309,25 @@ impl RunState {
     /// failure, and no piece has landed since. The failure of a gate no plan names stands across a
     /// landing, as nothing says it is to run again.
     pub fn deferred_gate_failed(&self) -> bool {
-        self.at_the_end.values().any(|passed| !passed)
+        self.failed_at_the_end().next().is_some()
+    }
+
+    /// Each gate whose failure makes [`Self::deferred_gate_failed`] hold, by id, with when the
+    /// earliest record of that failure was made.
+    pub fn failed_at_the_end(&self) -> impl Iterator<Item = (&str, SystemTime)> {
+        (self.at_the_end.iter()).filter_map(|(gate, ended)| match ended {
+            AtTheEnd::Failed(since) => Some((gate.as_str(), *since)),
+            AtTheEnd::Passed(_) => None,
+        })
+    }
+
+    /// When a gate at the run's end last passed, of the passes that stand: `None` with none.
+    pub fn last_pass_at_the_end(&self) -> Option<SystemTime> {
+        let passes = self.at_the_end.values().filter_map(|ended| match ended {
+            AtTheEnd::Passed(at) => Some(*at),
+            AtTheEnd::Failed(_) => None,
+        });
+        passes.max()
     }
 
     /// Whether every unit the run owes or started has landed ([`RunState::unit_tally`]), and there is
