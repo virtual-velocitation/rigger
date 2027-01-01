@@ -44,17 +44,15 @@ use rigger::eventstore::Event;
 use rigger::ledger::{self, AttentionEntry, HandOver, ATTENTION_HELD, ATTENTION_RELEASED};
 use rigger::liveness;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
-use rigger::operator_lines::{a_start_sets_it_going, NOT_YOURS_YET};
+use rigger::operator_lines::{
+    a_start_sets_it_going, NOTHING_NEEDS_YOU, NOT_YOURS_YET, STATUS_SETS_IT_GOING,
+};
 use rigger::progress::TYPE_SUPERVISOR_BEAT;
 use rigger::run::{RunStarted, HOLD_BY_HOST};
 use serde_json::{json, Value};
 
 /// The reason the operator holds a run with in this file.
 const REASON: &str = "a deploy is landing";
-
-/// What `rigger status` lists under `needs you:` where nothing does.
-const NOTHING_NEEDS_YOU: &str =
-    "  Nothing needs a human right now. Walk away - you will be tapped.";
 
 /// The operator's `rigger hold` on the current run, for [`REASON`].
 const HOLD: &[&str] = &["hold", "--reason", REASON];
@@ -242,7 +240,7 @@ fn rigger_status_reports_nothing_needs_you_on_a_clean_run() {
     let first_line = out.lines().next().unwrap_or("");
     assert_eq!(first_line, "- . 0/0 units . healthy");
     assert!(
-        out.contains("Nothing needs a human right now"),
+        out.contains(NOTHING_NEEDS_YOU),
         "an empty dock must say so explicitly; got:\n{out}"
     );
 }
@@ -529,7 +527,7 @@ fn rigger_status_shows_a_person_the_hold_in_its_held_line_statusline_and_needs_y
         expected.push(case.statusline.to_string());
         expected.push("needs you:".to_string());
         if case.needs_you.is_empty() {
-            expected.push(NOTHING_NEEDS_YOU.to_string());
+            expected.push(format!("  {NOTHING_NEEDS_YOU}"));
         }
         expected.extend(case.needs_you.iter().map(|line| format!("  {line}")));
         if !want.blockers.is_empty() {
@@ -691,7 +689,7 @@ fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_
         if is_owners {
             expected.extend(listed(matter.lines()));
         } else {
-            expected.push(NOTHING_NEEDS_YOU.to_string());
+            expected.push(format!("  {NOTHING_NEEDS_YOU}"));
             expected.push(NOT_YOURS_YET.to_string());
             expected.extend(listed(matter.lines()));
         }
@@ -705,7 +703,7 @@ fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_
         // A dead driver's record, which plain `rigger status` would relaunch and `--json` leaves.
         write_file(&root.join(".rigger/step.lock"), b"{}");
         let recorded = Matter {
-            commands: vec!["rigger status".to_string()],
+            commands: vec![STATUS_SETS_IT_GOING.to_string()],
             ..matter
         };
         assert_eq!(beside_the_agents(root), [recorded.json()], "{case}: record");
@@ -793,15 +791,15 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
     for (aged, is_owners) in [(Duration::ZERO, false), (long, true)] {
         backdate_store_file_by(root, "events.db", aged);
         let events = read_run_events(root);
-        let commands = vec!["git switch main".to_string(), format!("git merge {ITEM}")];
-        let matter = ready_to_merge(&events, is_owners, commands);
         let release = ledger::project(&events)
             .unwrap()
             .release_ready(ITEM, "main", || Some(HandOver::Merge), || Some(vec![]))
             .unwrap();
+        let commands = release.pr_command.lines().map(str::to_string).collect();
+        let matter = ready_to_merge(&events, is_owners, commands);
 
         let told = from_needs_you(root);
-        let apart = [NOTHING_NEEDS_YOU, NOT_YOURS_YET].map(str::to_string);
+        let apart = [format!("  {NOTHING_NEEDS_YOU}"), NOT_YOURS_YET.to_string()];
         let mut opens = if is_owners { vec![] } else { apart.to_vec() };
         opens.extend(listed(matter.lines()));
         assert_eq!(told[..opens.len()], opens, "{is_owners}");
@@ -810,7 +808,7 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
     }
 
     git(&["merge", "-q", ITEM]);
-    assert_eq!(from_needs_you(root)[0], NOTHING_NEEDS_YOU);
+    assert_eq!(from_needs_you(root)[0], format!("  {NOTHING_NEEDS_YOU}"));
     let status = from_needs_you(root);
     assert!(!status.contains(&NOT_YOURS_YET.to_string()), "{status:?}");
     assert_eq!(beside_the_agents(root), [] as [Value; 0], "it is landed");
@@ -840,7 +838,7 @@ fn a_run_handed_over_by_a_pull_request_is_a_matter_once_its_base_is_fetched() {
     };
 
     let told = from_needs_you(root);
-    assert_eq!(told[0], NOTHING_NEEDS_YOU);
+    assert_eq!(told[0], format!("  {NOTHING_NEEDS_YOU}"));
     assert!(!told.contains(&NOT_YOURS_YET.to_string()), "{told:?}");
     assert!(told.ends_with(&release.lines()), "{told:?}");
     assert_eq!(beside_the_agents(root), [] as [Value; 0], "not fetched");
@@ -883,7 +881,7 @@ fn the_command_a_dead_drivers_matter_names_sets_its_run_going() {
     let silent = json!([
         "no_sign_of_life",
         {"agents": ["solo/implementer#0"]},
-        ["rigger status"]
+        [STATUS_SETS_IT_GOING]
     ]);
     assert_eq!(told(), [silent], "its driver is gone");
 

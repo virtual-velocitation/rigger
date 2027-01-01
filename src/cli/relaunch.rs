@@ -51,7 +51,7 @@
 use super::*;
 use rigger::interrupt::{empty_on_interrupt, InterruptTrigger};
 use rigger::login_start::{run_key, sweep, LoginStart};
-use rigger::operator_lines::{a_start_sets_it_going, start_by_hand};
+use rigger::operator_lines::{a_start_sets_it_going, start_by_hand, STATUS_SETS_IT_GOING};
 use rigger::sleep_hold::Unavailable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -770,7 +770,7 @@ fn held_for_more_than_answers(run: &ledger::RunState) -> bool {
 /// since a start that met it taken would be refused.
 pub(crate) fn way_on(dir: &Path, run: &ledger::RunState) -> String {
     if holds_a_record(dir) {
-        return "rigger status".to_string();
+        return STATUS_SETS_IT_GOING.to_string();
     }
     what_sets_going_by_hand(run)
 }
@@ -1211,7 +1211,7 @@ mod tests {
                 }
                 let lock = held.then(|| HeldLock::try_take(&path).unwrap().unwrap());
                 let expected = match record {
-                    Some("{}") => "rigger status".to_string(),
+                    Some("{}") => STATUS_SETS_IT_GOING.to_string(),
                     _ => what_sets_going(dir.path(), &run),
                 };
                 let case = format!("{case}, {record:?}, {held}");

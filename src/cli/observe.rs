@@ -3,7 +3,7 @@ use rigger::eventstore::utc;
 use rigger::labels::Label;
 use rigger::matters::{self, Matter};
 use rigger::obligations;
-use rigger::operator_lines::NOT_YOURS_YET;
+use rigger::operator_lines::{NOTHING_NEEDS_YOU, NOT_YOURS_YET};
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
@@ -569,7 +569,7 @@ fn status_over(
     needs_you.extend(yours.iter().flat_map(Matter::lines));
     println!("needs you:");
     if needs_you.is_empty() {
-        println!("  Nothing needs a human right now. Walk away - you will be tapped.");
+        println!("  {NOTHING_NEEDS_YOU}");
     }
     for line in needs_you {
         println!("  {line}");

@@ -136,6 +136,14 @@ pub fn emitted_line(typ: &str, position: Position, fold: &str) -> String {
     format!("emitted {typ} (position {position}){fold}")
 }
 
+/// What `rigger status` says under `needs you:` where nothing does.
+pub const NOTHING_NEEDS_YOU: &str =
+    "Nothing needs a human right now. Walk away - you will be tapped.";
+
+/// The command that sets a run going whose dead driver left its record: read by a person from the
+/// project's main checkout, it relaunches that driver.
+pub const STATUS_SETS_IT_GOING: &str = "rigger status";
+
 /// What `rigger status` says above the matters of its run that are not the owner's yet (spec 322).
 pub const NOT_YOURS_YET: &str = "stopped or waiting, and not yours yet:";
 

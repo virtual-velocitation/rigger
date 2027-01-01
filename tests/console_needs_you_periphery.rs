@@ -25,6 +25,7 @@ use rigger::eventstore::Event;
 use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
+use rigger::operator_lines::NOTHING_NEEDS_YOU;
 use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
 use std::io::BufRead;
@@ -68,8 +69,10 @@ fn needs_you_of_status(root: &Path) -> Vec<String> {
 /// list that names something.
 fn as_status_and_page_say(needs: &[String]) -> (Vec<String>, Value) {
     if needs.is_empty() {
-        let nothing = "Nothing needs a human right now. Walk away - you will be tapped.";
-        return (vec![nothing.to_string()], json!("Nothing needs you"));
+        return (
+            vec![NOTHING_NEEDS_YOU.to_string()],
+            json!("Nothing needs you"),
+        );
     }
     (needs.to_vec(), Value::Null)
 }
