@@ -147,12 +147,12 @@ pub const AUTHOR_HANDOVER: &str = "\n\nWhen your work is complete, end your fina
 
 /// CONTRACT: how a piece's writer (the implementer, a speculation lane) records its account before
 /// it hands its work over (spec 218), ahead of [`AUTHOR_HANDOVER`], `{shape}` holding
-/// [`ACCOUNT_SHAPE`] and `{unit}` the piece's id: the hand-back is refused where the session that
-/// made it recorded none.
+/// [`ACCOUNT_SHAPE`], `{unit}` the piece's id and `{files}` the [`ACCOUNT_FILES`] it owes with it, if
+/// any: the hand-back is refused where the session that made it recorded none.
 pub const AUTHOR_ACCOUNT: &str = "\n\nBefore you hand your work over, record your account of it by \
      calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\"account-{unit}\",\
      \"summary\":\"<your account>\",{shape},\"unit\":\"{unit}\",\"not_done\":\"<what was asked and not \
-     done, or empty>\"}}\nYour account says, in a few plain sentences for a person who does not read \
+     done, or empty>\"{files}}}\nYour account says, in a few plain sentences for a person who does not read \
      code, what your change does to the system as a whole and why: what is different now, never \
      which files or functions changed. \"The system behaves as before; this makes X easier to \
      change\" is an account, and so is one that says the work was already there. Your reviewers \
@@ -165,13 +165,13 @@ pub const AUTHOR_ACCOUNT: &str = "\n\nBefore you hand your work over, record you
 pub const ACCOUNT_SHAPE: &str = "\"account\":{\"of\":\"piece\"";
 
 /// CONTRACT: how the check-in records its run's closing account before it hands its work over (spec
-/// 218), where [`AUTHOR_ACCOUNT`] stands for a piece's writer, `{shape}` holding [`CLOSING_SHAPE`] and
-/// `{run}` the run's id.
+/// 218), where [`AUTHOR_ACCOUNT`] stands for a piece's writer, `{shape}` holding [`CLOSING_SHAPE`],
+/// `{run}` the run's id and `{files}` as there.
 pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record the run's closing \
      account by calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\
      \"closing-account-{run}\",\"summary\":\"<the whole run in a few sentences>\",{shape},\"run\":\
      \"{run}\",\"planned\":\"<what the run set out to do>\",\"delivered\":\"<what of it is done>\",\
-     \"changed\":\"<what was changed or dropped on the way, or that nothing was>\"}}\nIt says, in \
+     \"changed\":\"<what was changed or dropped on the way, or that nothing was>\"{files}}}\nIt says, in \
      plain sentences for a person who does not read code, what this run as a whole does to the \
      system and why, never which files or functions changed. Write it from what the run set out to \
      do, its pieces with their accounts, and what you changed yourself, and write it where you had \
@@ -183,6 +183,46 @@ pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record th
 /// CONTRACT: how a run's closing account opens in the data [`CLOSING_ACCOUNT`] shows, as
 /// [`ACCOUNT_SHAPE`] for a piece's.
 pub const CLOSING_SHAPE: &str = "\"account\":{\"of\":\"run\"";
+
+/// CONTRACT: how the answers open that a writer gives about the files its work changed (spec 221), in the
+/// data its ask shows, by which the conductor tells a prompt that asked for them from one that did not, as
+/// [`ACCOUNT_SHAPE`] tells it of the account.
+pub const FILES_SHAPE: &str = "\"files\":[{\"path\":";
+
+/// CONTRACT: the answers in the data [`AUTHOR_ACCOUNT`] and [`CLOSING_ACCOUNT`] show, in their `{files}`
+/// where the writer has a tree of its own, `{shape}` holding [`FILES_SHAPE`]; [`FILES_ASK`] says what they
+/// are.
+pub const ACCOUNT_FILES: &str = ",{shape}\"<a file your work changed>\",\"account\":\"<what it is \
+     for>\"}]";
+
+/// CONTRACT: what a writer answers about the files its work changed (spec 221), after its ask,
+/// [`AUTHOR_ACCOUNT`] or [`CLOSING_ACCOUNT`]: which files, the kinds of answer and where each fits, and
+/// that the hand-back is refused where one has none.
+pub const FILES_ASK: &str = "\n\nThe account's `files` has one answer for each file your work leaves changed \
+     from where its branch began, whichever session or attempt changed it, a renamed one under its new \
+     path. A test, a file you deleted and one whose account says that nobody writes it need none. An \
+     answer is the file's `path`, from the top of the repository, with exactly one of these:\n\
+     - \"account\":\"<words>\": what the file is for, in plain words for a person who does not read \
+     code;\n\
+     - \"holds\":true: your change leaves the account that exists true;\n\
+     - \"no_longer\":\"<words>\": which part of the account that exists no longer holds, and why;\n\
+     - \"only\":\"<words>\": what you know of a file that was there before your work and has no \
+     account;\n\
+     - \"not_recorded\":true: you leave such a file without one;\n\
+     - \"generated\":\"<words>\": nobody writes the file, in its own words that say so.\n\
+     The first and the last always fit. The second and the third fit only where an account exists, and \
+     the fourth and the fifth only where none does: that is the one your own run landed last, else the \
+     one that stands. `rigger graph --show <path>` tells what is on record of a file. Where two accounts \
+     may be the latest and none stands, write the file's account anew. Work handed over with a file that has no answer that fits is not taken, and you are \
+     run again.";
+
+/// FRAMING: what a writer is given, after [`FILES_ASK`], of the files it was started on that have an
+/// account (spec 221), one [`FILE_ON_RECORD`] each in `{files}`; left out where none has.
+pub const FILES_KNOWN: &str = "\n\nWhat is on record of the files this work starts from:\n{files}";
+
+/// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`] and [`FILES_SILENT`]: its account,
+/// or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
+pub const FILE_ON_RECORD: &str = "- {path}\n{told}";
 
 /// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
 /// 218): what the run set out to do in `{criteria}`, one line each or [`PLAN_NO_CRITERIA`], and one
@@ -216,6 +256,22 @@ pub const MISSED_CLOSING_ACCOUNT: &str =
     "Your last result came with no closing account of the run, \
      so rigger has not taken it. Finish the work if it is unfinished, record the closing account, \
      then hand it over.";
+
+/// FRAMING: the task a rerun continues a writer's session with after it handed back with its account and no
+/// answer for each file it changed (spec 221), before [`FILES_SILENT`] and its ask.
+pub const MISSED_ANSWERS: &str = "Your last result came with an account that does not answer for every \
+     file your work changed, so rigger has not taken it. Finish the work if it is unfinished, record \
+     the account again, whole, with an answer that fits for each of them, then hand it over.";
+
+/// FRAMING: the files a writer handed back with no answer that fits (spec 221), one [`FILE_ON_RECORD`]
+/// each in `{files}`, [`FILE_ANSWERED_BEFORE`] after one an earlier attempt answered for.
+pub const FILES_SILENT: &str =
+    "\n\nThese files have no answer that fits, each with what is on record \
+     of it:\n{files}";
+
+/// FRAMING: what is said of a file in [`FILES_SILENT`] that an earlier attempt of the piece answered for.
+pub const FILE_ANSWERED_BEFORE: &str = "  An earlier attempt of this work answered for it, and a \
+     rejected attempt's answers do not count.\n";
 
 /// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
 /// cannot be continued: the worktree holds that session's partial work.
@@ -514,6 +570,22 @@ pub const REVIEW_CLOSING_ACCOUNT: &str =
      {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
      something its reader would want to know, that is a finding.\n";
+
+/// FRAMING: what the writer of `{unit}` answered, in the account it recorded with the change a review
+/// round judges, about each file that leaves changed (spec 221), one [`REVIEW_ANSWER`] each in
+/// `{answers}`, after [`REVIEW_ACCOUNT`] or [`REVIEW_CLOSING_ACCOUNT`]; left out where it answered about
+/// none.
+pub const REVIEW_ANSWERS: &str = "\nWHAT {unit} ANSWERED OF EACH FILE IT CHANGED, and beneath an answer \
+     that the account of the file still holds, or no longer does, that account:\n{answers}Judge each \
+     with the change, as the account itself.\n";
+
+/// FRAMING: one answer of [`REVIEW_ANSWERS`]: its file in `{path}`, the key it was given under in
+/// `{key}`, its words in `{words}` and the account it is of in `{account}`, one line each, or
+/// [`REVIEW_ANSWER_UNTOLD`]; each of the last two empty where it has none.
+pub const REVIEW_ANSWER: &str = "- {path} ({key}){words}\n{account}";
+
+/// FRAMING: what stands for the account an answer of [`REVIEW_ANSWERS`] is of where nothing tells which.
+pub const REVIEW_ANSWER_UNTOLD: &str = "  which account that is could not be told\n";
 
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, or what a
 /// piece's builder changed of it in its meeting (spec 234), read from git as it is given.
@@ -882,6 +954,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
         "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],
         "conductor::closing_block" => [REVIEW_CLOSING_ACCOUNT],
+        "conductor::RunCtx::answers_block" => [REVIEW_ANSWERS, REVIEW_ANSWER, REVIEW_ANSWER_UNTOLD],
         "conductor::run_plan_block" => [
             RUN_PLAN,
             PLAN_NO_CRITERIA,
@@ -914,10 +987,17 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LATER_ATTEMPT_REFUSED_CAUSE,
         ],
         "conductor::doc_only_round" => [DOC_ONLY_ROUND],
-        "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE],
-        "conductor::closing_account" => [CLOSING_ACCOUNT, CLOSING_SHAPE],
+        "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE, ACCOUNT_FILES, FILES_SHAPE],
+        "conductor::closing_account" => [CLOSING_ACCOUNT, CLOSING_SHAPE, ACCOUNT_FILES, FILES_SHAPE],
+        "conductor::RunCtx::files_ask" => [FILES_ASK, FILES_KNOWN, FILE_ON_RECORD],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
-        "conductor::resume_missed" => [MISSED_HANDOVER, MISSED_ACCOUNT, MISSED_CLOSING_ACCOUNT],
+        "conductor::resume_missed" => [
+            MISSED_HANDOVER,
+            MISSED_ACCOUNT,
+            MISSED_CLOSING_ACCOUNT,
+            MISSED_ANSWERS,
+        ],
+        "conductor::RunCtx::silent_block" => [FILES_SILENT, FILE_ON_RECORD, FILE_ANSWERED_BEFORE],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],

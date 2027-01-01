@@ -165,6 +165,7 @@ impl<'m> UnitMeeting<'m, '_> {
         let UnitMeeting {
             run,
             st,
+            dir,
             wt,
             room,
             is_lane,
@@ -185,9 +186,10 @@ impl<'m> UnitMeeting<'m, '_> {
                     + &run.packet_from(st, wt, &is, Some(was), Vec::new())
             }
         };
-        let told = |events: &[Event]| run.account_told(st, attempt, is_lane, events);
-        let account = Some(told(&now)).filter(|account| *account != told(then));
-        Ok(PieceMeeting::changed(&change, &account.unwrap_or_default()))
+        let told = |events: &[Event]| run.account_told(st, dir, attempt, is_lane, events);
+        let (was, is) = (told(then)?, told(&now)?);
+        let account = if was == is { "" } else { &*is };
+        Ok(PieceMeeting::changed(&change, account))
     }
 
     /// Record the request of the `turn`-th turn of `seat`, which is asked with `message`: by its open
@@ -272,13 +274,13 @@ impl<'m> UnitMeeting<'m, '_> {
         let is_builder = seat == ROLE_IMPLEMENTER;
         let duties = match is_builder {
             true => {
-                let (plan, ask) =
-                    run.account_ask(st, run.owes_account(st), &run.read_current_run()?);
+                let owes = run.owes_account(st);
+                let (plan, ask) = run.account_ask(st, owes, &run.read_current_run()?, wt)?;
                 plan + &ask
             }
             false => reviewer_discipline(run.reviewer_has_build_cache(dir)?),
         };
-        let packet = run.meeting_packet(st, wt, opts.attempt, is_lane, required)?;
+        let packet = run.meeting_packet(st, dir, wt, opts.attempt, is_lane, required)?;
         let base = run.review_base_prompt(st, dir, opts.attempt, &packet)?;
         let prompt = task_of([base.trim_end(), duties.trim_start(), opening]);
         let evidence = run.review_gate_evidence(st, dir)? + &packet;
@@ -672,29 +674,45 @@ impl RunCtx<'_> {
         })
     }
 
-    /// The account `st`'s writer recorded with the change a review judges (spec 218), as `events` hold
-    /// it and a reviewer is given it: a speculation lane's own, that at `attempt`, where it `is_lane`,
-    /// else the unit's newest. The check-in's, which is never raced, is the run's closing account, given
-    /// with the run it is of.
-    fn account_told(&self, st: &Stage, attempt: u32, is_lane: bool, events: &[Event]) -> String {
-        if self.owes_the_runs_account(st) {
-            let block = |account| closing_block(&account) + &self.run_plan(st, events);
-            return accounts::of_run(events).map(block).unwrap_or_default();
-        }
-        let account = match is_lane {
-            true => accounts::account_of(events, &spawn_id(&st.name, ROLE_IMPLEMENTER, attempt)),
-            false => accounts::of_piece(events, &st.name),
+    /// The account `st`'s writer recorded with the change a review judges in the tree at `dir` (spec 218),
+    /// as `events` hold it and a reviewer is given it: a speculation lane's own, that at `attempt`, where
+    /// it `is_lane`, else the unit's newest. The check-in's, which is never raced, is the run's closing
+    /// account, given with the run it is of. Either is followed by what it answers about each file the
+    /// change leaves changed ([`Self::answers_block`], spec 221).
+    fn account_told(
+        &self,
+        st: &Stage,
+        dir: &str,
+        attempt: u32,
+        is_lane: bool,
+        events: &[Event],
+    ) -> Result<String, Error> {
+        let (told, files) = if self.owes_the_runs_account(st) {
+            let Some(account) = accounts::of_run(events) else {
+                return Ok(String::new());
+            };
+            let told = closing_block(&account) + &self.run_plan(st, events);
+            (told, account.files)
+        } else {
+            let lane = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
+            let account = match is_lane {
+                true => accounts::account_of(events, &lane),
+                false => accounts::of_piece(events, &st.name),
+            };
+            let told = account_block(account.as_slice());
+            (told, account.map(|told| told.files).unwrap_or_default())
         };
-        account_block(account.as_slice())
+        Ok(told + &self.answers_block(events, dir, &st.name, &files)?)
     }
 
     /// What the seats and the decider of the meeting on `st`'s unit at `attempt` are given of what the
-    /// round judges, read now: the unit's account ([`Self::account_told`]), the packet of the commit
+    /// round judges in the tree at `dir`, read now: the unit's account ([`Self::account_told`]), the packet of the commit
     /// the round judges by now ([`Self::review_packet`]) and, on a later round, what it reviews
     /// ([`ReviewRound::reviews`]).
     fn meeting_packet(
         &self,
         st: &Stage,
+        dir: &str,
         wt: Option<&Worktree>,
         attempt: u32,
         is_lane: bool,
@@ -703,7 +721,7 @@ impl RunCtx<'_> {
         let events = self.read_current_run()?;
         let head = recorded_review_round_start_sha(&events, &st.name, attempt).unwrap_or_default();
         let round = self.later_round(st, wt, attempt, required);
-        Ok(self.account_told(st, attempt, is_lane, &events)
+        Ok(self.account_told(st, dir, attempt, is_lane, &events)?
             + &self.review_packet(st, wt, &head, round.as_ref())
             + &round.map(|round| round.reviews()).unwrap_or_default())
     }
@@ -1017,7 +1035,7 @@ impl RunCtx<'_> {
         let packet = match panel.meeting {
             true => String::new(),
             false => {
-                self.account_told(st, attempt, defer_reviewed, &self.read_current_run()?)
+                self.account_told(st, dir, attempt, defer_reviewed, &self.read_current_run()?)?
                     + &self.review_packet(st, wt, &round_start_sha, round.as_ref())
             }
         };
@@ -1109,8 +1127,14 @@ impl RunCtx<'_> {
                     }
                     Conferred::ForTheDecider(conversation) => {
                         guard()?;
-                        let packet =
-                            self.meeting_packet(st, wt, attempt, defer_reviewed, prior_required);
+                        let packet = self.meeting_packet(
+                            st,
+                            dir,
+                            wt,
+                            attempt,
+                            defer_reviewed,
+                            prior_required,
+                        );
                         let packet = packet.map_err(guarded)? + &conversation;
                         let asked = self.run_adjudicator(
                             st,
@@ -1596,16 +1620,19 @@ impl RunCtx<'_> {
         e
     }
 
-    /// The accounts of every piece that landed on the run branch a standalone review stage reads
-    /// ([`account_block`]), by piece id.
-    fn landed_accounts(&self) -> Result<String, Error> {
+    /// The accounts of every piece that landed on the run branch a standalone review stage reads at `dir`
+    /// ([`account_block`]), by piece id, then what each answers about the files it changed
+    /// ([`Self::answers_block`]).
+    fn landed_accounts(&self, dir: &str) -> Result<String, Error> {
         let events = self.read_current_run()?;
         let run = ledger::project(&events).map_err(infra_fault)?;
         let landed = (run.units.values()).filter(|unit| unit.status == ledger::Status::Integrated);
         let accounts: Vec<_> = landed
             .filter_map(|unit| accounts::of_piece(&events, &unit.id))
             .collect();
-        Ok(account_block(&accounts))
+        let answers = (accounts.iter())
+            .map(|account| self.answers_block(&events, dir, &account.unit, &account.files));
+        Ok(account_block(&accounts) + &answers.collect::<Result<String, _>>()?)
     }
 
     /// The standalone-review-stage loop, factored out of [`Self::run_fan_out_stage`]
@@ -1659,7 +1686,7 @@ impl RunCtx<'_> {
             // conductor splicing one agent's stdout into another's prompt.
             // No unit worktree, so no review packet: each reviewer reads the stage's change itself,
             // given the accounts of the pieces that landed in it (spec 218).
-            let packet = self.landed_accounts()?;
+            let packet = self.landed_accounts(dir)?;
             // `None`: this throwaway review-only worktree keeps its OWN create/discard
             // lifecycle (see this function's own doc comment), never the durable unit
             // worktree `run_reviewer`'s ensure-on-park re-assert (spec 64 criterion 3)
@@ -2224,7 +2251,7 @@ impl RunCtx<'_> {
                 // which a concurrent sibling adjudicator (`run_wave` fan-out) carries too -
                 // the per-spawn correlation the mismatch backstop (`gating_spawn_emitted_approve`)
                 // keys on to exclude a sibling's approve.
-                self.emit_agent(t, v, role, &id)
+                self.emit_agent(t, v, role, &id, dir)
             };
             let result = match self.deps.driver.spawn(
                 &agent_def,
@@ -2666,8 +2693,8 @@ pub(super) fn approve_reused(key: &str, sha: &str) -> String {
 /// routes to (`None` for both with no depth policy); and what sent the unit back since is one
 /// or more merges the post-merge gates blocked ([`CAUSE_INTEGRATE_CONFLICT`]), never a reject
 /// or a red gate, which condemns the approve; and the account the unit's writer recorded for this
-/// round, or a check-in's for its run, says what the one that round judged said, since an account no
-/// reviewer read is not approved (spec 218).
+/// round, or a check-in's for its run, says what the one that round judged said, its answers about the
+/// files it changed included, since an account no reviewer read is not approved (spec 218).
 pub(super) fn reusable_approve<'a>(
     events: &'a [Event],
     unit: &'a str,
