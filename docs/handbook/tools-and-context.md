@@ -165,7 +165,7 @@ gates:
 Anything scriptable can gate: compilers, linters, test suites, contract suites against a real server, an install smoke into a throwaway prefix, a syntax check on a script artifact - in any language, or several at once. Two rules:
 
 1. **Gates mirror CI exactly** - same commands, same versions. A gate/CI mismatch means the loop green-lights what CI rejects, and agents "fix" the wrong failure.
-2. **Know what the gates cannot see.** Every gate suite has a blind spot (a lock file masking fresh-resolve skew, non-compiled artifacts, behavior only a live server exercises). Name the blind spots in the spec and route their verification to the adjudicator as demanded evidence.
+2. **Know what the gates cannot see.** Every gate suite has a blind spot (a lock file masking fresh-resolve skew, non-compiled artifacts, behavior only a live server exercises). Name the blind spots in the spec and route their verification to the reviewers as demanded evidence.
 
 ## 4. The MCP servers: Rigger's tools inside a session
 

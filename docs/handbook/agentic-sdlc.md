@@ -22,7 +22,8 @@ The corollary is where humans sit: at the points where the check itself is being
                                         language's engineer)      the project's gates
  Verification          MACHINE          gates (format, lint,      exit codes
                                         build, test)
- Code review           AGENT            lenses -> adversary ->    adjudicator verdict
+ Code review           AGENT            lenses, adversary and     the meeting settles, or
+                                        builder in a meeting;     the adjudicator's verdict
                                         adjudicator
  Integration           AGENT            the conductor (merge      green gates + approve;
                                         on_pass)                  CI re-verifies
@@ -55,13 +56,17 @@ What it *can* see is the shared memory: before writing code it grounds itself (`
 
 ### Verification: gates are the floor, not the review
 
-Gates are named shell commands - your formatter check, your linter at its strictest, your build, your test suite, in whatever toolchain the project uses - declared in the workflow YAML. They run *before* review, every time, and a red gate feeds straight back into the unit's remediation loop - a reviewer's time is never spent on code that does not build.
+Gates are named shell commands - your formatter check, your linter at its strictest, your build, your test suite, in whatever toolchain the project uses - declared in the workflow YAML. They run *before* review, every time, and a red gate feeds straight back into the unit's remediation loop, or, on a change made in the unit's review meeting, back to the builder there - a reviewer's time is never spent on code that does not build.
 
 Gates carry an autonomy level that ratchets: after enough clean passes a `manual` gate proposes its own promotion to `auto_notify`; any non-manual gate that fails demotes itself back to `manual`. A graduated gate can never become a silent hole.
 
-### Code review: a sequence of steps, adversarial by construction
+### Code review: a meeting or a sequence of steps, adversarial by construction
 
-Review is **per unit**, not a downstream stage, and it is a contest. A workflow declares review as a sequence of steps of three kinds: lenses, an adversary and an adjudicator. The default sequence is the three steps below, one of each kind in that order, and a consumer may extend it. [The review ceremony](authoring-loops.md#the-review-ceremony) shows how.
+Review is **per unit**, not a downstream stage. A workflow names its reviewers by three kinds - lenses, an adversary and an adjudicator - and holds the review in one of two ways. [The review ceremony](authoring-loops.md#the-review-ceremony) shows how each is declared.
+
+**A meeting** (`meeting: true`, which `rigger setup` writes into a new project). Once the unit's gates are green, its lenses and its adversary start together, each in a session that stays open, and say first whether the code delivers the criterion, then what is wrong in it. The agent that built the unit answers every point, by changing the code or by saying why it stands; a change is committed and gated at once, and a red gate goes back to the builder there. Every reviewer is then given the others' words, the answer and the change, and speaks again. The unit is approved when none of them has anything to add. The adjudicator is called once, for what the room could not settle, and rules on that alone. So a flaw is mended while both sides hold it, with no new attempt.
+
+**A sequence of steps.** The default sequence is the three steps below, one of each kind in that order, and a consumer may extend it.
 
 - **The lenses.** Two or more expert reviewers (architecture, technical/SDET) read the unit's diff in parallel. Each has a lane and stays in it.
 - **The adversary.** Reviews *the lenses' findings and the diff*, and tries to prove the lenses wrong: it surfaces the substantive issues they all missed, refutes overreach on narrow factual grounds only, and proves its claims by running them - one named test, a reversion probe - rather than trusting anyone's report, while the gate evidence in its prompt already proves what the gates ran on that tree. Its success is catching real problems, not converging.
@@ -71,7 +76,7 @@ The economics: every finding is a win for the adversary and a failure for everyo
 
 ### Integration: merge on green, remediate on red
 
-Only `adjudicator: approve` + green gates integrates a unit (`on_pass: merge`). A reject or a gate failure re-enters that same unit's remediation loop - the implementer resumes its own session with the feedback, and each reviewer resumes its session with the round's delta - bounded by `max_retries` (default 3). Exhausting the bound **escalates to a human**; it never silently drops the unit and never silently merges it.
+Only an approved review - the adjudicator's approve, or a meeting that settled - with green gates integrates a unit (`on_pass: merge`). A reject or a gate failure re-enters that same unit's remediation loop - the implementer resumes its own session with the feedback, and each reviewer resumes its session with the round's delta - bounded by `max_retries` (default 3). Exhausting the bound **escalates to a human**; it never silently drops the unit and never silently merges it.
 
 ### Documentation: the scribe owns accuracy
 
@@ -95,7 +100,7 @@ If you are introducing agents into an existing SDLC, delegate in this order - it
 
 1. **Verification** (day one) - gates are just your existing CI commands, run earlier and per-unit.
 2. **Implementation of well-specified units** - the strongest gate coverage, the tightest isolation, TDD-enforced. This is where the leverage is.
-3. **Code review** - start with the panel *advisory* (autonomy `manual`, you read the verdicts), ratchet to gating once you trust its calibration against a few weeks of your own reviews.
+3. **Code review** - start with the panel *advisory* (autonomy `manual`, you read what the reviewers said and decided), ratchet to gating once you trust its calibration against a few weeks of your own reviews.
 4. **Planning** - once your specs are consistently loop-ready, the planner's coverage gate makes decomposition safe to delegate.
 5. **Documentation** - the scribe, fed deltas.
 
