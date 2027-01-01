@@ -43,6 +43,7 @@ use rigger_process::whole_line;
 use rigger_process::xml_text::xml_text;
 use serde::Serialize;
 
+use crate::console::brief::{brief, Brief};
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
@@ -82,13 +83,14 @@ use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
-use rigger_domain::config::Workflow;
+use rigger_domain::config::{Stage, Workflow};
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
 use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::run::accounts::stages_of;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -134,6 +136,7 @@ const RUN_ROUTE: &str = "/api/console/run";
 const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
+const RUN_BRIEF_ROUTE: &str = "/api/console/run/brief";
 
 /// The routes that answer about the project, a saved copy of whose understanding holds what they answer
 /// as [`understanding_file`] says.
@@ -1604,16 +1607,21 @@ pub struct WorkflowView {
 impl WorkflowView {
     /// `workflow`, the stage that fans out being the one the conductor expands into pieces.
     pub fn of(workflow: &Workflow) -> Self {
-        let template = first_stage_named(&workflow.stages, is_fan_out_template);
-        let stages = (workflow.stages.iter())
-            .map(|(name, stage)| DeclaredStage {
-                name: name.clone(),
-                needs: stage.needs.clone(),
-                fans_out: template.as_ref() == Some(name),
-            })
-            .collect();
-        WorkflowView { stages }
+        WorkflowView {
+            stages: declared(&workflow.stages),
+        }
     }
+}
+
+/// The stages of a workflow, `stages` by name, as a run is drawn in them, in the order of their names.
+fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
+    let template = first_stage_named(stages, is_fan_out_template);
+    let declared = stages.iter().map(|(name, stage)| DeclaredStage {
+        name: name.clone(),
+        needs: stage.needs.clone(),
+        fans_out: template.as_ref() == Some(name),
+    });
+    declared.collect()
 }
 
 /// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
@@ -1774,6 +1782,38 @@ impl FeedView {
             lines: lines.collect(),
             more,
         }
+    }
+}
+
+/// The `/api/console/run/brief` body (spec 323): where an open run stands, in the workflow it last
+/// recorded ([`brief`]), beside whether it is its clone's latest run and what stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct BriefView {
+    pub latest: bool,
+    pub archive: Archive,
+    /// Whether the run is not done and no clone's current one, a later run having taken its place or its
+    /// clone being gone, so that nothing moves it.
+    pub no_clones_current: bool,
+    #[serde(flatten)]
+    pub brief: Brief,
+}
+
+impl BriefView {
+    /// The brief of `run`, `configured_max_retries` being as [`serve_on`] takes it.
+    pub fn of(run: &OpenedRun, configured_max_retries: u32) -> Result<Self, String> {
+        let stages = stages_of(&run.events).as_ref().map(declared);
+        let brief = brief(&run.events, configured_max_retries, stages);
+        let brief = brief.map_err(|e| e.to_string())?;
+        let no_clones_current = !run.latest && !brief.is_done();
+        Ok(BriefView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            no_clones_current,
+            brief: match no_clones_current {
+                true => brief.with_nothing_to_come(),
+                false => brief,
+            },
+        })
     }
 }
 
@@ -4098,6 +4138,7 @@ fn saved_run(
     id: &str,
     project: &str,
     saved: SystemTime,
+    configured_max_retries: u32,
 ) -> Result<String, String> {
     if let Archive::Unreadable { reason } = run.may_hold_more() {
         return Err(reason.clone());
@@ -4110,6 +4151,7 @@ fn saved_run(
         RUN_ACCOUNT_ROUTE: AccountView::of(&run),
         RUN_STORY_ROUTE: RunStoryView::of(&run),
         RUN_FEED_ROUTE: FeedView::whole(&run),
+        RUN_BRIEF_ROUTE: BriefView::of(&run, configured_max_retries)?,
     });
     Ok(saved_copy(Some(id), project, saved, answers))
 }
@@ -5018,9 +5060,10 @@ fn run_file(
     target: &str,
     run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
     project: &str,
+    configured_max_retries: u32,
 ) -> Response {
     of_run(target, run_provider, |id, run| {
-        match saved_run(run, id, project, SystemTime::now()) {
+        match saved_run(run, id, project, SystemTime::now(), configured_max_retries) {
             Ok(file) => Response::rendered(200, HTML_CONTENT_TYPE, file),
             Err(e) => Response::store_unread(&e),
         }
@@ -5642,7 +5685,12 @@ where
             let run_provider = Arc::clone(run_provider);
             let (target, project) = (target.clone(), project.to_string());
             answer_apart(stream, move || {
-                run_file(&target, run_provider.as_ref(), &project)
+                run_file(
+                    &target,
+                    run_provider.as_ref(),
+                    &project,
+                    configured_max_retries,
+                )
             });
             return Ok(());
         }
@@ -5784,6 +5832,10 @@ where
                 let text = query_param(&target, "text").map(percent_decode);
                 about_run(&target, run_provider, |run| {
                     FeedView::of(run, after, &text.unwrap_or_default())
+                })
+            } else if method == "GET" && path == RUN_BRIEF_ROUTE {
+                of_run(&target, run_provider, |_, run| {
+                    Response::listed(BriefView::of(&run, configured_max_retries))
                 })
             } else if method == "GET" && path == "/api/console/run/feed/words" {
                 let at = query_param(&target, "at").and_then(|v| v.parse().ok());

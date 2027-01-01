@@ -10,7 +10,7 @@ use super::RunRead;
 use crate::blocker;
 use crate::eventstore::Event;
 use crate::ledger::{
-    Status, STATUS_ANSWERED, TYPE_SPEC_DEFECT, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
+    RunState, Status, STATUS_ANSWERED, TYPE_SPEC_DEFECT, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
     TYPE_UNIT_STATUS,
 };
 use crate::progress;
@@ -31,6 +31,18 @@ pub struct Next {
     /// Where each unit that has not landed is, as `rigger status` lists them, where there is no state
     /// and no entry.
     pub standing: Vec<String>,
+}
+
+impl Next {
+    /// Whether nothing comes next, the run being done or stopped on a defect of its spec.
+    pub(super) fn is_over(&self) -> bool {
+        is_over(&self.states)
+    }
+}
+
+/// Whether a run that holds `states` is done or stopped on a defect of its spec.
+fn is_over(states: &[State]) -> bool {
+    states.contains(&State::Done) || states.contains(&State::SpecDefect)
 }
 
 /// What holds of a run as a whole.
@@ -108,40 +120,57 @@ pub fn next(
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
 ) -> Result<Next, serde_json::Error> {
-    of(&RunRead::current(read, configured_max_retries)?, declared)
+    let read = RunRead::current(read, configured_max_retries)?;
+    of(&read, &units_of(&read, declared))
 }
 
-/// What is next in the run `read`, in the stages `declared`, as [`next`] answers it.
-pub(super) fn of(read: &RunRead, declared: Vec<DeclaredStage>) -> Result<Next, serde_json::Error> {
-    let states = states_of(read);
-    if states.contains(&State::Done) || states.contains(&State::SpecDefect) {
-        return Ok(Next {
-            states,
-            ..Next::default()
-        });
-    }
+/// Each unit of the run `read` with its place in it, in the order the Theater draws them in the stages
+/// `declared`.
+pub(super) fn units_of(read: &RunRead, declared: Vec<DeclaredStage>) -> Vec<(Place, Piece)> {
     let theater = placed(read, declared);
     let fans_out = theater.stages.iter().find(|drawn| drawn.stage.fans_out);
-    let fans_out = fans_out.map(|drawn| drawn.stage.name.as_str());
-    // Each unit with its place in the run, in the Theater's order.
-    let staged = theater.stages.iter().flat_map(|drawn| {
-        let needs_the_pieces = (drawn.stage.needs.iter()).any(|need| Some(&**need) == fans_out);
+    let fans_out = fans_out.map(|drawn| drawn.stage.name.clone());
+    let staged = theater.stages.into_iter().flat_map(|drawn| {
+        let needs_the_pieces =
+            (drawn.stage.needs.iter()).any(|need| Some(need) == fans_out.as_ref());
         let place = match (drawn.stage.fans_out, needs_the_pieces) {
             (true, _) => Place::Piece,
             (false, true) => Place::Closing,
             (false, false) => Place::Stage,
         };
-        drawn.pieces.iter().map(move |unit| (place, unit))
+        drawn.pieces.into_iter().map(move |unit| (place, unit))
     });
-    let unplaced = theater.unplaced.iter().map(|unit| (Place::Piece, unit));
-    let units: Vec<(Place, &Piece)> = (staged.chain(unplaced))
+    let unplaced = theater.unplaced.into_iter();
+    (staged.chain(unplaced.map(|unit| (Place::Piece, unit))))
         .map(|(place, unit)| match read.run.planning.contains(&unit.id) {
             true => (Place::Planning, unit),
             false => (place, unit),
         })
-        .collect();
+        .collect()
+}
 
-    let walk = Walk::of(read, &units)?;
+/// How many pieces of `units`, those of `run` ([`units_of`]), landed: none while the plan is being made
+/// or holds none.
+pub(super) fn tally(run: &RunState, units: &[(Place, Piece)]) -> Option<Tally> {
+    let is_planned = run.planning.iter().all(|unit| run.landed(unit));
+    let pieces = units.iter().filter(|(place, _)| *place == Place::Piece);
+    let landed = (pieces.clone())
+        .filter(|(_, unit)| run.landed(&unit.id))
+        .count();
+    let planned = pieces.count();
+    (is_planned && planned > 0).then_some(Tally { landed, planned })
+}
+
+/// What is next in the run `read`, whose units are `units` ([`units_of`]), as [`next`] answers it.
+pub(super) fn of(read: &RunRead, units: &[(Place, Piece)]) -> Result<Next, serde_json::Error> {
+    let states = states_of(read);
+    if is_over(&states) {
+        return Ok(Next {
+            states,
+            ..Next::default()
+        });
+    }
+    let walk = Walk::of(read, units)?;
     let of_units = units
         .iter()
         .filter_map(|(place, unit)| walk.entry_of(*place, unit));
@@ -188,7 +217,7 @@ fn states_of(read: &RunRead) -> Vec<State> {
 
 /// The place a unit has in its run.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     /// The run plans in it, whichever stage names it.
     Planning,
     /// A piece of the work.
@@ -206,13 +235,13 @@ struct Walk<'a> {
     at_work: Vec<WaveItem>,
     /// The units paused for a person's review.
     paused: Vec<&'a str>,
-    /// How many pieces landed, none while the plan is being made or holds none.
+    /// How many pieces landed ([`tally`]).
     pieces: Option<Tally>,
 }
 
 impl<'a> Walk<'a> {
     /// The walk over `units`, those of the run `read`.
-    fn of(read: &'a RunRead<'a>, units: &[(Place, &Piece)]) -> Result<Self, serde_json::Error> {
+    fn of(read: &'a RunRead<'a>, units: &[(Place, Piece)]) -> Result<Self, serde_json::Error> {
         let RunRead { events, run, .. } = read;
         let mut at_work = progress::requests_at_work(events, run)?;
         let asked_at = |agent: &WaveItem| {
@@ -223,18 +252,11 @@ impl<'a> Walk<'a> {
             events.iter().rposition(asks)
         };
         at_work.sort_by_cached_key(asked_at);
-        let is_planned = run.planning.iter().all(|unit| run.landed(unit));
-        let pieces = units.iter().filter(|(place, _)| *place == Place::Piece);
-        let landed = pieces
-            .clone()
-            .filter(|(_, unit)| run.landed(&unit.id))
-            .count();
-        let planned = pieces.count();
         Ok(Walk {
             read,
             at_work,
             paused: progress::paused(events, run),
-            pieces: (is_planned && planned > 0).then_some(Tally { landed, planned }),
+            pieces: tally(run, units),
         })
     }
 

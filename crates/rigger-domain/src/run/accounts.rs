@@ -240,7 +240,7 @@ impl Closers {
 
 /// The stages of the workflow in force of the run `events` hold, by name; `None` where it is not on
 /// record.
-fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
+pub fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
     let stages = workflows_of(events).pop().flatten()?;
     let named = stages.into_iter().map(|of| (of.name, of.stage));
     Some(named.collect())

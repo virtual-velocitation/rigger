@@ -13,7 +13,9 @@ pub mod console;
 use rigger_domain::retention;
 #[cfg(test)]
 use rigger_domain::test_cases;
-use rigger_domain::{blocker, contextgraph, cycle, eventstore, ledger, progress, questions, run};
+use rigger_domain::{
+    blocker, contextgraph, cycle, eventstore, ledger, metrics, progress, questions, run,
+};
 mod spawn {
     /// The minimal request the tests build, defined once with the shared fixtures.
     #[cfg(test)]

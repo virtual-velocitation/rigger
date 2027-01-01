@@ -314,6 +314,17 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                hold and release, with its time, how many of its
                                                records could not be read and whether its plan is on
                                                record, asked for as the run itself is
+   GET /api/console/run/brief?id=       --->  where that run stands, asked for and missing as the
+                                               run itself is: its spec's name, the moment of its
+                                               newest record, how long it took less its holds, how
+                                               many agents it asked for, its pieces landed of
+                                               planned, where each piece stands, or each step of a
+                                               plan still being made, how many agents are at work,
+                                               what is next, in the workflow it last recorded,
+                                               whether that is on record, whether it is
+                                               unfinished and no clone's current run, whether it
+                                               is its clone's latest, whether the archive was read
+                                               and how many of its records could not be read
    GET /api/console/run/feed?id=&after=&text=
                                         --->  at most 100 lines of that run's feed past the
                                                position `after`, those that hold `text`, whether
