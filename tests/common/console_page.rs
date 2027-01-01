@@ -224,7 +224,8 @@ fn page_elements(page: &str) -> Value {
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
-/// its lower edge stands on the screen, 0 until then. `document.fonts` is told by a driver that fonts have come, and
+/// its lower edge stands on the screen, 0 until then, and the `top` its upper one, below everything until
+/// then. `document.fonts` is told by a driver that fonts have come, and
 /// an element whose size the page watches, by its `resized`, that it has another.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
@@ -261,7 +262,7 @@ El.prototype = {
   querySelectorAll: function(){ return []; },
   focus: function(){},
   scrollIntoView: function(){ broughtIntoView = this; },
-  getBoundingClientRect: function(){ return { bottom: this.bottom || 0 }; },
+  getBoundingClientRect: function(){ return { bottom: this.bottom || 0, top: "top" in this ? this.top : Infinity }; },
   get lastElementChild(){ return this.kids[this.kids.length - 1] || null; },
   get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
   set textContent(v){ this.said = String(v); this.kids = []; },

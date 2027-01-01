@@ -937,6 +937,9 @@ fn consecutive_messages_of_riggers_own_are_one_row_that_opens_to_each() {
         same([folds[2].open, folds[2].kids[0].tagName, folds[2].kids[0].textContent.match(/\d+/g)], [false, "SUMMARY", ["3"]], "it says how many");
         same(rows().map(idOf), IDS, "each is there, in order");
         same(folds[2].kids[1].kids.map(function(li){ return li.kids[1].textContent; }), ["first", "second", "third"], "with its words");
+        const kept = []; document.activeElement = folds[2].kids[0];
+        key(" ", { preventDefault: function(){ kept.push("Space"); } });
+        same([__tick, kept], [null, []], "Space is left to open the one it is pressed on");
         "##;
     let at_one = r##"
         same(await answered(), [URL + "?id=" + IDS[3]], "its page is asked for");
@@ -1543,7 +1546,8 @@ fn an_ask_changes_its_row_as_it_is_closed_and_agrees_with_rigger_owed() {
 
 /// A READ THAT FAILS keeps the list and says why and since when: given a message recorded and then a record
 /// that cannot be read, the dash says why, and the page says that beside the rows, since the first of the reads
-/// that failed. The next that succeeds clears it and shows the message; a failure after that is a new one.
+/// that failed. The next that succeeds clears it and shows the message; a failure after that is a new one. A
+/// reader at the last is brought there again from under those words, once, and one further up is not moved.
 #[test]
 fn a_read_that_fails_keeps_the_messages_and_the_next_one_shows_what_was_said() {
     let dir = temp_rigger_project();
@@ -1567,15 +1571,19 @@ fn a_read_that_fails_keeps_the_messages_and_the_next_one_shows_what_was_said() {
         const said = function(){{ return saidBy(["messagesFailed"])[0]; }};
         const fails = async function(at){{ Date.now = function(){{ return at; }};
           same(elapse(), [3000], "asked again"); await settle(); askedMessages.splice(0)[0](false, WHY); await settle(); }};
-        await answered(); const opening = rows()[0], first = {WHEN} * 1000;
+        await answered(); const opening = rows()[0], first = {WHEN} * 1000, view = by("messages");
+        Object.assign(view, {{ bottom: 500, scrollTop: 100 }}); items()[0].bottom = 500; by("messagesFoot").top = 440;
         for (const at of [first, first + HOUR]) {{
           await fails(at);
+          same(view.scrollTop, 160, "the last is brought above the words that stand over the end, once");
           same([words(), rows()[0] === opening], [["one"], true], "the list is kept");
           same([said().includes(WHY), said().includes(when(first))], [true, true], "why, and since the first that failed");
         }}
         await again(NEXT);
         same([words(), said()], [["one", "two"], null], "the message shows and nothing is said");
+        further(); view.scrollTop = 50;
         await fails(first + 2 * HOUR);
+        same([view.scrollTop, broughtIntoView], [50, null], "one further up is not moved");
         same([said().includes(when(first)), said().includes(when(first + 2 * HOUR))], [false, true], "a later failure is a new one");
         "##,
         why = json!(body_of(&failed)),

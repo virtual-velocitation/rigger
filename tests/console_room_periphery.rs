@@ -1349,9 +1349,12 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
             const fails = async function(at){{ Date.now = function(){{ return at * 1000; }};
               same(elapse(), [3000], "asked again"); await settle();
               askedRoom[askedRoom.length - 1](false, WHY); await settle(); }};
-            const stood = drawn();
+            const stood = drawn(), room = document.getElementById("room"), said = document.getElementById("roomTranscript").kids;
+            Object.assign(room, {{ bottom: 500, scrollTop: 100 }}); said[said.length - 1].bottom = 500;
+            document.getElementById("roomFoot").top = 440;
             for (const at of [{WHEN}, {WHEN} + 3600]) {{
               await fails(at);
+              same(room.scrollTop, 160, "the last is brought above the words that stand over the end, once");
               same([drawn(), saidBy(["roomNone", "roomFailed"])], [stood, [null, "The meetings could not be read since " +
                 "Jan 1, 2026, 11:30 PM: " + WHY + ". What is shown was read before."]], "what was drawn stands");
               same(document.getElementById("roomWhole").hidden, false, "in sight");
@@ -1377,27 +1380,33 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
     drive_page("#/room", "UTC", true, &drive, "a first read that fails");
 }
 
-/// ASKED AGAIN, THE DASH READS NO EVENT IT HAS READ. Given a meeting with a decision it has told of, and
-/// then every record of the log made one that no read can take in, it answers the same when nothing was
-/// recorded since and when a decision about something else was; a turn recorded then stands after what it
+/// ASKED AGAIN, THE DASH READS NO EVENT IT HAS READ. Given a meeting with a decision and a message it has told
+/// of, and then every record of the log made one that no read can take in, it answers the room and the
+/// project's messages the same when nothing was recorded since and when a decision about something else was; a turn recorded then stands after what it
 /// held. A dash started now, which has to read them all, cannot answer.
 #[test]
 fn asked_again_the_dash_reads_no_event_of_a_meeting_it_has_read() {
     let dir = a_meeting_under_way();
     let root = dir.path();
     emit_decision(root, &deciding("d-1", "it renders once"));
+    say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], "said to all");
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
+    let messages = || json_at(&served, "/api/console/messages");
     let first = json_at(&served, ROOM);
     assert_eq!(told(root, &first).len(), 2, "the turn and the decision");
+    let said = messages();
+    assert_eq!(said["messages"][0]["text"], "said to all");
 
     let unreadable = "UPDATE events SET meta = X'ff'";
     let log = rigger_db(root, "events.db");
     assert!(log.execute(unreadable, []).unwrap() >= 3, "all of it");
     assert_eq!(json_at(&served, ROOM), first, "nothing was recorded since");
+    assert_eq!(messages(), said, "nor of the messages");
     let elsewhere = json!({"id": "d-2", "summary": "of another", "governs": [ANOTHER]});
     seed_on_the_run(root, ev_value("DecisionMade", elsewhere));
     assert_eq!(json_at(&served, ROOM), first, "a decision about another");
+    assert_eq!(messages(), said, "which is no message");
 
     seed_turn(root, of_the_pair("builder", 0), NOTHING);
     let room = json_at(&served, ROOM);
