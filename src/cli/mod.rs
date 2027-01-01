@@ -12451,6 +12451,43 @@ mod tests {
     use rigger::metrics::{GateCounts, SpawnTiming};
     use std::collections::BTreeMap;
 
+    /// A record with no meeting prints what it printed before meetings; one with them adds a line.
+    #[test]
+    fn format_stats_says_what_the_meetings_did_only_where_one_was_held() {
+        let mut m = Metrics::default();
+        let today = [
+            "run stats:",
+            "  first-pass yield   0.0% (0/0 units clean on the first pass)",
+            "  escalation rate    0.0% (0/0 units escalated to a human)",
+            "  review             0 approved / 0 rejected",
+            "  gates              (no gate runs recorded)",
+            "  review quality:",
+            "    flip-flop rate     0.0% (0/0 rejects reversed on the same sha)",
+            "    lens overlap       0.0% (0/0 flagged files hit by 2+ actors)",
+            "    adversary precision 0.0% (0/0 adversary-only findings upheld)",
+            "    finding survival   (no review findings recorded)",
+            "    rejections by cause (none recorded)",
+            "    tier cost          (no review spawns recorded)",
+            "  spawn timing       (no recorded spawns)",
+        ];
+        assert_eq!(format_stats(&m), today);
+
+        m.meetings = rigger::metrics::MeetingCounts {
+            held: 6,
+            settled: 3,
+            changed: 1,
+            decided: 2,
+            turns: 11,
+        };
+        let mut with = today.to_vec();
+        with.insert(
+            4,
+            "  meetings           6 held: 3 settled (1 changed by the builder), 2 went to the \
+             decider; 1.8 turns each",
+        );
+        assert_eq!(format_stats(&m), with);
+    }
+
     /// `format_stats` must surface ALL FOUR required metrics - first-pass yield,
     /// per-gate remediation (pass/fail) counts, escalation rate, and review
     /// approve/reject - from a fully-populated `Metrics` value. This pins the CLI

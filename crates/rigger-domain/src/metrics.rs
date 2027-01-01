@@ -291,6 +291,22 @@ impl GateCounts {
     }
 }
 
+/// What the meetings of pieces did (spec 234). A meeting is one attempt of one piece in which a
+/// turn was asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeetingCounts {
+    /// Meetings held.
+    pub held: u64,
+    /// Of those, the ones that settled, with no decider called.
+    pub settled: u64,
+    /// Of the settled ones, those in which the builder changed the code.
+    pub changed: u64,
+    /// Meetings whose decider was called.
+    pub decided: u64,
+    /// Turns that recorded words, over all the meetings.
+    pub turns: u64,
+}
+
 /// The operator-facing metrics for one run, folded from the event log.
 ///
 /// Percentages (`first_pass_yield`, `escalation_rate`) are derived on demand
@@ -326,6 +342,8 @@ pub struct Metrics {
     /// **lossy** - see the module doc for the known/accepted false positive (an
     /// agentless gated stage's bare gate failure).
     pub review_reject: u64,
+    /// What the meetings did; all zero on a record that holds none.
+    pub meetings: MeetingCounts,
     /// The spec-11 unit-1 review-QUALITY telemetry (is the review tier RIGHT, not just
     /// how often it rejects), folded from the sha-stamped review-boundary events, the
     /// `ReviewFinding`s the tiers raise, and the adjudicator `SpawnResult` verdicts.
@@ -1842,6 +1860,7 @@ mod tests {
             units_escalated: 1, // `esc`
             review_approve: 2,  // `clean` + `reject` (the retry approved)
             review_reject: 1,   // `reject`'s verified-then-UnitFailed
+            meetings: MeetingCounts::default(),
             // This slice carries no findings, adjudicator results, or sha stamps, so every
             // review-quality fold is empty - the new fields never disturb the existing ones.
             review_quality: ReviewQuality::default(),
@@ -2164,6 +2183,163 @@ mod tests {
         let mut e = SpawnResult::ok(id, "done").to_event().unwrap();
         e.recorded_at = at(secs);
         e
+    }
+
+    /// The request of the `turn`-th turn of `role` in the meeting on `unit` at `attempt`.
+    fn turn_requested(unit: &str, role: &str, attempt: u32, turn: u32) -> Event {
+        let mut req = crate::spawn::test_request(unit, "s", role, attempt, "p");
+        req.id = crate::spawn::spawn_turn_id(unit, role, attempt, turn);
+        req.to_event().unwrap()
+    }
+
+    fn turn_said(unit: &str, role: &str, attempt: u32, turn: u32) -> Event {
+        let id = crate::spawn::spawn_turn_id(unit, role, attempt, turn);
+        SpawnResult::ok(id, "Nothing to add.").to_event().unwrap()
+    }
+
+    /// A turn asked for and heard: its request, then the words it recorded.
+    fn turn(unit: &str, role: &str, attempt: u32, turn: u32) -> [Event; 2] {
+        [
+            turn_requested(unit, role, attempt, turn),
+            turn_said(unit, role, attempt, turn),
+        ]
+    }
+
+    fn failed_at(id: &str, attempt: u32, cause: &str) -> Event {
+        ev(
+            TYPE_UNIT_FAILED,
+            &format!(r#"{{"id":"{id}","attempt":{attempt},"cause":"{cause}"}}"#),
+        )
+    }
+
+    fn settled_review(id: &str) -> Event {
+        ev(
+            TYPE_UNIT_STATUS,
+            &format!(
+                r#"{{"id":"{id}","status":"reviewed","evidence":{{"review":"approved","settled":"a, b"}}}}"#
+            ),
+        )
+    }
+
+    /// The builder's change in the meeting at `attempt`, as the gates started on it.
+    fn changed_in_the_room(id: &str, attempt: u32) -> Event {
+        ev(
+            TYPE_UNIT_STATUS,
+            &format!(r#"{{"id":"{id}","status":"checks-start","attempt":{attempt}}}"#),
+        )
+    }
+
+    /// A piece whose meeting settled on the code as built, its reviewers speaking once each.
+    fn settled_as_built() -> Vec<Event> {
+        let mut log = vec![started("same", "implementer"), status("same", "verified")];
+        log.extend(turn("same", "lens:a", 0, 1));
+        log.extend(turn("same", "lens:b", 0, 1));
+        log.extend([settled_review("same"), integrated("same")]);
+        log
+    }
+
+    /// A piece reviewed as today: rejected once, then approved, by an adjudicator in no meeting.
+    fn reviewed_as_today() -> Vec<Event> {
+        vec![
+            started("plain", "implementer"),
+            status("plain", "verified"),
+            spawn_requested("plain/adjudicator#0", 0),
+            failed_at("plain", 0, "reject"),
+            status("plain", "verified"),
+            status("plain", "reviewed"),
+            integrated("plain"),
+        ]
+    }
+
+    #[test]
+    fn project_counts_what_the_meetings_did_beside_reviews_of_todays_kind() {
+        let mut log = reviewed_as_today();
+        log.extend(settled_as_built());
+
+        // Settled on a change of the builder's. A turn lost with its session is none, and a
+        // result recorded again is the same turn.
+        log.extend([
+            started("mended", "implementer"),
+            status("mended", "verified"),
+        ]);
+        log.extend(turn("mended", "lens:a", 0, 1));
+        log.extend(turn("mended", "implementer", 0, 1));
+        log.push(turn_said("mended", "implementer", 0, 1));
+        log.push(changed_in_the_room("mended", 0));
+        log.push(turn_requested("mended", "lens:a", 0, 2));
+        let lost = crate::spawn::spawn_turn_id("mended", "lens:a", 0, 2);
+        log.push(SpawnResult::failed(lost, "lost").to_event().unwrap());
+        log.extend(turn("mended", "lens:a", 0, 3));
+        log.extend([settled_review("mended"), integrated("mended")]);
+
+        // To the decider twice: a reject charged, then an approve. A change in a meeting that
+        // went to the decider is no settled meeting's change.
+        log.extend([started("ruled", "implementer"), status("ruled", "verified")]);
+        log.extend(turn("ruled", "lens:a", 0, 1));
+        log.extend(turn("ruled", "implementer", 0, 1));
+        log.extend([
+            changed_in_the_room("ruled", 0),
+            spawn_requested("ruled/adjudicator#0", 0),
+            failed_at("ruled", 0, "reject"),
+            status("ruled", "verified"),
+        ]);
+        log.extend(turn("ruled", "lens:a", 1, 1));
+        log.extend([
+            spawn_requested("ruled/adjudicator#1", 0),
+            status("ruled", "reviewed"),
+            integrated("ruled"),
+        ]);
+
+        // A change left red: the attempt fails on the gate, which is no review's reject.
+        log.extend([started("red", "implementer"), status("red", "verified")]);
+        log.extend(turn("red", "lens:a", 0, 1));
+        log.extend(turn("red", "implementer", 0, 1));
+        log.extend([
+            changed_in_the_room("red", 0),
+            failed_at("red", 0, "gate:test"),
+        ]);
+
+        // A lane whose meeting settled and that did not land.
+        log.push(started("raced", "implementer"));
+        log.extend(turn("raced", "lens:a", 1, 1));
+        log.push(status("raced", "meeting-settled"));
+
+        let m = project(&log);
+        let counted = MeetingCounts {
+            held: 6,
+            settled: 3,
+            changed: 1,
+            decided: 2,
+            turns: 11,
+        };
+        assert_eq!(m.meetings, counted);
+        assert_eq!((m.review_approve, m.review_reject), (4, 2));
+
+        let today = project(&reviewed_as_today());
+        assert_eq!(today.meetings, MeetingCounts::default());
+        assert_eq!((today.review_approve, today.review_reject), (1, 1));
+    }
+
+    /// Two runs name their pieces alike, and each one's meeting is its own.
+    #[test]
+    fn project_counts_the_meetings_of_each_run_apart() {
+        let log: Vec<Event> = ["r1", "r2"]
+            .iter()
+            .flat_map(|run| {
+                let of_it = settled_as_built().into_iter();
+                std::iter::once(run_started(run))
+                    .chain(of_it.map(|e| e.with_meta(META_RUN_ID, *run)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let counted = MeetingCounts {
+            held: 2,
+            settled: 2,
+            changed: 0,
+            decided: 0,
+            turns: 4,
+        };
+        assert_eq!(project(&log).meetings, counted);
     }
 
     #[test]
