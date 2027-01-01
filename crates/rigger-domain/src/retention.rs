@@ -130,7 +130,8 @@ pub const EPISODIC_TYPES: [&str; 21] = [
 ];
 
 /// The file beside the event log, in the same `.rigger/` directory, that `rigger reset --runs`
-/// moves the ended runs' rows of [`EPISODIC_TYPES`] to (specs 143 and 215).
+/// moves the ended runs' rows of [`EPISODIC_TYPES`] to (specs 143 and 215), sealed in compressed
+/// blocks (spec 237).
 pub const EPISODE_ARCHIVE: &str = "episodes.db";
 
 /// What the log does with an event of a type, as far as any caller branches on it.

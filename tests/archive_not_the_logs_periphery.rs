@@ -18,7 +18,7 @@ use common::cli::{
 };
 use common::episodes::{
     masked, move_the_archive_aside, seed_a_log_put_back_after_a_move,
-    seed_a_new_log_beside_an_old_archive, seed_episodes, Episodes, LIVE, PRUNE,
+    seed_a_new_log_beside_an_old_archive, seed_episodes, unseal, Episodes, LIVE, PRUNE,
 };
 use common::fixtures::{
     archive_not_the_logs, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_STORE,
@@ -105,7 +105,7 @@ fn moves_nothing(words: &str) -> String {
 /// stdout, prunes, and ends as a failure with the same line; and with a run live it says that too.
 #[test]
 fn reset_runs_beside_an_archive_it_must_not_touch_says_so_prunes_and_fails() {
-    let cases: [Case; 12] = [
+    let cases: [Case; 14] = [
         (
             "a new log before its first row",
             seed_a_new_log_beside_an_old_archive,
@@ -168,6 +168,25 @@ fn reset_runs_beside_an_archive_it_must_not_touch_says_so_prunes_and_fails() {
             || {
                 let seeded = seed_a_log_put_back_after_a_move();
                 seeded.another_stream_grows_past(seeded.archive_newest());
+                seeded
+            },
+            NOT_THE_LOGS,
+        ),
+        (
+            "a new log before its first row, the archive with a row for each record",
+            || {
+                let seeded = seed_a_new_log_beside_an_old_archive();
+                unseal(seeded.root());
+                seeded
+            },
+            NOT_THE_LOGS,
+        ),
+        (
+            "a log put back and grown past the archive, which has a row for each record",
+            || {
+                let seeded = seed_a_log_put_back_after_a_move();
+                seeded.another_stream_grows_past(seeded.archive_newest());
+                unseal(seeded.root());
                 seeded
             },
             NOT_THE_LOGS,

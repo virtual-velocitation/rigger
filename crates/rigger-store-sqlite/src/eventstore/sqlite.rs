@@ -18,6 +18,8 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::sqlite::{open_connection, open_read_only, truncate_log};
 
 use super::{
+    blocks::{self, Sealed},
+    frame::WINDOW_LOG,
     from_nanos, to_nanos, AliasHistory, Appended, ContentIdentity, Direction, Error, Event,
     EventBatchSink, EventStore, ExpectedRevision, FactIdentity, Filter, GroupHead, Position,
     Revision, Subscription, TypeSelection, META_GROUP, NO_STREAM,
@@ -169,8 +171,8 @@ fn question_read_sql(indexed: bool) -> String {
     )
 }
 
-/// Whether the schema of `conn`'s file holds a table or an index named `name`.
-fn holds(conn: &Connection, name: &str) -> Result<bool, Error> {
+/// Whether the schema of `conn`'s file holds a table, a view or an index named `name`.
+pub(super) fn holds(conn: &Connection, name: &str) -> Result<bool, Error> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
         params![name],
@@ -242,9 +244,10 @@ pub enum PairFile {
 /// Whether the episode archive file `archive` is that of the log file `log` (spec 315), judged over
 /// the two whole files, every stream in them. It is not where it holds a row past the last position
 /// the log has handed out ([`head_of`]), so a move that emptied the log's top changes nothing, or
-/// where the two hold events of different ids at one position. An archive that holds no row, one with
-/// no events table included, is any log's; a log file that is not there has handed out no position.
-/// The error is of the file it names, the archive or the log, which cannot be opened or read.
+/// where the two hold events of different ids at one position. An archive that holds no record, one with
+/// no table included, is any log's; a log file that is not there has handed out no position. Of a sealed
+/// archive (spec 237) the sealed positions and ids are read, and no block. The error is of the file it
+/// names, the archive or the log, which cannot be opened or read.
 ///
 /// Neither file is written, and none is created ([`open_read_only`]). The archive's newest position is
 /// read before the log's head, so an append or a move between the two reads makes no archive look
@@ -253,11 +256,17 @@ pub fn is_the_logs_archive(log: &str, archive: &str) -> Result<bool, (PairFile, 
     let of_archive = |e| (PairFile::Archive, be(e));
     let of_log = |e| (PairFile::Log, be(e));
     let archived = open_read_only(archive).map_err(of_archive)?;
-    if !holds(&archived, "events").map_err(|e| (PairFile::Archive, e))? {
+    let unread = |e| (PairFile::Archive, e);
+    let records = if blocks::is_sealed(&archived).map_err(unread)? {
+        blocks::SEALED
+    } else if holds(&archived, "events").map_err(unread)? {
+        "events"
+    } else {
         return Ok(true);
-    }
+    };
+    let newest = format!("SELECT MAX(position) FROM {records}");
     let newest: Option<i64> = archived
-        .query_row("SELECT MAX(position) FROM events", [], |r| r.get(0))
+        .query_row(&newest, [], |r| r.get(0))
         .map_err(of_archive)?;
     let Some(newest) = newest else {
         return Ok(true);
@@ -272,20 +281,46 @@ pub fn is_the_logs_archive(log: &str, archive: &str) -> Result<bool, (PairFile, 
     }
     conn.execute("ATTACH DATABASE ?1 AS archive", params![archive])
         .map_err(of_archive)?;
-    conn.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM archive.events a JOIN main.events l \
-         ON l.position = a.position WHERE l.id <> a.id)",
-        [],
-        |r| r.get(0),
-    )
-    .map_err(|e| {
-        // The join reads both files: the fault is the log's where the log's ids do not read alone.
-        let ids = "SELECT MAX(LENGTH(id)) FROM main.events NOT INDEXED";
-        match conn.query_row(ids, [], |r| r.get::<_, Option<i64>>(0)) {
-            Err(fault) => of_log(fault),
-            Ok(_) => of_archive(e),
-        }
-    })
+    let no_other_event = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM archive.{records} a JOIN main.events l \
+         ON l.position = a.position WHERE l.id <> a.id)"
+    );
+    conn.query_row(&no_other_event, [], |r| r.get(0))
+        .map_err(|e| {
+            // The join reads both files: the fault is the log's where the log's ids do not read alone.
+            let ids = "SELECT MAX(LENGTH(id)) FROM main.events NOT INDEXED";
+            match conn.query_row(ids, [], |r| r.get::<_, Option<i64>>(0)) {
+                Err(fault) => of_log(fault),
+                Ok(_) => of_archive(e),
+            }
+        })
+}
+
+/// The episode archive file `path` as an event store that is only read: a sealed one ([`Sealed`]), of
+/// whose blocks those alone are opened that may hold a record of `run` or one naming no run, where a run
+/// is given; or one from before the blocks, which holds a row for each record, every one handed over
+/// whatever `run` is. Neither writes a record to the file. A file with no table holds no record, and
+/// stays as it is.
+pub fn open_archive(path: &str, run: Option<&str>) -> Result<Box<dyn EventStore>, Error> {
+    let archive = open_read_only(path).map_err(be)?;
+    if a_row_each(&archive)? {
+        return Ok(Box::new(Store::open(path)?));
+    }
+    Ok(Box::new(Sealed::of(archive, run)?))
+}
+
+/// Whether the archive `archive` holds a row for each record, as one from before the blocks does.
+fn a_row_each(archive: &Connection) -> Result<bool, Error> {
+    Ok(holds(archive, "events")? && !blocks::is_sealed(archive)?)
+}
+
+/// Whether more of `conn`'s file is free than used.
+fn mostly_free(conn: &Connection) -> Result<bool, Error> {
+    let pages = |of: &str| -> Result<i64, Error> {
+        let pragma = format!("PRAGMA {of}");
+        conn.query_row(&pragma, [], |r| r.get(0)).map_err(be)
+    };
+    Ok(pages("freelist_count")? * 2 > pages("page_count")?)
 }
 
 /// Where a typed read from revision `?2` starts in the log: the position of the stream's first
@@ -473,21 +508,28 @@ impl Store {
     }
 
     /// Move `project`'s episodic rows ([`crate::retention::EPISODIC_TYPES`]) of `stream` at the
-    /// positions `ended` out of the log into the sqlite file `archive`, which carries them under the
-    /// bare name `stream`, and answer how many moved of how many were due (spec 143, THE MOVE): a
-    /// position of another type, stream or project is passed over. Nothing
-    /// due answers zero of zero and creates no file; else [`Store::open`] creates the archive with
-    /// the log's schema and the log's connection attaches it, holding the connection's lock to the
-    /// detach.
+    /// positions `ended` out of the log into the sqlite file `archive`, which seals them into compressed
+    /// blocks ([`blocks::seal`], spec 237) under the bare name `stream`, and answer how many moved of how
+    /// many were due (spec 143, THE MOVE): a position of another type, stream or project is passed over.
+    /// Nothing due answers zero of zero and creates no file.
     ///
     /// TWO ORDERED COMMITS, since sqlite commits each write-ahead-logged file of a transaction
-    /// alone: a deferred transaction copies the due rows into the archive, ignoring one whose
-    /// position or revision the archive already holds, and counts them in the same snapshot; then
-    /// an immediate one deletes from the log each due row the archive holds at its position with
-    /// its id, counted as moved. Stopped anywhere, each due row is in the log, in the archive or in
-    /// both, and a rerun completes the move; an archive row the move did not write at a due row's
-    /// position or revision keeps that row in the log, so `moved` falls short of `due`. The
+    /// alone: the due rows are sealed in one transaction of the archive's own connection, each block
+    /// read back before the one it takes the place of is removed; then an immediate one of the log's,
+    /// with the archive attached, deletes each due row sealed at its position with its id, counted as
+    /// moved. Stopped anywhere, each due row is in the log, in the archive or in both, the blocks are
+    /// those of before or all of the new ones, and a rerun completes the move, sealing no row twice. It
+    /// first finds each due row sealed before in the block that holds it, as the log holds it; where one
+    /// does not read there, it is an error, with both files as they were. An archive record the move did
+    /// not seal at a due row's position keeps that row in the log, so `moved` falls short of `due`. The
     /// archive is detached on every path, the error paths included.
+    ///
+    /// An archive from before the blocks, with a row for each record, is sealed in the same transaction
+    /// as the due rows, and where no row is due too. It gives its space back once most of it is free
+    /// ([`mostly_free`]), which the file says and not the caller, so a stop before that, or a failure of
+    /// it, is made good by the next move. That failure is no error of the move, whose commits both stand:
+    /// it is said beside what moved ([`Archived::compaction_error`]). A block taken in frees no more than
+    /// it fills, so no other move rewrites the file.
     pub fn archive_episodes(
         &self,
         archive: &str,
@@ -495,28 +537,56 @@ impl Store {
         stream: &str,
         ended: &[Position],
     ) -> Result<Archived, Error> {
+        self.archive_episodes_compacting_with(archive, project, stream, ended, compact_in_place)
+    }
+
+    /// [`Store::archive_episodes`] with its compacting step injected, as
+    /// [`Store::reclaim_space_compacting_with`] has it and for the same reason; production passes
+    /// [`compact_in_place`] alone.
+    fn archive_episodes_compacting_with(
+        &self,
+        archive: &str,
+        project: &str,
+        stream: &str,
+        ended: &[Position],
+        compact: impl FnOnce(&Connection) -> Result<Compaction, Error>,
+    ) -> Result<Archived, Error> {
         let scoped = super::namespace::Namespaced::scoped_name(project, stream);
         let due_rows = format!(
             "{} AND position IN (SELECT value FROM json_each(?2))",
             typed_rows(&crate::retention::EPISODIC_TYPES)
         );
-        let count = format!("SELECT COUNT(*) FROM main.events WHERE {due_rows}");
         let ended = serde_json::to_string(ended).map_err(be)?;
         let mut guard = self.conn.lock().unwrap();
-        let due: i64 = guard
-            .query_row(&count, params![scoped, ended], |r| r.get(0))
+        let any_due = format!("SELECT EXISTS (SELECT 1 FROM events WHERE {due_rows})");
+        let any_due: bool = guard
+            .query_row(&any_due, params![scoped, ended], |r| r.get(0))
             .map_err(be)?;
-        if due == 0 {
-            return Ok(Archived { moved: 0, due: 0 });
+        if !any_due && !is_unfinished(archive)? {
+            return Ok(Archived::default());
         }
-        drop(Store::open(archive)?);
+        let mut sealing = open_connection(archive).map_err(be)?;
+        let due = format!(
+            "SELECT {} FROM events WHERE {due_rows} ORDER BY position",
+            COLS.replacen("stream", "?3", 1)
+        );
+        let due = seal_rows(&mut sealing, &guard, &due, params![scoped, ended, stream])?;
         guard
             .execute("ATTACH DATABASE ?1 AS archive", params![archive])
             .map_err(be)?;
-        let archived = move_attached(&mut guard, &due_rows, &count, &scoped, &ended, stream);
+        let moved = delete_sealed(&mut guard, &due_rows, &scoped, &ended);
         let detached = guard.execute_batch("DETACH DATABASE archive").map_err(be);
-        let archived = archived?;
-        detached.map(|()| archived)
+        let moved = moved?;
+        detached?;
+        let compacted = mostly_free(&sealing).and_then(|free| match free {
+            true => compact(&sealing).map(drop),
+            false => Ok(()),
+        });
+        Ok(Archived {
+            moved,
+            due,
+            compaction_error: compacted.err().map(|e| e.to_string()),
+        })
     }
 
     /// Hold this store's file for a move of its record (spec 217): until [`Store::moved_onto`], or until
@@ -818,58 +888,83 @@ fn typed_rows(types: &[&str]) -> String {
 }
 
 /// What [`Store::archive_episodes`] did: the rows it deleted from the log once the archive held
-/// them (`moved`), of the rows due, counted in the snapshot it copied them from (`due`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// them (`moved`), of the rows due, counted as it sealed them (`due`), and why the archive's free space
+/// could not be given back where that was tried and failed, which the move stands beside and the next
+/// reset tries again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Archived {
     pub moved: usize,
     pub due: usize,
+    pub compaction_error: Option<String>,
 }
 
-/// Steps 3 and 4 of [`Store::archive_episodes`] over `conn`, the archive attached as `archive`:
-/// the due rows (`due_rows`, counted by `count`, bound to `scoped` and `ended`) copied in one
-/// committed deferred transaction under the bare `stream` (`?3` in place of the stream column),
-/// then deleted from the log, where the archive holds each at its position with its id, in one
-/// committed immediate transaction. Both transactions are over when it returns, whatever it
+/// Whether the archive file `archive` stands and is one a move seals or compacts with no row due.
+fn is_unfinished(archive: &str) -> Result<bool, Error> {
+    if !std::path::Path::new(archive).is_file() {
+        return Ok(false);
+    }
+    let archive = open_read_only(archive).map_err(be)?;
+    Ok(a_row_each(&archive)? || mostly_free(&archive)?)
+}
+
+/// The first of [`Store::archive_episodes`]'s commits: seal into the file `archive` is open on each row
+/// it holds from before the blocks, then the rows `due` reads of `log`, and answer how many those were.
+fn seal_rows(
+    archive: &mut Connection,
+    log: &Connection,
+    due: &str,
+    binds: impl rusqlite::Params,
+) -> Result<usize, Error> {
+    let tx = archive
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(be)?;
+    if a_row_each(&tx)? {
+        let rows = format!("SELECT {COLS} FROM events ORDER BY position");
+        seal_read(&tx, &tx, &rows, [])?;
+        tx.execute_batch("DROP TABLE events").map_err(be)?;
+    }
+    let due = seal_read(&tx, log, due, binds)?;
+    tx.commit().map_err(be)?;
+    Ok(due)
+}
+
+/// Seal what `sql` over `binds` reads of `from` into `archive` a row at a time, and answer how many rows
+/// that was. A block is full once it holds what the widest window of its compression reaches back over.
+fn seal_read(
+    archive: &rusqlite::Transaction,
+    from: &Connection,
+    sql: &str,
+    binds: impl rusqlite::Params,
+) -> Result<usize, Error> {
+    let mut stmt = from.prepare(sql).map_err(be)?;
+    let mut read = 0;
+    let rows = stmt.query_map(binds, row_to_event).map_err(be)?;
+    let rows = rows.inspect(|_| read += 1).map(|row| row.map_err(be));
+    blocks::seal(archive, rows, 1 << WINDOW_LOG)?;
+    Ok(read)
+}
+
+/// The second of [`Store::archive_episodes`]'s commits, over the log `conn` with the archive attached as
+/// `archive`: delete from the log each row of `due_rows` (bound to `scoped` and `ended`) the archive
+/// sealed at its position with its id, and answer how many. That a block holds each such row is what the
+/// sealing before it found ([`blocks::seal`]). The transaction is over when it returns, whatever it
 /// answers, so the caller's detach finds none open.
-fn move_attached(
+fn delete_sealed(
     conn: &mut Connection,
     due_rows: &str,
-    count: &str,
     scoped: &str,
     ended: &str,
-    stream: &str,
-) -> Result<Archived, Error> {
-    let copy = conn.transaction().map_err(be)?;
-    copy.execute(
-        &format!(
-            "INSERT OR IGNORE INTO archive.events ({COLS}) SELECT {} FROM main.events \
-             WHERE {due_rows}",
-            COLS.replacen("stream", "?3", 1)
-        ),
-        params![scoped, ended, stream],
-    )
-    .map_err(be)?;
-    let due: i64 = copy
-        .query_row(count, params![scoped, ended], |r| r.get(0))
-        .map_err(be)?;
-    copy.commit().map_err(be)?;
+) -> Result<usize, Error> {
     let delete = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(be)?;
-    let moved = delete
-        .execute(
-            &format!(
-                "DELETE FROM main.events WHERE {due_rows} AND EXISTS (SELECT 1 FROM \
-                 archive.events a WHERE a.position = events.position AND a.id = events.id)"
-            ),
-            params![scoped, ended],
-        )
-        .map_err(be)?;
+    let sql = format!(
+        "DELETE FROM main.events WHERE {due_rows} AND {}",
+        blocks::sealed_at("archive", "events.position", "events.id")
+    );
+    let moved = delete.execute(&sql, params![scoped, ended]).map_err(be)?;
     delete.commit().map_err(be)?;
-    Ok(Archived {
-        moved,
-        due: due as usize,
-    })
+    Ok(moved)
 }
 
 /// What the live selection sets aside and re-dates, decided by [`plan_derived_prune`].
@@ -1234,7 +1329,7 @@ pub struct Reclamation {
     pub compaction_error: Option<String>,
 }
 
-fn be<E: std::fmt::Display>(e: E) -> Error {
+pub(super) fn be<E: std::fmt::Display>(e: E) -> Error {
     Error::Backend(e.to_string())
 }
 
@@ -3073,6 +3168,15 @@ mod tests {
 
     // --- Spec 143, criterion 1: THE MOVE LOSES NO ROW ---
 
+    /// What a move that left the archive nothing to give back, or gave it back, answers.
+    fn archived(moved: usize, due: usize) -> Archived {
+        Archived {
+            moved,
+            due,
+            compaction_error: None,
+        }
+    }
+
     /// The seeded log and the files a row of the move's table acts on.
     struct Moving {
         log: std::path::PathBuf,
@@ -3095,6 +3199,11 @@ mod tests {
                 .filter(|r| !self.due.contains(r) || plus.contains(&r.0))
                 .cloned()
                 .collect()
+        }
+
+        /// The positions of the due rows.
+        fn due_at(&self) -> Vec<i64> {
+            self.due.iter().map(|r| r.0).collect()
         }
 
         /// The due rows but those at `less`, as the archive holds them (the bare stream name),
@@ -3122,7 +3231,8 @@ mod tests {
             row
         }
 
-        /// Write `row` into the archive file, creating it as the store does.
+        /// Write `row` into the archive file, creating it with a row for each record, as a rigger from
+        /// before the blocks did.
         fn plant(&self, row: Row) {
             drop(Store::open(self.archive.to_str().unwrap()).unwrap());
             Connection::open(&self.archive)
@@ -3137,8 +3247,21 @@ mod tests {
         }
     }
 
-    /// The message the log's refusing trigger aborts every delete with.
-    const DELETE_REFUSED: &str = "the log refuses the delete";
+    /// The message a file's refusing trigger aborts every delete with.
+    const DELETE_REFUSED: &str = "the file refuses the delete";
+
+    /// Refuse every delete from `table` of the file at `path` with [`DELETE_REFUSED`], or take that
+    /// back.
+    fn refuse_deletes(path: &std::path::Path, table: &str, refused: bool) {
+        let sql = match refused {
+            true => format!(
+                "CREATE TRIGGER refuse BEFORE DELETE ON {table} \
+                 BEGIN SELECT RAISE(ABORT, '{DELETE_REFUSED}'); END;"
+            ),
+            false => "DROP TRIGGER refuse;".to_string(),
+        };
+        Connection::open(path).unwrap().execute_batch(&sql).unwrap();
+    }
 
     /// One step of a row of the move's table: what the test does to the files first, then what
     /// the move answers, what the log holds after it and what the archive holds (`None`: no file,
@@ -3157,36 +3280,33 @@ mod tests {
 
     /// THE MOVE LOSES NO ROW (spec 143): `Store::archive_episodes` moves the owner's episodic run
     /// stream rows at the positions it is handed to the archive file under the bare stream name, each
-    /// once, and whatever stops it leaves each due row in the log, in the archive or in both, the
-    /// archive never left attached. An archive row the move did not write at a due row's position or
-    /// revision keeps that due row in the log, the due row's own id at another position included.
-    /// Kept types and another project's run stream stay in the log though their positions are handed
-    /// over, a kept row the archive holds a copy of included, and so does an episodic row whose
-    /// position is not, wherever it stands among those that are.
+    /// once, and whatever stops it, the rewrite of the newest block included, leaves each due row in the
+    /// log, in the archive or in both, the archive never left attached. An archive row the move did not
+    /// write at a due row's position keeps that due row in the log; one at another position keeps none
+    /// there, whatever its id and its revision. Kept types and another project's run stream stay in the
+    /// log though their positions are handed over, a kept row the archive holds a copy of included, and
+    /// so does an episodic row whose position is not, wherever it stands among those that are. The
+    /// archive is left sealed (spec 237), one that held a row for each record too, with no row due
+    /// included.
     #[test]
     fn archive_episodes_moves_each_due_row_once() {
         use crate::test_support::seed_episode_rows;
 
         let moved_all: MoveStep = MoveStep {
             first: |_| {},
-            answer: |m| {
-                Ok(Archived {
-                    moved: m.due.len(),
-                    due: m.due.len(),
-                })
-            },
+            answer: |m| Ok(archived(m.due.len(), m.due.len())),
             log: |m| m.log_keeping(&[]),
             archive: |m| m.archived(&[], None),
         };
         let none_due = |first: fn(&Moving)| MoveStep {
             first,
-            answer: |_| Ok(Archived { moved: 0, due: 0 }),
+            answer: |_| Ok(Archived::default()),
             log: |m| m.log_keeping(&[]),
             archive: |m| m.archived(&[], None),
         };
         // (case, the positions the move is handed, the steps in order)
         let below_the_cut: fn(&Moving) -> Vec<Position> = |m| (0..m.cut).collect();
-        let cases: [MoveCase; 10] = [
+        let cases: [MoveCase; 13] = [
             ("a fresh move", below_the_cut, vec![moved_all]),
             (
                 "a rerun changes neither file",
@@ -3198,26 +3318,47 @@ mod tests {
                 below_the_cut,
                 vec![
                     MoveStep {
-                        first: |m| {
-                            Connection::open(&m.log)
-                                .unwrap()
-                                .execute_batch(&format!(
-                                    "CREATE TRIGGER refuse BEFORE DELETE ON events \
-                                     BEGIN SELECT RAISE(ABORT, '{DELETE_REFUSED}'); END;"
-                                ))
-                                .unwrap()
-                        },
+                        first: |m| refuse_deletes(&m.log, "events", true),
                         answer: |_| Err(Error::Backend(DELETE_REFUSED.into()).to_string()),
                         log: |m| m.before.clone(),
                         archive: |m| m.archived(&[], None),
                     },
                     MoveStep {
+                        first: |m| refuse_deletes(&m.log, "events", false),
+                        ..moved_all
+                    },
+                ],
+            ),
+            (
+                "an archive with a row for each due row, left by a stop before the delete",
+                below_the_cut,
+                vec![MoveStep {
+                    first: |m| {
+                        let copied = m.archived(&[], None).unwrap();
+                        copied.into_iter().for_each(|row| m.plant(row));
+                    },
+                    ..moved_all
+                }],
+            ),
+            (
+                "a stop while the newest block is rewritten, then a rerun without it",
+                below_the_cut,
+                vec![
+                    MoveStep {
                         first: |m| {
-                            Connection::open(&m.log)
-                                .unwrap()
-                                .execute_batch("DROP TRIGGER refuse;")
-                                .unwrap()
+                            let archive = m.archive.to_str().unwrap();
+                            (Store::open(m.log.to_str().unwrap()).unwrap())
+                                .archive_episodes(archive, "alpha", "run", &[m.due[1].0 as u64])
+                                .unwrap();
+                            refuse_deletes(&m.archive, "blocks", true);
                         },
+                        answer: |_| Err(Error::Backend(DELETE_REFUSED.into()).to_string()),
+                        log: |m| m.log_keeping(&[m.due[0].0, m.due[2].0]),
+                        archive: |m| m.archived(&[m.due[0].0, m.due[2].0], None),
+                    },
+                    MoveStep {
+                        first: |m| refuse_deletes(&m.archive, "blocks", false),
+                        answer: |_| Ok(archived(2, 2)),
                         ..moved_all
                     },
                 ],
@@ -3227,12 +3368,7 @@ mod tests {
                 below_the_cut,
                 vec![MoveStep {
                     first: |m| m.plant(m.foreign(m.first_due as i64, "foreign", 1000)),
-                    answer: |m| {
-                        Ok(Archived {
-                            moved: m.due.len() - 1,
-                            due: m.due.len(),
-                        })
-                    },
+                    answer: |m| Ok(archived(m.due.len() - 1, m.due.len())),
                     log: |m| m.log_keeping(&[m.first_due as i64]),
                     archive: |m| {
                         m.archived(
@@ -3247,19 +3383,10 @@ mod tests {
                 below_the_cut,
                 vec![MoveStep {
                     first: |m| m.plant(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
-                    answer: |m| {
-                        Ok(Archived {
-                            moved: m.due.len() - 1,
-                            due: m.due.len(),
-                        })
-                    },
-                    log: |m| m.log_keeping(&[m.first_due as i64]),
                     archive: |m| {
-                        m.archived(
-                            &[m.first_due as i64],
-                            Some(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
-                        )
+                        m.archived(&[], Some(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)))
                     },
+                    ..moved_all
                 }],
             ),
             (
@@ -3281,6 +3408,15 @@ mod tests {
                 }],
             ),
             (
+                "nothing due, beside an archive with a row for each record",
+                |_| Vec::new(),
+                vec![MoveStep {
+                    log: |m| m.before.clone(),
+                    archive: |m| m.archived(&m.due_at(), Some(m.before[0].clone())),
+                    ..none_due(|m| m.plant(m.before[0].clone()))
+                }],
+            ),
+            (
                 "no position",
                 |_| Vec::new(),
                 vec![MoveStep {
@@ -3293,7 +3429,7 @@ mod tests {
                 "an episodic row passed over between two that move",
                 |m| (0..m.cut).filter(|at| *at as i64 != m.due[1].0).collect(),
                 vec![MoveStep {
-                    answer: |_| Ok(Archived { moved: 2, due: 2 }),
+                    answer: |_| Ok(archived(2, 2)),
                     log: |m| m.log_keeping(&[m.due[1].0]),
                     archive: |m| m.archived(&[m.due[1].0], None),
                     ..moved_all
@@ -3349,7 +3485,7 @@ mod tests {
                     (
                         answer,
                         rows_of(&m.log),
-                        m.archive.is_file().then(|| rows_of(&m.archive)),
+                        m.archive.is_file().then(|| sealed_rows(&m.archive)),
                         attached
                     ),
                     (
@@ -3386,8 +3522,10 @@ mod tests {
             Store(i64, &'static [(i64, &'static str)]),
             /// A store holding rows 1 and 2, each on a page of its own, the page of row 1 overwritten.
             Damaged,
+            /// An archive whose records, these `(position, id)`, are sealed into blocks.
+            Sealed(&'static [(i64, &'static str)]),
         }
-        use File::{Absent, Damaged, Empty, NotADatabase, Store as Holds};
+        use File::{Absent, Damaged, Empty, NotADatabase, Sealed, Store as Holds};
         const PAGE: usize = 4096;
         let long = |id: &str| id.repeat(PAGE * 3 / 4);
         let plant = |path: &std::path::Path, stream: &str, file: File| match file {
@@ -3405,6 +3543,18 @@ mod tests {
                 }
                 conn.execute("DELETE FROM events WHERE id = 'moved'", [])
                     .unwrap();
+            }
+            Sealed(rows) => {
+                let mut conn = Connection::open(path).unwrap();
+                let tx = conn.transaction().unwrap();
+                let rows = rows.iter().map(|(position, id)| {
+                    let mut record =
+                        Event::new("t", Vec::new()).appended_at(stream, *position as u64);
+                    record.id = id.to_string();
+                    Ok(record)
+                });
+                blocks::seal(&tx, rows, PAGE).unwrap();
+                tx.commit().unwrap();
             }
             Damaged => {
                 drop(Store::open(path.to_str().unwrap()).unwrap());
@@ -3438,7 +3588,7 @@ mod tests {
         let damaged = Error::Backend("database disk image is malformed".into()).to_string();
         // (case, the log, the archive, whether it is the log's, or the file at fault and its error)
         type Judged<'a> = Result<bool, (PairFile, &'a str)>;
-        let cases: [(&str, File, File, Judged); 17] = [
+        let cases: [(&str, File, File, Judged); 21] = [
             (
                 "the log's top row moved",
                 Holds(3, &[(1, "a")]),
@@ -3507,6 +3657,30 @@ mod tests {
                 Ok(true),
             ),
             (
+                "a sealed archive, the log's top row moved",
+                Holds(3, &[(1, "a")]),
+                Sealed(&[(2, "b"), (3, "c")]),
+                Ok(true),
+            ),
+            (
+                "a sealed archive, a row one past the log's head",
+                Holds(3, &[(3, "c")]),
+                Sealed(&[(2, "b"), (4, "d")]),
+                Ok(false),
+            ),
+            (
+                "a sealed archive, another event below the head",
+                Holds(9, &[(2, "b"), (9, "i")]),
+                Sealed(&[(2, "z"), (3, "c")]),
+                Ok(false),
+            ),
+            (
+                "a sealed archive with no record, no log file",
+                Absent,
+                Sealed(&[]),
+                Ok(true),
+            ),
+            (
                 "an archive that is no database",
                 Holds(1, &[(1, "a")]),
                 NotADatabase,
@@ -3555,6 +3729,303 @@ mod tests {
                 "{case}: neither file is created or changed"
             );
         }
+    }
+
+    /// What `archive` answers each read of the event interface with, by the read.
+    fn answers(archive: &dyn EventStore) -> Vec<(String, String)> {
+        let mut answers = Vec::new();
+        let mut told = |read: String, answer: &dyn std::fmt::Debug| {
+            answers.push((read, format!("{answer:?}")));
+        };
+        for (stream, from, dir) in [
+            ("run", 0, Direction::Forward),
+            ("run", 3, Direction::Backward),
+            ("run", 99, Direction::Forward),
+            ("none", 0, Direction::Forward),
+        ] {
+            let read = archive.read_stream(stream, from, dir);
+            told(format!("read_stream {stream} {from} {dir:?}"), &read);
+        }
+        let prefixed = |prefix: &str| Filter {
+            stream_prefix: Some(prefix.to_string()),
+        };
+        for (from, dir, filter) in [
+            (0, Direction::Forward, Filter::default()),
+            (2, Direction::Backward, prefixed("run")),
+            (0, Direction::Forward, prefixed("runn")),
+        ] {
+            let read = archive.read_all(from, dir, &filter);
+            told(format!("read_all {from} {dir:?} {filter:?}"), &read);
+        }
+        for filter in [Filter::default(), prefixed("runn")] {
+            for (from, max) in (0..10).flat_map(|from| [(from, 0), (from, 1), (from, 3)]) {
+                let read = archive.read_all_page(from, &filter, max);
+                told(format!("read_all_page {from} {max} {filter:?}"), &read);
+            }
+        }
+        told("log_head".into(), &archive.log_head());
+        for type_ in ["GateVerdict", "none"] {
+            let read = archive.last_position("run", type_);
+            told(format!("last_position {type_}"), &read);
+        }
+        for selection in [
+            TypeSelection::Only(&["SpawnRequested", "DecisionMade"]),
+            TypeSelection::Except(&["SpawnRequested"]),
+        ] {
+            for from in [0, 3, 99] {
+                let read = archive.read_stream_typed("run", from, selection);
+                told(format!("read_stream_typed {from} {selection:?}"), &read);
+            }
+        }
+        for stream in ["run", "none"] {
+            let mut batches = Vec::new();
+            let mut positions = Vec::new();
+            for from in [0, 3, 99] {
+                let sink = &mut |events: &[Event], head| {
+                    batches.push((from, events.to_vec(), head));
+                    Ok(())
+                };
+                archive.read_stream_batched(stream, from, 2, sink).unwrap();
+            }
+            let sink = &mut |some: &[Position]| {
+                positions.push(some.to_vec());
+                Ok(())
+            };
+            archive.read_stream_positions(stream, 2, sink).unwrap();
+            told(format!("batches of {stream}"), &(batches, positions));
+        }
+        for group in ["g", "none"] {
+            told(
+                format!("group {group}"),
+                &(
+                    archive.latest_in_group("run", group),
+                    archive.read_group("run", group, 0),
+                    archive.read_group("run", group, 2),
+                ),
+            );
+        }
+        for types in [&["DecisionMade"][..], &["LessonLearned"], &[]] {
+            let read = archive.read_by_record_id("run", types, "d-1");
+            told(format!("read_by_record_id {types:?}"), &read);
+        }
+        let questions = archive.read_question_records("run");
+        told("read_question_records".into(), &questions);
+        told("whose".into(), &archive.whose());
+        answers
+    }
+
+    /// A SEALED ARCHIVE READS AS ITS ROWS DID (spec 237): given an archive with a row for each record,
+    /// some taken out of its streams' middle, when the next reset seals it with no row of the log due,
+    /// then each read of the event interface answers as it did, and an append and both subscriptions are
+    /// refused. Opened for one run it reads the records of that run and those that name none.
+    #[test]
+    fn a_sealed_archive_answers_each_read_as_its_rows_did() {
+        use crate::test_support::{at, positions_of, prose};
+        let dir = tempfile::tempdir().unwrap();
+        let [log, archive] = ["events.db", "episodes.db"].map(|f| dir.path().join(f));
+        let path = archive.to_str().unwrap();
+        let of = |type_: &str, body: &str, run: &str| {
+            let event = Event::new(type_, body.as_bytes().to_vec()).with_valid_from(at(7));
+            match run {
+                "" => event,
+                run => event.with_meta(crate::run::META_RUN_ID, run),
+            }
+        };
+        let question = r#"{"id":"d-1","question":{"spec":"s"}}"#;
+        let rows = [
+            ("run", of("SpawnRequested", &prose(1), "a")),
+            (
+                "run",
+                of("GateVerdict", "{}", "a").with_meta(META_GROUP, "g"),
+            ),
+            ("runner", of("GateVerdict", "{}", "a")),
+            ("run", of("AgentProgress", "{}", "a")),
+            (
+                "run",
+                of("GateVerdict", "{}", "b").with_meta(META_GROUP, "g"),
+            ),
+            ("run", of("DecisionMade", question, "b")),
+            ("run", of("DecisionMade", r#"{"id":"d-2"}"#, "")),
+            ("run", of("SpawnRequested", &prose(2), "b")),
+        ];
+        let store = Store::open(path).unwrap();
+        for (stream, event) in rows {
+            (store.append(stream, ExpectedRevision::Any, &[event])).unwrap();
+        }
+        drop(store);
+        let taken_out = "DELETE FROM events WHERE position = 4";
+        Connection::open(path)
+            .unwrap()
+            .execute(taken_out, [])
+            .unwrap();
+        let before = answers(open_archive(path, None).unwrap().as_ref());
+        let rows = rows_of(&archive);
+
+        let log = Store::open(log.to_str().unwrap()).unwrap();
+        let moved = log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+
+        assert_eq!(moved, Archived::default());
+        assert_eq!(sealed_rows(&archive), rows);
+        let sealed = open_archive(path, None).unwrap();
+        for (was, is) in before.iter().zip(answers(sealed.as_ref())) {
+            assert_eq!(*was, is);
+        }
+        let more = [Event::new("GateVerdict", Vec::new())];
+        let refused = [
+            (sealed.append("run", ExpectedRevision::Any, &more)).map(drop),
+            (sealed.subscribe_all(0, &Filter::default())).map(drop),
+            sealed.subscribe_stream("run", 0).map(drop),
+        ];
+        assert_eq!(
+            refused.map(|answer| answer.unwrap_err().to_string()),
+            ["event store: a sealed archive takes no more records"; 3]
+        );
+        for (run, its) in [("a", vec![1, 2, 7]), ("b", vec![5, 6, 7, 8])] {
+            let of_run = open_archive(path, Some(run)).unwrap();
+            let read = of_run.read_stream("run", 0, Direction::Forward).unwrap();
+            assert_eq!(positions_of(&read), its, "run {run}");
+            let page = of_run.read_all_page(0, &Filter::default(), 9).unwrap();
+            let and_the_other_stream = page.iter().filter(|e| e.stream == "run").cloned();
+            assert_eq!(read, and_the_other_stream.collect::<Vec<_>>(), "run {run}");
+        }
+    }
+
+    /// A READER IS NOT DISTURBED BY A MOVE: an archive open to be read answers with the records it held
+    /// when it was opened, each once, after a move took its one block in and replaced it; opened anew it
+    /// answers with them all.
+    #[test]
+    fn an_archive_open_to_be_read_answers_as_it_was_while_a_move_replaces_its_block() {
+        use crate::test_support::positions_of;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("episodes.db");
+        let archive = archive.to_str().unwrap();
+        let log = Store::open(dir.path().join("events.db").to_str().unwrap()).unwrap();
+        let verdicts = [1, 2, 3].map(|n| Event::new("GateVerdict", vec![n]));
+        (log.append("proj-alpha-run", ExpectedRevision::Any, &verdicts)).unwrap();
+        let moves = |ended: &[Position]| {
+            let moved = log.archive_episodes(archive, "alpha", "run", ended);
+            assert_eq!(moved.unwrap(), archived(ended.len(), ended.len()));
+        };
+        let read = |archive: &dyn EventStore| {
+            let all = archive.read_all(0, Direction::Forward, &Filter::default());
+            positions_of(&all.unwrap())
+        };
+        moves(&[1, 2]);
+
+        let open = open_archive(archive, None).unwrap();
+        let first = open.read_all_page(0, &Filter::default(), 1).unwrap();
+        moves(&[3]);
+
+        assert_eq!(positions_of(&first), [1]);
+        let rest = open.read_all_page(1, &Filter::default(), 9).unwrap();
+        assert_eq!(positions_of(&rest), [2]);
+        assert_eq!(read(open.as_ref()), [1, 2]);
+        assert_eq!(
+            read(open_archive(archive, None).unwrap().as_ref()),
+            [1, 2, 3]
+        );
+    }
+
+    /// A READ WRITES NOTHING TO A FILE WITH NO TABLE, which a sealing stopped before its commit leaves:
+    /// it is an archive with no record.
+    #[test]
+    fn an_archive_file_with_no_table_reads_as_no_record_and_stays_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("episodes.db");
+        std::fs::write(&path, b"").unwrap();
+        let archive = open_archive(path.to_str().unwrap(), None).unwrap();
+        let all = archive.read_all(0, Direction::Forward, &Filter::default());
+        assert_eq!(
+            (all.unwrap(), archive.log_head().unwrap()),
+            (Vec::new(), None)
+        );
+        drop(archive);
+        assert_eq!(file_len(&path), 0);
+    }
+
+    /// THE SPACE IS GIVEN BACK (spec 237): an archive of which more is free than used, as the sealing of
+    /// one with a row for each record leaves it, is rewritten without what is free, by the next reset
+    /// where that one stopped before it, no row due; and one of which no more is free than used, as the
+    /// rewrite of its newest block leaves it, is not.
+    #[test]
+    fn an_archive_more_free_than_used_gives_its_space_back() {
+        use crate::test_support::prose;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("episodes.db");
+        let path = archive.to_str().unwrap();
+        let log = Store::open(dir.path().join("events.db").to_str().unwrap()).unwrap();
+        let reset = || log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+        let said: String = (0..80).map(prose).collect();
+        let starts: Vec<Event> = (0..20)
+            .map(|_| Event::new("SpawnRequested", said.clone().into_bytes()))
+            .collect();
+        (Store::open(path).unwrap())
+            .append("run", ExpectedRevision::Any, &starts)
+            .unwrap();
+        let on_disk = || file_len(&archive) + file_len(&dir.path().join("episodes.db-wal"));
+        let before = on_disk();
+        let pages = || ["page_count", "freelist_count"].map(|of| pragma_i64(&archive, of));
+
+        reset();
+        assert_eq!(pages()[1], 0, "no page is left free");
+        assert!(on_disk() * 10 < before, "{} of {before}", on_disk());
+
+        let used = pages()[0];
+        // (the pages free beside as many used, the pages the file is left with)
+        for (free, left) in [(used, [2 * used, used]), (used + 1, [used, 0])] {
+            // One page for the table, and the rest for what its one row does not hold there.
+            let plant = format!(
+                "CREATE TABLE junk (x BLOB);
+                 INSERT INTO junk VALUES (zeroblob({}));
+                 DROP TABLE junk;",
+                (free - 1) * (pragma_i64(&archive, "page_size") - 4)
+            );
+            Connection::open(&archive)
+                .unwrap()
+                .execute_batch(&plant)
+                .unwrap();
+            assert_eq!(pages(), [used + free, free], "as planted");
+            reset();
+            assert_eq!(pages(), left, "{free} free beside {used}");
+        }
+    }
+
+    /// A MOVE STANDS WHERE ITS ARCHIVE IS NOT COMPACTED: both its commits are made by then, so the failure
+    /// is said beside what moved and is no error of the move, and the next gives the space back, no row
+    /// due. The failure is injected, as the log's is in
+    /// `a_compaction_that_fails_after_the_commit_still_reports_what_was_deleted`.
+    #[test]
+    fn a_move_whose_archive_is_not_compacted_still_answers_what_it_moved() {
+        use crate::test_support::prose;
+        let dir = tempfile::tempdir().unwrap();
+        let [events, archive] = ["events.db", "episodes.db"].map(|f| dir.path().join(f));
+        let path = archive.to_str().unwrap();
+        let said: String = (0..80).map(prose).collect();
+        let starts = |n: usize| vec![Event::new("SpawnRequested", said.clone().into_bytes()); n];
+        store_with(path, &[("run", starts(20))]);
+        // The archive's twenty places are the log's first, which the two due rows follow.
+        let kept = vec![Event::new("DecisionMade", b"{}".to_vec()); 20];
+        let seeded = [("proj-alpha-run", [kept, starts(2)].concat())];
+        let log = store_with(events.to_str().unwrap(), &seeded);
+        let mostly_free =
+            || pragma_i64(&archive, "freelist_count") * 2 > pragma_i64(&archive, "page_count");
+
+        let moved = log.archive_episodes_compacting_with(path, "alpha", "run", &[21, 22], |_| {
+            Err(Error::Backend("database or disk is full".into()))
+        });
+
+        let answer = Archived {
+            compaction_error: Some("event store: database or disk is full".into()),
+            ..archived(2, 2)
+        };
+        assert_eq!(moved.map_err(|e| e.to_string()), Ok(answer));
+        let places = |rows: Vec<Row>| rows.iter().map(|row| row.0).collect::<Vec<_>>();
+        assert_eq!(places(rows_of(&events)), Vec::from_iter(1..=20));
+        assert_eq!(places(sealed_rows(&archive)), Vec::from_iter(1..=22));
+        assert!(mostly_free(), "the archive is as the failure left it");
+
+        let again = log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+        assert_eq!((again, mostly_free()), (archived(0, 0), false));
     }
 
     /// Everything after a caller's commit is a REPORT, never an error return: the compacting step
@@ -3680,6 +4151,35 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// Every record the sealed archive at `path` holds, as [`rows_of`] reads a log's rows; and the
+    /// statement a rigger from before the blocks reads an archive with first fails there, saying that a
+    /// newer one sealed it.
+    fn sealed_rows(path: &std::path::Path) -> Vec<Row> {
+        let newest = "SELECT MAX(position) FROM events";
+        let older = Connection::open(path)
+            .unwrap()
+            .query_row(newest, [], |r| r.get::<_, Option<i64>>(0));
+        let refused = older.expect_err("an older rigger reads no sealed archive");
+        let refused = refused.to_string();
+        assert!(refused.contains("a newer rigger sealed"), "{refused}");
+        let archive = open_archive(path.to_str().unwrap(), None).unwrap();
+        let all = archive.read_all(0, Direction::Forward, &Filter::default());
+        let row = |e: Event| {
+            (
+                e.position as i64,
+                e.stream,
+                e.type_,
+                e.id,
+                e.data,
+                meta_json(&e.meta),
+                to_nanos(e.valid_from),
+                to_nanos(e.recorded_at),
+                e.revision,
+            )
+        };
+        all.unwrap().into_iter().map(row).collect()
     }
 
     /// A store at `path` whose stream `p-run` holds a run event, one row of each derived type

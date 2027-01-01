@@ -14,6 +14,13 @@ pub mod namespace;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod sqlite;
 
+/// The compressed blocks an ended run's records are sealed into (spec 237): see that module's own doc.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod blocks;
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod frame;
+
 // The KurrentDB adapter is always compiled in on every NATIVE lane (spec 47): the
 // shared-store backend is a first-class product capability reachable in the default
 // build via a runtime flag, never a recompile. It is still excluded from the `core`

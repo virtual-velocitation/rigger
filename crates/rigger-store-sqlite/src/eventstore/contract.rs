@@ -41,6 +41,147 @@ pub fn assert_contract(store: &dyn EventStore) {
     a_question_read_hands_back_the_questions_answers_and_claims_alone(store);
     a_grouped_append_under_an_unmet_expectation_records_nothing(store);
     an_append_holding_a_derived_event_is_refused_naming_its_type_and_writes_nothing(store);
+    a_long_start_reads_as_appended_by_every_read_and_both_subscriptions(store);
+}
+
+/// An agent's start whose prompt is 80 KB of prose, no two of them alike: the start of the agent
+/// `role` of the unit `u1`, for its `attempt`.
+pub(super) fn a_long_start(role: &str, attempt: u32) -> Event {
+    use crate::test_support::{prose, test_request};
+    use rigger_domain::spawn::SpawnEvent;
+    let first = u64::from(attempt) * 80;
+    let prompt: String = (first..first + 80).map(prose).collect();
+    let start = test_request("u1", "implement", role, attempt, &prompt);
+    start.to_event().expect("a start encodes")
+}
+
+/// WHAT A STORE DOES WITH A START IS ITS OWN AFFAIR (spec 237): starts of 80 KB of prose, in a run's
+/// stream and in a meeting's, with events of other types between them, are handed over with the data
+/// they were appended with, each in its place, by every read and both subscriptions.
+fn a_long_start_reads_as_appended_by_every_read_and_both_subscriptions(store: &dyn EventStore) {
+    use super::namespace::Namespaced;
+    use rigger_domain::run::STREAM;
+    use rigger_domain::spawn::{spawn_id, TYPE_SPAWN_REQUESTED};
+    const PROJECT: &str = "c-starts";
+    for (role, project) in [
+        ("implementer", PROJECT.to_string()),
+        ("seat:critic", Namespaced::critiques_of(PROJECT)),
+    ] {
+        let stream = &Namespaced::scoped_name(&project, STREAM);
+        let appended = [
+            a_long_start(role, 0).with_meta("k", "v"),
+            Event::new("Between", b"{\"n\":1}".to_vec()),
+            a_long_start(role, 1).with_meta(META_GROUP, "starts"),
+            Event::new("Between", b"{\"n\":3}".to_vec()),
+        ];
+        // Alone, and as one of several.
+        for (expected, events) in [
+            (ExpectedRevision::NoStream, &appended[..1]),
+            (ExpectedRevision::Exact(0), &appended[1..]),
+        ] {
+            store.append(stream, expected, events).unwrap();
+        }
+        let whole = store.read_stream(stream, 0, Direction::Forward).unwrap();
+        // Not assert_eq!, whose message would hold each prompt twice.
+        let as_appended = |read: &Event, (at, was): (i64, &Event)| {
+            (&read.type_, &read.data, &read.meta, read.revision)
+                == (&was.type_, &was.data, &was.meta, at)
+        };
+        assert_eq!(whole.len(), appended.len(), "{stream}");
+        let same =
+            (whole.iter().zip((0..).zip(&appended))).all(|(read, was)| as_appended(read, was));
+        assert!(same, "{stream}: the stream reads as appended");
+
+        let filter = Filter {
+            stream_prefix: Some(stream.clone()),
+        };
+        let replayed = |sub: Result<super::Subscription, Error>| {
+            let sub = sub?;
+            Ok((0..4)
+                .map_while(|_| sub.recv_timeout(Duration::from_secs(10)))
+                .collect())
+        };
+        let mut batched = Vec::new();
+        let mut in_batches = |events: &[Event], _| {
+            batched.extend(events.to_vec());
+            Ok(())
+        };
+        store
+            .read_stream_batched(stream, 0, 3, &mut in_batches)
+            .unwrap();
+        let starts = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED]);
+        let others = TypeSelection::Except(&[TYPE_SPAWN_REQUESTED]);
+        let second = spawn_id("u1", role, 1);
+        let (backward, forward) = (Direction::Backward, Direction::Forward);
+        // (the read, what it answered, the revisions it owes in order)
+        type Row<'a> = (&'a str, Result<Vec<Event>, Error>, &'a [usize]);
+        let rows: [Row; 13] = [
+            (
+                "backward",
+                store.read_stream(stream, 0, backward),
+                &[3, 2, 1, 0],
+            ),
+            (
+                "from a start",
+                store.read_stream(stream, 2, forward),
+                &[2, 3],
+            ),
+            (
+                "the log",
+                store.read_all(0, forward, &filter),
+                &[0, 1, 2, 3],
+            ),
+            (
+                "the log backward",
+                store.read_all(0, backward, &filter),
+                &[3, 2, 1, 0],
+            ),
+            (
+                "the log past a start",
+                store.read_all(whole[0].position, forward, &filter),
+                &[1, 2, 3],
+            ),
+            ("a page", store.read_all_page(0, &filter, 3), &[0, 1, 2]),
+            (
+                "starts alone",
+                store.read_stream_typed(stream, 0, starts),
+                &[0, 2],
+            ),
+            (
+                "no start, from one",
+                store.read_stream_typed(stream, 2, others),
+                &[3],
+            ),
+            ("batched", Ok(batched), &[0, 1, 2, 3]),
+            (
+                "by its id",
+                store.read_by_record_id(stream, &[TYPE_SPAWN_REQUESTED], &second),
+                &[2],
+            ),
+            ("its group", store.read_group(stream, "starts", 0), &[2]),
+            (
+                "the log's subscription",
+                replayed(store.subscribe_all(0, &filter)),
+                &[0, 1, 2, 3],
+            ),
+            (
+                "the stream's subscription",
+                replayed(store.subscribe_stream(stream, 0)),
+                &[0, 1, 2, 3],
+            ),
+        ];
+        for (read, events, revisions) in rows {
+            let events = events.unwrap_or_else(|e| panic!("{stream}, {read}: {e}"));
+            let at: Vec<usize> = events.iter().map(|e| e.revision as usize).collect();
+            assert_eq!(at, revisions, "{stream}, {read}");
+            let same = events.iter().all(|e| *e == whole[e.revision as usize]);
+            assert!(same, "{stream}, {read}: each event whole, as appended");
+        }
+        let head = store.latest_in_group(stream, "starts").unwrap();
+        let head = head.map(|head| (head.position, head.type_));
+        let newest = (whole[2].position, TYPE_SPAWN_REQUESTED.to_string());
+        assert_eq!(head, Some(newest), "{stream}: the newest of its group");
+    }
 }
 
 /// An event of type `t` stamped with `group` (when given) and a `tag` entry naming it.

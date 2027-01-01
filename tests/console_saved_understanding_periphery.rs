@@ -15,7 +15,7 @@ use crate::console_page::{
 
 use common::fixtures::{
     at, decision, ev_at, ev_value, kinded_def_node, lens_finding, node_with_attrs,
-    one_community_graph, open_obligation, stamped, started, HandBuiltLog, ONE_COMMUNITY,
+    one_community_graph, open_obligation, prose, stamped, started, HandBuiltLog, ONE_COMMUNITY,
 };
 use common::served::{
     memory_in, memory_of, raw_answer, served_console_body, serving_understanding, split_response,
@@ -770,42 +770,6 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
             assert!(!file.contains(elsewhere.to_str().unwrap()), "{case}");
         }
     }
-}
-
-/// The words of the record `n`: 1,000 characters of common English words in sentences, drawn by a
-/// pseudo-random walk of its own (xorshift), so that no two records say the same.
-fn prose(n: u64) -> String {
-    const WORDS: &str = "a about after again against all also an and another any are around as \
-        ask at back be because been before being below best better between both build but by call \
-        came can case change check close code come could count day did different do does done down \
-        each early end enough even every fact far few file find first follow for form found from \
-        full gave get give go good great had hand has have he held help here high him his hold how \
-        however if in into is it its just keep kind know large last later leave left less let life \
-        like line list little long look made make man many may mean might more most move much must \
-        name near need never new next no not nothing now number of off often old on once one only \
-        open or order other our out over own page part pass people place plan point put question \
-        rather read reason record right run said same say second see seem sent set shall she short \
-        should show side since small so some something state still such sure take tell test than \
-        that the their them then there these they thing think this those though three through time \
-        to together told too took turn two under until up upon us use very want was way we well \
-        went were what when where whether which while who whole why will with within without word \
-        work would write year yet you your";
-    let words: Vec<&str> = WORDS.split_whitespace().collect();
-    let mut state = (n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mut said = String::new();
-    while said.len() < 1000 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        said.push_str(words[state as usize % words.len()]);
-        said.push_str(if (state >> 32).is_multiple_of(12) {
-            ". "
-        } else {
-            " "
-        });
-    }
-    said.truncate(1000);
-    said
 }
 
 /// GIVEN a memory of 2,000 records of 1,000 characters of ordinary prose each, WHEN the dash is asked
