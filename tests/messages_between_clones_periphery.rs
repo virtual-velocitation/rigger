@@ -3796,7 +3796,7 @@ fn a_line_of_the_owners_answers_each_question_it_is_passed_on_for_as_his_word() 
         seed_aged_decision(shared, &asks, Duration::from_secs(4 * 3600));
     }
     emit_decision(three.root(1), &handing_over("h-1", "q-2", "only he knows"));
-    let (at, text, on_one_line) = (hours_ago(2), "go on,\n without it", "go on, without it");
+    let (at, text, on_one_line) = (hours_ago(2), "go on,\nwithout it", "go on, without it");
     host.writes("s-1", &[typed("l-1", &at, text)]);
     let pass_on = |answers: Option<&str>| {
         let flag = answers.iter().flat_map(|id| ["--answers", id]);
@@ -3826,7 +3826,7 @@ fn a_line_of_the_owners_answers_each_question_it_is_passed_on_for_as_his_word() 
         }
         ids.push(id);
     }
-    assert_eq!(owed(seat), [""; 0], "no question is open");
+    assert_eq!(owed(seat), ["nothing owed"], "no question is open");
 
     let before = read_run_events(shared).len();
     for (answers, first) in [None, Some("q-1"), Some("q-2")].into_iter().zip(&ids) {

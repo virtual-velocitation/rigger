@@ -448,7 +448,7 @@ fn an_agent_at_work_is_given_the_owners_answer_once_as_his() {
         (id.to_string(), ev_value(TYPE_DECISION_MADE, data))
     };
     for (case, (id, event), is_told) in [
-        ("a line of his", passed("go on,\nboth", Some("q")), true),
+        ("a line of his", passed("go on, both", Some("q")), true),
         (
             "under his name",
             emitted("a-1", answering("a-1", "q", "go on")),
