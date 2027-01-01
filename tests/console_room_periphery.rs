@@ -19,7 +19,8 @@ use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
     read_run_events, recorded_at, rigger_db, rigger_file, run_rigger_envs_ok, say_with,
     seed_aged_decision, seed_critique, seed_old_pass, seed_on_the_run, seed_turn, seed_turn_start,
-    temp_project, this_host, write_store_conn, LiveCall, SeatTurn, ORCHESTRATOR,
+    temp_project, this_host, typed_now, write_store_conn, HostsRecord, LiveCall, SeatTurn,
+    ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, ev_value, handing_over, named, not_knowing, sorted_dir_names, stamped,
@@ -1461,6 +1462,77 @@ fn a_question_says_whose_it_is_and_one_handed_to_the_owner_says_why() {
         ),
     );
     let claim = "a question says whose it is";
+    let address = format!("#/room/meeting/{SPEC_REL}");
+    drive_page(&address, "UTC", true, &drive, claim);
+}
+
+/// THE OWNER'S ANSWER IS TOLD AS AN ANSWER (spec 241), in the room of a dash that was up before it: given three
+/// questions asked in mid meeting, when a line he typed is passed on by the built `rigger say` for the first,
+/// an "I don't know" for the second and a word that answers nothing, and the third is answered by `rigger emit`
+/// under his name, then each answer is told once, as his, whoever passed it on, with the words open then where
+/// it settles its question; the second question is the orchestrator's again; and the word is not told. The page
+/// draws them so, and lists the two that settle one among the decisions.
+#[test]
+fn an_answer_of_the_owners_is_told_and_listed_as_his_and_his_other_words_are_not() {
+    let dir = a_meeting_under_way();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    for id in ["q-1", "q-2", "q-3"] {
+        emit_decision(root, &asking_about(id, SPEC_REL));
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let read = || json_at(&served, &format!("{ROOM}?spec={}", escaped(SPEC_REL)));
+    let first = read();
+    let passes_on = |text: &str, answers: &[&str]| -> Value {
+        host.writes("s-1", &[typed_now(text, text)]);
+        let args = [&["say", "--json", "--owner"], answers].concat();
+        let printed = run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+        serde_json::from_str::<Value>(&printed).unwrap()["id"].take()
+    };
+    let says = "go <b>on</b>,\nwithout it";
+    let settles = passes_on(says, &["--answers", "q-1"]);
+    let unknown = passes_on("I don't know", &["--answers", "q-2"]);
+    passes_on("a word to all", &[]);
+    emit_decision(root, &named(answering("a-3", "q-3", "stop"), "Owner"));
+
+    let room = read();
+    let his = |id: &Value, question: &str, says: Value| {
+        let open = says.is_string().then(|| json!(["critic", REMARK]));
+        json!({"by": "the owner", "kind": "answer", "id": id, "open": Vec::from_iter(open),
+            "answers": {"question": question, "says": says}})
+    };
+    let answers = [
+        his(&settles, "q-1", json!(says)),
+        his(&unknown, "q-2", Value::Null),
+        his(&json!("a-3"), "q-3", json!("stop")),
+    ];
+    assert_eq!(told(root, &room)[4..], answers);
+    let whose = room["meeting"]["entries"].as_array().unwrap()[1..4].iter();
+    let whose = whose.map(|of| json!([of["is_open"], of["the_owners_since"]]));
+    let nobodys = json!([false, null]);
+    assert_eq!(
+        whose.collect::<Vec<_>>(),
+        [nobodys.clone(), json!([true, null]), nobodys]
+    );
+    assert_eq!(room_of(root, None), room, "a dash started now");
+
+    let drive = over_the_meeting(
+        &first,
+        &format!(
+            r##"
+            same(list("roomDecisions").length, 0, "premise: nothing is decided");
+            await again({room}, "his answers");
+            const told = drawn().slice(4);
+            same(told.map(function(one){{ return [one[0], one[3]]; }}).filter(function(_, n){{ return n !== 1; }}),
+              [["the owner", {says}], ["the owner", "stop"]], "his words, whole and as text");
+            same([told.length, told[1][0], told[1].includes("I don't know")], [3, "the owner", false], "and what he does not know");
+            same(list("roomDecisions").map(function(li){{ return texts(li).slice(0, 2); }}),
+              [["answer to q-1", {says}], ["answer to q-3", "stop"]], "those that settle a question are listed");
+            "##,
+            says = json!(says),
+        ),
+    );
+    let claim = "the owner's answer is told and listed";
     let address = format!("#/room/meeting/{SPEC_REL}");
     drive_page(&address, "UTC", true, &drive, claim);
 }

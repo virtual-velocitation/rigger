@@ -2274,6 +2274,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// A WORD OF THE OWNER'S THAT ANSWERS IS ONE ROW (spec 241), his message, counted once and named by its id, and
+    /// the question he answered reads as answered by it, or, where he typed that he does not know, is open still
+    /// with that among its answers; by an earlier moment it has none.
+    #[test]
+    fn a_word_of_the_owners_that_answers_is_one_row_and_its_question_reads_as_answered() {
+        for (says, settles) in [("wait", true), ("I don't know", false)] {
+            let answers = Act::Passes(Passed {
+                line: "row-1".to_string(),
+                at: SystemTime::UNIX_EPOCH,
+                answers: Some(QUESTION_ID.to_string()),
+            });
+            let log = placed(vec![
+                decision(raising(QUESTION_ID, "wait?", &a_question())),
+                said_to(answers, None, &[], says),
+                said("after"),
+            ]);
+            let word = message(&log[1]).unwrap();
+            let read = read_of(&log);
+            // The answers the question of `row` has, and the one that stands.
+            let answered = |row: &Row| match &row.said {
+                Spoken::Question { asked, .. } => {
+                    let answers = asked.answers.iter().map(|one| one.id.clone());
+                    let stands = asked.standing().map(|one| one.id.clone());
+                    (row.place, answers.collect::<Vec<_>>(), stands)
+                }
+                other => panic!("a question: {other:?}"),
+            };
+            let now = (10, vec![word.id.clone()], settles.then(|| word.id.clone()));
+
+            let page = page_of(&read, &Sought::EndingWith(word.id.clone()), None);
+            let counts = (page.held, page.older, page.rows.len(), page.newer);
+            assert_eq!(counts, (3, 0, 2, 1), "{says}");
+            assert_eq!(answered(&page.rows[0]), now, "{says}");
+            assert_eq!(in_row(&page.rows[1]), (&word, None), "{says}");
+
+            let since = page_of(&read, &Sought::After(10), None);
+            let places: Vec<Position> = since.rows.iter().map(|row| row.place).collect();
+            assert_eq!(places, [20, 30], "{says}");
+            let changed: Vec<_> = since.changed.iter().map(answered).collect();
+            assert_eq!(changed, [now], "{says}");
+            let then = page_of(&read, &Sought::Newest, Some(19));
+            let then: Vec<_> = then.rows.iter().map(answered).collect();
+            assert_eq!(then, [(10, vec![], None)], "{says}");
+        }
+    }
+
     /// A ROW WHOSE MEETINGS ARE OTHERS THAN THEY WERE IS CHANGED, a question's or a message's: a page after a place
     /// asks where each stood by that place, or by the moment shown where that is earlier, and by that moment.
     #[test]

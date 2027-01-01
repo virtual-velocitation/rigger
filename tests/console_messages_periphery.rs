@@ -15,8 +15,8 @@ use crate::console_page::{
 use common::cli::{
     clone_at, copy_record, emit_decision, handed, init_event_log, pin_identity, read_run_events,
     record_files, recorded_at, rigger_file, run_rigger_envs_ok, run_rigger_ok, say_with,
-    seed_on_the_run, seed_turn, temp_rigger_project, this_host, with_run_store, write_store_conn,
-    SeatTurn, ORCHESTRATOR,
+    seed_on_the_run, seed_turn, temp_rigger_project, this_host, typed_now, with_run_store,
+    write_store_conn, HostsRecord, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     a_question, answering, asking_about, decision, handing_over, named, not_knowing, raising,
@@ -2688,6 +2688,86 @@ fn a_question_says_whose_it_is_and_a_handing_over_to_the_owner_is_a_row_with_its
     );
     let drive = over_the_messages(&opens, &drive);
     let claim = "a question says whose it is in its row";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// A WORD OF THE OWNER'S THAT ANSWERS IS ONE ROW (spec 241), with the view open: given two questions an agent
+/// asked, when a line he typed is passed on by the built `rigger say` for the first, an "I don't know" for the
+/// second and a word that answers nothing, each is counted once and is one row, his, with who passed it on; the
+/// first question reads as answered by it and the second as open, his answer among those given. In the view the
+/// first two read as answers, as the third does not, and each and its question lead to each other.
+#[test]
+fn a_word_of_the_owners_that_answers_is_one_row_that_its_question_leads_to() {
+    let dir = temp_rigger_project();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    init_event_log(root);
+    let whose = ["r-1", &*clone_at(root).0, &*this_host(), "docs"];
+    seed_on_the_run(root, started(whose));
+    let asks = ["q-1", "q-2"].map(|id| asking_about(id, NINE));
+    for asks in &asks {
+        emit_as(root, &handed(whose, "u1/implementer#0"), asks);
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let opens = answers_at(&served, &[""]);
+    let last = places_of(root, "q-2")[0];
+    let passes_on = |text: &str, answers: &[&str]| -> String {
+        host.writes("s-1", &[typed_now(text, text)]);
+        let args = [&["say", "--json", "--owner"], answers].concat();
+        let printed = run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+        let said: Value = serde_json::from_str(&printed).unwrap();
+        said["id"].as_str().unwrap().to_string()
+    };
+    let ids = [
+        passes_on("go <b>on</b>", &["--answers", "q-1"]),
+        passes_on("I don't know", &["--answers", "q-2"]),
+        passes_on("a word to all", &[]),
+    ];
+
+    let row = |n: usize, stands: Option<&str>| {
+        let agent = json!({"run": "r-1", "role": "implementer", "piece": "u1"});
+        question(
+            &asks[n],
+            ("implementer", agent),
+            (&[&ids[n]], stands),
+            json!({}),
+        )
+    };
+    let questions = [row(0, Some(&ids[0])), row(1, None)];
+    let his = ["go <b>on</b>", "I don't know", "a word to all"]
+        .map(|text| json!([text, "owner", null, []]));
+    let rows = [&questions[..], &his[..]].concat();
+    assert_eq!(asked(root, &served, ""), all_of(json!(rows)));
+    let since = format!("?after={last}");
+    assert_eq!(
+        asked(root, &served, &since),
+        json!({"held": 5, "older": 2, "newer": 0, "missing": null, "messages": his,
+            "changed": questions})
+    );
+
+    let drive = format!(
+        r##"
+        await live(); await answered();
+        const [HIS, UNKNOWN, WORD] = {ids};
+        same([rows().map(idOf), leads(rowOf("q-1"))], [["q-1", "q-2"], []], "premise: two open questions");
+        await again({since});
+        same(rows().map(idOf), ["q-1", "q-2", HIS, UNKNOWN, WORD], "a row each");
+        same(["q-1", "q-2", HIS, UNKNOWN, WORD].map(function(id){{ return leads(rowOf(id)); }}),
+          [["#/messages/" + HIS], ["#/messages/" + UNKNOWN], ["#/messages/q-1"], ["#/messages/q-2"], []], "each leads to the other");
+        const head = function(id){{ return rowOf(id).kids[0].kids.map(function(k){{ return k.textContent; }}); }};
+        same([HIS, UNKNOWN, WORD].map(function(id){{ return [head(id)[0], rowOf(id).kids[1].textContent]; }}),
+          [["the owner", "go <b>on</b>"], ["the owner", "I don't know"], ["the owner", "a word to all"]], "his words");
+        same([HIS, UNKNOWN, WORD].filter(function(id){{ return !head(id)[1].includes("engine"); }}), [], "who passed each on");
+        same([HIS, UNKNOWN, WORD].map(function(id){{ return head(id)[1].startsWith("answer"); }}), [true, true, false], "an answer reads apart");
+        const state = function(id){{ return rowOf(id).kids.find(function(k){{ return k.className === "hint"; }}).textContent; }};
+        same(state("q-1") === state("q-2"), false, "one is answered, and one is open");
+        links(rowOf("q-1"))[1].click(); await settle(); reached(HIS, "his answer");
+        "##,
+        ids = json!(ids),
+        since = answers_at(&served, &[&since]),
+    );
+    let drive = over_the_messages(&opens, &drive);
+    let claim = "a word of the owner's that answers is one row";
     drive_page("#/messages", "UTC", true, &drive, claim);
 }
 

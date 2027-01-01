@@ -3077,6 +3077,15 @@ mod tests {
         }
     }
 
+    /// A line the owner typed passed on as his word, which answers the question `answers` where that is one.
+    fn passes(answers: Option<&str>) -> Act {
+        Act::Passes(Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+            answers: answers.map(str::to_string),
+        })
+    }
+
     /// The meeting's record over one log of `events`, which holds the critique's own stream and the
     /// project's, each record placed where it was recorded.
     fn recorded(events: Vec<Event>) -> MeetingRecord {
@@ -5030,6 +5039,18 @@ mod tests {
         let asked_q1 = "implementer question q-1: wait? | holds\nno work | \
                         wait -> the piece stops; go on -> the piece lands | go on";
         const OPEN: &str = "open";
+        let [his_unknown, his] = ["I don't know", "go on"]
+            .map(|says| said_by(None, passes(Some("q-1")), None, &[], says));
+        let of_his = |at, event: &Event, says| {
+            let id = messages::message(event).unwrap().id;
+            format!("{at} the owner answer {id} to q-1: {says}")
+        };
+        let his_lines = [
+            of_his(2, &his_unknown, "not known"),
+            of_his(3, &his, "go on"),
+        ];
+        let mut under_his_name = answering("a-1", "q-1", "stop");
+        under_his_name["by"] = json!("Owner");
 
         // (the case, the record in order, what the room shows, where the meeting stands)
         type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>, &'a str);
@@ -5190,6 +5211,23 @@ mod tests {
                     "2 ? answer a-1 to q-1: not known",
                     "3 ? decision a-2: It goes on. answers to q-1: go on",
                     "5 critic Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "what the owner answers, in lines passed on and under his name, and a word that answers nothing",
+                vec![
+                    asks("q-1"),
+                    vec![his_unknown, his, ruled(under_his_name)],
+                    vec![said_by(None, passes(None), None, &[], "hi")],
+                    turn(("critic", 0), REMARK),
+                ],
+                vec![
+                    &question_at_1,
+                    &his_lines[0],
+                    &his_lines[1],
+                    "4 the owner answer a-1 to q-1: stop",
+                    "7 critic Remark: What is a turn?",
                 ],
                 OPEN,
             ),
@@ -5409,11 +5447,6 @@ mod tests {
             orchestrator: "engine".to_string(),
         };
         let meets = Act::Meets([piece("u1"), piece("u2")]);
-        let passes = Act::Passes(Passed {
-            line: "row-1".to_string(),
-            at: at(1),
-            answers: None,
-        });
         let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
         let answer = sent(Act::Answers(id(&ask)), &[], "answer");
         let again = sent(Act::Answers(id(&answer)), &["spec:8"], "again");
@@ -5463,7 +5496,7 @@ mod tests {
                     says(&[], "no label"),
                     vec![an_agents],
                     sent(meets, ABOUT_IT, "rigger's own"),
-                    sent(passes, ABOUT_IT, "the owner's word"),
+                    sent(passes(None), ABOUT_IT, "the owner's word"),
                 ],
                 vec![],
             ),
@@ -5646,7 +5679,10 @@ mod tests {
                 turn(0, "/work/repo/specs/x.md", "builder", NOTHING),
                 turn(1, Y, "builder", NOTHING),
                 turn_on(OTHER_TEXT, TWO, ("critic", 0), REMARK),
-                vec![ruled(answering("a-y", "q-y", "go on"))],
+                vec![
+                    ruled(answering("a-y", "q-y", "go on")),
+                    said_by(None, passes(Some("q-y")), None, &[], "stop"),
+                ],
             ]
             .concat(),
         );
@@ -5714,6 +5750,16 @@ mod tests {
             ("an agent's question about it", agents(), true),
             ("its answer", ruled(answering("a-1", "q-1", "go on")), true),
             (
+                "a word of the owner's that answers nothing",
+                said(passes(None), &[], "hi"),
+                false,
+            ),
+            (
+                "one that answers its question",
+                said(passes(Some("q-1")), &[], "stop"),
+                true,
+            ),
+            (
                 "another question about it",
                 ruled(asking_about("q-5", SPEC)),
                 true,
@@ -5726,6 +5772,11 @@ mod tests {
             (
                 "its answer, met on by nobody",
                 ruled(answering("a-3", "q-3", "go on")),
+                false,
+            ),
+            (
+                "a word of the owner's that answers it",
+                said(passes(Some("q-3")), &[], "go on"),
                 false,
             ),
             (
@@ -5969,8 +6020,8 @@ mod tests {
 
     /// WHAT NO MEETING CAN HEAR IS NOT KEPT between askings, and is not read again either: of the critique's
     /// stream each request and result of a seat's turn is, and of the decisions each question and answer,
-    /// each that a terminal made and that governs something, and each orchestrator's own message, whichever
-    /// spec they are about, since a meeting on it may begin later.
+    /// each that a terminal made and that governs something, each orchestrator's own message, and a word of the
+    /// owner's where it answers a question alone, whichever spec they are about, since a meeting on it may begin later.
     #[test]
     fn of_what_is_read_only_what_a_meeting_can_hear_is_kept() {
         let root = Path::new("/work/repo");
@@ -5981,11 +6032,6 @@ mod tests {
             piece: None,
         };
         let says = |agent, act| said_by(agent, act, None, &["spec:7"], "words");
-        let passed = Passed {
-            line: "row-1".to_string(),
-            at: at(1),
-            answers: None,
-        };
         let recorded = [
             (starting(&critique_pass_id(), SPEC, &[]), false),
             (saying(&critique_pass_id(), REMARK), false),
@@ -5997,7 +6043,8 @@ mod tests {
             (by_a_spawn(ruled(asking_about("q", "specs/z.md"))), true),
             (ruled(answering("a", "q", "go on")), true),
             (says(Some(&agent), Act::Tells), false),
-            (says(None, Act::Passes(passed)), false),
+            (says(None, passes(None)), false),
+            (says(None, passes(Some("q"))), true),
             (says(None, Act::Tells), true),
         ];
         let (events, is_kept): (Vec<Event>, Vec<bool>) = recorded.into_iter().unzip();
@@ -6017,7 +6064,7 @@ mod tests {
         assert_eq!(kept, expected);
 
         let last: Vec<Position> = meetings.last().map(|(at, _)| *at).collect();
-        assert_eq!(last, [4, 12], "the last read of each stream");
+        assert_eq!(last, [4, 13], "the last read of each stream");
 
         let store = ReadCountingStore::new(&log);
         meetings.read(&store, &store, root).unwrap();
