@@ -14065,7 +14065,7 @@ mod tests {
         const TWO: &[Made] = &[(Some(0), 1), (Some(1), 2)];
         const THREE: &[Made] = &[(Some(0), 1), (Some(1), 2), (Some(2), 3)];
         type Row<'a> = (&'a str, &'a str, &'a [Made], &'a [Option<&'a str>]);
-        let rows: [Row; 42] = [
+        let rows: [Row; 45] = [
             ("item a=1; base o=1", "base", ONE, &[None]),
             (
                 "item a=1; item b=1; squash; base o=1",
@@ -14272,6 +14272,28 @@ mod tests {
                 "base",
                 &[(Some(1), 2), (Some(2), 3)],
                 &[Some("base b=2"); 2],
+            ),
+            // The second rewrote a line another had changed since the first, which git cannot merge onto
+            // the first's, and the third rewrote the first's other line.
+            (
+                "item a=1 b=1; item a=5; item a=2; item b=3; base a=1 b=3",
+                "base",
+                &[(Some(0), 1), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=1 b=3"), None, Some("base a=1 b=3")],
+            ),
+            // What the last was made on is not known, and so not what it changed.
+            (
+                "item c=1; item a=1; item a=2; item a=3; base a=3",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (None, 4)],
+                &[None; 3],
+            ),
+            // What the second took back of the first is no rewriting of the second's.
+            (
+                "item a=1 b=1; item b- c=1; base a=1 b=1 c=1",
+                "base",
+                TWO,
+                &[Some("base a=1 b=1 c=1"), None],
             ),
             // A base that altered the piece's own line on its way in.
             (
