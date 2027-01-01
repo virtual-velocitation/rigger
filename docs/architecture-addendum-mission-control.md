@@ -281,7 +281,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                progress line, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
-                                               `liveness` every 5 s, `attention` when an
+                                               `liveness` every 5 s, `matters`, what has
+                                               stopped or finished in the run, on connect and
+                                               when it changes, asked for every 5 s and never of
+                                               another project, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
    GET /api/console/agents              --->  each agent at work now in the current run: what
                                                `rigger status --json` prints of it, its sign of life
@@ -498,7 +501,11 @@ turns amber while disconnected); the page never fabricates events while offline.
 
 What needs a person is drawn beside every view, above it in a narrow window, from the fold at the
 head that the core answers each snapshot and each new event with, so it says what stands now
-whatever position is shown. While the stream is down it also says since when the page has not been
+whatever position is shown. What has stopped or finished in the run is not in that fold, since it
+takes a clock, the agents' markers and git to tell: the stream's `matters` frame says it, as `rigger
+status` does, and whose each matter is. A matter that is the reader's stands after the fold's list,
+any other in a list under it, and until a first frame was read the page says that it cannot tell yet.
+While the stream is down it also says since when the page has not been
 updated, and when the snapshot cannot be read or the run cannot be folded it says why, never that
 nothing needs anyone. A read that fails under an open stream is tried again without a word: the list
 stands as it was until one succeeds.
@@ -810,7 +817,9 @@ owes (its recorded DAG's units and every unit it started), health word, step age
 replay - produced by the core's `statusline` function. It says done only once every owed unit
 has landed. `rigger status --line` prints
 the same line, and `rigger setup` registers that command as the editor's status line, so the
-line the editor shows under the conversation and the line the console shows are one text.
+line the editor shows under the conversation and the line the console shows are one text, but for
+one word: while a matter of the run is the reader's, the console's health word says that a person is
+needed, and the command, which reads the record alone, does not count a matter.
 
 The page's **header** names the run that line describes: its id as `rigger status` prints it and
 the spec it was started from, or "spec not recorded". A spec recorded by its whole path is told by

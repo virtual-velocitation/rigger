@@ -1914,8 +1914,9 @@ impl StoreLocation {
 }
 
 /// The shared `defaults.workdir`/`defaults.max_retries` resolver EVERY production reader of
-/// those two fields delegates to (spec 83 criterion 2), but for [`watch_poll`], which reads
-/// [`workflow_defaults`] itself for the obligation age bound too: [`cmd_status`],
+/// those two fields delegates to (spec 83 criterion 2), but for three that read [`workflow_defaults`]
+/// itself: [`watch_poll`], for the obligation age bound too, [`matters_of`], for the allowed times
+/// too, and [`cmd_status`] in every form but `--line`. Those that delegate: `rigger status --line`,
 /// [`reclaim_spawn_scratch`] and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -

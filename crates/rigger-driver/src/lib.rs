@@ -1,7 +1,7 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
 //! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! per-spawn liveness markers, the peers side-car, the installed Claude Code hooks and the
-//! supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! per-spawn liveness markers, a run's matters, the peers side-car, the installed Claude Code hooks
+//! and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 /// The session host, which binary it is and how it is started, and the one reader of `claude
@@ -29,6 +29,10 @@ pub mod driver;
 pub mod hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod liveness;
+/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+/// becomes the owner's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod matters;
 /// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
 /// note, each one const whose doc comment opens with its class.
 pub mod prompt_surface;

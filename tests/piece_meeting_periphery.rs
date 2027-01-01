@@ -15,8 +15,8 @@ use crate::common;
 use common::cli::{
     emit_decision, emit_unit_proposed, hold_the_run, init_event_log, install_fake_claude,
     project_of_agents, read_run_events, rigger_file, run_payloads, run_rigger, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, temp_project, widget_unit, write_scaffold,
-    LiveCall, NO_SPEC_ITEM,
+    run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, status_agents, temp_project, widget_unit,
+    write_scaffold, LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
     a_harm, a_question, claiming, ev_value, git_answer, git_commit_all, git_ok, raising,
@@ -1338,8 +1338,8 @@ fn a_meeting_outlives_its_driver() {
         assert_eq!(met.told(), told, "{output}");
         let again = [row.again, vec![(decides.clone(), String::new())]].concat();
         assert_eq!(met.sessions(), sessions_with(&again), "{output}");
-        let at_work = run_rigger_ok(met.project.path(), &["status", "--json"]);
-        assert_eq!(at_work, "[]\n", "{output}");
+        let at_work = status_agents(met.project.path());
+        assert_eq!(at_work, Vec::<serde_json::Value>::new(), "{output}");
     }
 }
 

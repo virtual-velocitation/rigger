@@ -592,8 +592,10 @@ mod tests {
     };
     use crate::run::workflow::RecordedStage;
     use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
-    use crate::spawn::{SpawnEvent, SpawnRequest, META_SPAWN};
-    use crate::test_support::ev_value;
+    use crate::spawn::META_SPAWN;
+    use crate::test_support::{
+        ended_unmerged as ended, ev_value, requested_spawn as requested, unit_status as status,
+    };
     use serde_json::json;
 
     /// The `DecisionMade` `d` of `summary` carrying `account`, recorded by the session `spawn`.
@@ -1187,11 +1189,6 @@ mod tests {
         ev_value(TYPE_DAG_RECORDED, body)
     }
 
-    /// The `UnitStatus` of `unit` that says `status`.
-    fn status(unit: &str, status: &str) -> Event {
-        ev_value(TYPE_UNIT_STATUS, json!({"id": unit, "status": status}))
-    }
-
     /// The failure of an attempt at `unit` charged to `cause`.
     fn failed(unit: &str, cause: &str) -> Event {
         let body = json!({"id": unit, "attempts": 1, "max_retries": 2, "cause": cause});
@@ -1201,15 +1198,6 @@ mod tests {
     /// `unit` handed back.
     fn escalated(unit: &str) -> Event {
         ev_value(TYPE_UNIT_ESCALATED, json!({"id": unit}))
-    }
-
-    /// The request of the spawn `id`.
-    fn requested(id: &str) -> Event {
-        let request = SpawnRequest {
-            id: id.to_string(),
-            ..Default::default()
-        };
-        request.to_event().unwrap()
     }
 
     /// WHO CHECKED IT is the adjudicator whose verdict ended the review of the hand-back the account was
@@ -1355,11 +1343,7 @@ mod tests {
         };
         // A stage that only reviews records neither `verified` nor `reviewed` where it does not merge.
         let audit_started = || ev_value(TYPE_UNIT_STARTED, json!({"id": "audit"}));
-        // The conductor's mark names its attempt in its replay key alone.
-        let audit_left = |attempt: u32| {
-            let key = format!("audit/ended-unmerged#{attempt}");
-            status("audit", "ended-unmerged").with_meta(META_REPLAY_KEY, key)
-        };
+        let audit_left = |attempt: u32| ended("audit", attempt);
         let audit_ends = || {
             let asked = requested("audit/lens:lens#0");
             vec![audit_started(), asked, audit_left(0)]
@@ -1613,10 +1597,6 @@ mod tests {
     #[test]
     fn a_run_is_settled_once_each_piece_landed_ended_unmerged_or_waits_behind_one_that_did() {
         let begun = |unit: &str| ev_value(TYPE_UNIT_STARTED, json!({"id": unit}));
-        let ended = |unit: &str, attempt: u32| {
-            let key = format!("{unit}/ended-unmerged#{attempt}");
-            status(unit, "ended-unmerged").with_meta(META_REPLAY_KEY, key)
-        };
         let resumed = json!({"unit": "a", "attempts_granted": 1});
         let resumed = ev_value(TYPE_UNIT_RESUMED, resumed);
         let sent_back = json!({"id": "a", "attempts": 1, "attempt": 0, "cause": "gate:ok"});

@@ -1,5 +1,5 @@
-//! Lines `rigger reset`, `rigger setup`, `rigger emit` and `rigger run` print to an operator that
-//! a test must name: each has its one home here, and the binary prints it from here. None is a
+//! Lines `rigger reset`, `rigger setup`, `rigger emit`, `rigger run`, `rigger resume-unit` and `rigger
+//! status` print to an operator that a test must name: each has its one home here, and the binary prints it from here. None is a
 //! prompt text, so none is in a [`crate::prompt_surface`] registry. Pure over plain values, so the
 //! core lane ships it.
 
@@ -134,4 +134,26 @@ pub fn new_run_refusal(command: &str, named: &str, why: &str) -> String {
 /// what it says of the fold.
 pub fn emitted_line(typ: &str, position: Position, fold: &str) -> String {
     format!("emitted {typ} (position {position}){fold}")
+}
+
+/// What `rigger status` says under `needs you:` where nothing does.
+pub const NOTHING_NEEDS_YOU: &str =
+    "Nothing needs a human right now. Walk away - you will be tapped.";
+
+/// The command that sets a run going whose dead driver left its record: read by a person from the
+/// project's main checkout, it relaunches that driver.
+pub const STATUS_SETS_IT_GOING: &str = "rigger status";
+
+/// What `rigger status` says above the matters of its run that are not the owner's yet (spec 322).
+pub const NOT_YOURS_YET: &str = "stopped or waiting, and not yours yet:";
+
+/// What says that a start by hand of the run of the spec at `spec_path`, of none for an empty one, sets
+/// it going.
+pub fn a_start_sets_it_going(spec_path: &str) -> String {
+    format!("`{}` sets it going", start_by_hand(spec_path))
+}
+
+/// The start by hand of the run of the spec at `spec_path`, of none for an empty one.
+pub fn start_by_hand(spec_path: &str) -> String {
+    format!("rigger run {spec_path}").trim_end().to_string()
 }

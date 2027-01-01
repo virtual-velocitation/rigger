@@ -29,6 +29,9 @@
 //! other's timing assumptions, so this file trades a little wall-clock time for that
 //! guarantee rather than risk a flaky cross-test interaction.
 //!
+//! THE RUN'S MATTERS (spec 322) are driven over a provider of their own, which answers what a test
+//! hands it: what the stream sends of them and how often it asks.
+//!
 //! THE RUN THE DASH HOLDS from one request to the next (spec 242) is proven by the last tests here,
 //! over the built binary's own dash and a real log, a local one and one on a server: a page's
 //! snapshot, its stream and its list of agents are those a dash started then gives, and are answered
@@ -36,7 +39,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -45,9 +48,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serial_test::serial;
 
 use common::cli::{
-    clone_at, corrupt_the_store, dash_with, json_at, poison, rigger_db, rigger_file,
-    run_stream_identity, seed_on_the_run, seed_pre_ledger_events, temp_rigger_project, this_host,
-    write_store_conn,
+    a_silent_agent, clone_at, corrupt_the_store, dash_with, json_at, poison, rigger_db,
+    rigger_file, run_stream_identity, seed_on_the_run, seed_pre_ledger_events, temp_rigger_project,
+    this_host, write_store_conn,
 };
 use common::fixtures::{
     a_shared_log, ev, put_on_a_server, records_the_server_read, run_started, stamped, wait_until,
@@ -63,6 +66,8 @@ use rigger::dash::{self, DashInputs, InstanceView, ReapedChild};
 use rigger::eventstore::kurrentdb::Store as Server;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+use rigger::matters::Matter;
+use rigger::questions::Waiting;
 use rigger::retention::TYPE_GENERATION_INGESTED;
 use rigger::run::{META_BASE, META_RUN_ID};
 use serde_json::{json, Value};
@@ -96,9 +101,23 @@ fn append_at_next_position(log: &Mutex<Vec<Event>>, mut e: Event) {
 /// re-implementing it - flagged as near-duplicate by this project's own duplication audit
 /// before this fix consolidated them. Never joined: `serve_on` loops for the life of the
 /// process, like every other real-socket dash test in this tree.
+///
+/// Nothing can be told of its run's matters, so no stream of it carries any.
 fn serve_dash_with_provider<F>(provider: F) -> std::net::SocketAddr
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+{
+    serve_dash_with_matters(provider, |_, _, _| Err("not told here".to_string()))
+}
+
+/// [`serve_dash_with_provider`] whose run has the matters `matters` answers.
+fn serve_dash_with_matters<F, U>(provider: F, matters: U) -> std::net::SocketAddr
+where
+    F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral loopback port");
     let addr = listener.local_addr().expect("learn the bound port");
@@ -131,6 +150,7 @@ where
             common::served::places_unread,
             common::served::room_unread,
             common::served::messages_unread,
+            matters,
             common::served::record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -1044,6 +1064,129 @@ fn with_no_activity_the_stream_emits_only_prompt_heartbeats_never_a_liveness_fra
     );
 }
 
+/// WHAT THE STREAM SAYS OF THE RUN'S MATTERS (spec 322), over a dash whose liveness period is 200 ms and
+/// whose reads each answer the next of `answers` and then its last again: what a page that connects is
+/// sent of them, `count` frames, and how long after it set out to connect each was read.
+/// A read is handed what the stream's own read of the run answered.
+fn matters_streamed(
+    query: &str,
+    answers: Vec<Result<Vec<Matter>, String>>,
+    count: usize,
+) -> (Vec<Frame>, Vec<Duration>) {
+    let _poll = EnvGuard::set("RIGGER_DASH_STREAM_POLL_MS", "5");
+    let _liveness = EnvGuard::set("RIGGER_DASH_STREAM_LIVENESS_MS", "200");
+    let _heartbeat = EnvGuard::set("RIGGER_DASH_STREAM_HEARTBEAT_MS", "100");
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let reads = Arc::clone(&read);
+    let store = FakeStore::default();
+    append_at_next_position(&store.events, ev("UnitStarted", r#"{"id":"u1"}"#));
+    append_at_next_position(&store.progress, ev("SupervisorBeat", "{}"));
+    let provider = move |_: Option<&str>| -> Result<DashInputs, String> {
+        let (events, progress) = (store.events.lock().unwrap(), store.progress.lock().unwrap());
+        let held = Waiting {
+            questions: vec![],
+            left: vec![],
+            answered: vec![],
+            going: false,
+        };
+        let waiting = BTreeMap::from([("u1".to_string(), held)]);
+        let questions = dash::Questions {
+            waiting,
+            ..dash::Questions::none()
+        };
+        Ok((
+            events.clone(),
+            progress.clone(),
+            HashMap::new(),
+            questions,
+            None,
+        ))
+    };
+    let set_out = Instant::now();
+    let matters = move |events: &[Event], beats: &[Event], waiting: &BTreeMap<String, Waiting>| {
+        let handed = [
+            &events[0].type_,
+            &beats[0].type_,
+            &waiting.keys().next().unwrap()[..],
+        ];
+        assert_eq!(handed, ["UnitStarted", "SupervisorBeat", "u1"]);
+        let mut reads = reads.lock().unwrap();
+        reads.push(set_out.elapsed());
+        answers[(reads.len() - 1).min(answers.len() - 1)].clone()
+    };
+    let addr = serve_dash_with_matters(provider, matters);
+    let mut stream = open_stream_with_query(addr, query);
+    let mut sent = Vec::new();
+    // Three periods more than the last of them takes, which one too many would come in.
+    let mut until = Instant::now() + Duration::from_secs(if count == 0 { 1 } else { 30 });
+    while Instant::now() < until {
+        let frame = read_frame(&mut stream).expect("the stream goes on");
+        if frame.event == "matters" {
+            sent.push(frame);
+            if sent.len() == count {
+                until = Instant::now() + Duration::from_millis(600);
+            }
+        }
+    }
+    assert_eq!(sent.len(), count, "{sent:?}");
+    let read = read.lock().unwrap().clone();
+    (sent, read)
+}
+
+/// THE RUN'S MATTERS ARE SENT AS A PAGE CONNECTS AND WHEN THEY CHANGE (spec 322): given a run that has
+/// none, then one, the same again, the same once it is the owner's, a time nothing can be told of them, and none
+/// again, a page that connects is sent each answer that differs from the one before, the first though it
+/// is empty, and nothing for the others; AND they are read no more often than once a liveness period.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn the_runs_matters_are_sent_on_connect_and_again_only_when_they_differ() {
+    let at = common::fixtures::at;
+    let silent =
+        |is_owners| a_silent_agent("u1/implementer#0", at(60), at(120), is_owners, "go".into());
+    let untold = || Err("not told".to_string());
+    let answers = vec![
+        Ok(vec![]),
+        Ok(vec![silent(false)]),
+        Ok(vec![silent(false)]),
+        Ok(vec![silent(true)]),
+        untold(),
+        Ok(vec![]),
+    ];
+    let (sent, read) = matters_streamed("since=0", answers, 4);
+    let sent = sent.iter().map(|frame| {
+        assert_eq!(frame.id, None, "it moves no cursor: {frame:?}");
+        serde_json::from_str::<Value>(&frame.data).unwrap()
+    });
+    assert_eq!(
+        sent.collect::<Vec<_>>(),
+        [
+            json!({"matters": []}),
+            json!({"matters": [silent(false).json()]}),
+            json!({"matters": [silent(true).json()]}),
+            json!({"matters": []}),
+        ]
+    );
+    // By the time since the page set out, since a read comes a little later than the stream asks for it.
+    for (nth, &after) in (0..).zip(&read) {
+        assert!(after >= Duration::from_millis(200) * nth, "{read:?}");
+    }
+
+    // The first answer that can be told is the one a page is sent, when none could be as it connected.
+    let (sent, _) = matters_streamed("since=0", vec![untold(), Ok(vec![])], 1);
+    assert_eq!(sent[0].data, r#"{"matters":[]}"#);
+}
+
+/// A STREAM OF ANOTHER PROJECT CARRIES NO MATTERS (spec 322): one asked with `?instance=` is sent none
+/// and none is read, while one that names no project in it is the dash's own.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_asked_for_another_project_carries_no_matters() {
+    for (query, count) in [("since=0&instance=other", 0), ("since=0&instance=", 1)] {
+        let (_, read) = matters_streamed(query, vec![Ok(vec![])], count);
+        assert_eq!(read.is_empty(), count == 0, "{query}");
+    }
+}
+
 // --- Spec 94, criterion 3's own round-2 fix: THE STREAM's retained-window guard
 // (adj-u94c3-r2-verdict-reject-retained-window-gap-refetch) ---
 
@@ -1177,7 +1320,8 @@ fn recorded_in(frames: &[Frame]) -> Vec<(u64, String, String)> {
 /// The frames of records that come over `stream` before it next says that it is open.
 fn until_a_heartbeat(stream: &mut impl BufRead) -> Vec<Frame> {
     let frames = std::iter::from_fn(|| read_frame(stream));
-    frames.take_while(|f| f.event != "heartbeat").collect()
+    let frames = frames.take_while(|f| f.event != "heartbeat");
+    frames.filter(|f| f.event == "event").collect()
 }
 
 /// The list of agents the dash at `served` gives, without what the time of asking puts in it.

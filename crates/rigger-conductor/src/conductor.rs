@@ -25,7 +25,7 @@ use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
 use crate::ledger::{
-    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX,
+    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
     STATUS_DOOR_CHECKS_START,
 };
 use crate::liveness;
@@ -294,8 +294,8 @@ pub const META_ESCALATION_REASON: &str = "escalation_reason";
 /// lane, never the unit's terminal state.
 const STATUS_SPECULATION_CANCELLED: &str = "speculation-cancelled";
 
+use crate::metrics::STATUS_MEETING_SETTLED;
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
-use crate::metrics::{STATUS_CHECKS_START, STATUS_MEETING_SETTLED};
 
 use crate::ledger::STATUS_REVIEW_TIER;
 /// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103,

@@ -26,7 +26,7 @@ use rigger_domain::test_cases;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{blocker, ledger, metrics, progress, run};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_driver::{driver, sidecar};
+use rigger_driver::{driver, matters, sidecar};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::grounder;
 #[cfg(any(feature = "store", not(feature = "core")))]

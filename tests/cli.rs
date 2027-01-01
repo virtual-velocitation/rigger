@@ -30406,8 +30406,8 @@ fn status_json_appends_no_dashboard_entry_when_none_was_ever_recorded() {
 /// here. This seeds one real in-flight spawn (a `SpawnRequested` with no matching result, the
 /// exact frontier shape `progress::consolidate` reads) alongside a recorded dash URL a real
 /// `rigger dash` answers on, and proves: the array keeps EXACTLY the agent entry's fields
-/// untouched, the dashboard object is the one APPENDED entry, and a lookup by id finds the
-/// agent - never the dashboard object, which
+/// untouched, the dashboard object is APPENDED once after it and the run's one matter after that
+/// (spec 322), and a lookup by id finds the agent - never the dashboard object, which
 /// carries no `id` at all.
 #[test]
 fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
@@ -30438,11 +30438,17 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
     let arr = json_value
         .as_array()
         .unwrap_or_else(|| panic!("`--json` must print a bare array; stdout:\n{json_out}"));
+    let told_by = |entry: &serde_json::Value| {
+        let keys = ["id", "dashboard", "kind"].into_iter();
+        keys.filter(|key| entry.get(key).is_some()).collect()
+    };
+    let told: Vec<Vec<&str>> = arr.iter().map(told_by).collect();
     assert_eq!(
-        arr.len(),
-        2,
-        "one real in-flight agent plus one appended dashboard entry, never fewer or more \
-         (a corrupting append would drop or duplicate an entry); stdout:\n{json_out}"
+        told,
+        [["id"], ["dashboard"], ["kind"]],
+        "one real in-flight agent, one appended dashboard entry and the matter of a run with no \
+         driver, never fewer or more (a corrupting append would drop or duplicate an entry); \
+         stdout:\n{json_out}"
     );
 
     // A lookup by id must find the REAL agent entry, with its fields untouched by the append, and it must
@@ -30471,8 +30477,8 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
         "the real agent entry must never carry a `dashboard` key; stdout:\n{json_out}"
     );
 
-    // The dashboard entry itself: present, carries the serving url, and is the one OTHER
-    // array element (never confusable with the agent entry above - neither key overlaps).
+    // The dashboard entry itself: present, carries the serving url, and is never confusable with
+    // the agent entry above - neither key overlaps.
     let dashboard = arr
         .iter()
         .find(|a| a.get("dashboard").is_some())
@@ -30540,6 +30546,7 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
     assert_eq!(doing, [STARTING, "reading conductor.rs"], "{text}");
     let activity = |agents: &serde_json::Value| -> serde_json::Value {
         (agents.as_array().unwrap().iter())
+            .filter(|entry| entry.get("id").is_some())
             .map(|agent| json!([agent["id"], agent["latest_activity"]]))
             .collect()
     };

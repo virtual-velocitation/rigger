@@ -1,7 +1,9 @@
 use super::*;
 use rigger::eventstore::utc;
 use rigger::labels::Label;
+use rigger::matters::{self, Matter};
 use rigger::obligations;
+use rigger::operator_lines::{NOTHING_NEEDS_YOU, NOT_YOURS_YET};
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
@@ -9,6 +11,7 @@ use rigger_domain::run::accounts::{self, Checked, Closing};
 use rigger_domain::run::landing::{self, Landing, Shown};
 use rigger_domain::watch::DASH_SAYS_WRONG;
 use rigger_process::host::{clone_is_gone, is_this_machine};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
@@ -240,7 +243,10 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 /// run-stream milestone, the latest progress report, and the liveness-marker age it reads in
 /// Rust here (so no consumer stats a file) - into one view: what each agent is at, what it is
 /// doing, how long since its last activity and heartbeat, and how long since its last store
-/// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline, and beside it the record of a clone set to
+/// event (the blackout this closes). Beside that view it says what has stopped or waits in the run and who
+/// has it, its matters ([`matters::of`], spec 322): under what needs the owner once a matter is his, and in
+/// a section of their own until then. `--json` prints the machine shape the dash also consumes, the
+/// matters after it; `--line` prints ONLY the core's one-line statusline, and beside it the record of a clone set to
 /// another than its own ([`on_its_record`]; spec 94, criterion 5 -
 /// the same command `rigger setup` registers as the editor's status bar); the default is a
 /// readable table. Read-only over the run store, the separate progress store, and the
@@ -374,18 +380,18 @@ fn status_over(
     };
 
     // Liveness ages: rigger stats each in-flight spawn's marker IN RUST here. The configured
-    // remediation bound is read from the SAME config (via the shared `scratch_defaults`, spec
+    // remediation bound is read from the SAME config (via the shared `workflow_defaults`, spec
     // 83 criterion 2 round 2): the current-blocker classifier's `#n/max` line names it for a
     // failure carrying no stamped bound, and the bound the conductor stamped (the one it
     // escalates that unit at) for every other. An age reads through the run's hold intervals, so an
     // age read after a released hold counts only the time outside it and a held spawn never
     // reads as a dead one (spec 105 LIVENESS).
-    let (workdir, max_retries) = scratch_defaults(loc);
+    let (defaults, _) = workflow_defaults(loc);
     let wave = spawn::step_result(run_events)?.wave;
     let liveness_ages: std::collections::HashMap<String, u64> = liveness_ages_for_wave(
         run_events,
-        &loc.repo_root(),
-        &workdir,
+        &root,
+        &defaults.workdir,
         &run_id,
         &wave,
         now,
@@ -407,32 +413,7 @@ fn status_over(
     let dash_marker = dash::DashMarker::read(Path::new(&loc.file(DASH_MARKER_FILE)));
     let dash_status = dash::dash_status(recorded_dash_url(loc), dash_marker, dash::dash_answer_on);
 
-    if json {
-        // The dashboard truth is APPENDED to the in-flight-agent array rather than wrapping
-        // it in a new top-level shape: a consumer that looks an agent up by `id` reads the
-        // top level as a bare array, so it MUST stay one.
-        // Absent (nothing ever recorded) appends nothing, so a project with no dash history
-        // gets byte-identical `--json` output to before this criterion; the appended object
-        // carries no `id` field, so it can never collide with a real spawn id.
-        let mut value = serde_json::to_value(&view)?;
-        if let (Some(arr), Some(dashboard)) = (value.as_array_mut(), dash_status_json(&dash_status))
-        {
-            arr.push(dashboard);
-        }
-        println!("{}", serde_json::to_string(&value)?);
-        return Ok(());
-    }
-
-    // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
-    // current run, and every run's questions for what a piece waiting for its questions
-    // waits on, spec 202, and which are open about the run's spec, spec 231) - unit
-    // statuses, the current-blocker lines (the SAME shared classifier the dashboard also
-    // renders, spec 19a), the needs-you dock, the statusline, the run's open hold (spec 105)
-    // and its name (spec 308) - so `rigger status` prints exactly what the future console page will render from the
-    // identical stream, never a second, independently-composed copy of any of the six. Computed
-    // even when no agent is parked, so an escalated unit (which has no live
-    // spawn) is still surfaced.
-    let console_state = console::fold(&read, max_retries, Path::new(&root))?;
+    let state = ledger::project(run_events)?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
     // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
@@ -452,33 +433,64 @@ fn status_over(
     let landings = Landings::default();
     // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
     // it from git, which this only asks: `rigger watch` is what records one.
-    let landing = landing::of(
-        run_events,
-        || {
-            over_the_run_store_at(loc, selection, |store| {
-                Ok(runscope::read_decisions(store, conductor::STREAM)?)
-            })
-        },
-        || {
-            let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
-            landings.shown(&root, run_events, as_of)
-        },
-    )?;
+    let shown = || landings.shown_as_of(&root, run_events);
+    let decisions = || {
+        over_the_run_store_at(loc, selection, |store| {
+            Ok(runscope::read_decisions(store, conductor::STREAM)?)
+        })
+    };
+    let landing = landing::of(run_events, decisions, shown)?;
     let on_record = || matches!(landing, Landing::Found(_));
-    let release_lines = release_ready_lines(
-        run_events,
+    let release = state.release_ready(
         &run_branch_at(Some(&root), run_events),
         &release_base,
         || landings.to_land(&root, run_events, &release_base, on_record),
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
 
+    // The run's matters (spec 322), from the same reads: what has stopped in it or waits, who has it and
+    // when it becomes the owner's. Git is asked what it shows only of a run that is handed over.
+    let handed_over = release.as_ref().map(|release| (release, shown()));
+    let handed_over = handed_over
+        .as_ref()
+        .map(|(release, shown)| (*release, shown));
+    let waiting = rigger::questions::waiting(&read);
+    let matters = matters_of(loc, run_events, &prog_events, &waiting, handed_over, now)?;
+
+    if json {
+        // The dashboard truth is APPENDED to the in-flight-agent array rather than wrapping
+        // it in a new top-level shape: a consumer that looks an agent up by `id` reads the
+        // top level as a bare array, so it MUST stay one.
+        // Absent (nothing ever recorded) appends nothing, so a project with no dash history
+        // gets byte-identical `--json` output to before this criterion; the appended object
+        // carries no `id` field, so it can never collide with a real spawn id. Each matter is
+        // appended after it, an object with no `id` either.
+        let mut value = serde_json::to_value(&view)?;
+        if let Some(arr) = value.as_array_mut() {
+            arr.extend(dash_status_json(&dash_status));
+            arr.extend(matters.iter().map(Matter::json));
+        }
+        println!("{}", serde_json::to_string(&value)?);
+        return Ok(());
+    }
+
+    // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
+    // current run, and every run's questions for what a piece waiting for its questions
+    // waits on, spec 202, and which are open about the run's spec, spec 231) - unit
+    // statuses, the current-blocker lines (the SAME shared classifier the dashboard also
+    // renders, spec 19a), the needs-you dock, the statusline, the run's open hold (spec 105)
+    // and its name (spec 308) - so `rigger status` prints exactly what the future console page will render from the
+    // identical stream, never a second, independently-composed copy of any of the six. Computed
+    // even when no agent is parked, so an escalated unit (which has no live
+    // spawn) is still surfaced.
+    let console_state = console::fold(&read, defaults.max_retries, Path::new(&root))?;
+
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
     // The hold's detail follows, each line indented: what whoever resolves it reads first.
     if let Some(hold) = &console_state.hold {
-        let latest_beat = rigger::liveness::beat_times(&prog_events).last().copied();
-        println!("{}", held_line(hold, latest_beat, now));
+        let last_beat = rigger::liveness::beat_times(&prog_events).last().copied();
+        println!("{}", held_line(hold, last_beat, now));
         for line in hold.latest.detail.lines() {
             println!("  {line}");
         }
@@ -493,7 +505,6 @@ fn status_over(
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
-    let state = ledger::project(run_events)?;
     if let Some(line) = relaunch::stopped_relaunch_line(&loc.dir, &state) {
         println!("{line}");
     }
@@ -537,17 +548,27 @@ fn status_over(
         }
     }
 
-    // The dock's needs-you section (spec 93, criterion 4): every CURRENT outstanding
-    // condition an operator must act on, from `console::fold`'s own dock - printed even when
-    // empty, with the design's own reassurance line (spec 93 Design, "6.8"), so a quiet run
-    // never leaves an operator wondering whether the check ran at all.
+    // The needs-you section: every CURRENT outstanding condition an operator must act on, from
+    // `console::fold`'s own dock (spec 93, criterion 4), then each matter that is the owner's (spec
+    // 322) - printed even when empty, with the design's own reassurance line (spec 93 Design, "6.8"),
+    // so a quiet run never leaves an operator wondering whether the check ran at all. Every other
+    // matter stands in a section of its own.
+    let (yours, others): (Vec<Matter>, Vec<Matter>) =
+        matters.into_iter().partition(|matter| matter.due.is_owners);
+    let mut needs_you = console_state.dock.lines();
+    needs_you.extend(yours.iter().flat_map(Matter::lines));
     println!("needs you:");
-    if console_state.dock.needs_you.is_empty() {
-        println!("  Nothing needs a human right now. Walk away - you will be tapped.");
-    } else {
-        for line in console_state.dock.lines() {
-            println!("  {line}");
-        }
+    if needs_you.is_empty() {
+        println!("  {NOTHING_NEEDS_YOU}");
+    }
+    for line in needs_you {
+        println!("  {line}");
+    }
+    if !others.is_empty() {
+        println!("{NOT_YOURS_YET}");
+    }
+    for line in others.iter().flat_map(Matter::lines) {
+        println!("  {line}");
     }
 
     if !console_state.blockers.is_empty() {
@@ -573,10 +594,39 @@ fn status_over(
         println!("{line}");
     }
     // Non-empty only when the run is done and its work not landed; the hand-over comes last.
-    for line in &release_lines {
+    for line in release.iter().flat_map(|release| release.lines()) {
         println!("{line}");
     }
     Ok(())
+}
+
+/// The matters at `now` ([`matters::of`], spec 322) of the run whose records are `events`, the current
+/// one of the project whose store is at `loc`: what `rigger status` lists and the console's dock is
+/// sent. `progress` is that run's progress, `waiting` what its pieces wait on, and `release` its
+/// hand-over where it has one, with what git shows of its work. When each agent's marker was touched,
+/// the times the project allows and what sets the run going are read here, and no lock is taken.
+pub(super) fn matters_of(
+    loc: &StoreLocation,
+    events: &[Event],
+    progress: &[Event],
+    waiting: &BTreeMap<String, rigger::questions::Waiting>,
+    release: Option<(&ledger::ReleaseReady, &Shown)>,
+    now: SystemTime,
+) -> Result<Vec<Matter>, serde_json::Error> {
+    let (defaults, _) = workflow_defaults(loc);
+    let marker_root = marker_root(&loc.repo_root(), &defaults.workdir);
+    let run = runscope::current_run_id(events).unwrap_or_default();
+    let wave = spawn::step_result(events)?.wave;
+    matters::of(&matters::Reading {
+        events,
+        waiting,
+        now,
+        touched: &rigger::liveness::marker_touches(events, &marker_root, &run, &wave),
+        beats: &rigger::liveness::beat_times(progress),
+        release,
+        way_on: &relaunch::way_on(&loc.dir, &ledger::project(events)?),
+        allowed: config::AllowedTimes::of(&defaults),
+    })
 }
 
 /// What `rigger status` says each piece of the run of `events`, which fold to `state`, changed (spec
@@ -719,29 +769,6 @@ pub(crate) fn held_line(
         fmt_duration(held_for),
         hold.reason()
     )
-}
-
-/// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done or has a deferred gate still to pass, and for any other that
-/// `to_land` answers `None` for, its work landed (specs 206 and 311), asked only of a run otherwise
-/// ready; else the summary naming the run branch, the release-target
-/// base, the integrated-unit count, the exact commands that land it, and the open `questions` about the run's
-/// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
-/// without a store and renders identically wherever it is surfaced - the single authority is
-/// [`ledger::RunState::release_ready`] + [`ledger::ReleaseReady::lines`], never a second
-/// derivation. A projection hiccup yields no lines rather than failing the status read.
-fn release_ready_lines(
-    run_events: &[Event],
-    run_branch: &str,
-    base: &str,
-    to_land: impl FnOnce() -> Option<HandOver>,
-    questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
-) -> Vec<String> {
-    ledger::project(run_events)
-        .ok()
-        .and_then(|rs| rs.release_ready(run_branch, base, to_land, questions))
-        .map(|rr| rr.lines())
-        .unwrap_or_default()
 }
 
 /// `rigger watch [--interval <s>] [--once] [--notices]` (spec 69, criterion 2): the
@@ -1297,13 +1324,25 @@ mod tests {
         Some(HandOver::PullRequest)
     }
 
+    /// The lines `rigger status` prints of the hand-over of the run of `events`, none without one.
+    fn release_ready_lines(
+        events: &[Event],
+        run_branch: &str,
+        base: &str,
+        to_land: impl FnOnce() -> Option<HandOver>,
+        questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
+    ) -> Vec<String> {
+        let run = ledger::project(events).unwrap();
+        let release = run.release_ready(run_branch, base, to_land, questions);
+        release.map_or_else(Vec::new, |release| release.lines())
+    }
+
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
     /// NOT done, and a done one whose work has landed (specs 206 and 311), surfaces no release-ready
-    /// signal, and only of a done one is it asked whether it has. Proven over the production render seam
-    /// (`release_ready_lines`) `cmd_status` prints, so the surface cannot silently drift from
-    /// the one authority.
+    /// signal, and only of a done one is it asked whether it has. Proven over the one authority
+    /// `cmd_status` prints, [`ledger::RunState::release_ready`] and [`ledger::ReleaseReady::lines`].
     ///
     /// Spec 82, criterion 1 (the status handoff is unique): the PR command is the two-command
     /// unique-head flow - the head derived from the run's OWN RunStarted (spec stem +

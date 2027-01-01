@@ -1,6 +1,7 @@
 use super::*;
 use rigger::claude_push::ClaudePush;
 use rigger::eventstore::{connected_at_once, redact_conn};
+use rigger::matters::Matter;
 use rigger::message_store::HeldMessages;
 use rigger::messages::{notice, Conversation, HostPush, Sought};
 use rigger_domain::code_view::{Tests, ViewFilter};
@@ -12,8 +13,10 @@ use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
 use rigger_process::host::clone_is_gone;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
 /// and its production default. The crate's own integration test sets the env small so the
@@ -295,25 +298,36 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // How a done run's work is landed (spec 231), or none once it has (specs 206 and 311), judged in
-    // the selected instance's own repository and record, never the dash's; asked only of a run ready
-    // to merge.
-    let to_land_provider = {
+    // How a done run of the dash's own project is landed (spec 231), or none once it has (specs 206 and
+    // 311), judged in its repository and record; asked only of a run ready to merge.
+    let landings = Arc::new(Landings::default());
+    let own_to_land = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
-        let registry_dir = registry_dir.clone();
         let root = loc.repo_root();
-        let landings = Landings::default();
-        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
+        let landings = Arc::clone(&landings);
+        Arc::new(move |events: &[Event], base: &str| {
             let decisions = decisions_since_the_start(events);
+            landings.to_land(&root, events, base, || {
+                on_record(events, || {
+                    dash_read_decisions(&events_db, &identity, &decisions)
+                })
+            })
+        })
+    };
+
+    // The same of a run of the selected instance, judged in that one's repository and record.
+    let to_land_provider = {
+        let registry_dir = registry_dir.clone();
+        let (landings, own_to_land) = (Arc::clone(&landings), Arc::clone(&own_to_land));
+        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => landings.to_land(&root, events, base, || {
-                    on_record(events, || {
-                        dash_read_decisions(&events_db, &identity, &decisions)
+                DashAttach::Local => own_to_land(events, base),
+                DashAttach::Instance(inst) => {
+                    let decisions = decisions_since_the_start(events);
+                    landings.to_land(&inst.root, events, base, || {
+                        on_record(events, || dash_attach_read(&inst, &decisions))
                     })
-                }),
-                DashAttach::Instance(inst) => landings.to_land(&inst.root, events, base, || {
-                    on_record(events, || dash_attach_read(&inst, &decisions))
-                }),
+                }
                 DashAttach::Empty => Some(HandOver::PullRequest),
             }
         }
@@ -377,6 +391,20 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |sought: &Sought, at: Option<Position>| {
             let (root, held) = (Path::new(&root), &mut held.borrow_mut());
             dash_read_messages(&events_db, &identity, root, held, sought, at)
+                .map_err(|e| e.to_string())
+        }
+    };
+
+    // The matters of that project's current run (spec 322), as `rigger status` lists them, over the run
+    // the console's stream read: git, the record of its landing, its agents' markers, the workflow and
+    // the step lock's file are read only when the stream asks.
+    let matters_provider = {
+        let (loc, base) = (loc.clone(), release_base.clone());
+        move |events: &[Event],
+              progress: &[Event],
+              waiting: &BTreeMap<String, rigger::questions::Waiting>| {
+            let to_land = |base: &str| own_to_land(events, base);
+            dash_matters(&loc, &landings, &base, events, progress, waiting, to_land)
                 .map_err(|e| e.to_string())
         }
     };
@@ -540,6 +568,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 places_provider,
                 room_provider,
                 messages_provider,
+                matters_provider,
                 record_provider,
                 max_retries,
                 run_branch_at,
@@ -765,6 +794,33 @@ fn decisions_since_the_start(
 ) -> impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error> {
     let from = runscope::current_run_start(run).map_or(0, |start| start.revision);
     move |store| runscope::read_decisions_from(store, conductor::STREAM, from)
+}
+
+/// The matters, now, of the run whose records are `events`, the current one of the dash's own project,
+/// whose store is at `loc` ([`matters_of`]): its `progress` and what its pieces wait on are `waiting`.
+/// Once it is done it is handed over as `rigger status` hands it over, on the base it recorded or else
+/// `base`, by the way `to_land` answers for that base, or not at all where it answers none.
+fn dash_matters(
+    loc: &StoreLocation,
+    landings: &Landings,
+    base: &str,
+    events: &[Event],
+    progress: &[Event],
+    waiting: &BTreeMap<String, rigger::questions::Waiting>,
+    to_land: impl FnOnce(&str) -> Option<HandOver>,
+) -> Result<Vec<Matter>, serde_json::Error> {
+    let root = loc.repo_root();
+    let base = runscope::current_run_base(events).unwrap_or_else(|| base.to_string());
+    let release = ledger::project(events)?.release_ready(
+        &run_branch_at(Some(&root), events),
+        &base,
+        || to_land(&base),
+        // No matter says what is open about the run's spec.
+        || None,
+    );
+    let shown = release.map(|release| (release, landings.shown_as_of(&root, events)));
+    let shown = shown.as_ref().map(|(release, shown)| (release, shown));
+    matters_of(loc, events, progress, waiting, shown, SystemTime::now())
 }
 
 /// `read` over the log at `events_db` under `identity`, of the dash's own project. An absent log

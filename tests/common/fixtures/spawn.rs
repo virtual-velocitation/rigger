@@ -22,6 +22,18 @@ pub fn test_request(
     }
 }
 
+/// The request of the spawn `id`, of the unit its id names, every other field empty.
+pub fn requested_spawn(id: &str) -> Event {
+    let request = SpawnRequest {
+        id: id.to_string(),
+        unit: rigger_domain::spawn::unit_of(id)
+            .unwrap_or_default()
+            .to_string(),
+        ..SpawnRequest::default()
+    };
+    request.to_event().unwrap()
+}
+
 /// The spawn host a test's spawns carry: the one test-side spelling of the struct the production
 /// resolver `hooks::resolve_spawn_host` returns, with the grep-guard off, over a checkout holding
 /// exactly the [`OPERATOR_HELPER_COPIES`] and declaring no specs location, so its producer output
