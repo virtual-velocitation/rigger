@@ -29,6 +29,8 @@ pub mod hold_controller;
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod replay_keys;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod room;
 /// The per-run verdict key and the MAC every gate verdict the driver records carries.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod verdict_mac;

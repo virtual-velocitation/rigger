@@ -232,6 +232,15 @@ pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
     std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
 }
 
+/// Have the turn `turn` of `seat` under the critique stub in `work`, counted from 0 over every session of
+/// the seat, leave the file `path` holding `holds` in its session's working directory.
+pub fn critique_stub_leaves(work: &Path, seat: &str, turn: usize, path: &str, holds: &str) {
+    let leaves = work.join("bin").join("leaves").join(seat);
+    let left = leaves.join(turn.to_string()).join(path);
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(left, holds).unwrap();
+}
+
 /// How many sessions of the critique stub under `work` were started.
 pub fn critique_stub_spawns(work: &Path) -> usize {
     std::fs::read_to_string(work.join("bin").join(CRITIQUE_SPAWNS))
@@ -257,13 +266,23 @@ pub fn critique_stub_given(work: &Path, seat: &str, turn: usize) -> String {
     message["message"]["content"].as_str().unwrap().to_string()
 }
 
+/// Which of the `known` words `said` holds, in the order it holds them.
+pub fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
+    let held = known
+        .iter()
+        .filter_map(|words| Some((said.find(words)?, *words)));
+    let mut held: Vec<(usize, &str)> = held.collect();
+    held.sort_unstable();
+    held.into_iter().map(|(_, words)| words).collect()
+}
+
 /// The critique stub's hold, which stops each turn before it replays while it stands, and the
 /// record a session writes once it is held.
 const CRITIQUE_HOLD: &str = "critique-hold";
 const CRITIQUE_HELD: &str = "critique-held";
 
-/// A hold on turns of the critique stub: a turn it stops leaves its mark and waits until the hold is
-/// released.
+/// A hold on turns of the critique stub: a turn it stops leaves its session's pid as its mark and waits until
+/// the hold is released.
 pub struct StubHold {
     hold: PathBuf,
     held: PathBuf,
@@ -273,13 +292,22 @@ impl StubHold {
     /// Wait until a turn is held.
     pub fn await_held(&self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !self.held.exists() {
+        while self.pid().is_none() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no critique turn was held"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The process the hold stops, once one is.
+    pub fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.held)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     /// Release the hold: a turn it holds goes on, and no later one is stopped.

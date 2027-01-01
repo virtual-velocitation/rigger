@@ -486,7 +486,8 @@ impl FailureRuleDef {
 /// form sets the keys `lenses` (parallel), `adversary` (refutes the lenses) and `adjudicator`
 /// (the neutral verdict that gates integration), each optional, and runs them in that canonical
 /// order; the LIST form sets `steps` and runs its entries in the order they are declared, at
-/// most one adjudicator step and that one last ([`Self::validate_steps`]).
+/// most one adjudicator step and that one last ([`Self::validate_steps`]). A panel that says it is a
+/// meeting ([`Self::meeting`]) runs no sequence: the steps name who sits in it and who decides.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewPanel {
@@ -516,6 +517,12 @@ pub struct ReviewPanel {
     /// panel reads its own, so a `tiers` light panel that leaves it out re-runs every member.
     #[serde(default)]
     pub later_rounds: LaterRounds,
+    /// Whether the review is a MEETING (spec 234): the agents of the lens and adversary steps talk
+    /// with the unit's builder until none of them has anything to add, and the adjudicator is called
+    /// only for what they cannot settle. Each panel reads its own, so a `tiers` light panel that
+    /// leaves it out runs its steps. A panel that is none is written with no such key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meeting: bool,
 }
 
 /// The members of a panel a LATER review round of a unit re-runs: a round whose unit an earlier
@@ -688,6 +695,11 @@ impl ReviewPanel {
         }
     }
 
+    /// Whether a unit reviewed on this panel is reviewed in a meeting, at whichever tier.
+    pub fn holds_a_meeting(&self) -> bool {
+        self.meeting || self.depth().is_some_and(|depth| depth.light.meeting)
+    }
+
     /// Whether one of this panel's [`Self::steps`] is an adjudicator step.
     fn has_adjudicator_step(&self) -> bool {
         adjudicator_positions(&self.steps()).next().is_some()
@@ -738,9 +750,9 @@ impl ReviewPanel {
         first_seen(ids)
     }
 
-    /// Refuse a panel, or its light panel, whose declaration breaks the rules of a step sequence,
-    /// with a bare message opening on the panel's scope (`review`, `review.tiers.light`) that
-    /// the caller prefixes with where the panel sits.
+    /// Refuse a panel, or its light panel, whose declaration breaks the rules of a step sequence or
+    /// of a meeting ([`Self::validate_meeting`]), with a bare message opening on the panel's scope
+    /// (`review`, `review.tiers.light`) that the caller prefixes with where the panel sits.
     pub fn validate_steps(&self) -> Result<(), String> {
         self.validate_steps_under("review")
     }
@@ -798,12 +810,37 @@ impl ReviewPanel {
                 ));
             }
         }
+        self.validate_meeting(&steps)
+            .map_err(|m| format!("{scope} sets meeting and {m}"))?;
         match self.depth() {
             Some(depth) => depth
                 .light
                 .validate_steps_under(&format!("{scope}.tiers.light")),
             None => Ok(()),
         }
+    }
+
+    /// Refuse this panel of `steps` where it is a meeting ([`Self::meeting`]) nobody could hold: one
+    /// with no reviewer to talk to the builder, one with no adjudicator to decide what the room cannot
+    /// settle, or one that picks the members a later round asks again.
+    fn validate_meeting(&self, steps: &[ReviewStep]) -> Result<(), &'static str> {
+        if !self.meeting {
+            return Ok(());
+        }
+        if steps.iter().all(|step| step.adjudicator().is_some()) {
+            return Err(
+                "names no lens and no adversary: a meeting needs a reviewer to talk to the builder",
+            );
+        }
+        if step_adjudicator(steps).is_none() {
+            return Err(
+                "names no adjudicator: a meeting needs one to decide what its room cannot settle",
+            );
+        }
+        if self.later_rounds == LaterRounds::Finders {
+            return Err("later_rounds: finders: every reviewer of a meeting sits in the next one");
+        }
+        Ok(())
     }
 
     /// Validate the depth policy's structural invariant: the gating verdict is mandatory

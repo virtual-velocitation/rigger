@@ -807,6 +807,12 @@ pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
 /// wins. Not a [`Status`]: it leaves the unit's as it was.
 pub const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
+/// The `UnitStatus.status` token of the mark that a group counts the lane at its `attempt` lost with
+/// its meeting ended and nobody having ruled on it (spec 234): on a gate its builder had no ask left to
+/// mend, or on a change of its builder's that git refused. Its review is over for the claims made in it
+/// ([`crate::questions::asked`]), and it is no reject, so no fold counts one. Not a [`Status`]: it leaves
+/// the unit's as it was.
+pub const STATUS_SPECULATION_UNJUDGED: &str = "speculation-unjudged";
 /// The `UnitStatus.status` tokens of the marks around the checks a check-in starts with, on the
 /// merged tree, before its writer (spec 310): the one that starts them and the one that ends them
 /// ([`Unit::first_checks`]). Neither is a [`Status`]: each leaves the unit's as it was.

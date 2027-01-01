@@ -6,7 +6,8 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended, the composed system prompt's heading, the
+//! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
+//! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
@@ -179,6 +180,120 @@ pub const SEAT_DECISION: &str = "\n- The author's decision, as it was recorded: 
 /// `{spec_text}`.
 pub const SEAT_SPEC: &str =
     "The spec on the table, `{spec_path}`, its text {hash}, verbatim:\n\n{spec_text}";
+
+/// FRAMING: what opens what a seat of a piece's meeting is told as it is seated (spec 234): whose seat
+/// it is, in `{seat}`, the piece in `{unit}` and every seat of the meeting, the builder's last, in
+/// `{seats}`.
+pub const ROOM_FRAMING: &str = "THE MEETING ON THIS PIECE. You hold the seat of `{seat}` in the \
+     meeting that reviews the piece `{unit}`. Its reviewers and the agent that built it talk here \
+     until no reviewer has anything to add. The seats of the meeting: {seats}. The builder's is \
+     `implementer`.\n\n";
+
+/// CONTRACT: how a reviewer takes its turn in a piece's meeting, whether the code delivers the
+/// criterion ahead of what is wrong in it (spec 234), and which of its persona's duties do not apply.
+/// The binary records its final message as its turn; [`ROOM_FORMS`] follows it.
+pub const ROOM_CONTRACT: &str = "Your first duty is to say whether the code as built delivers the \
+     piece's criterion. What a request asks of another piece is no point about this one. Only then \
+     say what is wrong in the code. Before you raise a point, ask yourself whether it is a real \
+     flaw, or a point without substance that changes nothing in what is built, and do not raise the \
+     second kind: nothing said here is kept as a note for later. A breach of the project's \
+     engineering principles is a real flaw, and so is a behaviour the criterion names that no test \
+     proves. Say each point whole and where in the code it stands, so that the builder can answer \
+     it from your words alone.\n\nWhatever your persona says, record no finding and write no \
+     verdict line in this meeting. Where the criterion itself is wrong, raise that as a question \
+     about the spec, with a claim that holds the piece, and never ask the builder to depart from \
+     the criterion.\n\nYour session stays open for the whole meeting. Every reviewer speaks, then \
+     the builder answers every point, and may change the code to do it, then every reviewer is \
+     given the others' words, that answer, what it changed and the gates' verdicts on the change, \
+     every one of them green, and speaks again. The builder alone changes the piece: what you leave \
+     in its tree is put back. Your final message of each turn is that turn: it is kept as you \
+     write it, and the others read it. ";
+
+/// CONTRACT: the three things a reviewer's turn says in a piece's meeting (spec 234), which every
+/// message that asks one for a turn ends with. The binary reads a turn that is exactly `{nothing}` as
+/// nothing of its seat's being open, one that begins `{decider}` as held for the decider and never put
+/// to the builder, and any other as a remark, which the builder is given.
+pub const ROOM_FORMS: &str = "A turn is one of three things, told apart by its words alone. Exactly \
+     `{nothing}` and nothing more: the criterion is delivered and nothing is wrong, the builder's \
+     last answer included, which also lets go of any point you held before. One that begins \
+     `{decider}`: what follows waits for the decider, who alone rules on it, and the builder is not \
+     asked about it again, so say the point whole. Use it for a point you still hold once you have \
+     heard the builder's answer, and for a fault in a piece that has already landed. Anything else \
+     is a remark, which the builder answers.\n\n";
+
+/// CONTRACT: how the builder answers in the meeting on its piece (spec 234): by changing the code or by
+/// saying why it stands. The binary commits what the turn leaves in the tree and runs the piece's gates on
+/// it before it asks anybody, and a red one comes back to the builder ([`ROOM_RED`]). Its final message
+/// is its answer and owes no hand-over line.
+pub const ROOM_ANSWERS: &str = "You built this piece. Its reviewers raise their points here and you \
+     answer each of them, by name. Where a point is right, change the code now, with the test that \
+     shows it, and say what you changed. Where it is not, say why the code stands, and where in the \
+     code or its tests that shows. Where the criterion itself is wrong, raise that as a question \
+     about the spec, and never depart from it.\n\nWhat you leave in the tree as your turn ends is \
+     committed for you, and every gate of the piece runs on it at once. A gate that is red comes \
+     back to you here, before any reviewer is asked, for you to mend. Once all of them are green \
+     every reviewer is given the change and your words and speaks again. Where a change makes the \
+     account you recorded of this piece untrue, record it again before your turn ends.\n\nYour \
+     session stays open for the whole meeting. Your final message of each turn is your answer: it \
+     is kept as you write it, every reviewer is given it, and it owes no hand-over line.\n\n";
+
+/// FRAMING: what opens the requests that stand on the spec of the piece a meeting reviews (spec 234), a
+/// [`SEAT_REQUEST`] for each after it.
+pub const ROOM_REQUESTS: &str =
+    "What was asked for, which the spec answers and this piece is a part \
+     of: each request that stands, in the order it was recorded, the words of who asked in its \
+     `request`.";
+
+/// FRAMING: what stands in the place of [`ROOM_REQUESTS`] where no request is on record (spec 234).
+pub const ROOM_NO_REQUEST: &str = "What was asked for is not on record, so judge the piece by its \
+     criterion.\n\n";
+
+/// FRAMING: what opens the words said in a piece's meeting before a seat was seated in it (spec 234), a
+/// [`ROOM_TURN`] each after it.
+pub const ROOM_RECORD: &str =
+    "What has been said in this meeting so far, in the order it was recorded:";
+
+/// FRAMING: one turn of a piece's meeting: the seat in `{seat}` and its words in `{words}`, each line of
+/// them after the first indented.
+pub const ROOM_TURN: &str = "\n- {seat}: {words}";
+
+/// FRAMING: what asks a reviewer's open session for its next turn once the builder has answered (spec
+/// 234): [`ROOM_FORMS`] follows it.
+pub const ROOM_NEXT: &str =
+    "Take your next turn: answer what you were given. Say first whether the \
+     code delivers the criterion, then what is still wrong in it. ";
+
+/// CONTRACT: what asks the builder's open session for its next answer (spec 234), as [`ROOM_ANSWERS`]
+/// told it to give one.
+pub const ROOM_ANSWER: &str =
+    "Answer each point you were given: change the code, with the test that \
+     shows it, or say why it stands.\n\n";
+
+/// CONTRACT: what gives the builder the gates its last change turned red (spec 234), a [`ROOM_RED_ROW`]
+/// each after it, ahead of [`ROOM_ANSWER`] or, in a new session, of [`ROOM_FRAMING`].
+pub const ROOM_RED: &str = "These gates are red on what your last turn left in the tree. Mend it \
+     now: no reviewer is asked until every gate of the piece is green, and where you have no turn \
+     left to mend it in, the attempt fails on them.";
+
+/// FRAMING: one red gate after [`ROOM_RED`]: its name and what it said in `{said}`, each line of it
+/// after the first indented.
+pub const ROOM_RED_ROW: &str = "\n- {said}";
+
+/// FRAMING: what opens what the builder changed since a reviewer was last asked (spec 234), ahead of the
+/// words it was not given: the piece's account where the builder told it again, the gates' verdicts on
+/// the new commit and the change itself.
+pub const ROOM_CHANGED: &str =
+    "The builder has changed the piece since you last spoke. Judge it as \
+     it is now:";
+
+/// CONTRACT: what gives the decider the conversation of a meeting that did not settle (spec 234), a
+/// [`ROOM_TURN`] each after it, and says what its verdict is on.
+pub const ROOM_DECIDER: &str = "THE MEETING ON THIS PIECE. Its reviewers and its builder, whose seat \
+     is `implementer`, talked about it and could not settle all of it, and you decide what is left. \
+     What is open is each reviewer's last word that raises a point or holds one for you, and each \
+     claim that waits for a verdict. Rule on what is open and on nothing else: what a reviewer let \
+     go of is settled. The reviewers recorded no findings, so what they hold is in their words. A \
+     reject names what the builder must change. What was said, in the order it was recorded:";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` is not an object of three
 /// strings (spec 138), the decision's id in `{id}` as its `Debug` form prints it between its
@@ -847,7 +962,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
      says so";
 
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
-/// spec's meeting is started with, in render order, then the emit guard's three obligation refusals, of a malformed `owed`
+/// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
+/// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
 /// run, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
@@ -883,6 +999,24 @@ pub fn prompt_groups() -> &'static [Group] {
             SEAT_CHANGED,
             SEAT_QUIET,
             SEAT_SPEC,
+        ],
+        "review::PieceMeeting" => [
+            ROOM_FRAMING,
+            ROOM_CONTRACT,
+            ROOM_FORMS,
+            ROOM_ANSWERS,
+            ROOM_REQUESTS,
+            SEAT_REQUEST,
+            ROOM_NO_REQUEST,
+            ROOM_RECORD,
+            SEAT_GIVEN,
+            ROOM_TURN,
+            ROOM_NEXT,
+            ROOM_ANSWER,
+            ROOM_RED,
+            ROOM_RED_ROW,
+            ROOM_CHANGED,
+            ROOM_DECIDER,
         ],
         "obligations::refuse_emit" => [
             OBLIGATION_REFUSED_SHAPE,

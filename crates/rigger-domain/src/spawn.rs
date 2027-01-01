@@ -353,6 +353,34 @@ pub fn with_retry(base: String, retry: u32) -> String {
     }
 }
 
+/// What precedes the number of the turn in the id of a turn of a piece's meeting.
+const TURN_TAIL: &str = "~turn";
+
+/// The id of the `turn`-th turn, from 1, that `role` is asked for in the meeting on `unit` at
+/// `attempt` (spec 234): a spawn of its own beside whatever else the role ran there, so the builder's
+/// turns stand beside its build. The tail follows the attempt behind the `~` a respawn's does, so every
+/// other reader of the grammar reads the turn as its role's spawn at its attempt and at no retry. Read
+/// back by [`turn_of`].
+///
+/// ```
+/// # use rigger_domain::spawn::{spawn_turn_id, ROLE_IMPLEMENTER};
+/// assert_eq!(spawn_turn_id("u", ROLE_IMPLEMENTER, 1, 2), "u/implementer#1~turn2");
+/// ```
+pub fn spawn_turn_id(unit: &str, role: &str, attempt: u32, turn: u32) -> String {
+    format!("{}{TURN_TAIL}{turn}", spawn_id(unit, role, attempt))
+}
+
+/// The turn of a piece's meeting the spawn `id` is ([`spawn_turn_id`]), `None` for any other spawn.
+///
+/// ```
+/// # use rigger_domain::spawn::turn_of;
+/// assert_eq!(turn_of("u/implementer#1~turn2"), Some(2));
+/// assert_eq!(turn_of("u/implementer#1"), None);
+/// ```
+pub fn turn_of(id: &str) -> Option<u32> {
+    id.rsplit_once(TURN_TAIL)?.1.parse().ok()
+}
+
 /// The deterministic id of a unit's first-green-wins speculation GROUP (spec 13, unit 3):
 /// the single correlation handle that ties a unit's K parallel implementer candidates
 /// together. The winner's `UnitIntegrated` and every cancelled candidate's status carry
@@ -973,6 +1001,18 @@ impl SpawnResult {
         !self.error.is_empty()
     }
 
+    /// The words this result of a turn's spawn records, or why it is no turn: the error its session
+    /// ended in, or that it ended with none.
+    pub(crate) fn words(self) -> Result<String, String> {
+        if self.is_error() {
+            Err(self.error)
+        } else if self.output.trim().is_empty() {
+            Err("its session ended with no words".to_string())
+        } else {
+            Ok(self.output)
+        }
+    }
+
     /// Whether this result is a driver-synthesized LIVENESS fault (spec 10, unit 3): it
     /// carries the [`META_LIVENESS_CLASS`] meta key. The replay driver re-parks such a
     /// result instead of answering the spawn as a charged failure, so a hung agent never
@@ -1007,6 +1047,12 @@ impl SpawnResult {
             review_step_of(spawn_role(&self.id)),
             Some((ReviewKind::Adjudicator, _))
         )
+    }
+
+    /// Whether this is a verdict its review's adjudicator gave: an adjudicator's result that is no error
+    /// and carries a verdict line ([`has_verdict_line`]), one that blames infrastructure included.
+    pub fn gives_a_verdict(&self) -> bool {
+        self.is_adjudicator() && !self.is_error() && has_verdict_line(&self.output)
     }
 
     /// Parse this ADJUDICATOR result's grown verdict line (spec 11) into its
@@ -1657,6 +1703,29 @@ mod tests {
                 adjudicator,
                 "{id}"
             );
+        }
+    }
+
+    /// A VERDICT GIVEN is an adjudicator's result with a verdict line and no error, an approve, a reject and
+    /// one that blames infrastructure alike.
+    #[test]
+    fn a_result_gives_a_verdict_by_its_role_its_line_and_its_ending_in_no_error() {
+        const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+        let (approve, judge) = (r#"{"verdict":"approve"}"#, "u/adjudicator#0~retry3");
+        let errored = SpawnResult {
+            error: "the session ended".to_string(),
+            ..SpawnResult::ok(judge, approve)
+        };
+        for (result, gives) in [
+            (SpawnResult::ok(judge, approve), true),
+            (SpawnResult::ok(judge, r#"{"verdict":"reject"}"#), true),
+            (SpawnResult::ok(judge, INFRA), true),
+            (SpawnResult::ok(judge, "The read is scoped."), false),
+            (SpawnResult::ok(judge, ""), false),
+            (errored, false),
+            (SpawnResult::ok("u/adversary#0", approve), false),
+        ] {
+            assert_eq!(result.gives_a_verdict(), gives, "{result:?}");
         }
     }
 
@@ -2344,6 +2413,49 @@ mod tests {
             assert_eq!(resolves_conflict(&id), resolves, "{id}");
         }
         assert_eq!((CONFLICT_RESOLVE_BOUND, first), (3, 4));
+    }
+
+    /// A TURN OF A PIECE'S MEETING (spec 234) is a spawn of its own: its id names the turn, and every
+    /// reader of the grammar reads it as its role's spawn at its attempt, the builder's in the room as
+    /// a builder's and never as a conflict resolver's, and a reviewer's as decided by a verdict on
+    /// that attempt or a later one. No other id names a turn.
+    #[test]
+    fn a_meeting_turns_id_names_its_turn_and_reads_as_its_roles_spawn_at_its_attempt() {
+        // (the role, the attempt, the turn, the id, whether it builds the piece)
+        let rows = [
+            (ROLE_IMPLEMENTER, 0, 1, "u1/implementer#0~turn1", true),
+            (ROLE_IMPLEMENTER, 2, 12, "u1/implementer#2~turn12", true),
+            ("lens:sdet@2", 1, 8, "u1/lens:sdet@2#1~turn8", false),
+            (ROLE_ADVERSARY, 3, 1, "u1/adversary#3~turn1", false),
+        ];
+        for (role, attempt, turn, id, builds) in rows {
+            assert_eq!(spawn_turn_id("u1", role, attempt, turn), id);
+            assert_eq!(turn_of(id), Some(turn), "{id}");
+            assert_eq!(unit_of(id), Some("u1"), "{id}");
+            assert_eq!(spawn_role(id), role, "{id}");
+            assert_eq!(unit_role_of(id), format!("u1/{role}"), "{id}");
+            assert_eq!(attempt_of(id), attempt, "{id}");
+            assert_eq!(retry_of(id), 0, "{id}");
+            assert_eq!(is_builder(id), builds, "{id}");
+            assert!(!resolves_conflict(id), "{id}");
+            let verdict = |attempt| spawn_id("u1", ROLE_ADJUDICATOR, attempt);
+            assert!(decides_review(&verdict(attempt), id), "{id}");
+            assert!(decides_review(&verdict(attempt + 1), id), "{id}");
+            let earlier = attempt.checked_sub(1).map(verdict);
+            assert!(!earlier.is_some_and(|v| decides_review(&v, id)), "{id}");
+            let next = spawn_turn_id("u1", role, attempt, turn + 1);
+            assert!(!respawns(&next, id), "{next} is a turn, no respawn");
+        }
+        for id in [
+            "u1/implementer#0",
+            "u1/adjudicator#1~retry2",
+            "u1/lens:turn2#0",
+            "u1/lens:sdet#0~turn",
+            "u1/lens:sdet#0~turnx",
+            "",
+        ] {
+            assert_eq!(turn_of(id), None, "{id:?}");
+        }
     }
 
     /// The infra rerun a review spawn's retry id is of: each owns the ids of one

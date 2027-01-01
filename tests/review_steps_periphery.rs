@@ -151,7 +151,7 @@ fn a_tiered_map_keeps_its_full_steps_and_gives_its_light_panel_its_own() {
     assert_eq!(light.steps(), [lenses(&["c"]), Adjudicator("w".into())]);
 }
 
-/// A `rigger init` project whose `defaults.review` is the list `steps` in place of the three map
+/// A `rigger init` project whose `defaults.review` is the list `steps` in place of the map
 /// keys the scaffold writes.
 fn project_reviewing_with(steps: &str) -> tempfile::TempDir {
     let project = temp_project();
@@ -161,10 +161,10 @@ fn project_reviewing_with(steps: &str) -> tempfile::TempDir {
     let (before, panel) = scaffolded
         .split_once("  review:\n")
         .expect("the scaffold declares defaults.review");
-    let after = panel
-        .splitn(4, '\n')
-        .nth(3)
-        .expect("the scaffold's panel is its three map keys");
+    let keys = panel
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("    "));
+    let after = &panel[keys.map(str::len).sum()..];
     std::fs::write(
         &workflow,
         format!("{before}  review:\n    steps: {steps}\n{after}"),
@@ -1291,6 +1291,13 @@ const SPAWN_TIMING_HEADER: &str = "  spawn timing per agent (mean / count / tota
 /// timing row as its role and its spawn count, timing's durations being the clock's.
 fn stats_read_back(root: &Path) -> (Vec<String>, Vec<(String, String)>) {
     let out = run_rigger_ok(root, &["stats"]);
+    // No meeting was held, so nothing stands between the review's counts and the gates'.
+    let mut after_review = (out.lines()).skip_while(|line| !line.starts_with("  review  "));
+    assert_eq!(
+        after_review.nth(1),
+        Some("  per-gate runs (fail = remediation):"),
+        "{out}"
+    );
     let quality = out
         .lines()
         .skip_while(|line| *line != "  review quality:")

@@ -19,9 +19,9 @@
 //! is the conductor's fault, never the API's: the decorator holds the run for the orchestrator on
 //! it ([`crate::run_store::hold_on_a_fault`], naming the spawn and its unit on the fault's first
 //! line, the size of the prompt the conductor gave it and the refusal after), for a person when the
-//! same refusal recurs after a release, and parks the spawn, recording nothing, so the drive ends with no attempt
-//! charged and no lesson, every later spawn of the drive parks on that hold too, and `rigger
-//! release` continues the run.
+//! same refusal recurs after a release, a seat of a meeting refused in a later turn among them, and
+//! parks the spawn, recording nothing, so the drive ends with no attempt charged and no lesson, every
+//! later spawn of the drive parks on that hold too, and `rigger release` continues the run.
 //! A hold it cannot write leaves the refusal to its spawn site.
 //!
 //! Four errors reach the conductor unchanged, held or not: one carrying a conductor marker, a store
@@ -39,6 +39,13 @@
 //! spawn, so it records nothing and a restart relaunches the spawn. It writes no other event but
 //! the hold on a refusal: any other hold, a release and a spawn's close each have their author. Its count of relaunches lives in memory
 //! over one supervisor's life, so a restarted supervisor starts it again.
+//!
+//! A conversation ([`AgentDriver::converse`]) is launched the same way, under its first turn's spawn id. Each
+//! later turn is given to a session at work, which launches nothing, so whoever holds the conversation waits
+//! a hold out before it asks for one ([`AgentDriver::await_release`]), as a launch waits here. An error of the
+//! session in a later turn is that turn's: it is recorded as that turn's result, or holds the run on that
+//! turn where the API refused it, and reaches whoever holds the conversation, who asks the seat anew. The
+//! first turn has ended by then, so nothing is launched again for it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,7 +53,7 @@ use std::sync::Mutex;
 
 use rigger_domain::agent::{
     failure_class, parked_spawn, store_fault, strip_failure_marker, AgentDriver, AgentFailure,
-    AgentResult, Error, SpawnOpts,
+    AgentResult, Error, Next, Room, SpawnOpts,
 };
 use serde_json::Value;
 
@@ -80,6 +87,39 @@ pub struct HeldDriver<'a> {
     parked: AtomicBool,
     /// The fault this decorator last held the run on for a spawn the API refused.
     rejected: Mutex<Option<String>>,
+}
+
+/// The turn a session is on: its spawn, and how many characters it was given for it.
+#[derive(Clone)]
+struct OnTurn {
+    id: String,
+    given: usize,
+}
+
+impl OnTurn {
+    /// The turn the spawn `id` begins on `given`.
+    fn new(id: &str, given: &str) -> Self {
+        OnTurn {
+            id: id.to_string(),
+            given: given.chars().count(),
+        }
+    }
+}
+
+/// A conversation's room, which keeps the turn its session is on as it gives each.
+struct Followed<'r> {
+    room: &'r dyn Room,
+    on: Mutex<OnTurn>,
+}
+
+impl Room for Followed<'_> {
+    fn next(&self, working: bool) -> Next {
+        let next = self.room.next(working);
+        if let Next::Turn { id, message } = &next {
+            *self.on.lock().expect("turn lock") = OnTurn::new(id, message);
+        }
+        next
+    }
 }
 
 impl<'a> HeldDriver<'a> {
@@ -127,24 +167,32 @@ impl<'a> HeldDriver<'a> {
         self.rejected.lock().expect("rejected spawn lock").take()
     }
 
-    /// Hold the run on `e`, the API's refusal of the spawn `opts` names with `prompt`, as a fault
-    /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that spawn: the
+    /// Hold the run on `e`, the API's refusal of `turn` of `unit`, as a fault
+    /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that turn's spawn: the
     /// fault's first line names the spawn and its unit, the line the same refusal recurring after a
-    /// release is told apart by, and the next the size in characters of `prompt`, saying that it leaves out
-    /// the decisions and questions `inner` tells the launch, and the refusal.
+    /// release is told apart by, so a turn of a unit's meeting, each a spawn of its own, is named there as
+    /// its seat's at its attempt. The next says which turn it is, the size in characters of what it was
+    /// given, leaving out the decisions and questions `inner` tells the launch, and the refusal.
     /// `None` when the hold cannot be written, leaving `e` to its spawn site.
-    fn park_the_refused(&self, e: &Error, prompt: &str, opts: &SpawnOpts) -> Option<Error> {
+    fn park_the_refused(&self, e: &Error, turn: &OnTurn, unit: &str) -> Option<Error> {
+        let (spawn, on) = match spawn::turn_of(&turn.id) {
+            Some(n) => {
+                let (role, attempt) = (spawn::spawn_role(&turn.id), spawn::attempt_of(&turn.id));
+                (spawn::spawn_id(unit, role, attempt), format!("turn {n}: "))
+            }
+            None => (turn.id.clone(), String::new()),
+        };
         let fault = format!(
-            "the API refused spawn {} of unit {}\na prompt of {} characters, less the decisions and questions its launch was told: {}",
-            opts.id,
-            opts.unit,
-            prompt.chars().count(),
+            "the API refused spawn {} of unit {}\n{on}a prompt of {} characters, less the decisions and questions its launch was told: {}",
+            spawn,
+            unit,
+            turn.given,
             strip_failure_marker(e)
         );
         crate::run_store::hold_on_a_fault(self.store, &fault).ok()?;
         self.parked.store(true, Ordering::SeqCst);
         *self.rejected.lock().expect("rejected spawn lock") = Some(fault);
-        Some(parked_spawn(&opts.id))
+        Some(parked_spawn(&turn.id))
     }
 
     /// The current run's slice of the log.
@@ -221,15 +269,17 @@ impl<'a> HeldDriver<'a> {
     /// the conductor for spawn `id`, as the spawn's result, so a restarted `rigger run` answers
     /// the spawn from the log with that error instead of launching it again. A park, an emit refusal and a store fault end no launched spawn, so their marked errors
     /// record nothing; neither does
-    /// an interrupted error while `id` has a relaunch owed, nor a spawn the current run never
+    /// an interrupted error while `id` `is_launched` and has a relaunch owed, where a later turn of a
+    /// conversation, which nothing launches, has none, nor a spawn the current run never
     /// parked. The write lands over no result or a liveness fault alone
     /// ([`spawn_store::record_result_unless_ended`]), never beside a result that ended the spawn.
     /// Best-effort: a failed read or write leaves `e` to reach the conductor unchanged.
-    fn record_error(&self, e: &Error, id: &str) {
+    fn record_error(&self, e: &Error, id: &str, is_launched: bool) {
         if is_parked_or_refused(e) || is_store_fault(e) {
             return;
         }
-        if is_interrupted(e)
+        if is_launched
+            && is_interrupted(e)
             && relaunch_owed(
                 &self.relaunch_counts.lock().expect("relaunch count lock"),
                 id,
@@ -245,6 +295,48 @@ impl<'a> HeldDriver<'a> {
                 self.store,
                 &spawn::SpawnResult::failed(id, e.0.clone()),
             );
+        }
+    }
+
+    /// Launch the spawn `opts` names through `inner`, once the run is not held, and again after
+    /// each error that carries across, as the module says. `on` is the turn its session is on: the
+    /// spawn's own, and past it each later one a conversation has gone on to, whose error ends the launch.
+    fn launch(
+        &self,
+        opts: &SpawnOpts,
+        on: &Mutex<OnTurn>,
+        inner: impl Fn() -> Result<AgentResult, Error>,
+    ) -> Result<AgentResult, Error> {
+        let mut relaunched = None;
+        loop {
+            self.wait_out_the_hold(&opts.id, relaunched.take())?;
+            let e = match inner() {
+                Ok(result) => {
+                    self.relaunch_counts
+                        .lock()
+                        .expect("relaunch count lock")
+                        .remove(&opts.id);
+                    return Ok(result);
+                }
+                Err(e) => e,
+            };
+            let turn = on.lock().expect("turn lock").clone();
+            let is_launched = turn.id == opts.id;
+            if is_rejected(&e) {
+                if let Some(parked) = self.park_the_refused(&e, &turn, &opts.unit) {
+                    return Err(parked);
+                }
+            } else if is_launched && self.carries_across(&e, &opts.id) {
+                if self.try_spend_relaunch(&opts.id) {
+                    relaunched = Some(e);
+                    continue;
+                }
+                let e = past_the_bound(&e, &opts.id);
+                self.record_error(&e, &opts.id, is_launched);
+                return Err(e);
+            }
+            self.record_error(&e, &turn.id, is_launched);
+            return Err(e);
         }
     }
 }
@@ -279,39 +371,26 @@ impl AgentDriver for HeldDriver<'_> {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
-        let mut relaunched = None;
-        loop {
-            self.wait_out_the_hold(&opts.id, relaunched.take())?;
-            match self.inner.spawn(agent, prompt, opts, emit) {
-                Err(e) if is_rejected(&e) => match self.park_the_refused(&e, prompt, opts) {
-                    Some(parked) => return Err(parked),
-                    None => {
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
-                },
-                Ok(result) => {
-                    self.relaunch_counts
-                        .lock()
-                        .expect("relaunch count lock")
-                        .remove(&opts.id);
-                    return Ok(result);
-                }
-                Err(e) if self.carries_across(&e, &opts.id) => {
-                    if self.try_spend_relaunch(&opts.id) {
-                        relaunched = Some(e);
-                    } else {
-                        let e = past_the_bound(&e, &opts.id);
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
-                }
-                Err(e) => {
-                    self.record_error(&e, &opts.id);
-                    return Err(e);
-                }
-            }
-        }
+        let on = Mutex::new(OnTurn::new(&opts.id, prompt));
+        self.launch(opts, &on, || self.inner.spawn(agent, prompt, opts, emit))
+    }
+
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        let on = Mutex::new(OnTurn::new(&opts.id, prompt));
+        let room = Followed { room, on };
+        self.launch(opts, &room.on, || {
+            self.inner.converse(agent, prompt, opts, &room)
+        })
+    }
+
+    fn await_release(&self, id: &str) -> Result<(), Error> {
+        self.wait_out_the_hold(id, None)
     }
 }
 
@@ -323,7 +402,7 @@ mod tests {
 
     use rigger_domain::agent::{
         launch_interrupted, no_result_error, parked_spawn, store_fault, strip_failure_marker,
-        AgentDriver, AgentFailure, AgentResult, Error, SpawnOpts, API_UNSTABLE,
+        AgentDriver, AgentFailure, AgentResult, Error, Next, Room, SpawnOpts, API_UNSTABLE,
         EMIT_REFUSED_MARKER,
     };
     use serde_json::Value;
@@ -337,12 +416,15 @@ mod tests {
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_RESULT};
     use crate::test_support::{
         agent, conductor_fault_hold, ev, held_event, holds_in, implementer_opts, no_emit,
-        placed_positions, released_event, run_started, spawn_result_rows, ReadsFailWhenArmed,
+        placed_positions, released_event, run_started, spawn_result_rows, OneMoreTurn,
+        ReadsFailWhenArmed,
     };
 
     /// The spawn each row launches, and a second spawn id for the rows the bound keeps apart.
     const ID: &str = "solo/implementer#0";
     const SIBLING: &str = "other/implementer#0";
+    /// The later turn a conversation's room gives its session.
+    const LATER: &str = "solo/implementer#0~turn2";
     /// What a launch that ends well answers.
     const OUTPUT: &str = "the worker's output";
     /// What the store says when its reads are broken: [`ReadsFailWhenArmed`]'s backend error.
@@ -407,8 +489,13 @@ mod tests {
 
     /// The request that parked spawn [`ID`] in the run.
     fn requested() -> Event {
+        requested_as(ID)
+    }
+
+    /// The request that parked spawn `id` in the run.
+    fn requested_as(id: &str) -> Event {
         SpawnRequest {
-            id: ID.to_string(),
+            id: id.to_string(),
             ..SpawnRequest::default()
         }
         .to_event()
@@ -418,15 +505,30 @@ mod tests {
     /// The fault the decorator holds the run on when the API refuses spawn [`ID`] of unit `solo`
     /// with `e`, the four characters of the prompt [`check`] hands it named.
     fn refusal(e: &Error) -> String {
+        refusal_of(ID, 4, e)
+    }
+
+    /// [`refusal`] of the spawn `id`, given `size` characters.
+    fn refusal_of(id: &str, size: usize, e: &Error) -> String {
+        refusal_to(id, "", size, e)
+    }
+
+    /// The fault of a refusal of `seat`'s spawn or, where `turn` names one, of that turn of its.
+    fn refusal_to(seat: &str, turn: &str, size: usize, e: &Error) -> String {
         format!(
-            "the API refused spawn {ID} of unit solo\na prompt of 4 characters, less the decisions and questions its launch was told: {}",
+            "the API refused spawn {seat} of unit solo\n{turn}a prompt of {size} characters, less the decisions and questions its launch was told: {}",
             strip_failure_marker(e)
         )
     }
 
     /// The result row ([`spawn_result_rows`]) of spawn [`ID`] ending on `e`.
     fn ended_on(e: Error) -> (String, String, String, bool) {
-        (ID.to_string(), String::new(), e.0, false)
+        ended_as(ID, e)
+    }
+
+    /// The result row of spawn `id` ending on `e`.
+    fn ended_as(id: &str, e: Error) -> (String, String, String, bool) {
+        (id.to_string(), String::new(), e.0, false)
     }
 
     /// One scripted launch: the run-stream events the host appends before it returns, then what
@@ -485,21 +587,9 @@ mod tests {
         authored: &'a Mutex<Vec<Position>>,
     }
 
-    impl AgentDriver for Scripted<'_> {
-        fn spawn(
-            &self,
-            _agent: &AgentDef,
-            _prompt: &str,
-            opts: &SpawnOpts,
-            _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
-        ) -> Result<AgentResult, Error> {
-            self.launched.lock().unwrap().push(opts.id.clone());
-            let launch = self
-                .script
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| panic!("{} launched past the script", opts.id));
+    impl Scripted<'_> {
+        /// Play `launch`.
+        fn play(&self, launch: Launch) -> Result<AgentResult, Error> {
             let appended = self
                 .store
                 .append(STREAM, ExpectedRevision::Any, &launch.appends)
@@ -515,6 +605,39 @@ mod tests {
                 output: output.to_string(),
                 ..Default::default()
             })
+        }
+    }
+
+    impl AgentDriver for Scripted<'_> {
+        fn spawn(
+            &self,
+            _agent: &AgentDef,
+            _prompt: &str,
+            opts: &SpawnOpts,
+            _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+        ) -> Result<AgentResult, Error> {
+            self.launched.lock().unwrap().push(opts.id.clone());
+            let launch = self.script.lock().unwrap().pop_front();
+            self.play(launch.unwrap_or_else(|| panic!("{} launched past the script", opts.id)))
+        }
+
+        /// One scripted launch, as [`Self::spawn`] plays it, and where it ends well each later turn the
+        /// room gives, its id set down after the launch's: what the script holds next is how that turn
+        /// goes, and with nothing left in it the turn ends well.
+        fn converse(
+            &self,
+            agent: &AgentDef,
+            prompt: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, Error> {
+            let mut ended = self.spawn(agent, prompt, opts, &no_emit)?;
+            while let Next::Turn { id, .. } = room.next(false) {
+                self.launched.lock().unwrap().push(id);
+                let turn = self.script.lock().unwrap().pop_front();
+                ended = turn.map_or(Ok(ended), |turn| self.play(turn))?;
+            }
+            Ok(ended)
         }
     }
 
@@ -539,6 +662,9 @@ mod tests {
         script: Vec<Launch>,
         /// Each spawn call in order, with the id it asks for and what it must return.
         calls: Vec<(&'static str, Result<&'static str, Error>)>,
+        /// Whether each call holds a conversation, its room giving the later turn [`LATER`], where any
+        /// other is a spawn.
+        converses: bool,
         /// The id of every launch the host saw, in order.
         launched: Vec<&'static str>,
         /// How many launches had happened at each pause, so a pause before the first launch
@@ -566,6 +692,7 @@ mod tests {
                 reads_fail: false,
                 script: Vec::new(),
                 calls: Vec::new(),
+                converses: false,
                 launched: Vec::new(),
                 paused_at: Vec::new(),
                 results: Vec::new(),
@@ -634,18 +761,17 @@ mod tests {
                 held
             };
             for (call, (id, wants)) in row.calls.into_iter().enumerate() {
-                let answer = held
-                    .spawn(
-                        &agent("implementer"),
-                        "task",
-                        &SpawnOpts {
-                            unit: "solo".to_string(),
-                            ..implementer_opts(id)
-                        },
-                        &no_emit,
-                    )
-                    .map(|result| result.output)
-                    .map_err(|e| e.0);
+                let agent = agent("implementer");
+                let opts = SpawnOpts {
+                    unit: "solo".to_string(),
+                    ..implementer_opts(id)
+                };
+                let answer = if row.converses {
+                    held.converse(&agent, "task", &opts, &OneMoreTurn::new(LATER, "go on"))
+                } else {
+                    held.spawn(&agent, "task", &opts, &no_emit)
+                };
+                let answer = answer.map(|result| result.output).map_err(|e| e.0);
                 assert_eq!(
                     answer,
                     wants.map(str::to_string).map_err(|e| e.0),
@@ -751,6 +877,121 @@ mod tests {
                 ..Row::default()
             },
         ]);
+    }
+
+    /// A CONVERSATION IS HELD BACK AND RELAUNCHED AS A SPAWN IS (spec 234), and its room reaches the host,
+    /// which is given its later turns there: a hold is waited out before its session starts, and a session
+    /// lost in its first turn starts again on the same id. One lost past that turn, whose result ended
+    /// that id, is its room's to ask anew, so its error is handed on, whatever its class and whether or not
+    /// the run is held, and is the result of the turn it was lost in, where it was in one. A later turn the
+    /// API refuses holds the run on that turn and parks it.
+    #[test]
+    fn a_conversation_is_held_back_and_relaunched_and_its_room_reaches_the_host() {
+        let conversation = || Row {
+            seeded: vec![requested()],
+            converses: true,
+            ..Row::default()
+        };
+        // The first turn on record, and the later one lost as `turn` plays it, in the error `e`.
+        let lost_later = |name, turn, e: Error| Row {
+            name,
+            seeded: vec![requested(), requested_as(LATER)],
+            script: vec![done().appending(ended()), turn],
+            calls: one_call(Err(Error(e.0.clone()))),
+            launched: vec![ID, LATER],
+            results: vec![ended_as(LATER, e)],
+            ..conversation()
+        };
+        check(vec![
+            Row {
+                name: "a hold is waited out before the session starts",
+                seeded: vec![requested(), third_fault_hold()],
+                script: vec![done()],
+                calls: one_call(Ok(OUTPUT)),
+                launched: vec![ID, LATER],
+                paused_at: vec![0],
+                ..conversation()
+            },
+            Row {
+                name: "a session lost in its first turn starts again",
+                script: vec![held_then_fails(interrupted()), done()],
+                calls: one_call(Ok(OUTPUT)),
+                launched: vec![ID, ID, LATER],
+                paused_at: vec![1],
+                ..conversation()
+            },
+            Row {
+                name: "a session lost past its first turn is its room's to ask anew",
+                script: vec![fails(interrupted()).appending(ended())],
+                calls: one_call(Err(interrupted())),
+                launched: vec![ID],
+                ..conversation()
+            },
+            lost_later("a later turn lost", fails(unclassed()), unclassed()),
+            lost_later(
+                "a later turn lost to a class that waits",
+                fails(classed(WAIT)),
+                classed(WAIT),
+            ),
+            lost_later(
+                "a later turn interrupted on a held run",
+                held_then_fails(interrupted()),
+                interrupted(),
+            ),
+            Row {
+                name: "a later turn the API refuses",
+                seeded: vec![requested(), requested_as(LATER)],
+                script: vec![done().appending(ended()), fails(classed(REJECTED))],
+                calls: one_call(Err(parked_spawn(LATER))),
+                launched: vec![ID, LATER],
+                parked: true,
+                rejected: Some(refusal_to(ID, "turn 2: ", 5, &classed(REJECTED))),
+                ..conversation()
+            },
+        ]);
+    }
+
+    /// A REFUSAL THAT RECURS IN A MEETING REACHES A PERSON (spec 105): a seat refused in one turn and,
+    /// released, in its next, which is another spawn, is refused by the same fault, as a spawn refused
+    /// twice under its one id is. Another seat's refusal, or the seat's at a later attempt, is a fault of
+    /// its own.
+    #[test]
+    fn a_seat_refused_again_in_its_next_turn_is_held_for_a_person() {
+        let turn = |role, attempt, turn| crate::spawn::spawn_turn_id("solo", role, attempt, turn);
+        let arch = || turn("lens:arch", 0, 1);
+        let rows = [
+            ("its next turn", arch(), turn("lens:arch", 0, 2), true),
+            ("one id twice", ID.to_string(), ID.to_string(), true),
+            ("another seat", arch(), turn("lens:sdet", 0, 1), false),
+            ("a later attempt", arch(), turn("lens:arch", 1, 1), false),
+        ];
+        for (name, first, second, is_a_persons) in rows {
+            let store = Store::open(":memory:").unwrap();
+            run_store::ensure_started(&store, &["c".to_string()]).unwrap();
+            let host = Scripted {
+                store: &store,
+                armed: &AtomicBool::new(false),
+                script: Mutex::new((0..2).map(|_| fails(classed(REJECTED))).collect()),
+                launched: Mutex::new(Vec::new()),
+                authored: &Mutex::default(),
+            };
+            let pause = || panic!("{name}: no hold stands");
+            for id in [&first, &second] {
+                let held = HeldDriver::new(&host, &store, &pause);
+                let opts = SpawnOpts {
+                    unit: "solo".to_string(),
+                    ..implementer_opts(id)
+                };
+                let refused = held.spawn(&agent("implementer"), "task", &opts, &no_emit);
+                assert_eq!(refused.unwrap_err().0, parked_spawn(id).0, "{name}");
+                let now = std::time::SystemTime::now();
+                run_store::release_hold(&store, HOLD_BY_OPERATOR, now).unwrap();
+            }
+            let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            let needs_a_person = holds_in(&log).into_iter().map(|hold| hold.needs_person);
+            let needs_a_person: Vec<bool> = needs_a_person.collect();
+            assert_eq!(needs_a_person, [false, is_a_persons], "{name}");
+        }
     }
 
     /// AN OPERATOR HOLD IS THE STOP OF AN ADOPTING DRIVER: a decorator parking on an operator hold

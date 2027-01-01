@@ -259,9 +259,10 @@ defaults:
   # The review panel, declared ONCE and applied to every implementer
   # unit. Each unit reviews ITSELF with this panel inside its own lifecycle (section 4.1).
   review:
-    lenses: [reviewer.architecture, reviewer.technical]   # step 1: the expert lenses (parallel)
-    adversary: devils-advocate              # step 2: refutes the lenses (higher bar; not a lens)
-    adjudicator: chief-judge                # step 3: neutral judge; verdict gates the unit
+    meeting: true                           # they talk with the unit's builder; absent, they run as steps
+    lenses: [reviewer.architecture, reviewer.technical]   # the expert lenses
+    adversary: devils-advocate              # holds the change to a higher bar than the lenses
+    adjudicator: chief-judge                # neutral judge: decides what the meeting cannot settle
 
 gates:                                      # reusable gate library (commands)
   build:   { run: "cargo build",                    kind: core }
@@ -300,9 +301,31 @@ stage's own `review:` block overrides it.
 **Review is PER UNIT, not a downstream stage.** Review and integration
 happen *inside each implementer unit's lifecycle* (section 4.1) - there is no separate
 `review` or `integrate` stage. Once a unit's own gates are green, it reviews ITSELF
-through the effective `review` panel (the stage's override, else `defaults.review`), a
-sequence of steps run in order. The map form declares the canonical sequence of the three
-kinds:
+through the effective `review` panel (the stage's override, else `defaults.review`): in a
+meeting where the panel says `meeting: true`, as `rigger setup` writes it, else as a sequence of
+steps run in order.
+
+**A review that is a meeting.** The seats are the agent of every lens and adversary step, each
+once, and the unit's builder; the adjudicator is the decider. It goes in exchanges. Every reviewer
+is started at once in a session that stays open (section 6) and speaks: first whether the code
+delivers the criterion, then what is wrong in it. When none is at work and any reviewer's last word
+is a remark, the builder is given every remark in one message, in the session that built the unit,
+and answers each by changing the code or by saying why it stands. A change is committed and the
+unit's gates run on it before anyone else is asked, a red one going back to the builder there,
+uncharged. Every reviewer is then given the others' words, the answer and the change, and owes a
+turn. The unit is approved, with no adjudicator called, when every reviewer's last word, said with
+everything on record before it, is that it has nothing to add. A point a reviewer holds for the decider,
+a reviewer with no asks left that has not settled, or a claim that waits for a verdict calls the
+adjudicator once the room is quiet, given the conversation, to rule on what is open alone. Its
+reject is charged as any other, and the next attempt's review is a new meeting. A seat is asked at
+most eight times in an attempt, and a builder whose asks run out on a red gate fails the attempt on
+that gate. No finding is recorded and no note is left. Who is asked next is one rule, which a spec's
+meeting is read by too (`crates/rigger-domain/src/review.rs`), over the turns on the run's
+record, so nothing a meeting needs to go on lives only in a process. `rigger validate` refuses a
+meeting with no reviewer, with no adjudicator, with `later_rounds: finders` or on a stage no
+agent builds.
+
+**A review of steps.** The map form declares the canonical sequence of the three kinds:
 
 1. **Lenses** (`review.lenses: [...]`) - the expert reviewers (architecture,
    technical/sdet, ...) review *this unit's diff* in parallel and emit their findings to
@@ -322,8 +345,8 @@ The list form, `review.steps`, declares any sequence of those kinds: a kind may 
 an adjudicator step comes at most once and last.
 
 So per unit, over the canonical sequence, the conductor runs: **implement -> the unit's gates -> lenses (parallel) ->
-adversary (if present) -> adjudicator (if present, verdict gates) -> integrate**. Every
-step is optional and they compose; an empty panel runs no per-unit review. Every unit,
+adversary (if present) -> adjudicator (if present, verdict gates) -> integrate**. Where the panel is no
+meeting, every step is optional and they compose; an empty panel runs no per-unit review. Every unit,
 baseline or planner-proposed, takes its fan-out template's `review` block when the template
 declares one, else `defaults.review`; the template's `max_retries`, `autonomy` and
 `speculation_width` reach every unit the same way; a check-in, which no template shapes, is always built
@@ -337,10 +360,11 @@ Any high-risk signal runs the full panel; only a small, low-path, first-pass-gre
 runs a reduced `light` roster. Risk signals **fail safe**: when risk cannot be measured
 (an empty blast radius, or one of new files alone, none of which the run branch holds),
 the unit routes to the **full** panel, never `light`.
-The **adjudicator and the full gate suite stay mandatory on every tier**. With no `tiers:`
+The **adjudicator and the full gate suite stay mandatory on every tier**. Each panel reads its own
+`meeting`, so a light panel that leaves it out runs its steps. With no `tiers:`
 block every unit runs the full panel, so existing workflows are unchanged.
 
-**Later rounds (opt-in).** A rejected unit is reviewed again once its fix lands. A panel's
+**Later rounds (opt-in).** A unit a review of steps rejected is reviewed again once its fix lands. A panel's
 `later_rounds:` key sets who that later round re-runs: `all` (the default) re-runs every
 member; `finders` re-runs the members whose findings, recorded in any earlier round of the
 unit, the rejecting verdict upheld, plus the adjudicator, each under its own step's role
@@ -370,8 +394,8 @@ defers the coverage gate past a `produces` planner stage, and projects the final
 
 **Review and integration are per UNIT, inside each unit's lifecycle.** Every implementer
 unit runs its OWN complete lifecycle in `run_single_stage`: ground -> implement (red ->
-green TDD in a worktree) -> the unit's gates -> the review panel OF THIS UNIT'S DIFF
-(lenses -> adversary -> adjudicator) -> integrate. A reject or a gate failure feeds back
+green TDD in a worktree) -> the unit's gates -> the review OF THIS UNIT'S DIFF, a meeting or a
+sequence of steps (section 3.2) -> integrate. A reject or a gate failure feeds back
 into that same unit's remediation loop and escalates after the retry bound; it does NOT
 integrate. A re-attempt continues each persona's session rather than starting a cold one: every
 spawn's Claude Code session id is recorded in the run log on a `spawn-session` mark, and the
@@ -422,7 +446,7 @@ where it had nothing to change, and a hand-back without one is refused as a piec
 review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
 is who checked or refused it: no second record says so. This project's check-in, and the one
 `rigger setup` writes, declares a review of one, the adjudicator alone, told that no other reviewer
-went before it; a check-in that declares none is reviewed by `defaults.review`. A refusal of the
+went before it; a check-in that declares none is reviewed by `defaults.review`, a meeting included. A refusal of the
 account holds in every round: every item of a check-in's reject holds it back, outside the delta a
 later round reviewed and marked no correctness defect too, and none goes to the operator.
 `run::accounts::closing` is the one read of it,
@@ -463,7 +487,7 @@ flowchart LR
   PAR --> FAN["fan-out: AgentDriver per unit"]
   subgraph UNIT["each unit's lifecycle (run_single_stage)"]
     IMPL["implement<br/>(red -> green)"] --> GATES["the unit's gates"]
-    GATES -->|green| REV["review panel of THIS unit<br/>(its steps in order)"]
+    GATES -->|green| REV["review of THIS unit<br/>(a meeting with its builder,<br/>or its steps in order)"]
     GATES -->|red| REMED
     REV -->|approve| INT["integrate<br/>commit . land . emit events . advance code store"]
     REV -->|reject| REMED["remediate<br/>(resume each session with the feedback;<br/>escalate after N)"]
@@ -1200,13 +1224,18 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   the session's silence from the message last given, and closes its launch once, when the session
   ends. A host that keeps no session open inherits the default, one `spawn` a turn, and the meeting
   starts a new session, handed the record, for every turn. A seat whose session is lost in mid turn is
-  started again so; lost twice with no turn between, it ends the call with that error. A call holds one
+  started again so; lost twice with no turn between, it ends the call with that error. The meeting that
+  reviews a unit (section 3.2) is held by the same loop (`crates/rigger-conductor/src/room.rs`), and
+  there a second loss running is an outage of the attempt, uncharged, whose rerun goes on with the same
+  meeting from the record. A call holds one
   lock file a spec, `critique-<hash of the spec's path>.lock` in the clone's `.rigger/`, for its life:
   a second call on that spec there is refused, a call that died holds nobody, and while any such lock
   is held `rigger reset` leaves every critique's scratch, since an idle seat's session still uses its own.
 - **Two decorators stand between the conductor and that host.** `HeldDriver`
   (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
-  session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
+  session a hold ended; a turn given to a session already open launches nothing, so whoever holds a
+  piece's meeting waits the hold out there too, before it asks a seat (`AgentDriver::await_release`).
+  Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
   of them, with the answer that stands for each to work and judge by, so what an agent is told is
   as old as its launch and never as old as its prompt. From the same read it puts each decision made at
@@ -1345,6 +1374,7 @@ structurally.
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
 | A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
+| A session is lost in the meeting that reviews a unit | The seat is started again when it is next asked, continuing its recorded session where the host can; lost twice with no turn between, it is an outage of the attempt, uncharged, whose rerun asks no turn on record again |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
 | Stale base (a peer landed while I ran) | Integrate does `pull --rebase` + re-runs gates; the graph's `TOUCHES` edges flag the overlap pre-merge |
 | Event store append conflict (optimistic concurrency) | `ExpectedRevision` mismatch -> `Error::Conflict { stream, expected, actual }`; re-read, re-project, retry the append |

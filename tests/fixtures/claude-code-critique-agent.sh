@@ -15,6 +15,9 @@
 # of `says/<seat>/` for a seat with no directory of its own. Each turn it answers goes on record as
 # one line of `turns/<seat>`, and each message it is given as `given/<seat>/<n>`.
 #
+# What stands in `leaves/<seat>/<n>/` is copied into its working directory as that turn is taken, before
+# any hold on it. Every line of a transcript names the session the launch runs as, as the host's do.
+#
 # While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
 # the message of, that session takes the line out and dies there, in failure and with nothing printed:
 # the turn is not answered, so the seat's next session is given the same one.
@@ -30,7 +33,7 @@
 # `critique-spawns` once it has read its first message.
 #
 # While a `critique-hold` file stands beside it, or a `hold-<seat>` file for its own seat, a session
-# that has read a message writes `critique-held`, or `held-<seat>`, and waits (bounded, for a test
+# that has read a message writes its pid to `critique-held`, or `held-<seat>`, and waits (bounded, for a test
 # that panicked) until the hold is removed, so a test acts while that turn is under way. A
 # checked-in executable fixture (never written at test time), for the same reason as every sibling
 # fixture here: no concurrent test's fork+exec can inherit a write fd to it.
@@ -50,12 +53,17 @@ mkdir -p "$here/turns" "$here/given/$seat"
 # Waits while the hold `$1` stands, having left the mark `$2`.
 held_by() {
     [ -e "$1" ] || return 0
-    : > "$2"
+    echo "$$" > "$2"
     waited=0
     while [ -e "$1" ] && [ "$waited" -lt 600 ]; do
         sleep 0.1
         waited=$((waited + 1))
     done
+}
+
+# The transcript `$1`, as the session this launch runs as prints it.
+replayed() {
+    sed "s/\"session_id\":\"[^\"]*\"/\"session_id\":\"$sid\"/" "$1"
 }
 
 first=1
@@ -83,6 +91,7 @@ while IFS= read -r line; do
     printf '%s\n' "$line" > "$here/given/$seat/$turn"
     transcript="$says/$turn.jsonl"
     [ -e "$transcript" ] || transcript="$says/last.jsonl"
+    [ ! -d "$here/leaves/$seat/$turn" ] || cp -R "$here/leaves/$seat/$turn/." .
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
     dies="$here/dies-$seat"
@@ -93,9 +102,9 @@ while IFS= read -r line; do
     fi
     echo "$turn" >> "$here/turns/$seat"
     if [ -s "$here/critique-ends-after-a-turn" ]; then
-        (sleep 0.3; as_launched "$sid" <"$transcript") &
+        (sleep 0.3; replayed "$transcript") &
         exit 0
     fi
-    as_launched "$sid" <"$transcript"
+    replayed "$transcript"
     [ ! -e "$here/critique-ends-after-a-turn" ] || exit 0
 done

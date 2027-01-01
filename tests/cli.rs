@@ -23,6 +23,7 @@ use common::served::{http_probe, served_ok_json, started_dash, EPHEMERAL_DASH};
 use common::cli::build_report_lines;
 use common::cli::edit_worker_prompt;
 use common::cli::graph_node_ids;
+use common::cli::hold_the_run;
 use common::cli::path_without;
 use common::cli::pin_identity;
 use common::cli::printed_of_questions;
@@ -14778,8 +14779,8 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
                     closing,
                     format!(
                         "LATER ATTEMPT: the implementer has revised this unit since review sent \
-                         this unit back at {base} - `git diff {base}..HEAD` since changed \
-                         {changed}. {LATER_ATTEMPT_CLOSE}\n{fact}{}{}",
+                         this unit back, last judged by its reviewers at {base} - `git diff \
+                         {base}..HEAD` since changed {changed}. {LATER_ATTEMPT_CLOSE}\n{fact}{}{}",
                         common::cli::handover_contract(),
                         headless_progress_frame()
                     ),
@@ -27062,12 +27063,6 @@ fn a_relaunch_of_a_finished_run_refuses_and_clears_its_record() {
         (before.0, before.1, String::new()),
         "the refusal appends nothing, launches nothing and clears the record"
     );
-}
-
-/// Place an operator hold on the current run of the project at `root`, as `rigger hold` does.
-fn hold_the_run(root: &Path) {
-    let (out, err, ok) = run_rigger(root, &["hold", "--reason", "the operator stops the run"]);
-    assert!(ok, "the operator hold lands; stdout: {out}\nstderr: {err}");
 }
 
 /// The fault a conductor-fault hold [`hold_on_a_conductor_fault`] seeds names.

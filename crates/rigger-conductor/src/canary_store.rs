@@ -750,6 +750,7 @@ mod tests {
             steps: None,
             tiers: None,
             later_rounds: Default::default(),
+            meeting: false,
         }
     }
 

@@ -427,11 +427,12 @@ pub const WAITED_CONFLICT: &str = "integrate conflict unresolved; still unmerged
 pub const WAITED_LEFT_NOTHING: &str =
     "No check or review had left anything to repair when it began to wait.\n";
 
-/// FRAMING: a later review round's lead-in: the round-start `{base}` and the `{delta}` changed
-/// since, [`DELTA_NONE`] when nothing changed.
-pub const ROUND_LEAD_IN: &str = "\n\nLATER REVIEW ROUND: an earlier round judged this unit at \
-     {base} and sent it back. Review the change since - it changed {delta}; the REVIEW PACKET \
-     holds its commits and hunks - and whether each item that round required is now fixed.\n";
+/// FRAMING: a later review round's lead-in: the commit `{base}` the earlier round's reviewers were last
+/// asked on and the `{delta}` changed since, [`DELTA_NONE`] when nothing changed.
+pub const ROUND_LEAD_IN: &str = "\n\nLATER REVIEW ROUND: an earlier round's reviewers last judged \
+     this unit at {base}, and it was sent back. Review the change since - it changed {delta}; the \
+     REVIEW PACKET holds its commits and hunks - and whether each item that round required is now \
+     fixed.\n";
 
 /// FRAMING: what fills a changed-paths slot when the delta is empty.
 pub const DELTA_NONE: &str = "nothing";
@@ -514,11 +515,10 @@ pub const REVIEW_CLOSING_ACCOUNT: &str =
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
      something its reader would want to know, that is a finding.\n";
 
-/// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
-/// from git when the round started.
-pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}, read when \
-     this round started; {head} is the commit the gate evidence names and the one an approve \
-     lands.\n";
+/// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, or what a
+/// piece's builder changed of it in its meeting (spec 234), read from git as it is given.
+pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}; {head} is the \
+     commit the gate evidence names and the one an approve lands.\n";
 
 /// FRAMING: what stands for the packet's change, `{base}..{head}`, when git could not read it.
 pub const PACKET_UNREADABLE: &str = "The change could not be read here - read it with git diff \
@@ -585,10 +585,11 @@ pub const CONFLICT_RESOLUTION: &str = "Your unit \"{unit}\"'s change was approve
 pub const LATER_ATTEMPT: &str = "LATER ATTEMPT: the implementer has revised this unit since \
      {causes}. Bring the periphery tests in line with that change.\n";
 
-/// FRAMING: the review cause, the round-start `{base}` and the paths `{changed}` since; printed
-/// only when a review round sent the unit back.
+/// FRAMING: the review cause, the commit `{base}` the round's reviewers were last asked on and the paths
+/// `{changed}` since; printed only when a review round sent the unit back.
 pub const LATER_ATTEMPT_REVIEW_CAUSE: &str =
-    "review sent this unit back at {base} - `git diff {base}..HEAD` since changed {changed}";
+    "review sent this unit back, last judged by its reviewers at {base} - `git diff {base}..HEAD` \
+     since changed {changed}";
 
 /// FRAMING: one failed gate's `{evidence}`, once per gate the previous attempt failed.
 pub const LATER_ATTEMPT_GATE_CAUSE: &str = "the previous attempt failed these gates: {evidence}";

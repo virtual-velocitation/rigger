@@ -35,13 +35,24 @@ use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, is_builder, recorded_lenient, spawn_role, unit_of, META_SPEC_WINNER,
-    ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    attempt_of, is_builder, recorded_lenient, spawn_id, spawn_role, turn_of, unit_of,
+    META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
 /// ([`crate::run::RunStarted::to_event`]); its absence is what [`is_from_before`] reads.
 pub const META_ACCOUNTS: &str = "accounts";
+
+/// The key of a `reviewed` record's evidence that names the reviewers whose meeting on the piece
+/// settled with no adjudicator called (spec 234), their agent ids in seat order, joined by `, `. No
+/// other review records it.
+pub const EVIDENCE_SETTLED: &str = "settled";
+
+/// The reviewers whose meeting settled the unit, as `reviewed`, the data of its `reviewed` record, names
+/// them under [`EVIDENCE_SETTLED`]; `None` where an adjudicator approved it.
+pub fn settlers(reviewed: &Value) -> Option<&str> {
+    reviewed["evidence"][EVIDENCE_SETTLED].as_str()
+}
 
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
@@ -268,21 +279,28 @@ struct Told<'e, T> {
     account: T,
 }
 
-/// The newest account the session `spawn` recorded, of those `told` reads.
+/// The newest account the session `spawn` recorded, of those `told` reads, or that its seat recorded in a
+/// turn of the meeting on what it built ([`turn_of`]), where a change can make the one before untrue.
 fn newest_of<'e, T>(
     events: &'e [Event],
     spawn: &str,
     told: impl Fn(&Event) -> Option<T>,
 ) -> Option<Told<'e, T>> {
+    let is_turn = |by: &str| {
+        let seat = unit_of(by).map(|unit| spawn_id(unit, spawn_role(by), attempt_of(by)));
+        turn_of(by).is_some() && seat.as_deref() == Some(spawn)
+    };
+    let is_own = |by: &&str| *by == spawn || is_turn(by);
     let own = |(at, event): (usize, &'e Event)| {
-        let by = stamp(event).filter(|by| *by == spawn)?;
+        let by = stamp(event).filter(is_own)?;
         told(event).map(|account| Told { by, at, account })
     };
     events.iter().enumerate().rev().find_map(own)
 }
 
-/// The account of its piece the session `spawn` recorded for its own hand-back, its newest: another
-/// session's, an earlier attempt's or an earlier try's of the same attempt among them, is not it.
+/// The account of its piece the session `spawn` recorded for its own hand-back, or told again in the
+/// meeting on that piece, its newest: another session's, an earlier attempt's or an earlier try's of the
+/// same attempt among them, is not it.
 pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
     newest_of(events, spawn, told).map(|of| of.account)
 }
@@ -406,12 +424,12 @@ pub enum Closing {
     /// Its check-in's, and who checked it.
     Written(RunAccount, Checked),
     /// The reviewed account of its one piece, which serves where the workflow declares no check-in,
-    /// and the agent that approved it.
+    /// and who approved it ([`Checked::By`]).
     OnePiece(PieceAccount, String),
 }
 
 /// Who checked an account, by agent id: whose verdict ended the review of the hand-back it was made
-/// for.
+/// for, or, of a meeting that settled with no verdict (spec 234), its reviewers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checked {
     By(String),
@@ -452,9 +470,10 @@ pub fn closing(run: &[Event]) -> Closing {
 
 /// Who checked the account the session `by` told at the first of `since`, the records of its run from
 /// there: the adjudicator, whose verdict on that hand-back is the first record after it that ends the
-/// attempt's review, an approve's `reviewed` or the failure a reject is charged as. An attempt that
-/// failed for anything else was judged by nobody, and one the emit guard refused, which is charged as
-/// a reject is, had asked no adjudicator.
+/// attempt's review, an approve's `reviewed` or the failure a reject is charged as; or, where that
+/// `reviewed` is a meeting's that settled, which called no adjudicator, the reviewers it names
+/// ([`settlers`]). An attempt that failed for anything else was judged by nobody, and one the
+/// emit guard refused, which is charged as a reject is, had asked no adjudicator.
 fn checked(
     since: &[Event],
     by: &str,
@@ -469,7 +488,7 @@ fn checked(
         };
         match event.type_.as_str() {
             TYPE_UNIT_STATUS if said["status"] == Status::Reviewed.as_str() => {
-                return Checked::By(agent())
+                return Checked::By(settlers(&said).map_or_else(agent, str::to_string));
             }
             TYPE_UNIT_FAILED if said["cause"] == CAUSE_REJECT && was_judged(since, by) => {
                 return Checked::RefusedBy(agent())
@@ -762,8 +781,9 @@ mod tests {
         }
     }
 
-    /// A hand-back carries the newest account its own session recorded, and no other session's: not
-    /// an earlier attempt's, not an earlier try's of the same attempt, not another piece's.
+    /// A hand-back carries the newest account its own session recorded, a turn that session's seat took
+    /// in the piece's meeting (spec 234) among them, and no other session's: not an earlier attempt's, not
+    /// an earlier try's of the same attempt, not another piece's.
     #[test]
     fn a_hand_back_carries_the_newest_account_of_its_own_session_alone() {
         let events = [
@@ -771,6 +791,9 @@ mod tests {
             an_account("u/implementer#0", "u", "again", "the docs"),
             an_account("u/implementer#1~retry4", "u", "a rerun", ""),
             an_account("u-2/implementer#1", "u-2", "another piece", ""),
+            an_account("u/implementer#2", "u", "as built", ""),
+            an_account("u/implementer#2~turn3", "u", "as mended", ""),
+            an_account("u/implementer#3~turn1", "u", "of a later attempt", ""),
             carrying("u/implementer#0", "a decision", Value::Null),
         ];
         // (the session, the account it handed back with)
@@ -779,6 +802,8 @@ mod tests {
             ("u/implementer#1", None),
             ("u/implementer#1~retry4", Some(said("u", "a rerun", ""))),
             ("u/implementer#1~retry8", None),
+            ("u/implementer#2", Some(said("u", "as mended", ""))),
+            ("u/implementer#2~turn2", None),
         ];
         for (spawn, account) in cases {
             assert_eq!(account_of(&events, spawn), account, "{spawn}");
@@ -1267,6 +1292,26 @@ mod tests {
             let run = [vec![started(&checking_in())], records].concat();
             let written = Closing::Written(closed("All"), checked);
             assert_eq!(closing(&run), written, "{case}");
+        }
+        // A MEETING THAT SETTLED (spec 234) had no adjudicator: its reviewers checked what it approved.
+        let settled = |evidence: Value| {
+            let body = json!({"id": "checkin", "status": "reviewed", "evidence": evidence});
+            let run = [
+                started(&checking_in()),
+                mine(0),
+                ev_value(TYPE_UNIT_STATUS, body),
+            ];
+            closing(&run)
+        };
+        for (evidence, who) in [
+            (
+                json!({"review": "r", "settled": "lens, breaker"}),
+                "lens, breaker",
+            ),
+            (json!({"review": "r"}), "inspector"),
+        ] {
+            let written = Closing::Written(closed("All"), by(who));
+            assert_eq!(settled(evidence.clone()), written, "{evidence}");
         }
         // (the case, the workflow, the tier its review was routed to, the agent that checked it)
         let tiered = || building(&[a_check_in(judged())]);
