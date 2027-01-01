@@ -8,9 +8,9 @@ use crate::common;
 use crate::console_page::{dash_over, json_at};
 
 use common::cli::{
-    clone_at, emit_decision, handed, init_event_log, pin_identity, read_run_events, rigger_file,
-    run_rigger_ok, say_with, seed_on_the_run, seed_turn, temp_rigger_project, this_host,
-    with_run_store, write_store_conn, SeatTurn, ORCHESTRATOR,
+    clone_at, copy_record, emit_decision, handed, init_event_log, pin_identity, read_run_events,
+    record_files, rigger_file, run_rigger_ok, say_with, seed_on_the_run, seed_turn,
+    temp_rigger_project, this_host, with_run_store, write_store_conn, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{sorted_dir_names, stamped, started, NOTHING, REMARK};
 use common::served::http_probe;
@@ -445,11 +445,8 @@ fn with_no_log_there_is_no_message_and_none_of_another_record_is_held() {
     assert_eq!(texts(), ["on the first"]);
 
     let remove_the_log = || {
-        for file in ["events.db", "events.db-wal", "events.db-shm"] {
-            let path = rigger_file(root, file);
-            if path.exists() {
-                std::fs::remove_file(path).unwrap();
-            }
+        for file in record_files(root) {
+            std::fs::remove_file(file).unwrap();
         }
     };
     remove_the_log();
@@ -468,4 +465,130 @@ fn with_no_log_there_is_no_message_and_none_of_another_record_is_held() {
     seed_on_the_run(root, anew);
     std::fs::remove_file(rigger_file(root, "store.conn")).unwrap();
     assert_eq!(texts(), ["on the last"]);
+}
+
+/// ANOTHER RECORD AT THE SAME PLACE, put there while nobody asks: given a dash that has answered two messages,
+/// one of them in a meeting, when the record's file is made anew with fewer, as many or more, or an earlier
+/// copy of it is put back, as another file or over it in place, or it is removed, then the dash answers what
+/// one started there just now does, of the messages and of the meetings, and so it does once one more is
+/// recorded. Where a later copy of the same record is put there, all it held still stands and the rest is read.
+#[test]
+fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() {
+    let docs = [(ORCHESTRATOR, "docs")];
+    let say = |root: &Path, text: &str| say_with(root, &docs, &[], &["spec:9"], text);
+    // A record of a meeting on a text of `hash` and of `texts` said in it.
+    let of_a_meeting = |hash: &str, texts: &[&str]| {
+        let dir = temp_rigger_project();
+        pin_identity(dir.path(), "one-project");
+        init_event_log(dir.path());
+        let turn = SeatTurn {
+            spec: "specs/9-a.md",
+            hash,
+            seats: &["critic"],
+            seat: "critic",
+            attempt: 0,
+        };
+        seed_turn(dir.path(), turn, REMARK);
+        for text in texts {
+            say(dir.path(), text);
+        }
+        dir
+    };
+    let anew = |texts: &[&str]| of_a_meeting("00000000000000bb", texts);
+    let over_it = |from: &Path, root: &Path| {
+        let [from, to] = [from, root].map(|root| rigger_file(root, "events.db"));
+        std::fs::copy(from, to).unwrap();
+    };
+    let earlier = |root: &Path| {
+        let copy = temp_rigger_project();
+        copy_record(root, copy.path());
+        copy
+    };
+
+    type Put<'a> = &'a dyn Fn(&Path, &Path, &Path);
+    let as_another = |texts: &'static [&'static str]| {
+        move |root: &Path, _: &Path, _: &Path| copy_record(anew(texts).path(), root)
+    };
+    let (shorter, as_long, longer) = (
+        as_another(&["new one"]),
+        as_another(&["new one", "new two"]),
+        as_another(&["new one", "new two", "new three"]),
+    );
+    // (the case, what puts the record there, given the one of one message and the one of three, the messages)
+    let cases: [(&str, Put, &[&str]); 8] = [
+        ("made anew, shorter", &shorter, &["new one"]),
+        ("made anew, as long", &as_long, &["new one", "new two"]),
+        (
+            "made anew, longer",
+            &longer,
+            &["new one", "new two", "new three"],
+        ),
+        (
+            "made anew, over it in place",
+            &|root, _, _| over_it(anew(&["new one", "new two"]).path(), root),
+            &["new one", "new two"],
+        ),
+        (
+            "an earlier copy",
+            &|root, one, _| copy_record(one, root),
+            &["old one"],
+        ),
+        (
+            "an earlier copy, over it in place",
+            &|root, one, _| over_it(one, root),
+            &["old one"],
+        ),
+        (
+            "removed and begun again with no message",
+            &|root, _, _| copy_record(anew(&[]).path(), root),
+            &[],
+        ),
+        (
+            "a later copy of the same record",
+            &|root, _, three| copy_record(three, root),
+            &["old one", "old two", "old three"],
+        ),
+    ];
+    for (case, put, texts) in cases {
+        let dir = of_a_meeting("00000000000000aa", &["old one"]);
+        let root = dir.path();
+        let one = earlier(root);
+        say(root, "old two");
+        let two = earlier(root);
+        say(root, "old three");
+        let three = earlier(root);
+        copy_record(two.path(), root);
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let both = |served: &str| [MESSAGES, ROOM].map(|route| json_at(served, route));
+        let rows = |texts: &[&str]| -> Value {
+            let row = |text: &&str| json!([text, "orchestrator", null, ["specs/9-a.md"]]);
+            texts.iter().map(row).collect()
+        };
+        both(&served);
+        assert_eq!(
+            asked(root, &served, ""),
+            all_of(rows(&["old one", "old two"])),
+            "{case}"
+        );
+
+        put(root, one.path(), three.path());
+        let mut texts = texts.to_vec();
+        for more in [None, Some("one more")] {
+            if let Some(more) = more {
+                say(root, more);
+                texts.push(more);
+            }
+            let held = both(&served);
+            assert_eq!(
+                asked(root, &served, ""),
+                all_of(rows(&texts)),
+                "{case}, {more:?}"
+            );
+            let state = tempfile::tempdir().unwrap();
+            let (_fresh, fresh) = dash_over(root, state.path());
+            assert_eq!(held, both(&fresh), "{case}, {more:?}: a fresh dash");
+        }
+    }
 }
