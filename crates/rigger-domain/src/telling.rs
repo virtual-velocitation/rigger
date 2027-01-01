@@ -200,17 +200,21 @@ fn told_to(events: &[Event], at: &AtWork) -> HashSet<Position> {
 /// spec or none, until an [`entry`] holds it, but never in a run of no spec, which no question is about.
 pub fn holds_an_untold_answer(events: &[Event], hearer: &Hearer) -> bool {
     let told = told_to(events, hearer.at);
-    !hearer.spec.is_empty() && untold_answers(events, hearer.at, &told).next().is_some()
+    let holds_one = untold_answers(events, hearer, &told).next().is_some();
+    holds_one
 }
 
-/// The answers that settle their questions, recorded past the launch of `at`'s session, `told` the
-/// positions already dealt with.
+/// The answers that settle their questions, recorded past the launch of `hearer`'s session, `told` the
+/// positions already dealt with; none for a run of no spec, which no question is about.
 fn untold_answers<'a>(
     events: &'a [Event],
-    at: &'a AtWork,
+    hearer: &'a Hearer,
     told: &'a HashSet<Position>,
 ) -> impl Iterator<Item = &'a Event> {
-    (events.iter()).filter(|event| is_untold(event, at.launched_at, told) && settles(event))
+    let since = hearer.at.launched_at;
+    (events.iter()).filter(move |event| {
+        !hearer.spec.is_empty() && is_untold(event, since, told) && settles(event)
+    })
 }
 
 /// Whether `event` was recorded past revision `since` and is none of `told`.
@@ -273,7 +277,7 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
         })
     };
     let mut due: Vec<Due> = events.iter().filter_map(ruling).collect();
-    if untold_answers(events, at, told).next().is_some() {
+    if untold_answers(events, hearer, told).next().is_some() {
         let asked = asked(events);
         due.extend(asked.iter().filter_map(|question| {
             let answer = question.standing()?;
@@ -373,9 +377,7 @@ pub fn view(due: &Due) -> Value {
 /// position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words told, so nothing reads
 /// it as the ruling, the message or the decision it tells of. `None` when there is neither.
 pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
-    let Hearer {
-        spawn, at, spec, ..
-    } = *hearer;
+    let Hearer { spawn, at, .. } = *hearer;
     let records: Vec<ToldRecord> = (due.iter())
         .map(|due| ToldRecord {
             id: due.id.clone(),
@@ -383,8 +385,8 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
         })
         .collect();
     let told = told_to(events, at);
-    let left_out: Vec<ToldRecord> = untold_answers(events, at, &told)
-        .filter(|event| !spec.is_empty() && due.iter().all(|due| due.position != event.position))
+    let left_out: Vec<ToldRecord> = untold_answers(events, hearer, &told)
+        .filter(|event| due.iter().all(|due| due.position != event.position))
         .map(|event| ToldRecord {
             id: graph_node_id(event).unwrap_or_default(),
             position: event.position,

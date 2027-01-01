@@ -719,7 +719,8 @@ pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> 
     if due.is_empty() {
         // Nothing to compare against: calls made at once enter the same answers left out, which is harmless.
         if let Some(entry) = telling::entry(&since, &due, hearer) {
-            store.append(STREAM, ExpectedRevision::Any, &[entry])?;
+            let appended = store.append(STREAM, ExpectedRevision::Any, &[entry])?;
+            appended.one("the answers a session at work left out")?;
         }
         return Ok(due);
     }
