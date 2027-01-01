@@ -609,8 +609,8 @@ impl Store {
     }
 
     /// `stream` read as `opts` say, through the one puller ([`Store::pulled`]). The newest-first
-    /// read and the forward read are this pull with their own options ([`Store::newest_first`],
-    /// [`Store::forward_records`]).
+    /// read, the forward read and the look for a stream's head are this pull with their own options
+    /// ([`Store::newest_first`], [`Store::forward_records`], `read_stream_batched`).
     fn pull(
         &self,
         stream: &str,
@@ -1182,10 +1182,10 @@ impl EventStore for Store {
         super::in_batches(self.forward_positions(stream, 0), batch, sink)
     }
 
-    /// The stream's head is its newest event's position, read newest-first and stopping at the
-    /// first; then the forward read from `from` ([`Store::forward_events`]), each record pulled
-    /// from the server only as the batch needs it, so no more than one batch of events is ever
-    /// held.
+    /// The stream's head is its newest event's position, from a newest-first read of that one record,
+    /// since a server reads ahead of a consumer that stops early; then the forward read from `from`
+    /// ([`Store::forward_events`]), each record pulled from the server only as the batch needs it, so no
+    /// more than one batch of events is ever held.
     fn read_stream_batched(
         &self,
         stream: &str,
@@ -1193,8 +1193,12 @@ impl EventStore for Store {
         batch: usize,
         sink: &mut EventBatchSink,
     ) -> Result<(), Error> {
+        let newest = ReadStreamOptions::default()
+            .position(StreamPosition::End)
+            .backwards()
+            .max_count(1);
         let head = first_match(
-            self.newest_first(stream)
+            self.pull(stream, newest)
                 .map(|pulled| pulled.map(|ev| original(&ev).map(|rec| rec.position.commit))),
             "stream head",
             |position| position,
