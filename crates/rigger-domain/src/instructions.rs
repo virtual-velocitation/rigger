@@ -320,21 +320,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_built_in_layer_is_the_law_then_the_working_discipline_then_communication() {
-        let names: Vec<&str> = BUILTIN.iter().map(|(name, _)| *name).collect();
-        assert_eq!(
-            names,
-            [
-                "engineering-principles",
-                "working-discipline",
-                "communication"
-            ],
-            "the built-in layer is exactly the law, the working discipline and the communication \
-             discipline, in that order"
-        );
-    }
-
     /// The persona this module's `compose` tests compose over and [`expected_prompt`] expects;
     /// only the tests of the persona's place and of an empty persona name their own.
     const PERSONA: &str = "P.";

@@ -10,7 +10,7 @@
 //! `windows-sys` it takes is the one the lock already resolves for `rustix` beside it.
 //!
 //! Every resolve passes `--locked`, so a manifest the lock does not already resolve fails
-//! instead of rewriting `Cargo.lock`. Unlike `turbovec_retired_cargo_boundary.rs` it passes no
+//! instead of rewriting `Cargo.lock`. It passes no
 //! `--offline`: a Linux build never fetches the packages only a Windows build takes
 //! (`windows-sys` and `windows-link`), so an offline Windows resolve fails on any cache only a
 //! Linux build has warmed. A warm cache touches no network; a cold one fetches what the Windows
