@@ -1833,7 +1833,7 @@ mod tests {
     }
 
     /// The contract again, on a server of its own, over a store that links from the first record a read
-    /// of named types passes over, since the contract's streams are shorter than a store lets go unlinked.
+    /// of named types or a lookup of a type's newest passes over, since the contract's streams are shorter than a store lets go unlinked.
     #[test]
     fn passes_the_contract_linking_from_the_first_record() {
         crate::test_support::with_kurrentdb(|conn| {
@@ -1844,6 +1844,7 @@ mod tests {
             a_read_from_a_later_revision_passes_over_next_to_nothing_in_vain(&store, conn);
             a_link_the_server_refuses_is_an_error_and_the_others_land(&store);
             a_damaged_start_is_linked_and_fails_the_reads_that_reach_it_alone(&store, conn);
+            a_damaged_start_is_found_at_its_revision_before_and_once_it_is_linked(&store, conn);
         });
     }
 
@@ -1952,6 +1953,29 @@ mod tests {
         }
         assert_eq!(read(3, TYPE_SPAWN_REQUESTED).unwrap(), [(3, sound.data)]);
         assert_eq!(read(4, TYPE_SPAWN_REQUESTED).unwrap(), []);
+    }
+
+    /// A DAMAGED START IS FOUND (spec 243): a lookup of the newest start answers its revision, the first
+    /// time, when it links the start itself, and after that, from the link. None opens it.
+    fn a_damaged_start_is_found_at_its_revision_before_and_once_it_is_linked(
+        store: &Store,
+        conn: &str,
+    ) {
+        use crate::test_support::{a_stored_start, ev, put_on_a_server};
+        let stream = "k-newest-start";
+        let any = ExpectedRevision::Any;
+        store.append(stream, any, &[ev("KWork", "{}")]).unwrap();
+        // Bytes that are no frame, though the envelope says they are.
+        let envelope = br#"{"zstd":true}"#.to_vec();
+        let damaged = a_stored_start(Uuid::new_v4(), b"{}".to_vec(), envelope);
+        put_on_a_server(conn, stream.to_string(), vec![damaged]);
+        for lookup in ["the one that links it", "one from its link"] {
+            let newest = store.last_position(stream, TYPE_SPAWN_REQUESTED);
+            assert_eq!(newest.unwrap(), Some(1), "{lookup}");
+            let marks = store.forward_pulls(&mark_stream(stream), 0);
+            let marks = marks.map(|mark| linked_revision(original(&mark.unwrap()).unwrap().into()));
+            assert_eq!(marks.collect::<Vec<_>>(), [Some(1)], "{lookup}");
+        }
     }
 
     /// A START ON A SERVER (spec 237): it takes under half its bytes in the stream, whichever append
@@ -2285,6 +2309,55 @@ mod tests {
                 passed < 50_000,
                 "20 reads from a revision past the mark passed over {passed} records"
             );
+        });
+    }
+
+    /// A LOOKUP OF A TYPE'S NEWEST RECORD (spec 243), by the server's own count of the records it read:
+    /// once a linked log has grown, the first lookup links what it grew by and no other passes over it
+    /// again, whether the type is old or was never recorded; and with 99 records past the mark, one
+    /// fewer than it links, a lookup has the server read those, the mark and the stream's last record.
+    #[test]
+    fn a_lookup_of_a_types_newest_record_passes_over_what_a_log_grew_by_once() {
+        use crate::test_support::{ev, records_the_server_read, with_kurrentdb};
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let grow = |count: usize| {
+                let work: Vec<Event> = (0..count).map(|_| ev("KWork", "{}")).collect();
+                for batch in work.chunks(1000) {
+                    store.append("k-own", ExpectedRevision::Any, batch).unwrap();
+                }
+            };
+            let start = [ev("KWork", "{}"), ev("KRare", "{}")];
+            store
+                .append("k-own", ExpectedRevision::NoStream, &start)
+                .unwrap();
+            grow(98);
+            let only = TypeSelection::Only(&["KRare"]);
+            let linked = store.read_stream_typed("k-own", 0, only).unwrap();
+            assert_eq!(linked.len(), 1, "the read that links the start");
+
+            grow(10_000);
+            let before = records_the_server_read(conn);
+            for turn in 0..40 {
+                let (type_, newest) = [("KRare", Some(1)), ("KNever", None)][turn % 2];
+                let store = Store::open(conn).unwrap();
+                assert_eq!(store.last_position("k-own", type_).unwrap(), newest);
+            }
+            let passed = records_the_server_read(conn) - before;
+            assert!(passed < 50_000, "40 lookups passed over {passed} records");
+
+            grow(99);
+            for (type_, newest, most) in [
+                ("KNever", None, 101),
+                // Its link too.
+                ("KRare", Some(1), 102),
+                ("KWork", Some(10_198), 101),
+            ] {
+                let before = records_the_server_read(conn);
+                assert_eq!(store.last_position("k-own", type_).unwrap(), newest);
+                let passed = records_the_server_read(conn) - before;
+                assert!(passed <= most, "{type_}: {passed} records, {most} at most");
+            }
         });
     }
 
