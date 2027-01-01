@@ -3097,6 +3097,11 @@ mod tests {
                 .collect()
         }
 
+        /// The positions of the due rows.
+        fn due_at(&self) -> Vec<i64> {
+            self.due.iter().map(|r| r.0).collect()
+        }
+
         /// The due rows but those at `less`, as the archive holds them (the bare stream name),
         /// with `foreign` among them, in position order.
         fn archived(&self, less: &[i64], foreign: Option<Row>) -> Option<Vec<Row>> {
@@ -3122,7 +3127,8 @@ mod tests {
             row
         }
 
-        /// Write `row` into the archive file, creating it as the store does.
+        /// Write `row` into the archive file, creating it with a row for each record, as a rigger from
+        /// before the blocks did.
         fn plant(&self, row: Row) {
             drop(Store::open(self.archive.to_str().unwrap()).unwrap());
             Connection::open(&self.archive)
@@ -3137,8 +3143,21 @@ mod tests {
         }
     }
 
-    /// The message the log's refusing trigger aborts every delete with.
-    const DELETE_REFUSED: &str = "the log refuses the delete";
+    /// The message a file's refusing trigger aborts every delete with.
+    const DELETE_REFUSED: &str = "the file refuses the delete";
+
+    /// Refuse every delete from `table` of the file at `path` with [`DELETE_REFUSED`], or take that
+    /// back.
+    fn refuse_deletes(path: &std::path::Path, table: &str, refused: bool) {
+        let sql = match refused {
+            true => format!(
+                "CREATE TRIGGER refuse BEFORE DELETE ON {table} \
+                 BEGIN SELECT RAISE(ABORT, '{DELETE_REFUSED}'); END;"
+            ),
+            false => "DROP TRIGGER refuse;".to_string(),
+        };
+        Connection::open(path).unwrap().execute_batch(&sql).unwrap();
+    }
 
     /// One step of a row of the move's table: what the test does to the files first, then what
     /// the move answers, what the log holds after it and what the archive holds (`None`: no file,
@@ -3157,12 +3176,14 @@ mod tests {
 
     /// THE MOVE LOSES NO ROW (spec 143): `Store::archive_episodes` moves the owner's episodic run
     /// stream rows at the positions it is handed to the archive file under the bare stream name, each
-    /// once, and whatever stops it leaves each due row in the log, in the archive or in both, the
-    /// archive never left attached. An archive row the move did not write at a due row's position or
-    /// revision keeps that due row in the log, the due row's own id at another position included.
-    /// Kept types and another project's run stream stay in the log though their positions are handed
-    /// over, a kept row the archive holds a copy of included, and so does an episodic row whose
-    /// position is not, wherever it stands among those that are.
+    /// once, and whatever stops it, the rewrite of the newest block included, leaves each due row in the
+    /// log, in the archive or in both, the archive never left attached. An archive row the move did not
+    /// write at a due row's position keeps that due row in the log; one at another position keeps none
+    /// there, whatever its id and its revision. Kept types and another project's run stream stay in the
+    /// log though their positions are handed over, a kept row the archive holds a copy of included, and
+    /// so does an episodic row whose position is not, wherever it stands among those that are. The
+    /// archive is left sealed (spec 237), one that held a row for each record too, with no row due
+    /// included.
     #[test]
     fn archive_episodes_moves_each_due_row_once() {
         use crate::test_support::seed_episode_rows;
@@ -3186,7 +3207,7 @@ mod tests {
         };
         // (case, the positions the move is handed, the steps in order)
         let below_the_cut: fn(&Moving) -> Vec<Position> = |m| (0..m.cut).collect();
-        let cases: [MoveCase; 10] = [
+        let cases: [MoveCase; 12] = [
             ("a fresh move", below_the_cut, vec![moved_all]),
             (
                 "a rerun changes neither file",
@@ -3198,26 +3219,36 @@ mod tests {
                 below_the_cut,
                 vec![
                     MoveStep {
-                        first: |m| {
-                            Connection::open(&m.log)
-                                .unwrap()
-                                .execute_batch(&format!(
-                                    "CREATE TRIGGER refuse BEFORE DELETE ON events \
-                                     BEGIN SELECT RAISE(ABORT, '{DELETE_REFUSED}'); END;"
-                                ))
-                                .unwrap()
-                        },
+                        first: |m| refuse_deletes(&m.log, "events", true),
                         answer: |_| Err(Error::Backend(DELETE_REFUSED.into()).to_string()),
                         log: |m| m.before.clone(),
                         archive: |m| m.archived(&[], None),
                     },
                     MoveStep {
+                        first: |m| refuse_deletes(&m.log, "events", false),
+                        ..moved_all
+                    },
+                ],
+            ),
+            (
+                "a stop while the newest block is rewritten, then a rerun without it",
+                below_the_cut,
+                vec![
+                    MoveStep {
                         first: |m| {
-                            Connection::open(&m.log)
-                                .unwrap()
-                                .execute_batch("DROP TRIGGER refuse;")
-                                .unwrap()
+                            let archive = m.archive.to_str().unwrap();
+                            (Store::open(m.log.to_str().unwrap()).unwrap())
+                                .archive_episodes(archive, "alpha", "run", &[m.due[1].0 as u64])
+                                .unwrap();
+                            refuse_deletes(&m.archive, "blocks", true);
                         },
+                        answer: |_| Err(Error::Backend(DELETE_REFUSED.into()).to_string()),
+                        log: |m| m.log_keeping(&[m.due[0].0, m.due[2].0]),
+                        archive: |m| m.archived(&[m.due[0].0, m.due[2].0], None),
+                    },
+                    MoveStep {
+                        first: |m| refuse_deletes(&m.archive, "blocks", false),
+                        answer: |_| Ok(Archived { moved: 2, due: 2 }),
                         ..moved_all
                     },
                 ],
@@ -3247,19 +3278,10 @@ mod tests {
                 below_the_cut,
                 vec![MoveStep {
                     first: |m| m.plant(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
-                    answer: |m| {
-                        Ok(Archived {
-                            moved: m.due.len() - 1,
-                            due: m.due.len(),
-                        })
-                    },
-                    log: |m| m.log_keeping(&[m.first_due as i64]),
                     archive: |m| {
-                        m.archived(
-                            &[m.first_due as i64],
-                            Some(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)),
-                        )
+                        m.archived(&[], Some(m.foreign(1_000_000, &m.due[0].3, m.due[0].8)))
                     },
+                    ..moved_all
                 }],
             ),
             (
@@ -3278,6 +3300,15 @@ mod tests {
                     log: |m| m.before.clone(),
                     archive: |_| None,
                     ..none_due(|_| {})
+                }],
+            ),
+            (
+                "nothing due, beside an archive with a row for each record",
+                |_| Vec::new(),
+                vec![MoveStep {
+                    log: |m| m.before.clone(),
+                    archive: |m| m.archived(&m.due_at(), Some(m.before[0].clone())),
+                    ..none_due(|m| m.plant(m.before[0].clone()))
                 }],
             ),
             (
@@ -3349,7 +3380,7 @@ mod tests {
                     (
                         answer,
                         rows_of(&m.log),
-                        m.archive.is_file().then(|| rows_of(&m.archive)),
+                        m.archive.is_file().then(|| sealed_rows(&m.archive)),
                         attached
                     ),
                     (
@@ -3386,8 +3417,10 @@ mod tests {
             Store(i64, &'static [(i64, &'static str)]),
             /// A store holding rows 1 and 2, each on a page of its own, the page of row 1 overwritten.
             Damaged,
+            /// An archive whose records, these `(position, id)`, are sealed into blocks.
+            Sealed(&'static [(i64, &'static str)]),
         }
-        use File::{Absent, Damaged, Empty, NotADatabase, Store as Holds};
+        use File::{Absent, Damaged, Empty, NotADatabase, Sealed, Store as Holds};
         const PAGE: usize = 4096;
         let long = |id: &str| id.repeat(PAGE * 3 / 4);
         let plant = |path: &std::path::Path, stream: &str, file: File| match file {
@@ -3405,6 +3438,18 @@ mod tests {
                 }
                 conn.execute("DELETE FROM events WHERE id = 'moved'", [])
                     .unwrap();
+            }
+            Sealed(rows) => {
+                let mut conn = Connection::open(path).unwrap();
+                let tx = conn.transaction().unwrap();
+                let rows = rows.iter().map(|(position, id)| {
+                    let mut record =
+                        Event::new("t", Vec::new()).appended_at(stream, *position as u64);
+                    record.id = id.to_string();
+                    Ok(record)
+                });
+                blocks::seal(&tx, rows, PAGE).unwrap();
+                tx.commit().unwrap();
             }
             Damaged => {
                 drop(Store::open(path.to_str().unwrap()).unwrap());
@@ -3438,7 +3483,7 @@ mod tests {
         let damaged = Error::Backend("database disk image is malformed".into()).to_string();
         // (case, the log, the archive, whether it is the log's, or the file at fault and its error)
         type Judged<'a> = Result<bool, (PairFile, &'a str)>;
-        let cases: [(&str, File, File, Judged); 17] = [
+        let cases: [(&str, File, File, Judged); 21] = [
             (
                 "the log's top row moved",
                 Holds(3, &[(1, "a")]),
@@ -3507,6 +3552,30 @@ mod tests {
                 Ok(true),
             ),
             (
+                "a sealed archive, the log's top row moved",
+                Holds(3, &[(1, "a")]),
+                Sealed(&[(2, "b"), (3, "c")]),
+                Ok(true),
+            ),
+            (
+                "a sealed archive, a row one past the log's head",
+                Holds(3, &[(3, "c")]),
+                Sealed(&[(2, "b"), (4, "d")]),
+                Ok(false),
+            ),
+            (
+                "a sealed archive, another event below the head",
+                Holds(9, &[(2, "b"), (9, "i")]),
+                Sealed(&[(2, "z"), (3, "c")]),
+                Ok(false),
+            ),
+            (
+                "a sealed archive with no record, no log file",
+                Absent,
+                Sealed(&[]),
+                Ok(true),
+            ),
+            (
                 "an archive that is no database",
                 Holds(1, &[(1, "a")]),
                 NotADatabase,
@@ -3554,6 +3623,229 @@ mod tests {
                 bytes() == before,
                 "{case}: neither file is created or changed"
             );
+        }
+    }
+
+    /// What `archive` answers each read of the event interface with, by the read.
+    fn answers(archive: &dyn EventStore) -> Vec<(String, String)> {
+        let mut answers = Vec::new();
+        let mut told = |read: String, answer: &dyn std::fmt::Debug| {
+            answers.push((read, format!("{answer:?}")));
+        };
+        for (stream, from, dir) in [
+            ("run", 0, Direction::Forward),
+            ("run", 3, Direction::Backward),
+            ("run", 99, Direction::Forward),
+            ("none", 0, Direction::Forward),
+        ] {
+            let read = archive.read_stream(stream, from, dir);
+            told(format!("read_stream {stream} {from} {dir:?}"), &read);
+        }
+        let prefixed = |prefix: &str| Filter {
+            stream_prefix: Some(prefix.to_string()),
+        };
+        for (from, dir, filter) in [
+            (0, Direction::Forward, Filter::default()),
+            (2, Direction::Backward, prefixed("run")),
+            (0, Direction::Forward, prefixed("runn")),
+        ] {
+            let read = archive.read_all(from, dir, &filter);
+            told(format!("read_all {from} {dir:?} {filter:?}"), &read);
+        }
+        for filter in [Filter::default(), prefixed("runn")] {
+            for (from, max) in (0..10).flat_map(|from| [(from, 0), (from, 1), (from, 3)]) {
+                let read = archive.read_all_page(from, &filter, max);
+                told(format!("read_all_page {from} {max} {filter:?}"), &read);
+            }
+        }
+        told("log_head".into(), &archive.log_head());
+        for type_ in ["GateVerdict", "none"] {
+            let read = archive.last_position("run", type_);
+            told(format!("last_position {type_}"), &read);
+        }
+        for selection in [
+            TypeSelection::Only(&["SpawnRequested", "DecisionMade"]),
+            TypeSelection::Except(&["SpawnRequested"]),
+        ] {
+            for from in [0, 3, 99] {
+                let read = archive.read_stream_typed("run", from, selection);
+                told(format!("read_stream_typed {from} {selection:?}"), &read);
+            }
+        }
+        for stream in ["run", "none"] {
+            let mut batches = Vec::new();
+            let mut positions = Vec::new();
+            for from in [0, 3, 99] {
+                let sink = &mut |events: &[Event], head| {
+                    batches.push((from, events.to_vec(), head));
+                    Ok(())
+                };
+                archive.read_stream_batched(stream, from, 2, sink).unwrap();
+            }
+            let sink = &mut |some: &[Position]| {
+                positions.push(some.to_vec());
+                Ok(())
+            };
+            archive.read_stream_positions(stream, 2, sink).unwrap();
+            told(format!("batches of {stream}"), &(batches, positions));
+        }
+        for group in ["g", "none"] {
+            told(
+                format!("group {group}"),
+                &(
+                    archive.latest_in_group("run", group),
+                    archive.read_group("run", group, 0),
+                    archive.read_group("run", group, 2),
+                ),
+            );
+        }
+        for types in [&["DecisionMade"][..], &["LessonLearned"], &[]] {
+            let read = archive.read_by_record_id("run", types, "d-1");
+            told(format!("read_by_record_id {types:?}"), &read);
+        }
+        let questions = archive.read_question_records("run");
+        told("read_question_records".into(), &questions);
+        told("whose".into(), &archive.whose());
+        answers
+    }
+
+    /// A SEALED ARCHIVE READS AS ITS ROWS DID (spec 237): given an archive with a row for each record,
+    /// some taken out of its streams' middle, when the next reset seals it with no row of the log due,
+    /// then each read of the event interface answers as it did, and an append and both subscriptions are
+    /// refused. Opened for one run it reads the records of that run and those that name none.
+    #[test]
+    fn a_sealed_archive_answers_each_read_as_its_rows_did() {
+        use crate::test_support::{at, positions_of, prose};
+        let dir = tempfile::tempdir().unwrap();
+        let [log, archive] = ["events.db", "episodes.db"].map(|f| dir.path().join(f));
+        let path = archive.to_str().unwrap();
+        let of = |type_: &str, body: &str, run: &str| {
+            let event = Event::new(type_, body.as_bytes().to_vec()).with_valid_from(at(7));
+            match run {
+                "" => event,
+                run => event.with_meta(crate::run::META_RUN_ID, run),
+            }
+        };
+        let question = r#"{"id":"d-1","question":{"spec":"s"}}"#;
+        let rows = [
+            ("run", of("SpawnRequested", &prose(1), "a")),
+            (
+                "run",
+                of("GateVerdict", "{}", "a").with_meta(META_GROUP, "g"),
+            ),
+            ("runner", of("GateVerdict", "{}", "a")),
+            ("run", of("AgentProgress", "{}", "a")),
+            (
+                "run",
+                of("GateVerdict", "{}", "b").with_meta(META_GROUP, "g"),
+            ),
+            ("run", of("DecisionMade", question, "b")),
+            ("run", of("DecisionMade", r#"{"id":"d-2"}"#, "")),
+            ("run", of("SpawnRequested", &prose(2), "b")),
+        ];
+        let store = Store::open(path).unwrap();
+        for (stream, event) in rows {
+            (store.append(stream, ExpectedRevision::Any, &[event])).unwrap();
+        }
+        drop(store);
+        let taken_out = "DELETE FROM events WHERE position = 4";
+        Connection::open(path)
+            .unwrap()
+            .execute(taken_out, [])
+            .unwrap();
+        let before = answers(open_archive(path, None).unwrap().as_ref());
+        let rows = rows_of(&archive);
+
+        let log = Store::open(log.to_str().unwrap()).unwrap();
+        let moved = log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+
+        assert_eq!(moved, Archived { moved: 0, due: 0 });
+        assert_eq!(sealed_rows(&archive), rows);
+        let sealed = open_archive(path, None).unwrap();
+        for (was, is) in before.iter().zip(answers(sealed.as_ref())) {
+            assert_eq!(*was, is);
+        }
+        let more = [Event::new("GateVerdict", Vec::new())];
+        let refused = [
+            (sealed.append("run", ExpectedRevision::Any, &more)).map(drop),
+            (sealed.subscribe_all(0, &Filter::default())).map(drop),
+            sealed.subscribe_stream("run", 0).map(drop),
+        ];
+        assert_eq!(
+            refused.map(|answer| answer.unwrap_err().to_string()),
+            ["event store: a sealed archive takes no more records"; 3]
+        );
+        for (run, its) in [("a", vec![1, 2, 7]), ("b", vec![5, 6, 7, 8])] {
+            let of_run = open_archive(path, Some(run)).unwrap();
+            let read = of_run.read_stream("run", 0, Direction::Forward).unwrap();
+            assert_eq!(positions_of(&read), its, "run {run}");
+            let page = of_run.read_all_page(0, &Filter::default(), 9).unwrap();
+            let and_the_other_stream = page.iter().filter(|e| e.stream == "run").cloned();
+            assert_eq!(read, and_the_other_stream.collect::<Vec<_>>(), "run {run}");
+        }
+    }
+
+    /// A READ WRITES NOTHING TO A FILE WITH NO TABLE, which a sealing stopped before its commit leaves:
+    /// it is an archive with no record.
+    #[test]
+    fn an_archive_file_with_no_table_reads_as_no_record_and_stays_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("episodes.db");
+        std::fs::write(&path, b"").unwrap();
+        let archive = open_archive(path.to_str().unwrap(), None).unwrap();
+        let all = archive.read_all(0, Direction::Forward, &Filter::default());
+        assert_eq!(
+            (all.unwrap(), archive.log_head().unwrap()),
+            (Vec::new(), None)
+        );
+        drop(archive);
+        assert_eq!(file_len(&path), 0);
+    }
+
+    /// THE SPACE IS GIVEN BACK (spec 237): an archive of which more is free than used, as the sealing of
+    /// one with a row for each record leaves it, is rewritten without what is free, by the next reset
+    /// where that one stopped before it, no row due; and one of which no more is free than used, as the
+    /// rewrite of its newest block leaves it, is not.
+    #[test]
+    fn an_archive_more_free_than_used_gives_its_space_back() {
+        use crate::test_support::prose;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("episodes.db");
+        let path = archive.to_str().unwrap();
+        let log = Store::open(dir.path().join("events.db").to_str().unwrap()).unwrap();
+        let reset = || log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+        let said: String = (0..80).map(prose).collect();
+        let starts: Vec<Event> = (0..20)
+            .map(|_| Event::new("SpawnRequested", said.clone().into_bytes()))
+            .collect();
+        (Store::open(path).unwrap())
+            .append("run", ExpectedRevision::Any, &starts)
+            .unwrap();
+        let on_disk = || file_len(&archive) + file_len(&dir.path().join("episodes.db-wal"));
+        let before = on_disk();
+        let pages = || ["page_count", "freelist_count"].map(|of| pragma_i64(&archive, of));
+
+        reset();
+        assert_eq!(pages()[1], 0, "no page is left free");
+        assert!(on_disk() * 10 < before, "{} of {before}", on_disk());
+
+        let used = pages()[0];
+        // (the pages free beside as many used, the pages the file is left with)
+        for (free, left) in [(used, [2 * used, used]), (used + 1, [used, 0])] {
+            // One page for the table, and the rest for what its one row does not hold there.
+            let plant = format!(
+                "CREATE TABLE junk (x BLOB);
+                 INSERT INTO junk VALUES (zeroblob({}));
+                 DROP TABLE junk;",
+                (free - 1) * (pragma_i64(&archive, "page_size") - 4)
+            );
+            Connection::open(&archive)
+                .unwrap()
+                .execute_batch(&plant)
+                .unwrap();
+            assert_eq!(pages(), [used + free, free], "as planted");
+            reset();
+            assert_eq!(pages(), left, "{free} free beside {used}");
         }
     }
 
@@ -3680,6 +3972,35 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// Every record the sealed archive at `path` holds, as [`rows_of`] reads a log's rows; and the
+    /// statement a rigger from before the blocks reads an archive with first fails there, saying that a
+    /// newer one sealed it.
+    fn sealed_rows(path: &std::path::Path) -> Vec<Row> {
+        let newest = "SELECT MAX(position) FROM events";
+        let older = Connection::open(path)
+            .unwrap()
+            .query_row(newest, [], |r| r.get::<_, Option<i64>>(0));
+        let refused = older.expect_err("an older rigger reads no sealed archive");
+        let refused = refused.to_string();
+        assert!(refused.contains("a newer rigger sealed"), "{refused}");
+        let archive = open_archive(path.to_str().unwrap(), None).unwrap();
+        let all = archive.read_all(0, Direction::Forward, &Filter::default());
+        let row = |e: Event| {
+            (
+                e.position as i64,
+                e.stream,
+                e.type_,
+                e.id,
+                e.data,
+                meta_json(&e.meta),
+                to_nanos(e.valid_from),
+                to_nanos(e.recorded_at),
+                e.revision,
+            )
+        };
+        all.unwrap().into_iter().map(row).collect()
     }
 
     /// A store at `path` whose stream `p-run` holds a run event, one row of each derived type

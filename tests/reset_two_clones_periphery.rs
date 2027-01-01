@@ -24,12 +24,10 @@ use common::cli::{
     seed_on_the_run, seed_rigger_dir, setup_ok, temp_project, temp_store_project, this_host,
     DriverTraces, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE, SPAWN,
 };
-use common::episodes::moved;
+use common::episodes::{archived, moved};
 use common::fixtures::{ev, folds, owned_ids, run_started, stamped};
 use rigger::contextgraph::sqlite::Projector;
-use rigger::eventstore::sqlite::Store;
-use rigger::eventstore::{Direction, Event, EventStore, Position};
-use rigger::retention::EPISODE_ARCHIVE;
+use rigger::eventstore::{Event, Position};
 
 /// Two clones of one project on one record.
 struct Clones {
@@ -222,15 +220,12 @@ fn a_reset_in_either_clone_takes_the_ended_runs_alone() {
             let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &[]);
 
             assert!(ok, "{case}: the reset succeeds; stderr: {err}");
-            let archive =
-                Store::open(rigger_file(root, EPISODE_ARCHIVE).to_str().unwrap()).unwrap();
-            let archived = archive.read_stream("run", 0, Direction::Forward).unwrap();
             let mut stays = positions(log);
             stays.retain(|at| !left.contains(at));
             assert_eq!(
                 (
                     out.lines().next(),
-                    positions(archived),
+                    positions(archived(root)),
                     positions(read_run_events(root)),
                     provenance_nodes(root),
                 ),

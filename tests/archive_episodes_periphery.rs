@@ -5,16 +5,16 @@
 //! The store's own table compares each file's raw rows with the connection in hand. This file
 //! covers the seam that view does not cross: the rows are written the way every writer writes
 //! them, through a project's `Namespaced` view of the log, and read back the way the episode
-//! archive's readers read them - the archive opened as a store of its own and read through
+//! archive's readers read them - the archive opened as they open it and read through
 //! `EventStore::read_stream` under the bare stream name, each project's log through its own
-//! `Namespaced` view. So the archive is a store the event interface reads, and its events are the
+//! `Namespaced` view. So the event interface reads the archive, and its events are the
 //! very events the owner's view of the log read before the move, every field of each.
 
 use crate::common;
 
 use common::fixtures::seed_episode_rows;
 use rigger::eventstore::namespace::Namespaced;
-use rigger::eventstore::sqlite::{Archived, Store};
+use rigger::eventstore::sqlite::{open_archive, Archived, Store};
 use rigger::eventstore::{Direction, Event, EventStore, Position};
 
 /// The run stream's bare name, which the archive carries and each project's view reads.
@@ -108,7 +108,7 @@ fn an_archived_episode_reads_back_through_the_event_interface_as_the_owners_view
             let answered =
                 log.archive_episodes(archive.to_str().unwrap(), "alpha", STREAM, &handed);
             let archived = (archive.is_file())
-                .then(|| read(&Store::open(archive.to_str().unwrap()).unwrap()).unwrap());
+                .then(|| read(&*open_archive(archive.to_str().unwrap(), None).unwrap()).unwrap());
             assert_eq!(
                 (
                     answered.map_err(|e| e.to_string()),

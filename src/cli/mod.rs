@@ -13909,8 +13909,13 @@ mod tests {
             let of_the_run = |store: &dyn EventStore| {
                 store.read_stream(conductor::STREAM, 0, Direction::Forward)
             };
-            let (joined, state) =
-                joined_with_archive(db.to_str().unwrap(), selection, read.clone(), of_the_run);
+            let (joined, state) = joined_with_archive(
+                db.to_str().unwrap(),
+                selection,
+                read.clone(),
+                None,
+                of_the_run,
+            );
             if let Archive::Unreadable { .. } = &stands {
                 assert_eq!(joined, read, "{case}: nothing of it is read");
             }

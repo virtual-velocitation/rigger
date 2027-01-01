@@ -137,6 +137,7 @@ mod dir_text_listing_periphery;
 mod doc_spans_reach_the_code_store_periphery;
 mod edge_side_binds_the_leaf_periphery;
 mod episodes_archived_periphery;
+mod episodes_sealed_periphery;
 mod escalation_resume_periphery;
 mod evaluate_archived_run_periphery;
 mod event_classes_are_one_table;

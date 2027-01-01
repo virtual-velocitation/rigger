@@ -6,7 +6,8 @@
 //! `progress/<run id>` stream. Beside it, the lines a reset prints ([`moved`], [`LIVE`], [`PRUNE`]),
 //! which every suite reading its report compares against, and the two ways an archive that is not the
 //! log's comes to stand beside it (spec 315): [`seed_a_new_log_beside_an_old_archive`] and
-//! [`seed_a_log_put_back_after_a_move`]. [`EpisodeArchive`] stands one of the archives a read must not join
+//! [`seed_a_log_put_back_after_a_move`]; what an archive holds, sealed or not ([`archived`]), and the
+//! shape one had before it was sealed (spec 237, [`unseal`]). [`EpisodeArchive`] stands one of the archives a read must not join
 //! beside the log of any project, with the words that say so.
 
 use super::cli::{
@@ -18,7 +19,8 @@ use super::fixtures::{
     NOT_A_DATABASE_BYTES,
 };
 use rigger::contextgraph::TYPE_DECISION_MADE;
-use rigger::eventstore::sqlite::Store;
+use rigger::eventstore::sqlite::{open_archive, Store};
+use rigger::eventstore::{to_nanos, Direction, Event, Filter};
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
@@ -89,11 +91,11 @@ impl Episodes {
 
     /// The archive's newest position.
     pub fn archive_newest(&self) -> u64 {
-        rigger_db(self.root(), EPISODE_ARCHIVE)
-            .query_row("SELECT MAX(position) FROM events", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .expect("the archive holds a row") as u64
+        let archived = archived(self.root());
+        archived
+            .last()
+            .expect("the archive holds a record")
+            .position
     }
 
     /// [`Episodes::reset`], which moves the ended runs' episodes and succeeds.
@@ -224,6 +226,42 @@ pub fn seed_a_new_log_beside_an_old_archive() -> Episodes {
     seeded.reset_moves();
     seeded.replace_the_log(None);
     seeded
+}
+
+/// Every record of the archive beside `root`'s log, whichever way it is held, in log order.
+pub fn archived(root: &Path) -> Vec<Event> {
+    let archive = rigger_file(root, EPISODE_ARCHIVE);
+    let archive = open_archive(archive.to_str().unwrap(), None).expect("the archive opens");
+    let all = archive.read_all(0, Direction::Forward, &Filter::default());
+    all.expect("the archive reads")
+}
+
+/// Hold the archive beside `root`'s log with a row for each record, as a rigger from before the blocks
+/// (spec 237) left it.
+pub fn unseal(root: &Path) {
+    let records = archived(root);
+    drop(move_the_archive_aside(root));
+    let archive = rigger_file(root, EPISODE_ARCHIVE);
+    drop(Store::open(archive.to_str().unwrap()).expect("an archive with a row for each record"));
+    let rows = rigger_db(root, EPISODE_ARCHIVE);
+    for e in records {
+        rows.execute(
+            "INSERT INTO events (position, stream, type, id, data, meta, valid_from, recorded_at, \
+             revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                e.position as i64,
+                e.stream,
+                e.type_,
+                e.id,
+                e.data,
+                serde_json::to_string(&e.meta).unwrap(),
+                to_nanos(e.valid_from),
+                to_nanos(e.recorded_at),
+                e.revision,
+            ],
+        )
+        .expect("the record's row");
+    }
 }
 
 /// An archive no read joins, and what rigger says of it.

@@ -401,8 +401,6 @@ mod tests {
     use rusqlite::types::Value;
     use std::time::Duration;
 
-    /// Every type there is.
-    const ALL: TypeSelection = TypeSelection::Except(&[]);
     /// A limit no block of these tests reaches.
     const ROOMY: usize = 128 << 20;
 
@@ -762,6 +760,88 @@ mod tests {
                 Err(refused.to_string())
             );
             assert_eq!(as_stored(&archive), stood, "{refused}");
+        }
+    }
+
+    /// A PAGE GOES ON WHERE THE LAST ONE ENDED: read by pages of any size, a sealed file hands each
+    /// record once, in order, and holds between two of them what is still to come of the blocks it has
+    /// reached and nothing of any other, so no more than the blocks whose places overlap.
+    #[test]
+    fn a_sealed_file_read_by_pages_holds_only_the_blocks_it_is_among() {
+        // Two starts to a block, and the verdicts in one that lies over the first two.
+        let records: Vec<Event> = (1..=9)
+            .map(|at| match at {
+                2 | 4 => verdict(at, "a"),
+                _ => start(at, "a"),
+            })
+            .collect();
+        let holds = |block: &Block, place: Position| {
+            let of_verdicts = block.types.contains(TYPE_GATE_VERDICT);
+            (block.first..=block.last).contains(&place) && of_verdicts == [2, 4].contains(&place)
+        };
+        for size in 1..=10 {
+            let mut archive = empty();
+            reset(&mut archive, &records, 2000).unwrap();
+            let blocks = blocks(&archive).unwrap();
+            assert_eq!(blocks.len(), 5);
+            let sealed = Sealed::of(archive, None).unwrap();
+            let mut read = Vec::new();
+            let mut last = 0;
+            loop {
+                let page = sealed.read_all_page(last, &Filter::default(), size);
+                let page = page.unwrap();
+                let Some(end) = page.last() else { break };
+                assert!(page.len() <= size, "{} for {size}", page.len());
+                last = end.position;
+                read.extend(page);
+                let reached =
+                    |place: &Position| blocks.iter().any(|b| b.first <= last && holds(b, *place));
+                let to_come = (last + 1..=9).filter(reached);
+                let held = sealed.paged.lock().unwrap();
+                let held = held.as_ref().unwrap().held.keys().copied();
+                assert_eq!(
+                    held.collect::<Vec<_>>(),
+                    to_come.collect::<Vec<_>>(),
+                    "held past {last}, {size} to a page"
+                );
+            }
+            assert_eq!(read, records, "{size} to a page");
+        }
+    }
+
+    /// A page asked from another place than the last one ended at is read from there; and one that meets
+    /// a block that does not open fails however often it is asked, where the pages before it do not.
+    #[test]
+    fn a_page_is_read_from_the_place_it_is_asked_from() {
+        let records: Vec<Event> = (1..=6).map(|at| start(at, "a")).collect();
+        let mut archive = empty();
+        reset(&mut archive, &records, 2000).unwrap();
+        let third = blocks(&archive).unwrap().pop().unwrap();
+        assert_eq!((third.id, third.first), (3, 5));
+        let damage = "UPDATE blocks SET frame = zeroblob(bytes_after) WHERE id = 3";
+        archive.execute_batch(damage).unwrap();
+        let sealed = Sealed::of(archive, None).unwrap();
+        let page = |from, max| {
+            let page = sealed.read_all_page(from, &Filter::default(), max);
+            page.map(|page| positions_of(&page))
+                .map_err(|e| e.to_string())
+        };
+        let refused = "event store: block 3 does not open: Unknown frame descriptor";
+        // (the place a page is asked from, how many records, what it answers)
+        let cases: [(Position, usize, Result<Vec<Position>, &str>); 9] = [
+            (0, 2, Ok(vec![1, 2])),
+            (2, 1, Ok(vec![3])),
+            (1, 2, Ok(vec![2, 3])),
+            (1, 0, Ok(vec![])),
+            (3, 1, Ok(vec![4])),
+            (4, 1, Err(refused)),
+            (4, 1, Err(refused)),
+            (3, 2, Err(refused)),
+            (6, 1, Ok(vec![])),
+        ];
+        for (from, max, answer) in cases {
+            let answer = answer.map_err(String::from);
+            assert_eq!(page(from, max), answer, "{max} from {from}");
         }
     }
 
