@@ -416,7 +416,7 @@ test author, the planner, a stage that only reviews and a conflict's resolver ar
 the check-in stage for the run's instead. Every reviewer reads the newest account ahead of the review packet, in every round,
 and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
 its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
-account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
+account, its answers about files included, says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
 prints what each piece changed, marking one that has not landed; a run started before accounts were
 recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
 
@@ -487,8 +487,8 @@ the account it has still `holds`, which part of that one holds `no_longer` and w
 a file that has none (`only`), that it is left without one (`not_recorded`), or that nobody writes it
 (`generated`). The emit guard refuses a list it cannot read, and records with each answer which account of
 the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
-writer's own run to land there left, else the one that stands on the main line, or that it could not be
-told. So no reader works that out from times, and an emit that carries no answers reads no other run's
+writer's own run to land there left, else the one that stands on the main line, under the path the file had
+where that run or the writer renamed it (`worktree::InTree`), or that it could not be told. So no reader works that out from times, and an emit that carries no answers reads no other run's
 records for it.
 
 `run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
@@ -504,6 +504,22 @@ refused it, an adjudicator, or the reviewers of a meeting that settled, or why n
 written without sight of the one it replaced, where `over` names another; and who confirmed or disputed it
 since, each only where its `over` names that very account and its own piece is on the main line. It reads
 records `rigger reset --runs` keeps, so its answers outlast them.
+
+**A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
+check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever
+session or attempt changed it, a renamed one under its new path (`Worktree::left_changed`): a check-in so
+answers for its own fixes and for no file of the pieces. A test, a test module beside the code it tests, a
+file the work deleted and one whose account reads `generated` need none, and a writer with no tree of its own
+is asked for none. Its task asks for them, and gives it what is on record of each file it is grounded on that
+has an account, any dispute included. `RunCtx::silent_files` is the one judgement of which files are
+unanswered: by the newest account of that very session, an answer that does not fit what existed for its
+writer counting as none (`Changed::is_silent`). A hand-back that leaves one is refused as one with no account
+is: its writer goes on in its session, uncharged, told each such file with what is on record of it, and where
+an earlier attempt answered for it, that a rejected attempt's answers do not count. A speculation lane that
+leaves one loses, and the others go on; where no lane wins, the escalation names the files each left so. A
+hand-back once taken is judged again by no later drive of the run. Every reviewer, of a panel or a meeting,
+and its decider read each answer with the account, and beneath one that says an account still holds or holds
+no longer, that account.
 
 ```mermaid
 flowchart LR
