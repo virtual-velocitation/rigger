@@ -2392,14 +2392,17 @@ agent: worker\n";
     }
 
     /// A MEETING NEEDS ITS STAGE'S BUILDER (spec 234): one is refused on every stage that would hold it
-    /// and has none, its own panel's or the default's, its light one's included. A planner and a review
-    /// stage never review themselves on the default panel, so they are not refused for it.
+    /// and has none, its own panel's or the default's, its light one's included. A planner, a review
+    /// stage and the plan's critique never review themselves on the default panel, so they are not
+    /// refused for it.
     #[test]
     fn validate_refuses_a_meeting_on_a_stage_with_no_builder() {
         let meets = "meeting: true, lenses: [a], adjudicator: z";
         let light = format!("adjudicator: z, tiers: {{ light: {{ {meets} }} }}");
         let whole = |panel: &str| format!("defaults:\n  review: {{ {panel} }}\n");
         let stage = |keys: &str| format!("stages:\n  s: {{ {keys} }}\n");
+        let planned = |keys: &str| stage(keys) + "  plan: { agent: a, produces: dag }\n";
+        let critiques = "needs: [plan], adversary: a, adjudicator: z";
         // (the workflow, whether a meeting on its stage `s` is refused)
         let rows = [
             (whole(meets) + &stage("agent: a"), false),
@@ -2408,6 +2411,12 @@ agent: worker\n";
             (whole(meets) + &stage("agents: [a], adjudicator: z"), false),
             (whole(meets) + &stage("strategy: fan-out"), false),
             (whole(meets) + &stage("needs: []"), true),
+            (whole(meets) + &planned(critiques), false),
+            (whole(meets) + &planned("needs: [plan]"), true),
+            (
+                planned(&format!("{critiques}, review: {{ {meets} }}")),
+                true,
+            ),
             (whole(&light) + &stage("needs: []"), true),
             (
                 whole(meets) + &stage("review: { lenses: [a], adjudicator: z }"),
