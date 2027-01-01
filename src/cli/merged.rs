@@ -1,8 +1,8 @@
-//! Whether a run's work has landed, the one judgement `rigger status` and the dashboard take the
-//! release-ready handoff back on: its landing is on record (spec 311), or git shows its item merged
-//! (spec 206); and what git shows of a run's work on its base (spec 218): of its item, and of what
-//! the run's own pieces landed, which `rigger status` tells and `rigger watch` records once the whole
-//! of it is there ([`Landings::record_found`]).
+//! Whether a run's work has landed, the one judgement `rigger status`, the dashboard and the end of
+//! `rigger run` (spec 318) withhold the release-ready handoff on: its landing is on record (spec 311),
+//! or git shows its item merged (spec 206); and what git shows of a run's work on its base (spec 218):
+//! of its item, and of what the run's own pieces landed, which `rigger status` tells and `rigger watch`
+//! records once the whole of it is there ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};

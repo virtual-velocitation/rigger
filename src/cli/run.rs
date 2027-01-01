@@ -1739,12 +1739,21 @@ fn run_cli(
     let release_base = runscope::current_run_base(&read).unwrap_or(recorded_base);
     let project = loc.repo_root();
     let waiting = rigger::questions::waiting(&read);
+    // Nothing is left to land once the run's work has landed (spec 318), which `rigger status` judges
+    // the same way. A run that could not be read back is handed over.
+    let (own, _) = runscope::read::current_of(&read);
+    let to_land = || {
+        let decisions = || runscope::read_decisions(&store, conductor::STREAM);
+        let on_record = || on_record(&own, decisions);
+        let landed = Landings::default().landed(&project, &own, &release_base, on_record);
+        (!landed).then(|| hand_over(&project, &release_base))
+    };
     print_run_state(
         &rs,
         &waiting,
         deps.run_branch.as_deref(),
         &release_base,
-        || hand_over(&project, &release_base),
+        to_land,
         || rigger::questions::open_about_run(&read, Path::new(&project)),
     );
     if let Some(line) = halted_line(&rs) {
@@ -2658,14 +2667,14 @@ fn read_back(
 
 /// Print the run as it ended: each unit's status, a unit waiting for its questions, or at the
 /// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated and the
-/// end-of-run gates still to pass where every one did, and on a done run the
-/// ready-to-release handoff.
+/// end-of-run gates still to pass where every one did, and on a done run whose work has not landed,
+/// for which `to_land` answers how it is, the ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,
     waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
-    to_land: impl FnOnce() -> HandOver,
+    to_land: impl FnOnce() -> Option<HandOver>,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
@@ -2688,9 +2697,8 @@ fn print_run_state(
     // branch, the release-target base, the integrated-unit count, the exact commands
     // the human runs to land it as `to_land` answers, and the open `questions` about its spec - the same
     // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
-    // never merges to the base. A run with no repository has no run branch (`None`), so it has
-    // nothing to hand over.
-    let to_land = || Some(to_land());
+    // never merges to the base. A run with no repository has no run branch (`None`), and one that has
+    // landed has no way left to land (`to_land` answers `None`), so neither has anything to hand over.
     if let Some(rr) =
         run_branch.and_then(|branch| rs.release_ready(branch, base, to_land, questions))
     {
