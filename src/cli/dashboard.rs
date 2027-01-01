@@ -1405,7 +1405,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             spawn: spawn.clone(),
         };
         let repo = loc.repo_root();
-        let line = conductor::InRepo(&repo);
+        let line = rigger::worktree::InRepo(&repo);
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
             .with_gone(clone_is_gone)
             .with_main_line(&line, tree)

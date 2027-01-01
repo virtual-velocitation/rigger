@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
-use super::landing::{self, Brought, Landed};
+use super::landing::{self, landed_pieces, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
 use super::{read_decisions, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::eventstore::{utc, Error, Event, EventStore, TypeSelection};
@@ -33,15 +33,12 @@ use crate::prompt_surface::{
 use crate::reply::unbroken;
 use crate::spawn::TYPE_SPAWN_RESULT;
 
-/// What is known of the work of runs on the main line: what their records say landed on their own
-/// branches, and what git shows of that on the base each recorded. `None` is that git cannot tell, as
-/// where it fails or this clone lacks the base.
+/// What git shows of the work of runs on the main line, which is the base each recorded. `None` is that it
+/// cannot tell, as where it fails or this clone lacks the base.
 pub trait MainLine {
-    /// The pieces of the run whose records are `run` whose work stands on that run's branch, in the order
-    /// they landed there, each with the commit it landed as. It is the records' to say, and not git's.
-    fn landed(&self, run: &[Event]) -> Vec<Brought>;
-    /// Each of those the run's base holds, with the commit of the base that brought it. One whose commit
-    /// this clone lacks is left out, as one is that git does not show there.
+    /// Each piece of the run whose records are `run` whose work stands on that run's branch
+    /// ([`landed_pieces`]) and that the run's base holds, with the commit of the base that brought it. One
+    /// whose commit this clone lacks is left out, as one is that git does not show there.
     fn brought(&self, run: &[Event]) -> Option<Vec<Brought>>;
     /// Whether `commit` is, or has in its history, `earlier`.
     fn holds(&self, commit: &str, earlier: &str) -> Option<bool>;
@@ -148,7 +145,7 @@ struct Run {
     id: String,
     records: Vec<Event>,
     handed_back: Vec<HandedBack>,
-    landed: Vec<Brought>,
+    landed: Vec<(String, PieceWork)>,
     /// Its landing on record.
     landing: Option<Landed>,
     /// What git shows of it, once asked.
@@ -186,7 +183,7 @@ impl Run {
     /// The place of the piece `unit` in the order this run landed its pieces in, `None` for one that
     /// landed in it no more.
     fn landed(&self, unit: &str) -> Option<usize> {
-        self.landed.iter().position(|piece| piece.unit == unit)
+        self.landed.iter().position(|(piece, _)| piece == unit)
     }
 
     /// Where the piece `unit` is on the main line: by the landing on record where that names it, else by
@@ -209,7 +206,7 @@ impl Run {
         Some(OnLine {
             place,
             landed,
-            tip: &self.landed[landed].commit,
+            tip: &self.landed[landed].1.tip,
         })
     }
 
@@ -310,7 +307,7 @@ impl<'l> Accounts<'l> {
             let records = records_of(&events, &id);
             Run {
                 handed_back: handed_back(&records, !newest.contains(&start)),
-                landed: line.landed(&records),
+                landed: landed_pieces(&records),
                 landing: landing::recorded(&decisions, &id).map(|found| found.landed),
                 brought: OnceCell::new(),
                 id,
@@ -544,6 +541,7 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::eventstore::META_REPLAY_KEY;
+    use crate::ledger::{META_COMPENSATED, STATUS_INTEGRATE_LANDED};
     use crate::run::{RunStarted, STREAM};
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
@@ -669,14 +667,14 @@ mod tests {
         };
         let taken_back = || {
             let failed = ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": 1}));
-            vec![of("r", failed.with_meta("compensated_commits", "a"))]
+            vec![of("r", failed.with_meta(META_COMPENSATED, "a"))]
         };
         // `v` merged after `u`, and recorded as landed before it.
         let crossed = || {
             let merged = |unit: &str, sha: &str, before: &str| {
                 let evidence = json!({"sha": sha, "pre_merge": before});
                 let merged =
-                    json!({"id": unit, "status": "integrate-landed", "evidence": evidence});
+                    json!({"id": unit, "status": STATUS_INTEGRATE_LANDED, "evidence": evidence});
                 ev_value(TYPE_UNIT_STATUS, merged)
             };
             let landed = |unit: &str, commit: &str| {

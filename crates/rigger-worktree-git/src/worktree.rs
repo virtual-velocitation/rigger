@@ -9,8 +9,11 @@ use crate::spawn::SpawnEvent;
 
 pub use rigger_domain::worktree::{Error, StepError};
 
-use rigger_domain::ledger::REVIEW_BRANCHES;
+use rigger_domain::ledger::{names_an_item, REVIEW_BRANCHES};
 use rigger_domain::reply::{escaped_list, normalize_ws};
+use rigger_domain::run::current_run_base;
+use rigger_domain::run::landing::{landed_pieces, Brought, PieceWork};
+use rigger_domain::run::part_accounts::MainLine;
 
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5592,15 +5595,6 @@ fn first_as_late_as(
     Ok(made.unwrap_or(commits.len()))
 }
 
-/// The work of one piece of a run, as it landed on the run's branch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PieceWork {
-    /// The commit that branch was at before it, where that is known.
-    pub from: Option<String>,
-    /// The commit it landed as.
-    pub tip: String,
-}
-
 /// For each of `pieces`, those of one run, the commit of `base`'s own first-parent line that brought its
 /// work, in the repository at `dir` (spec 221), whatever `base` did to that since, or none where git
 /// shows no such commit. Any read git cannot answer is an error in git's words.
@@ -5666,6 +5660,48 @@ pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<
         places.push(first.cloned());
     }
     Ok(places)
+}
+
+/// The commit that brought each piece of the run whose events are `run` whose work stands on its branch
+/// ([`landed_pieces`]) to the base at `commit`, in the repository at `repo`, in the order they landed. One
+/// git shows no such commit of is left out, and so is one whose own commit that repository lacks.
+pub fn brought(repo: &str, run: &[Event], commit: &str) -> Result<Vec<Brought>, Error> {
+    let mut held = Vec::new();
+    for (unit, work) in landed_pieces(run) {
+        if ref_commit(repo, &work.tip)?.is_some() {
+            held.push((unit, work));
+        }
+    }
+    let (units, works): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let places = places(repo, &works, commit)?;
+    let by = |(unit, commit): (_, Option<_>)| commit.map(|commit| Brought { unit, commit });
+    Ok(units.into_iter().zip(places).filter_map(by).collect())
+}
+
+/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), as the repository at this path shows it;
+/// an empty path names none, which shows nothing.
+pub struct InRepo<'r>(pub &'r str);
+
+impl MainLine for InRepo<'_> {
+    /// A base that names an item ([`names_an_item`]) is no main line, so nothing is there.
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
+        let base = current_run_base(run)?;
+        if names_an_item(&base) {
+            return Some(Vec::new());
+        }
+        let InRepo(repo) = self;
+        if repo.is_empty() {
+            return None;
+        }
+        let commit = ref_commit(repo, &base).ok()??;
+        brought(repo, run, &commit).ok()
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        let InRepo(repo) = self;
+        let is_held = || in_history(repo, earlier, commit).ok();
+        (!repo.is_empty()).then(is_held)?
+    }
 }
 
 /// The commits of `base`'s first-parent line since commit `met` that took alone what a piece changed
@@ -14552,6 +14588,78 @@ mod tests {
         let missing = "0123456789abcdef0123456789abcdef01234567";
         let lacks = in_history(p, &tip, missing).unwrap_err();
         assert_eq!(places_on(missing), Err(lacks.0));
+    }
+
+    /// WHAT OF A RUN'S WORK IS ON THE MAIN LINE ([`InRepo`]) is read off the base it recorded: the commit that
+    /// brought each piece its records say landed that this clone has and that base holds. A base the clone lacks, and a repository that is none, cannot tell; a base that names an item is
+    /// no main line, so nothing is there.
+    #[test]
+    fn what_of_a_runs_work_is_on_the_main_line_is_read_off_its_base() {
+        use crate::test_support::{commit_tree, git_ok, git_out, temp_git_project_with_commit};
+        use rigger_domain::ledger::TYPE_UNIT_INTEGRATED;
+        use serde_json::json;
+        let repo = temp_git_project_with_commit();
+        let root = repo.path();
+        git_ok(root, &["branch", "-M", "main"]);
+        let head = || git_out(root, &["rev-parse", "HEAD"]);
+        let commit = |file: &str| {
+            std::fs::write(root.join(file), file).unwrap();
+            commit_tree(root);
+            head()
+        };
+        let start = head();
+        git_ok(root, &["checkout", "-qb", "work"]);
+        let (one, two) = (commit("one"), commit("two"));
+        git_ok(root, &["checkout", "-q", "main"]);
+        git_ok(root, &["merge", "-q", "--no-ff", "--no-edit", &one]);
+        let merge = head();
+
+        let lacked = "1".repeat(40);
+        let piece = |unit: &str, commit: &str| Brought {
+            unit: unit.to_string(),
+            commit: commit.to_string(),
+        };
+        let run = |base: &str| -> Vec<Event> {
+            let started = rigger_domain::run::RunStarted {
+                run: "r".to_string(),
+                base: base.to_string(),
+                ..Default::default()
+            };
+            let landed = |(unit, commit): (&str, &String)| {
+                let body = json!({"id": unit, "commit": commit}).to_string();
+                Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes())
+            };
+            let landings = [("lacked", &lacked), ("u", &one), ("v", &two)].map(landed);
+            [vec![started.to_event().unwrap()], landings.to_vec()].concat()
+        };
+        let here = root.to_str().unwrap();
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        // (the case, the repository, the base the run recorded, the pieces that base holds)
+        let rows = [
+            ("merged", here, "main", Some(vec![piece("u", &merge)])),
+            ("a base the clone lacks", here, "origin/main", None),
+            ("an item", here, "rigger/item/x", Some(Vec::new())),
+            ("no base recorded", here, "", None),
+            ("no repository", nowhere, "main", None),
+            ("none named", "", "main", None),
+        ];
+        for (row, repo, base, brought) in rows {
+            assert_eq!(InRepo(repo).brought(&run(base)), brought, "{row}");
+        }
+
+        // (the case, the repository, a commit, one that may be in its history)
+        let rows = [
+            ("before it", here, &merge, &start, Some(true)),
+            ("itself", here, &merge, &merge, Some(true)),
+            ("after it", here, &start, &merge, Some(false)),
+            ("on a branch apart", here, &merge, &two, Some(false)),
+            ("one the clone lacks", here, &merge, &lacked, None),
+            ("none named", "", &merge, &start, None),
+        ];
+        for (row, repo, commit, earlier, held) in rows {
+            assert_eq!(InRepo(repo).holds(commit, earlier), held, "{row}");
+        }
     }
 
     /// A CONFLICT IS READ LINE BY LINE, AND NO LINE SHOWS A LANDING: where git cannot merge the run's

@@ -1296,7 +1296,7 @@ fn migrate_project_identity(
             let emitted = mcpserver::emit_event(
                 &store,
                 conductor::STREAM,
-                &conductor::InRepo(""),
+                &rigger::worktree::InRepo(""),
                 || contextgraph::wired(graph.map(|g| g as &dyn RecordFold)),
                 &args,
             )

@@ -26,12 +26,12 @@ use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
 use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX,
-    STATUS_DOOR_CHECKS_START,
+    STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
 };
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
-use crate::run::{accounts, fault_text, Definition};
+use crate::run::{accounts, fault_text, landing, Definition};
 use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
@@ -73,7 +73,6 @@ use rigger_domain::agent::{
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
-use rigger_domain::run::landing::Brought;
 use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
@@ -85,6 +84,8 @@ use rigger_store_sqlite::message_store;
 /// `store`-gated (the impure orchestration use case) and excluded from `core`.
 /// Re-exported so this module's own ~150 call sites are unaffected.
 pub use crate::run::STREAM;
+
+pub use crate::ledger::{META_COMPENSATED, REVIEW_ONLY_NO_ARTIFACT};
 
 /// A gate's trust moving up or down, as older records hold it: neither is emitted. The strings
 /// live in the ledger as the single source and these are re-exports.
@@ -192,16 +193,6 @@ pub const META_COMMAND_DIGEST: &str = "command_digest";
 
 /// The replay-key infix of a settle record ([`settle_record`]): `{scope}/gates-settled:{hash}`.
 const GATES_SETTLED_INFIX: &str = "/gates-settled:";
-
-/// The metadata key naming the integrating commit(s) a COMPENSATION reverted (spec 12,
-/// unit 4): a comma-separated list of the reverted commit shas, stamped on the `UnitFailed`
-/// event that re-enters a compensated unit into remediation. This is the `UnitCompensated`
-/// record - it rides the EXISTING `UnitFailed` vocabulary as metadata (no new event type,
-/// spec 12's Global constraints), naming exactly which integrating commits were rolled back
-/// so the rollback is self-provenanced and a resumed run re-reads them (and so never
-/// re-reverts a commit already compensated - the replay-idempotency guard). Present ONLY on
-/// a compensation's `UnitFailed`; an ordinary remediation `UnitFailed` omits it.
-pub const META_COMPENSATED: &str = "compensated_commits";
 
 /// The metadata key carrying the CONTRADICTION a compensation fed back (spec 12, unit 4):
 /// the reason a later unit's review proved the integrated unit wrong (the adjudicator's
@@ -1427,13 +1418,6 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     Some(latest.values().all(|&pass| pass))
 }
 
-/// The `commit` value a standalone review-only stage records when it reaches its
-/// DAG-terminal state (item 7). A review stage integrates NO code artifact, so
-/// rather than fabricating an integration with an empty commit hash - which reads
-/// as a dropped/missing value - it records this EXPLICIT marker, truthfully saying
-/// "this stage reviewed; it produced no artifact to commit".
-pub const REVIEW_ONLY_NO_ARTIFACT: &str = "(review-only: no integrated artifact)";
-
 /// The deterministic-id role token for a plan-critique planner RE-SPAWN (Unit 1, spec
 /// 10). Distinct from [`ROLE_IMPLEMENTER`] (which the plan stage's first-wave spawn
 /// uses), so a re-plan spawn id (`plan/replan#<critique-attempt>`) never collides with
@@ -2153,9 +2137,6 @@ const STATUS_INTEGRATE_REGENERATE_COMMIT: &str = "integrate-conflict-regenerate-
 /// Round 4 TABLE row 4's before-record status: the landing intent (unit tip, run tip) about
 /// to be merged via `Worktree::land`.
 const STATUS_INTEGRATE_LANDING_INTENT: &str = "integrate-landing-intent";
-/// See [`STATUS_INTEGRATE_LANDING_INTENT`] - this is its paired after-record's status (the
-/// landed sha).
-const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 
 /// Re-derive, per unit+attempt, the FULL set of regenerable paths an integrate-conflict
 /// resolution has placeholder-staged so far in the CURRENT (not-yet-integrated) merge
@@ -2351,8 +2332,8 @@ fn landings_from_log(prior_events: &[Event]) -> (Landings, Landings) {
             // (spec 103, criterion 3) - such a row cannot be resolved by this fold, so it
             // is skipped rather than guessed; a unit whose ONLY landed row predates the fix
             // keeps taking the true no-op short circuit it always did, no regression.
-            if let Some((sha, pre_merge)) = evidence_pair(&v, "sha", "pre_merge") {
-                landed.insert(key, (pass, sha, pre_merge));
+            if let Some(merge) = landing::merged(e) {
+                landed.insert(key, (pass, merge.sha, merge.before));
             }
         }
     }
@@ -11119,7 +11100,7 @@ struct CriterionHistory<'e> {
     starts: Vec<CriterionStart<'e>>,
     /// The units, each as `(run id, unit id)`, whose integration of the criterion under the target
     /// spec stands - integrated, and not reverted by a compensation since - each with the commit it
-    /// put on its run branch ([`IntegratedProbe::branch_commit`]).
+    /// put on its run branch ([`landing::integrated`]).
     standing: HashMap<(String, String), String>,
 }
 
@@ -11138,159 +11119,10 @@ impl CriterionHistory<'_> {
     }
 }
 
-/// The fields [`criterion_history`] and [`landed_commits`] read from a
-/// [`ledger::TYPE_UNIT_INTEGRATED`] event: the unit,
-/// the commit it records and, for a unit that landed with no spawn ([`RunCtx::land_if_landed`]),
-/// the earlier commit its `landed_from` carries.
-#[derive(Deserialize)]
-struct IntegratedProbe {
-    id: String,
-    #[serde(default)]
-    commit: String,
-    #[serde(default)]
-    landed_from: Option<LandedFromProbe>,
-}
-
-/// The commit an [`IntegratedProbe`]'s `landed_from` carries.
-#[derive(Deserialize)]
-struct LandedFromProbe {
-    #[serde(default)]
-    commit: String,
-}
-
-impl IntegratedProbe {
-    /// The commit this integrate put on its run branch: its own, or, behind the no-artifact
-    /// marker, the earlier commit its `landed_from` carries - empty when it carries none, so a
-    /// unit with no real commit is never on any branch ([`on_run_branch`]).
-    fn branch_commit(self) -> String {
-        if self.commit == REVIEW_ONLY_NO_ARTIFACT {
-            self.landed_from.map(|from| from.commit).unwrap_or_default()
-        } else {
-            self.commit
-        }
-    }
-}
-
 /// The unit `e` names, or `None` where it names none.
 fn named_unit(e: &Event) -> Option<StartedCriterionProbe> {
     e.decode::<StartedCriterionProbe>()
         .filter(|unit| !unit.id.is_empty())
-}
-
-/// The unit whose landing `e` records a compensation took back ([`META_COMPENSATED`]), or `None` where
-/// it records none, as an ordinary failed attempt does not.
-fn taken_back(e: &Event) -> Option<String> {
-    let compensated = e.type_ == ledger::TYPE_UNIT_FAILED
-        && (e.meta.get(META_COMPENSATED)).is_some_and(|commits| !commits.is_empty());
-    compensated.then(|| named_unit(e))?.map(|unit| unit.id)
-}
-
-/// The last commit a unit of the run whose events are `events` put on its run branch
-/// ([`IntegratedProbe::branch_commit`]), or `None` when none put one there.
-pub fn last_landed_commit(events: &[Event]) -> Option<String> {
-    landed_commits(events).next()
-}
-
-/// Every commit the units of the run whose events are `events` put on its run branch
-/// ([`IntegratedProbe::branch_commit`]), the newest record's first.
-pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
-    (events.iter().rev())
-        .filter(|e| e.type_ == ledger::TYPE_UNIT_INTEGRATED)
-        .filter_map(Event::decode::<IntegratedProbe>)
-        .map(IntegratedProbe::branch_commit)
-        .filter(|commit| !commit.is_empty())
-}
-
-/// The pieces of the run whose events are `events` whose work stands on its run branch: each unit by the
-/// last commit it put there ([`IntegratedProbe::branch_commit`]), made on where that branch stood before
-/// the first merge of the attempt that landed it ([`STATUS_INTEGRATE_LANDED`]), where a record says so.
-/// They stand in the order they came onto the branch: by that commit's merge, which another's may follow
-/// before the piece is recorded as landed, or by that record where none says. One a compensation took
-/// back since ([`taken_back`]) is none of them.
-pub fn landed_pieces(events: &[Event]) -> Vec<(String, worktree::PieceWork)> {
-    // Each piece with the place of the record it is ordered by.
-    let mut pieces: Vec<(usize, String, worktree::PieceWork)> = Vec::new();
-    // Each recorded merge: its place, its `(unit, attempt)`, its commit and the one before it.
-    let mut merges: Vec<(usize, String, String, String)> = Vec::new();
-    for (at, e) in events.iter().enumerate() {
-        if e.type_ == ledger::TYPE_UNIT_INTEGRATED {
-            let Some(landed) = e.decode::<IntegratedProbe>() else {
-                continue;
-            };
-            let unit = landed.id.clone();
-            let tip = landed.branch_commit();
-            if tip.is_empty() {
-                continue;
-            }
-            let merge = merges.iter().rfind(|(_, _, sha, _)| *sha == tip);
-            let first = merge.and_then(|(_, of, ..)| merges.iter().find(|(_, its, ..)| its == of));
-            let from = first.map(|(.., before)| before.clone());
-            let at = merge.map_or(at, |(at, ..)| *at);
-            pieces.retain(|(_, of, _)| *of != unit);
-            pieces.push((at, unit, worktree::PieceWork { from, tip }));
-        } else if let Some(back) = taken_back(e) {
-            pieces.retain(|(_, of, _)| *of != back);
-        } else if let Some((of, status, _, row)) = integrate_row(e) {
-            if status == STATUS_INTEGRATE_LANDED {
-                let merge = evidence_pair(&row, "sha", "pre_merge");
-                merges.extend(merge.map(|(sha, before)| (at, of, sha, before)));
-            }
-        }
-    }
-    pieces.sort_by_key(|(at, ..)| *at);
-    (pieces.into_iter())
-        .map(|(_, unit, work)| (unit, work))
-        .collect()
-}
-
-/// The commit that brought each piece of the run whose events are `run` whose work stands on its branch
-/// ([`landed_pieces`]) to the base at `commit`, in the repository at `repo`, in the order they landed. One
-/// git shows no such commit of is left out, and so is one whose own commit that repository lacks.
-pub fn brought(repo: &str, run: &[Event], commit: &str) -> Result<Vec<Brought>, worktree::Error> {
-    let mut held = Vec::new();
-    for (unit, work) in landed_pieces(run) {
-        if worktree::ref_commit(repo, &work.tip)?.is_some() {
-            held.push((unit, work));
-        }
-    }
-    let (units, works): (Vec<_>, Vec<_>) = held.into_iter().unzip();
-    let places = worktree::places(repo, &works, commit)?;
-    let by = |(unit, commit): (_, Option<_>)| commit.map(|commit| Brought { unit, commit });
-    Ok(units.into_iter().zip(places).filter_map(by).collect())
-}
-
-/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), as the repository at this path shows it;
-/// an empty path names none, which shows nothing.
-pub struct InRepo<'r>(pub &'r str);
-
-impl MainLine for InRepo<'_> {
-    fn landed(&self, run: &[Event]) -> Vec<Brought> {
-        let as_it_landed = |(unit, work): (_, worktree::PieceWork)| Brought {
-            unit,
-            commit: work.tip,
-        };
-        landed_pieces(run).into_iter().map(as_it_landed).collect()
-    }
-
-    /// A base that names an item ([`ledger::names_an_item`]) is no main line, so nothing is there.
-    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
-        let base = crate::run::current_run_base(run)?;
-        if ledger::names_an_item(&base) {
-            return Some(Vec::new());
-        }
-        let InRepo(repo) = self;
-        if repo.is_empty() {
-            return None;
-        }
-        let commit = worktree::ref_commit(repo, &base).ok()??;
-        brought(repo, run, &commit).ok()
-    }
-
-    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
-        let InRepo(repo) = self;
-        let is_held = || worktree::in_history(repo, earlier, commit).ok();
-        (!repo.is_empty()).then(is_held)?
-    }
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,
@@ -11344,15 +11176,15 @@ fn criterion_history<'e>(
                 }
             }
             ledger::TYPE_UNIT_INTEGRATED => {
-                if let Ok(u) = serde_json::from_slice::<IntegratedProbe>(&e.data) {
-                    let of = (run, u.id.clone());
+                if let Some((unit, commit)) = landing::integrated(e) {
+                    let of = (run, unit);
                     if serves.get(&of) == Some(&true) {
-                        history.standing.insert(of, u.branch_commit());
+                        history.standing.insert(of, commit);
                     }
                 }
             }
             _ => {
-                let of = taken_back(e).map(|id| (run, id));
+                let of = landing::taken_back(e).map(|id| (run, id));
                 if let Some(of) = of.filter(|of| serves.get(of) == Some(&true)) {
                     history.standing.remove(&of);
                 }

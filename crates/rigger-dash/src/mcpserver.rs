@@ -184,7 +184,7 @@ impl<'a> Server<'a> {
             spawn: None,
             run: None,
             gone: |_, _| false,
-            line: &crate::conductor::InRepo(""),
+            line: &rigger_worktree_git::worktree::InRepo(""),
             tree: None,
         }
     }
@@ -1055,7 +1055,10 @@ pub fn file_account<E>(
     located: &Located,
     read: impl FnOnce(&str) -> Result<Option<FileAccount>, E>,
 ) -> Result<Option<Vec<String>>, E> {
-    let is_held = is_a_path(asked) && tree.is_some_and(|tree| tree.join(asked).is_file());
+    if !is_a_path(asked) {
+        return Ok(None);
+    }
+    let is_held = tree.is_some_and(|tree| tree.join(asked).is_file());
     let may_be_told = match located {
         Located::None => true,
         Located::One(node) => {
@@ -1064,7 +1067,7 @@ pub fn file_account<E>(
         }
         Located::Many(_) => false,
     };
-    if !is_held && !(is_a_path(asked) && may_be_told) {
+    if !is_held && !may_be_told {
         return Ok(None);
     }
     let account = read(asked)?.or_else(|| is_held.then(FileAccount::default));
@@ -1429,13 +1432,13 @@ fn none_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::InRepo;
     use crate::contextgraph::{Node, KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_DECISION};
     use crate::eventstore::sqlite::Store;
     use crate::eventstore::{Direction, Filter};
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, registry_test, GroupPicks};
     use crate::test_support::stemmed_texts;
+    use rigger_worktree_git::worktree::InRepo;
     use std::io::Cursor;
 
     /// Send one JSON-RPC request line to `server` and parse its one reply.

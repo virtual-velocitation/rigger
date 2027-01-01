@@ -30660,7 +30660,7 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
         let emitted = rigger::mcpserver::emit_event(
             &store,
             "run",
-            &rigger::conductor::InRepo(""),
+            &rigger::worktree::InRepo(""),
             || rigger::contextgraph::wired(None),
             &args,
         )

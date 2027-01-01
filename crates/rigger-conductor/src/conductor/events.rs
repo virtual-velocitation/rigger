@@ -161,7 +161,7 @@ impl RunCtx<'_> {
     ) -> Result<(), Error> {
         let stamps = [(contextgraph::META_ACTOR, actor), (META_SPAWN, spawn)];
         let mut ev = event_with_meta(type_, payload, &stamps)?;
-        let line = InRepo(&self.deps.repo);
+        let line = worktree::InRepo(&self.deps.repo);
         (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &line)
             .map_err(|refusal| Error(format!("{EMIT_REFUSED_MARKER}{refusal}")))?;
         self.append_and_fold(ev)

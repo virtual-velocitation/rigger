@@ -1546,7 +1546,7 @@ pub fn squash(root: &Path, from: &str) -> String {
 /// `made_on` before it.
 pub fn landed_as(unit: &str, commit: &str, made_on: &str) -> [Event; 2] {
     let evidence = serde_json::json!({"sha": commit, "pre_merge": made_on});
-    let merge = serde_json::json!({"id": unit, "status": "integrate-landed", "attempt": 0, "evidence": evidence});
+    let merge = serde_json::json!({"id": unit, "status": rigger::ledger::STATUS_INTEGRATE_LANDED, "attempt": 0, "evidence": evidence});
     let landed = serde_json::json!({"id": unit, "commit": commit});
     [
         ev_value(rigger::ledger::TYPE_UNIT_STATUS, merge),

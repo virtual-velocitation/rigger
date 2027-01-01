@@ -20,7 +20,9 @@ use common::mcp::McpSession;
 use rigger::config::{ReviewPanel, Stage};
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::{utc, Event, META_REPLAY_KEY};
-use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS};
+use rigger::ledger::{
+    META_COMPENSATED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
 use rigger::run::{RunStarted, META_RUN_ID};
 use rigger::spawn::{
     attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
@@ -872,7 +874,7 @@ fn an_account_of_a_piece_taken_back_in_its_run_does_not_stand() {
     let commit = git_out(root, &["rev-parse", &run.item()]);
     let failed = json!({"id": "u", "attempts": 1, "attempt": 0, "cause": "compensated"});
     let failed = ev_value(TYPE_UNIT_FAILED, failed);
-    run.records([failed.with_meta("compensated_commits", &commit)]);
+    run.records([failed.with_meta(META_COMPENSATED, &commit)]);
     let kept = run.builds(
         "v",
         json!([{"path": "data/v.dat", "account": "As v has it."}]),

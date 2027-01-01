@@ -802,6 +802,10 @@ pub const STATUS_ANSWERED: &str = "answered";
 /// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
 /// leaves the unit's as it was.
 pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
+/// The `UnitStatus.status` token of the mark that a unit's work was merged into its run's branch, whose
+/// evidence names the commit it landed as, `sha`, and where that branch stood before, `pre_merge`
+/// ([`crate::run::landing::merged`]). Not a [`Status`]: it leaves the unit's as it was.
+pub const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 /// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
 /// before its landing. It is also the log's record that the attempt's review is over, approved,
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
@@ -824,6 +828,21 @@ pub const STATUS_FIRST_CHECKS_OVER: &str = "first-checks-over";
 /// replanning the whole spec. Body: `{unit, attempts_granted, by: "operator"}`.
 pub const TYPE_UNIT_RESUMED: &str = "UnitResumed";
 pub const TYPE_UNIT_INTEGRATED: &str = "UnitIntegrated";
+/// The `commit` value a standalone review-only stage records when it reaches its
+/// DAG-terminal state (item 7). A review stage integrates NO code artifact, so
+/// rather than fabricating an integration with an empty commit hash - which reads
+/// as a dropped/missing value - it records this EXPLICIT marker, truthfully saying
+/// "this stage reviewed; it produced no artifact to commit".
+pub const REVIEW_ONLY_NO_ARTIFACT: &str = "(review-only: no integrated artifact)";
+/// The metadata key naming the integrating commit(s) a COMPENSATION reverted (spec 12,
+/// unit 4): a comma-separated list of the reverted commit shas, stamped on the `UnitFailed`
+/// event that re-enters a compensated unit into remediation. This is the `UnitCompensated`
+/// record - it rides the EXISTING `UnitFailed` vocabulary as metadata (no new event type,
+/// spec 12's Global constraints), naming exactly which integrating commits were rolled back
+/// so the rollback is self-provenanced and a resumed run re-reads them (and so never
+/// re-reverts a commit already compensated - the replay-idempotency guard). Present ONLY on
+/// a compensation's `UnitFailed`; an ordinary remediation `UnitFailed` omits it.
+pub const META_COMPENSATED: &str = "compensated_commits";
 /// A gate's trust moving up or down, as older records hold it (the conductor re-exports these as
 /// `conductor::TYPE_GATE_PROMOTED` and `conductor::TYPE_GATE_DEMOTED`, the single source of each
 /// string). Both are read and neither is emitted.

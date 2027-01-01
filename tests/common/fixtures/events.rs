@@ -1853,8 +1853,7 @@ pub fn seed_one_shot_progress(store: &dyn EventStore, current: usize) {
     report("run-c", current);
 }
 
-/// What of every run's work is on the main line, as a test says it: a piece landed in its run as the
-/// commit its `UnitIntegrated` names, until a failure that took that back.
+/// What git shows of every run's work on the main line, as a test says it.
 #[derive(Default)]
 pub struct LineSeen {
     /// The commit of the main line that brought each commit a piece landed as, for those it holds.
@@ -1866,33 +1865,18 @@ pub struct LineSeen {
 }
 
 impl rigger_domain::run::part_accounts::MainLine for LineSeen {
-    fn landed(&self, run: &[Event]) -> Vec<rigger_domain::run::landing::Brought> {
-        let mut landed: Vec<rigger_domain::run::landing::Brought> = Vec::new();
-        for event in run {
-            let said: serde_json::Value = event.decode().unwrap_or_default();
-            let unit = said["id"].as_str().unwrap_or_default().to_string();
-            if event.meta.contains_key("compensated_commits") {
-                landed.retain(|piece| piece.unit != unit);
-            } else if event.type_ == rigger_domain::contextgraph::TYPE_UNIT_INTEGRATED {
-                let commit = said["commit"].as_str().unwrap().to_string();
-                landed.push(rigger_domain::run::landing::Brought { unit, commit });
-            }
-        }
-        landed
-    }
-
     fn brought(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::landing::Brought>> {
         let id = rigger_domain::run::current_run_id(run)?;
         if self.fails_on.iter().any(|fails| *fails == id) {
             return None;
         }
-        let mut pieces = self.landed(run);
-        pieces.retain_mut(|piece| {
-            let by = self.brought.iter().find(|(tip, _)| *tip == piece.commit);
-            by.map(|(_, commit)| piece.commit = commit.to_string())
-                .is_some()
-        });
-        Some(pieces)
+        let pieces = rigger_domain::run::landing::landed_pieces(run).into_iter();
+        let by = |(unit, work): (String, rigger_domain::run::landing::PieceWork)| {
+            let (_, commit) = self.brought.iter().find(|(tip, _)| *tip == work.tip)?;
+            let commit = commit.to_string();
+            Some(rigger_domain::run::landing::Brought { unit, commit })
+        };
+        Some(pieces.filter_map(by).collect())
     }
 
     fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {

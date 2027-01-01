@@ -374,7 +374,7 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
     let held = tree.as_deref().ok();
     let account = mcpserver::file_account(held, entity, &located, |path| {
         let repo = root.as_ref().ok().and_then(|root| root.to_str());
-        let line = conductor::InRepo(repo.unwrap_or_default());
+        let line = rigger::worktree::InRepo(repo.unwrap_or_default());
         let told = over_the_log(site, |store| {
             let told = Accounts::read(store, conductor::STREAM, &line, &[path])?;
             Ok(told.map(|told| told.of(path)))
@@ -994,7 +994,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         let emitted = mcpserver::emit_event(
             store,
             conductor::STREAM,
-            &conductor::InRepo(&loc.repo_root()),
+            &rigger::worktree::InRepo(&loc.repo_root()),
             || loc.graph(&selection),
             &tool_args,
         )?;
