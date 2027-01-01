@@ -60173,6 +60173,45 @@ struct Conference<'a> {
     attended: Mutex<Attended>,
 }
 
+/// A host that cannot tell, the first time it is asked while `unread`, whether the run is held, and is
+/// `inner` at any other time.
+struct HoldUnread<'a> {
+    inner: &'a dyn AgentDriver,
+    unread: std::sync::atomic::AtomicBool,
+}
+
+impl AgentDriver for HoldUnread<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        self.inner.spawn(a, prompt, opts, emit)
+    }
+
+    fn converse(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        self.inner.converse(a, prompt, opts, room)
+    }
+
+    fn await_release(&self, id: &str) -> Result<(), Error> {
+        match self.unread.swap(false, Ordering::SeqCst) {
+            true => {
+                let read = Error("the store read failed".into());
+                Err(rigger_domain::agent::store_fault(read))
+            }
+            false => self.inner.await_release(id),
+        }
+    }
+}
+
 /// How many reviewers sit in the meetings of [`meeting_cfg`].
 const IN_THE_ROOM: usize = 3;
 
@@ -60542,7 +60581,8 @@ impl Conferred {
 /// answer from the record of each spawn `unread` names, and with an `outage` on record the stage is at its
 /// next infra round. A run whose driver `dies` is driven again on the same record by a new one. A hold on the
 /// run stands until it was looked at [`LOOKS`] times, or until the driver that `parks` on it ended, as any
-/// driver does where the API `refuses` a turn.
+/// driver does where the API `refuses` a turn. Where it is `hold_unread`, the store fails the first read of
+/// whether the run is held that is made before a seat is asked.
 #[derive(Default)]
 struct Meetings<'a> {
     says: &'a Says,
@@ -60557,6 +60597,7 @@ struct Meetings<'a> {
     ends_each_turn: bool,
     parks: bool,
     refuses: Option<String>,
+    hold_unread: bool,
 }
 
 /// How often a hold is looked at before it is released.
@@ -60626,6 +60667,10 @@ fn confer_in(
         true => held.parking_on_an_operator_hold(),
         false => held,
     };
+    let driver = HoldUnread {
+        inner: &held,
+        unread: std::sync::atomic::AtomicBool::new(meetings.hold_unread),
+    };
     let repo = repo.to_str().unwrap();
     let refusing = FailingStore {
         inner: store,
@@ -60636,7 +60681,7 @@ fn confer_in(
         repo: repo.to_string(),
         spawn_host: spawn_host.clone(),
         gates: &death,
-        ..stub_deps(store, &held, Vec::new())
+        ..stub_deps(store, &driver, Vec::new())
     });
     if is_to_die {
         let driven = std::panic::AssertUnwindSafe(|| run_isolated(cfg, &deps));
@@ -62687,4 +62732,30 @@ fn a_turn_under_way_ends_and_is_recorded_where_the_seat_beside_it_is_parked() {
     assert_eq!(met.exchanges(0), [asked], "who was asked");
     let reruns = status_mark_keys(&met.events, STATUS_INFRA_RETRY);
     assert_eq!(reruns, Vec::<String>::new());
+}
+
+/// A HOLD THAT CANNOT BE READ BEFORE A SEAT IS ASKED IS AN OUTAGE OF THE ATTEMPT (spec 234), as it is
+/// before a launch: nobody is asked, and the rerun holds the meeting, nothing charged.
+#[test]
+fn a_hold_that_cannot_be_read_before_a_seat_is_asked_is_an_outage_of_the_attempt() {
+    let met = confer(
+        &meeting_cfg(None),
+        Meetings {
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+            ],
+            hold_unread: true,
+            ..Meetings::default()
+        },
+    );
+
+    assert_eq!(
+        (met.state.units["implement"].status, met.charged()),
+        (ledger::Status::Integrated, Vec::new())
+    );
+    let reruns = status_mark_keys(&met.events, STATUS_INFRA_RETRY);
+    assert_eq!(reruns, ["implement/infra-retry#0~0"]);
+    assert_eq!(met.exchanges(0), [every_reviewers(1)], "who was asked");
 }
