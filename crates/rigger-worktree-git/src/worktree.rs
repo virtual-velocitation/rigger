@@ -14644,7 +14644,9 @@ mod tests {
             ("no repository", nowhere, "main", None),
             ("none named", "", "main", None),
         ];
+        let in_a_tree = |repo| InTree { repo, tree: here };
         for (row, repo, base, brought) in rows {
+            assert_eq!(in_a_tree(repo).brought(&run(base)), brought, "{row}");
             assert_eq!(InRepo(repo).brought(&run(base)), brought, "{row}");
         }
 
@@ -14658,8 +14660,127 @@ mod tests {
             ("none named", "", &merge, &start, None),
         ];
         for (row, repo, commit, earlier, held) in rows {
+            assert_eq!(in_a_tree(repo).holds(commit, earlier), held, "{row}");
             assert_eq!(InRepo(repo).holds(commit, earlier), held, "{row}");
         }
+    }
+
+    /// Text git tells again after a rename, `name` in it so no two files hold the same.
+    fn told_again(name: &str) -> Vec<u8> {
+        format!("a line of {name}, long enough for git to find the file again\n")
+            .repeat(4)
+            .into_bytes()
+    }
+
+    /// WHAT A PIECE LEAVES CHANGED is every file that is not as it was where its branch began, committed or
+    /// not and tracked or not, by its path now and whether it was there, a renamed one having been; but
+    /// neither a deleted one, nor one git ignores, nor one changed back, nor what another piece landed on
+    /// the run's branch meanwhile. Reading it leaves the tree and its index as they were.
+    #[test]
+    fn what_a_piece_leaves_changed_is_read_from_where_its_branch_began() {
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        for name in ["kept", "gone", "before", "back"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        write_at(repo.path(), ".gitignore", b"ignored\n");
+        git_commit_all(&repo_path, "base");
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/changed");
+        let changed = || -> Vec<(String, bool)> {
+            let changed = wt.left_changed().unwrap().into_iter();
+            changed.map(|file| (file.path, file.was_there)).collect()
+        };
+        assert_eq!(changed(), [], "nothing is changed yet");
+
+        write_at(&wt_path, "kept", b"another\n");
+        write_at(&wt_path, "added", b"one\n");
+        write_at(&wt_path, "back", b"changed\n");
+        git_commit_all(wt_path.to_str().unwrap(), "committed");
+        write_at(repo.path(), "of another", b"other\n");
+        git_commit_all(&repo_path, "another piece");
+        write_at(&wt_path, "back", &told_again("back"));
+        std::fs::remove_file(wt_path.join("gone")).unwrap();
+        std::fs::rename(wt_path.join("before"), wt_path.join("after")).unwrap();
+        write_at(&wt_path, "ignored", b"x\n");
+        std::fs::create_dir(wt_path.join("dir")).unwrap();
+        write_at(&wt_path, "dir/new one", b"new\n");
+
+        let status = || git(wt_path.to_str().unwrap(), &["status", "--porcelain"]).unwrap();
+        let before = status();
+        let left = ["added", "after", "dir/new one", "kept"];
+        let was_there = [false, true, false, true];
+        let left: Vec<(String, bool)> = (left.iter().zip(was_there))
+            .map(|(path, was)| (path.to_string(), was))
+            .collect();
+        assert_eq!(changed(), left);
+        assert_eq!(status(), before, "its index is as it was");
+        wt.remove().unwrap();
+    }
+
+    /// EACH FILE RENAMED IN A WRITER'S TREE ([`InTree`]) is told with the path it had where the writer's branch
+    /// began and, where its run renamed it before, the one it had where the run did, the nearest first;
+    /// and none is where the run's records name no commit it began at, nor of a tree that is none.
+    #[test]
+    fn a_writers_tree_tells_the_paths_its_files_had() {
+        use rigger_domain::ledger::TYPE_UNIT_INTEGRATED;
+        use serde_json::json;
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let head = || git(&repo_path, &["rev-parse", "HEAD"]).unwrap();
+        let rename = |root: &std::path::Path, from: &str, to: &str| {
+            std::fs::rename(root.join(from), root.join(to)).unwrap();
+        };
+        for name in ["first", "other", "left"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git_commit_all(&repo_path, "base");
+        let begun = head();
+        rename(repo.path(), "first", "second");
+        git_commit_all(&repo_path, "an earlier piece");
+        let landed = head();
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/renamed");
+        rename(&wt_path, "second", "third");
+        rename(&wt_path, "other", "another");
+        write_at(&wt_path, "created", b"x\n");
+
+        let run = |base_tip: &str| -> Vec<Event> {
+            let started = rigger_domain::run::RunStarted {
+                run: "r".to_string(),
+                base_tip: base_tip.trim().to_string(),
+                ..Default::default()
+            };
+            let body = json!({"id": "earlier", "commit": landed.trim()}).to_string();
+            let landing = Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes());
+            vec![started.to_event().unwrap(), landing]
+        };
+        let (begun, unlanded) = (run(&begun), run(&begun)[..1].to_vec());
+        let none_named = run("")[..1].to_vec();
+        let tree = wt_path.to_str().unwrap();
+        let near = [("another", "other"), ("third", "second")];
+        let far = [("another", "other"), ("third", "first")];
+        // (the case, the run's records, the tree, the renames told of it)
+        let rows = [
+            (
+                "renamed by its run and then by it",
+                &begun,
+                tree,
+                [&near[..], &far[1..]].concat(),
+            ),
+            ("nothing landed before it", &unlanded, tree, far.to_vec()),
+            ("no commit it began at", &none_named, tree, vec![]),
+            ("no tree", &begun, "", vec![]),
+        ];
+        for (row, run, tree, renamed) in rows {
+            let line = InTree {
+                repo: &repo_path,
+                tree,
+            };
+            let told = line.renamed(run);
+            let told: Vec<(&str, &str)> = told.iter().map(|(now, was)| (&**now, &**was)).collect();
+            assert_eq!(told, renamed, "{row}");
+        }
+        assert_eq!(InRepo(&repo_path).renamed(&begun), [], "it shows no tree");
+        wt.remove().unwrap();
     }
 
     /// A CONFLICT IS READ LINE BY LINE, AND NO LINE SHOWS A LANDING: where git cannot merge the run's

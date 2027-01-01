@@ -1055,10 +1055,351 @@ mod tests {
             ),
         ];
         for (case, pieces, line, existed) in cases {
-            let log = log([starts(&["before", "r"]), pieces].concat());
-            let read = Accounts::read(&log, STREAM, &line, &[FILE]).unwrap();
-            let read = read.expect("some record answers about it");
-            assert_eq!(read.existed_for("r", FILE), existed, "{case}");
+            let events = [starts(&["before", "r"]), pieces].concat();
+            let found = exists(events, &line, FILE);
+            assert_eq!(found.existed(), existed, "{case}");
+        }
+    }
+
+    /// What exists of the file `path` for a writer of the last run started over `events`, whose tree `line`
+    /// shows.
+    fn exists(events: Vec<Event>, line: &LineSeen, path: &str) -> Standing {
+        let writer = Writer::of(line, &events);
+        let log = log(events);
+        let mut found = existing(&log, STREAM, line, &writer, &[path]).unwrap();
+        assert_eq!(found.len(), 1, "one for the one path asked of");
+        found.remove(0)
+    }
+
+    /// A WRITER IS GIVEN THE DISPUTE that stands on its account with it: one from the main line, and one of a
+    /// piece of its own run that landed on that run's branch; but neither one of another run that is not
+    /// on the main line, nor one of its own run that has not landed.
+    #[test]
+    fn a_writer_is_given_the_disputes_its_own_tree_holds() {
+        let line = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: brought.to_vec(),
+            history: vec!["m1", "m2"],
+            ..LineSeen::default()
+        };
+        let moved = |named: &str, of: &str, tip: Option<&str>| {
+            piece(named, ("no_longer", json!("it moved")), over(of), tip)
+        };
+        let theirs = || tells("before/x", "a");
+        // (the case, the pieces that tell, what the main line took, whose account it is, the disputes on it)
+        let cases = [
+            (
+                "on the main line",
+                [theirs(), moved("other/y", "before/x", Some("b"))].concat(),
+                line(&[("a", "m1"), ("b", "m2")]),
+                "before/x",
+                vec!["it moved"],
+            ),
+            (
+                "of a run that is not on the main line",
+                [theirs(), moved("other/y", "before/x", Some("b"))].concat(),
+                line(&[("a", "m1")]),
+                "before/x",
+                vec![],
+            ),
+            (
+                "of its own run, of the account on the main line",
+                [theirs(), moved("r/y", "before/x", Some("b"))].concat(),
+                line(&[("a", "m1")]),
+                "before/x",
+                vec!["it moved"],
+            ),
+            (
+                "of its own run, of that run's account",
+                [tells("r/u", "a"), moved("r/y", "r/u", Some("b"))].concat(),
+                line(&[]),
+                "r/u",
+                vec!["it moved"],
+            ),
+            (
+                "of its own run, not landed",
+                [tells("r/u", "a"), moved("r/y", "r/u", None)].concat(),
+                line(&[]),
+                "r/u",
+                vec![],
+            ),
+        ];
+        for (case, pieces, line, whose, disputes) in cases {
+            let events = [starts(&["before", "other", "r"]), pieces].concat();
+            let Standing::Stands(stands) = exists(events, &line, FILE) else {
+                panic!("{case}: one exists");
+            };
+            assert_eq!(named(&stands.account.told.whose), whose, "{case}");
+            let words: Vec<&str> = stands.disputed.iter().map(|(_, part)| &**part).collect();
+            assert_eq!(words, disputes, "{case}");
+        }
+    }
+
+    /// A RENAMED FILE HAS THE ACCOUNT OF THE PATH IT HAD, of its own run's or the main line's, and through each
+    /// name it had; but one told of the path it has now comes first.
+    #[test]
+    fn a_renamed_file_has_the_account_of_the_path_it_had() {
+        let line = |renamed: &[(&'static str, &'static str)]| LineSeen {
+            brought: vec![("a", "m1")],
+            history: vec!["m1"],
+            renamed: renamed.to_vec(),
+            ..LineSeen::default()
+        };
+        // What the piece `named` tells, whole, of the file `path`.
+        let of_path = |named: &str, path: &str, tip: &str| {
+            let mut events = tells(named, tip);
+            let mut body: Value = events[0].decode().unwrap();
+            body["account"]["files"][0]["path"] = json!(path);
+            events[0].data = body.to_string().into_bytes();
+            events
+        };
+        let theirs = || of_path("before/x", "old", "a");
+        // (the case, the pieces that tell, the renames in the writer's tree, whose account the file has)
+        let cases = [
+            ("renamed by nobody", theirs(), line(&[]), None),
+            (
+                "renamed",
+                theirs(),
+                line(&[("new", "old")]),
+                Some("before/x"),
+            ),
+            ("another renamed", theirs(), line(&[("other", "old")]), None),
+            (
+                "renamed twice, the newest first",
+                theirs(),
+                line(&[("new", "middle"), ("new", "old")]),
+                Some("before/x"),
+            ),
+            (
+                "told of under its old path by its own run",
+                [theirs(), of_path("r/u", "old", "b")].concat(),
+                line(&[("new", "old")]),
+                Some("r/u"),
+            ),
+            (
+                "told of under both",
+                [theirs(), of_path("r/u", "new", "b")].concat(),
+                line(&[("new", "old")]),
+                Some("r/u"),
+            ),
+        ];
+        for (case, pieces, line, whose) in cases {
+            let found = exists([starts(&["before", "r"]), pieces].concat(), &line, "new");
+            let found = match found.existed() {
+                Existed::None => None,
+                Existed::Account(whose) => Some(named(&whose)),
+                Existed::Untold => panic!("{case}: it can be told"),
+            };
+            assert_eq!(found.as_deref(), whose, "{case}");
+        }
+    }
+
+    /// WHICH CHANGED FILE HAS NO ANSWER THAT FITS. An account, and that nobody writes the file, fit any; that
+    /// the account holds or holds no longer, one of which an account existed; what was known of it, and that
+    /// it is left without one, one that was there before and of which none did. Which existed is what was
+    /// recorded with the answer, and what is read now only where that could not be told; of two with no
+    /// order there is none to confirm and none wanting, and of one that may be there either is taken. A file
+    /// that reads `generated` wants no answer.
+    #[test]
+    fn a_changed_file_is_silent_without_an_answer_that_fits() {
+        let whose = || Whose {
+            run: "before".to_string(),
+            unit: "x".to_string(),
+        };
+        let account = |form: Form| Account {
+            form,
+            words: "w".to_string(),
+            told: Told {
+                whose: whose(),
+                by: "x/implementer#0".to_string(),
+                at: at(0),
+            },
+            review: Review::ToCome,
+        };
+        let stands = |form: Form| {
+            Standing::Stands(Stands {
+                account: account(form),
+                sight: Sight::Clear,
+                confirmed: vec![],
+                disputed: vec![],
+            })
+        };
+        let several = |n: usize| Standing::CannotTell(vec![account(Form::Whole); n]);
+        let words = || "w".to_string();
+        // An answer of each kind, and the letter a row below names it by.
+        let kinds = [
+            ('a', Says::Account(words())),
+            ('h', Says::Holds),
+            ('l', Says::NoLonger(words())),
+            ('o', Says::Only(words())),
+            ('n', Says::NotRecorded),
+            ('g', Says::Generated(words())),
+        ];
+        let over = || Existed::Account(whose());
+        // (the case, whether the file was there, what existed by the answer, what exists now, which kinds fit)
+        let cases = [
+            (
+                "no account",
+                true,
+                Existed::None,
+                Standing::NotRecorded,
+                "aong",
+            ),
+            (
+                "one created",
+                false,
+                Existed::None,
+                Standing::NotRecorded,
+                "ag",
+            ),
+            ("an account", true, over(), stands(Form::Whole), "ahlg"),
+            ("what was known", true, over(), stands(Form::Only), "ahlg"),
+            (
+                "one that came to stand since",
+                true,
+                Existed::None,
+                stands(Form::Whole),
+                "aong",
+            ),
+            (
+                "one that two others followed since",
+                true,
+                over(),
+                several(2),
+                "ahlg",
+            ),
+            (
+                "untold, and two with no order",
+                true,
+                Existed::Untold,
+                several(2),
+                "ag",
+            ),
+            (
+                "untold, and one that may be there",
+                true,
+                Existed::Untold,
+                several(1),
+                "ahlong",
+            ),
+            (
+                "untold, and one that may be there of one created",
+                false,
+                Existed::Untold,
+                several(1),
+                "ahlg",
+            ),
+            (
+                "untold, and one stands",
+                true,
+                Existed::Untold,
+                stands(Form::Whole),
+                "ahlg",
+            ),
+            (
+                "untold, and none does",
+                true,
+                Existed::Untold,
+                Standing::NotRecorded,
+                "aong",
+            ),
+        ];
+        for (case, was_there, over, exists, fitting) in cases {
+            let changed = Changed {
+                path: FILE.to_string(),
+                was_there,
+            };
+            let silent = |path: &str, says: &Says| {
+                let answer = Answer {
+                    path: path.to_string(),
+                    says: says.clone(),
+                    over: over.clone(),
+                };
+                changed.is_silent(&[answer], &exists)
+            };
+            let fit: String = (kinds.iter())
+                .filter(|(_, says)| !silent(FILE, says))
+                .map(|(letter, _)| *letter)
+                .collect();
+            assert_eq!(fit, fitting, "{case}");
+            let of_another = kinds.iter().all(|(_, says)| silent("g", says));
+            assert!(of_another, "{case}: an answer about another file is none");
+            assert!(changed.is_silent(&[], &exists), "{case}: no answer");
+        }
+        let changed = Changed {
+            path: FILE.to_string(),
+            was_there: true,
+        };
+        assert!(!changed.is_silent(&[], &stands(Form::Generated)));
+    }
+
+    /// WHAT A REVIEWER IS GIVEN BESIDE AN ANSWER is the account it is of, where it says that one holds or
+    /// holds no longer, by what was recorded with it and under the path the file had; and the one that
+    /// exists now where that could not be told. Beside any other answer there is nothing.
+    #[test]
+    fn a_confirmation_is_read_with_the_account_it_is_of() {
+        let line = LineSeen {
+            brought: vec![("a", "m1"), ("b", "m2")],
+            history: vec!["m1", "m2"],
+            renamed: vec![("new", FILE)],
+            ..LineSeen::default()
+        };
+        let events = [
+            starts(&["q", "s", "r"]),
+            tells("q/x", "a"),
+            tells("s/y", "b"),
+        ]
+        .concat();
+        let of = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        // (the case, the path answered about, what it says, over which, whose account stands beside it)
+        let cases = [
+            ("holds", FILE, Says::Holds, of("s/y"), Some("s/y")),
+            (
+                "no longer",
+                FILE,
+                Says::NoLonger("p".to_string()),
+                of("s/y"),
+                Some("s/y"),
+            ),
+            (
+                "holds, of one that was replaced since",
+                FILE,
+                Says::Holds,
+                of("q/x"),
+                Some("q/x"),
+            ),
+            ("holds, renamed", "new", Says::Holds, of("s/y"), Some("s/y")),
+            (
+                "holds, of one that could not be told",
+                FILE,
+                Says::Holds,
+                Existed::Untold,
+                Some("s/y"),
+            ),
+            (
+                "an account",
+                FILE,
+                Says::Account("w".to_string()),
+                of("s/y"),
+                None,
+            ),
+        ];
+        let writer = Writer::of(&line, &events);
+        let log = log(events);
+        for (case, path, says, over, whose) in cases {
+            let answer = Answer {
+                path: path.to_string(),
+                says,
+                over,
+            };
+            let given = answered(&log, STREAM, &line, &writer, &[answer]).unwrap();
+            let [given] = &given[..] else {
+                panic!("{case}: one for the one answer");
+            };
+            let whose_words = given.as_ref().map(|stands| {
+                assert_eq!(stands.account.words, named(&stands.account.told.whose));
+                named(&stands.account.told.whose)
+            });
+            assert_eq!(whose_words.as_deref(), whose, "{case}");
         }
     }
 
@@ -1071,6 +1412,7 @@ mod tests {
             brought: vec![("a", "m1"), ("b", "m2"), ("c", "m3")],
             history: vec!["m1", "m2", "m3"],
             fails_on: vec!["lost"],
+            ..LineSeen::default()
         };
         let said = |(key, words): (&str, Value), over: Value, tip: &str| {
             piece("s/w", (key, words), over, Some(tip))

@@ -49,7 +49,8 @@ use crate::test_support::GHOST_TEST_AUTHOR_REFUSAL;
 use crate::test_support::{assert_communication_once, COMMUNICATION_SECTION};
 use crate::test_support::{assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg};
 use crate::test_support::{
-    closing_account as closing_body, piece_account, Accounting, SAME_AS_BEFORE,
+    closing_account as closing_body, piece_account, with_answers, Accounting, SAME_AS_BEFORE,
+    WHAT_IT_IS_FOR,
 };
 use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
@@ -16229,6 +16230,7 @@ impl EventStore for HandoverReadFails<'_> {
             spawn::TYPE_SPAWN_REQUESTED,
             spawn::TYPE_SPAWN_RESULT,
             crate::contextgraph::TYPE_DECISION_MADE,
+            ledger::TYPE_UNIT_INTEGRATED,
         ];
         if self.fails
             && matches!(selection, crate::eventstore::TypeSelection::Only(types) if *types == spawn_read)
@@ -20120,6 +20122,9 @@ enum AttemptOne {
     Unchanged,
     /// That tree, handed back with an account in other words than the one round 0 judged.
     ToldOtherwise,
+    /// That tree, handed back with an account in the words of the one round 0 judged, whose answer about the
+    /// file it changed says something else.
+    AnsweredOtherwise,
     /// That tree, handed back, as round 0's was, with a closing account of the run, in the words of
     /// the one round 0 judged.
     ClosedTheSame,
@@ -20238,7 +20243,12 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     let raced = row.attempt_one == AttemptOne::ToldAsTheLostLane;
     let lane = |n| spawn_id("s", ROLE_IMPLEMENTER, n);
     let account = |n, told| {
-        let account = piece_account("s", told, "");
+        let mut account = with_answers(piece_account("s", told, ""), &["feature.rs"]);
+        let answer = &mut account["account"]["files"][0];
+        answer["over"] = json!("none");
+        if row.attempt_one == AttemptOne::AnsweredOtherwise {
+            answer["account"] = json!("It holds another part.");
+        }
         crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, account)
             .with_meta(META_SPAWN, lane(n))
     };
@@ -20313,7 +20323,8 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
 /// that round's adjudicator model, or who settled it where it was a meeting that called none, and the
 /// sha it judged - only when round 0 approved the very
 /// tree attempt 1 judges under the same review tier, attempt 1's account, and the closing account of
-/// its run where it owes one, says what round 0's did (spec 218) and nothing condemned that approve since.
+/// its run where it owes one, says what round 0's did (spec 218), its answers about the files it changed
+/// (spec 221) included, and nothing condemned that approve since.
 /// Every other log runs the whole panel. The unit integrates either way.
 #[test]
 fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
@@ -20348,6 +20359,14 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             RoundZero::ApprovedAtTip,
             None,
             AttemptOne::ToldOtherwise,
+            false,
+        ),
+        row(
+            "an answer about a file that says something else runs the panel",
+            true,
+            RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::AnsweredOtherwise,
             false,
         ),
         row(
@@ -23291,9 +23310,7 @@ fn told_it_waited(events: &[Event], approved: bool) -> String {
 #[test]
 fn an_answer_recorded_in_process_says_which_account_of_its_file_existed() {
     let answers = |unit: &str, says: &str, words: Value| {
-        let mut account = piece_account(unit, SAME_AS_BEFORE, "");
-        account["account"]["files"] = json!([{"path": "src/x.rs", says: words}]);
-        vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)]
+        answers(unit, json!([{"path": "x.rs", says: words}]))
     };
     let [one, two] = ["a", "b"].map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0));
     let driver = Stub {
@@ -40520,7 +40537,8 @@ impl OpenGraph for DirectoryContext<'_> {
 }
 
 /// A unit's radius describes the unit's own worktree: each attempt opens the head in the
-/// worktree the implementer works in, so a file an earlier attempt added there grounds the
+/// worktree the implementer works in, for the radius and then for which of the files it handed back are
+/// tests, so a file an earlier attempt added there grounds the
 /// next attempt's radius though the checkout the run lands on has never held it. Attempt 0
 /// adds `src/added.rs`, its gate fails once, and attempt 1's recorded seed names the file.
 #[test]
@@ -40587,8 +40605,8 @@ fn a_units_blast_radius_describes_the_units_own_worktree() {
     );
     assert_eq!(
         *context.opened_in.lock().unwrap(),
-        worked_in,
-        "each attempt's radius opens the head in the worktree its implementer works in"
+        (worked_in.iter().flat_map(|dir| [dir.clone(), dir.clone()])).collect::<Vec<_>>(),
+        "each attempt opens the head in the worktree its implementer works in, twice"
     );
     let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
     let seed_of = |attempt: u32| -> Value {
@@ -52285,13 +52303,13 @@ fn handover_contract() -> String {
 /// What closes the task of the writer of the piece `unit`: the ask for its account, then the
 /// handover contract.
 fn writers_contract(unit: &str) -> String {
-    author_account(unit) + &handover_contract()
+    author_account(unit, true) + FILES_ASK + &handover_contract()
 }
 
 /// What closes the task of the check-in of the run `run`: the ask for the closing account, then the
 /// handover contract.
 fn closers_contract(run: &str) -> String {
-    closing_account(run) + &handover_contract()
+    closing_account(run, true) + FILES_ASK + &handover_contract()
 }
 
 /// The closing account of the run `run` that says `summary`, as [`closing_body`] tells it.
@@ -52302,6 +52320,23 @@ fn a_closing_account_of(run: &str, summary: &str) -> accounts::RunAccount {
         planned: "What was asked.".to_string(),
         delivered: "All of it.".to_string(),
         changed: "Nothing.".to_string(),
+        files: Vec::new(),
+    }
+}
+
+/// The words of the closing `account` of a run, without its answers about files.
+fn closing_in_words(account: accounts::RunAccount) -> accounts::RunAccount {
+    accounts::RunAccount {
+        files: Vec::new(),
+        ..account
+    }
+}
+
+/// The words of a piece's `account`, without its answers about files.
+fn in_words(account: accounts::PieceAccount) -> accounts::PieceAccount {
+    accounts::PieceAccount {
+        files: Vec::new(),
+        ..account
     }
 }
 
@@ -52311,14 +52346,33 @@ fn an_account_of(unit: &str, summary: &str, not_done: &str) -> accounts::PieceAc
         unit: unit.to_string(),
         summary: summary.to_string(),
         not_done: not_done.to_string(),
+        files: Vec::new(),
     }
 }
 
-/// A miss of the session `sess-m`, which owed the account `no_account` and recorded none.
-fn missed(no_account: Option<AccountOf>) -> Missed {
+/// What a writer is told of `files`, which it left changed with no answer and of which nothing is on record,
+/// an earlier attempt having `answered_before` or not.
+fn silent_on(files: &[&str], answered_before: bool) -> String {
+    let none = format!("  {}\n", rigger_domain::prompt_surface::PART_NOT_RECORDED);
+    let before = if answered_before {
+        FILE_ANSWERED_BEFORE
+    } else {
+        ""
+    };
+    let on_record = |path: &&str| fill(FILE_ON_RECORD, &[("path", path), ("told", &none)]) + before;
+    let files: String = files.iter().map(on_record).collect();
+    fill(FILES_SILENT, &[("files", &files)])
+}
+
+/// A miss of the session `sess-m`, whose hand-back lacked the `account` and an answer about `files`.
+fn missed(account: Option<AccountOf>, files: &[&str]) -> Missed {
     Missed {
         session: "sess-m".to_string(),
-        no_account,
+        missing: Missing {
+            line: false,
+            account,
+            files: files.iter().map(|file| file.to_string()).collect(),
+        },
     }
 }
 
@@ -52806,11 +52860,9 @@ fn an_author_that_keeps_missing_the_handover_halts_naming_the_handover() {
     let Err(Error(halt)) = run else {
         panic!("the run halts at the infra limit");
     };
+    let Error(named) = without_halt_markers(handover_halt("s", 0, 3, ""));
     assert!(
-        halt.contains(&format!(
-            "ended without its hand-over line ({AUTHOR_HANDOVER_LINE}) or the account it owes at \
-             attempt 0"
-        )) && halt.contains("\nIt ended so 3 times. "),
+        halt.contains(named.trim_end()),
         "the halt names the hand-over and the count: {halt}"
     );
     assert!(
@@ -52841,25 +52893,26 @@ fn a_check_in_handed_back_with_no_closing_account_is_refused_saying_what_is_miss
 }
 
 /// Work handed back without the account `of` what it owes one is not taken, whether or not its driver
-/// runs sessions: the hand-back is refused saying what is missing, the unit is charged nothing and
-/// checked by no gate, and its writer is run again, in the session that missed where there is one,
-/// told what it missed and asked for the account again; the unit lands once a hand-back carries its
-/// own.
+/// runs sessions: the hand-back is refused saying what is missing, the answer about a file it changed
+/// included, the unit is charged nothing and checked by no gate, and its writer is run again, in the session
+/// that missed where there is one, told what it missed and asked for the account again; the unit lands once
+/// a hand-back carries its own.
 fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
+    let silent = ["feature.rs".to_string()];
     let (unit, cfg, criteria, lacks, told_none) = match of {
         AccountOf::Piece => (
             "s",
             sdet_lane_cfg(false),
             &[][..],
-            "no account of its piece",
-            MISSED_ACCOUNT,
+            format!("no account of its piece and {}", no_answer(&silent)),
+            MISSED_ACCOUNT.to_string() + &silent_on(&["feature.rs"], false),
         ),
         AccountOf::Run => (
             "checkin",
             fan_out_checkin_cfg("ok", "ok"),
             &SWEEP_CRITERIA[..1],
-            "no closing account of the run",
-            MISSED_CLOSING_ACCOUNT,
+            "no closing account of the run".to_string(),
+            MISSED_CLOSING_ACCOUNT.to_string(),
         ),
     };
     let first = spawn_id(unit, ROLE_IMPLEMENTER, 0);
@@ -52875,8 +52928,8 @@ fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
             true,
             false,
             true,
-            Some(lacks.to_string()),
-            Some(told_none),
+            Some(lacks.clone()),
+            Some(&*told_none),
         ),
         (
             "no line",
@@ -52892,14 +52945,14 @@ fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
             true,
             true,
             Some(format!("{no_line} and {lacks}")),
-            Some(told_none),
+            Some(&*told_none),
         ),
         (
             "no account, no session",
             false,
             false,
             true,
-            Some(lacks.to_string()),
+            Some(lacks.clone()),
             None,
         ),
     ];
@@ -52956,11 +53009,13 @@ fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
         match of {
             AccountOf::Piece => {
                 let account = Some(an_account_of(unit, SAME_AS_BEFORE, ""));
-                assert_eq!(accounts::account_of(&events, by), account, "{case}");
+                let told = accounts::account_of(&events, by).map(in_words);
+                assert_eq!(told, account, "{case}");
             }
             AccountOf::Run => {
                 let account = Some(a_closing_account_of(&rs.run_id, SAME_AS_BEFORE));
-                assert_eq!(accounts::closing_of(&events, by), account, "{case}");
+                let told = accounts::closing_of(&events, by).map(closing_in_words);
+                assert_eq!(told, account, "{case}");
             }
         }
     }
@@ -53012,7 +53067,11 @@ fn every_hand_back_needs_an_account_of_its_own() {
         panic!("the run halts at the infra limit");
     };
     assert!(halt.contains("\nIt ended so 3 times. "), "{halt}");
-    assert!(halt.contains("(no account of its piece)"), "{halt}");
+    let lacks = format!(
+        "(no account of its piece and {})",
+        no_answer(&["feature.rs".into()])
+    );
+    assert!(halt.contains(&lacks), "{halt}");
     assert_eq!(halted.spawn_ids(), tries(0, 0..=2), "nobody reviews it");
     assert_eq!(
         status_mark_keys(&events, STATUS_INFRA_HALT),
@@ -53171,10 +53230,25 @@ fn each_account_is_asked_of_no_other(checkin_width: u32) {
     let expected = [ROLE_ADJUDICATOR, ROLE_IMPLEMENTER, &lens, ROLE_SDET_AUTHOR];
     assert_eq!(roles, BTreeSet::from(expected), "premise: each of them ran");
     let events = run_log(&st);
-    let told = accounts::pieces(&events);
-    assert_eq!(told, Some(vec![an_account_of(piece, SAME_AS_BEFORE, "")]));
+    let told = accounts::pieces(&events).unwrap().into_iter();
+    let told: Vec<_> = told.map(in_words).collect();
+    assert_eq!(told, [an_account_of(piece, SAME_AS_BEFORE, "")]);
     let closing = a_closing_account_of(&rs.run_id, SAME_AS_BEFORE);
-    assert_eq!(accounts::of_run(&events), Some(closing));
+    let told = accounts::of_run(&events).map(closing_in_words);
+    assert_eq!(told, Some(closing));
+}
+
+/// Start a run of `cfg` for the criteria `asked` on `st`, its base the commit the checkout at `repo` holds
+/// and its workflow on record, and return its id.
+fn started_at(st: &Store, cfg: &Config, asked: &[String], repo: &str) -> String {
+    let recorded = crate::run::Definition {
+        hash: "",
+        workflow: &recorded_workflow(&cfg.workflow),
+    };
+    let base = git_head(repo);
+    let started =
+        crate::run_store::ensure_started_pinned(st, asked, recorded, false, "", &base, "");
+    started.unwrap().run().to_string()
 }
 
 /// A driven run under `cfg` of one piece, whose writer changes `slice.rs`, and its check-in, `judge`
@@ -53190,15 +53264,7 @@ fn run_checked_in(
     let asked = vec![SWEEP_CRITERIA[0].to_string()];
     let repo = temp_git_project_with_commit();
     let st = Store::open(":memory:").unwrap();
-    let base = git_head(repo.path().to_str().unwrap());
-    let recorded = crate::run::Definition {
-        hash: "",
-        workflow: &recorded_workflow(&cfg.workflow),
-    };
-    let started =
-        crate::run_store::ensure_started_pinned(&st, &asked, recorded, false, "", &base, "")
-            .unwrap();
-    let run_id = started.run().to_string();
+    let run_id = started_at(&st, cfg, &asked, repo.path().to_str().unwrap());
     let unit = sweep_unit(1);
     let mut driver = approving_panel_stub(&["lens"]);
     for (n, verdict) in (0..).zip(verdicts) {
@@ -53207,11 +53273,15 @@ fn run_checked_in(
     }
     let mut told = vec![(
         spawn_id(&unit, ROLE_IMPLEMENTER, 0),
-        piece_account(&unit, "It reads faster.", "The docs."),
+        with_answers(
+            piece_account(&unit, "It reads faster.", "The docs."),
+            &["slice.rs"],
+        ),
         Some("slice.rs"),
     )];
     for (n, change) in (0..).zip(changes) {
-        let account = closing_body(&run_id, &format!("Try {n}."));
+        let changed: Vec<&str> = (changes[..=n as usize].iter().flatten().copied()).collect();
+        let account = with_answers(closing_body(&run_id, &format!("Try {n}.")), &changed);
         told.push((spawn_id("checkin", ROLE_IMPLEMENTER, n), account, change));
     }
     for (id, account, change) in told {
@@ -53293,7 +53363,7 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             assert_eq!(prompts.len(), reviewed.len(), "{case}: {agent}");
         }
         assert_eq!(
-            accounts::of_run(&events),
+            accounts::of_run(&events).map(closing_in_words),
             Some(a_closing_account_of(run_id, &words(lands))),
             "{case}"
         );
@@ -53301,13 +53371,15 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
 }
 
 /// A driver whose builder `worker` hands back each of `accounts`, a spawn's id and the account of
-/// `s` it records, over a panel of `lens`, `adversary` and a `judge` that rejects attempt 0.
+/// `s` it records, with an answer about the file that attempt changes and each an earlier one did, over a panel of `lens`, `adversary` and a `judge` that rejects attempt 0.
 fn accounting_panel(accounts: &[(String, &str, &str)]) -> Stub {
     let mut driver = approving_panel_stub(&["lens", "adversary"]);
     let judge = spawn_id("s", ROLE_ADJUDICATOR, 0);
     (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
     for (id, summary, not_done) in accounts {
-        let account = piece_account("s", summary, not_done);
+        let of_each: Vec<String> = (0..=attempt_of(id)).map(|n| format!("{n}.rs")).collect();
+        let changed: Vec<&str> = of_each.iter().map(String::as_str).collect();
+        let account = with_answers(piece_account("s", summary, not_done), &changed);
         let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
         driver.emits_by_spawn_id.insert(id.clone(), emits);
         (driver.write_files_by_spawn_id).insert(id.clone(), vec![format!("{}.rs", attempt_of(id))]);
@@ -53483,8 +53555,9 @@ fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() 
         }
         let rs = drive(&st).expect(case);
         assert_eq!(rs.units["s"].status, ends, "{case}");
-        let told = accounts::pieces(&run_log(&st));
-        assert_eq!(told, Some(vec![an_account_of("s", wins, "")]), "{case}");
+        let told = accounts::pieces(&run_log(&st)).unwrap().into_iter();
+        let told: Vec<_> = told.map(in_words).collect();
+        assert_eq!(told, [an_account_of("s", wins, "")], "{case}");
         for agent in ["lens", "adj"] {
             let read: Vec<Option<String>> = (driver.prompts_for(agent).iter())
                 .map(|prompt| {
@@ -53545,6 +53618,668 @@ fn a_review_stage_reads_the_accounts_of_the_pieces_that_landed() {
             "{agent}: {}",
             prompts[0]
         );
+    }
+}
+
+/// What a session emits that records its account of the piece `unit` with the answers `files`, each an entry
+/// of the account's `files`.
+fn answers(unit: &str, files: Value) -> Vec<(String, Value)> {
+    let mut account = piece_account(unit, SAME_AS_BEFORE, "");
+    account["account"]["files"] = files;
+    vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)]
+}
+
+/// What a reviewer is given of the answers of `unit`'s writer that say what each file of `files` is for.
+fn answers_given(unit: &str, files: &[(&str, &str)]) -> String {
+    let row = |(path, words): &(&str, &str)| {
+        let words = format!(": {words}");
+        let slots = [
+            ("path", *path),
+            ("key", "account"),
+            ("words", &words),
+            ("account", ""),
+        ];
+        fill(REVIEW_ANSWER, &slots)
+    };
+    let answers: String = files.iter().map(row).collect();
+    fill(REVIEW_ANSWERS, &[("unit", unit), ("answers", &answers)])
+}
+
+/// The files each refused hand-back of `unit` left with no answer that fits, as its mark in `events` says,
+/// in order.
+fn left_unanswered(events: &[Event], unit: &str) -> Vec<Vec<String>> {
+    unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
+        .map(|(_, _, mark)| Missing::on(mark).files)
+        .collect()
+}
+
+/// `paths`, as a hand-back's miss names them.
+fn named(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| path.to_string()).collect()
+}
+
+/// A HAND-BACK IS TAKEN ONCE ITS OWN ACCOUNT ANSWERS FOR EACH FILE ITS PIECE LEAVES CHANGED (spec 221),
+/// whichever attempt changed it: one that leaves some out is refused, uncharged and before any check, its
+/// writer told which and what is on record of each, in the session that missed or, where that is gone, in the
+/// prompt of the one run instead. What a rejected attempt answered does not count, as the refusal says, nor is
+/// there an account for a later one to confirm.
+#[test]
+fn a_hand_back_is_taken_once_it_answers_for_each_file_its_piece_changed() {
+    let told = |path: &str| json!({"path": path, "account": "It counts."});
+    let holds = |path: &str| json!({"path": path, "holds": true});
+    let four = ["a.rs", "b.rs", "c.rs", "d.rs"];
+    // (the case, the attempt refused, what each attempt's first session answers, the files it leaves out)
+    let rows = [
+        (
+            "four changed and three answered",
+            0,
+            vec![json!(four[..3]
+                .iter()
+                .map(|path| told(path))
+                .collect::<Vec<_>>())],
+            &four[3..],
+        ),
+        (
+            "a second attempt answers for one of the two files the first answered for",
+            1,
+            vec![json!([told("a.rs"), told("b.rs")]), json!([told("a.rs")])],
+            &four[1..2],
+        ),
+        (
+            "a second attempt confirms an account the first alone wrote",
+            1,
+            vec![
+                json!([told("a.rs"), told("b.rs")]),
+                json!([told("a.rs"), holds("b.rs")]),
+            ],
+            &four[1..2],
+        ),
+    ];
+    for (case, attempt, says, left) in rows {
+        for resume_answer in [ResumeAnswer::Continued, ResumeAnswer::Gone] {
+            let case = format!("{case}, its session {resume_answer:?}");
+            let mut driver = approving_panel_stub(&["lens"]);
+            driver.sessions = true;
+            driver.resume_answer = resume_answer;
+            let changed = if attempt == 0 { &four[..] } else { &four[..2] };
+            let mut withheld = Vec::new();
+            for (n, files) in (0..).zip(&says) {
+                let id = spawn_id("s", ROLE_IMPLEMENTER, n);
+                let judge = spawn_id("s", ROLE_ADJUDICATOR, n);
+                if n < attempt {
+                    (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+                }
+                (driver.write_files_by_spawn_id).insert(id.clone(), named(changed));
+                (driver.emits_by_spawn_id).insert(id.clone(), answers("s", files.clone()));
+                withheld.push(id);
+            }
+            let cfg = reviewed_merge_cfg(false);
+            let (run, events) = run_withholding_accounts(&cfg, &[], &driver, &withheld, |_| ());
+            let unit = &run.expect(&case).units["s"];
+
+            assert_eq!(
+                (unit.status, unit.attempts),
+                (ledger::Status::Integrated, attempt),
+                "{case}: nothing is charged for the refusal"
+            );
+            assert_eq!(left_unanswered(&events, "s"), [named(left)], "{case}");
+            let evidence = &unit.evidence["infra-retry"];
+            assert!(
+                evidence.contains(&no_answer(&named(left))),
+                "{case}: {evidence}"
+            );
+            let gates = unit_gate_verdict_keys(&events, "s");
+            let refused_gate = format!("s/gate:ok#{attempt}");
+            assert!(
+                !gates.contains(&refused_gate),
+                "{case}: no check judged it: {gates:?}"
+            );
+
+            let silent = silent_on(left, attempt > 0);
+            let contract = writers_contract("s");
+            let again = spawn_retry_id("s", ROLE_IMPLEMENTER, attempt, implementer_retry(1));
+            let (_, task) = driver.resume_of(&again).expect(&case);
+            assert_eq!(
+                task,
+                format!("{MISSED_ANSWERS}{silent}{contract}"),
+                "{case}"
+            );
+            let prompts = driver.prompts_for("worker");
+            let fresh = format!("{PRIOR_PARTIAL_WORK}{silent}{contract}");
+            assert!(
+                prompts.last().unwrap().ends_with(&fresh),
+                "{case}: {prompts:?}"
+            );
+        }
+    }
+}
+
+/// How a piece of [`each_changed_file_is_asked_about_and_each_answer_held_to_what_is_on_record`] leaves a
+/// file.
+#[derive(Clone, Copy, PartialEq)]
+enum Left {
+    Edited,
+    Created,
+    Deleted,
+    /// Under `now/`, by git alone.
+    Moved,
+}
+
+/// WHICH FILES ARE ASKED ABOUT, AND WHICH ANSWER FITS (spec 221), through one hand-back of a piece after
+/// another of its run answered about some of them and landed: a deleted file, a test, a test module beside the
+/// code it tests and a file that reads as written by nobody are asked about no more; of any other, one answer
+/// that fits what its run has on record of it, a renamed file's that of the path it had, is wanted.
+#[test]
+fn each_changed_file_is_asked_about_and_each_answer_held_to_what_is_on_record() {
+    use Left::{Created, Deleted, Edited, Moved};
+    let account = || json!({"account": "It counts."});
+    let holds = || json!({"holds": true});
+    let no_longer = || json!({"no_longer": "It sums."});
+    let only = || json!({"only": "It is read at start."});
+    let not_recorded = || json!({"not_recorded": true});
+    let generated = || json!({"generated": "@generated"});
+    let none = || Value::Null;
+    // (the file, what is on record of it, how the piece leaves it, its answer, whether it is silent on it)
+    let rows = [
+        ("accounted.rs", account(), Edited, none(), true),
+        ("told_anew.rs", account(), Edited, account(), false),
+        ("holds.rs", account(), Edited, holds(), false),
+        ("disputed.rs", account(), Edited, no_longer(), false),
+        ("only_over_one.rs", account(), Edited, only(), true),
+        ("left_over_one.rs", account(), Edited, not_recorded(), true),
+        ("partly.rs", only(), Edited, holds(), false),
+        ("bare.rs", none(), Edited, none(), true),
+        ("bare_told.rs", none(), Edited, account(), false),
+        ("bare_holds.rs", none(), Edited, holds(), true),
+        ("bare_disputed.rs", none(), Edited, no_longer(), true),
+        ("bare_only.rs", none(), Edited, only(), false),
+        ("bare_left.rs", none(), Edited, not_recorded(), false),
+        ("new.rs", none(), Created, account(), false),
+        ("new_only.rs", none(), Created, only(), true),
+        ("new_left.rs", none(), Created, not_recorded(), true),
+        ("new_generated.rs", none(), Created, generated(), false),
+        ("generated.rs", generated(), Edited, none(), false),
+        ("gone.rs", account(), Deleted, none(), false),
+        ("moved.rs", account(), Moved, holds(), false),
+        ("moved_silent.rs", account(), Moved, none(), true),
+        ("tests/t.rs", none(), Created, none(), false),
+        ("src/checks.rs", none(), Created, none(), false),
+    ];
+    let entries = |of: &dyn Fn(usize) -> (String, Value)| -> Value {
+        let entry = |at| {
+            let (path, mut says) = of(at);
+            says.as_object_mut()?
+                .insert("path".to_string(), json!(path));
+            Some(says)
+        };
+        (0..rows.len()).filter_map(entry).collect()
+    };
+    let now = |path: &str, left| match left {
+        Moved => format!("now/{path}"),
+        _ => path.to_string(),
+    };
+
+    let repo = temp_git_project_with_commit();
+    let root = repo.path().to_str().unwrap().to_string();
+    for dir in ["src", "now"] {
+        std::fs::create_dir(repo.path().join(dir)).unwrap();
+    }
+    let lib = "#[cfg(test)]\nmod checks;\n".to_string();
+    let there = (rows.iter()).filter(|(_, _, left, ..)| *left != Created);
+    let there = there.map(|(path, ..)| (*path, format!("{path}\n")));
+    for (path, holds) in there.chain([("src/lib.rs", lib), ("now/here.txt", String::new())]) {
+        std::fs::write(repo.path().join(path), holds).unwrap();
+    }
+    git_ok(&root, &["add", "-A"]);
+    git_ok(&root, &["commit", "-q", "-m", "what was there"]);
+
+    let [before, writer] = ["a", "s"].map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0));
+    let mut driver = Stub::new();
+    (driver.write_files_by_spawn_id).insert(before.clone(), named(&["a.rs"]));
+    let mut on_record = entries(&|at| (rows[at].0.to_string(), rows[at].1.clone()));
+    let own = json!({"path": "a.rs", "account": "It is its own."});
+    on_record.as_array_mut().unwrap().push(own);
+    (driver.emits_by_spawn_id).insert(before.clone(), answers("a", on_record));
+    let says = entries(&|at| (now(rows[at].0, rows[at].2), rows[at].3.clone()));
+    (driver.emits_by_spawn_id).insert(writer.clone(), answers("s", says));
+    let left_as = |which: fn(Left) -> bool| {
+        let paths = rows.iter().filter(move |(_, _, left, ..)| which(*left));
+        paths.map(|(path, ..)| path.to_string())
+    };
+    let written = left_as(|left| matches!(left, Edited | Created)).collect();
+    driver
+        .write_files_by_spawn_id
+        .insert(writer.clone(), written);
+    let gone = left_as(|left| left == Deleted).map(|path| vec!["rm".into(), "-q".into(), path]);
+    let moved = left_as(|left| left == Moved);
+    let moved = moved.map(|path| vec!["mv".into(), path.clone(), now(&path, Moved)]);
+    (driver.git_by_spawn_id).insert(writer.clone(), gone.chain(moved).collect());
+
+    let mut cfg = pieces_cfg(&["a", "s"]);
+    for stage in cfg.workflow.stages.values_mut() {
+        stage.on_pass = "merge".to_string();
+    }
+    cfg.workflow.stages.get_mut("s").unwrap().needs = vec!["a".into()];
+    let records = crate::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
+    let context = DirectoryContext {
+        records: &records,
+        own: repo.path().to_path_buf(),
+        opened_in: Mutex::new(Vec::new()),
+    };
+    let st = Store::open(":memory:").unwrap();
+    let accounting = Accounting {
+        inner: &driver,
+        withheld: vec![before, writer],
+    };
+    let deps = Deps {
+        run_branch: branch_of(&root),
+        repo: root,
+        context: Some(&context),
+        ..stub_deps(&st, &accounting, Vec::new())
+    };
+    let rs = run(&cfg, &deps).unwrap();
+
+    let silent = rows.iter().filter(|(.., silent)| *silent);
+    let mut silent: Vec<String> = silent.map(|(path, _, left, ..)| now(path, *left)).collect();
+    silent.sort();
+    assert_eq!(left_unanswered(&run_log(&st), "s"), [silent]);
+    assert_eq!(
+        rs.units["s"].status,
+        ledger::Status::Integrated,
+        "once each is answered"
+    );
+}
+
+/// A writer with no tree of its own owes no answer and is asked for none.
+#[test]
+fn a_writer_with_no_tree_of_its_own_is_asked_about_no_file() {
+    let driver = Stub::new();
+    let (rs, events) = run_logged(&one_gated_stage_cfg("s"), &driver);
+    assert_eq!(rs.units["s"].status, ledger::Status::Integrated);
+    let prompt = &driver.prompts_for("a")[0];
+    let contract = author_account("s", false) + &handover_contract();
+    assert!(prompt.ends_with(&contract), "{prompt}");
+    assert_eq!(left_unanswered(&events, "s"), Vec::<Vec<String>>::new());
+}
+
+/// What a lane of [`a_lane_that_leaves_a_file_unanswered_loses_and_its_group_says_which`] does.
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Lands,
+    /// It changes two files and answers for one.
+    Silent,
+    Crashes,
+    /// Its review sends it back.
+    Rejected,
+}
+
+/// A LANE THAT LEAVES A FILE IT CHANGED UNANSWERED LOSES (spec 221), and another lands. Where every lane
+/// loses, the escalation the operator reads names the files each such lane left unanswered beside what the
+/// others lost for, and calls that loss neither a crash nor an outage, also where the run stops first and a
+/// relaunch meets the lane again, its tree gone.
+#[test]
+fn a_lane_that_leaves_a_file_unanswered_loses_and_its_group_says_which() {
+    use Lane::{Crashes, Lands, Rejected, Silent};
+    let unanswered = |lane: usize| named(&[["x0.rs", "x1.rs"][lane]]);
+    let silent = |lanes: &[usize]| LostLanes {
+        unanswered: lanes.iter().map(|lane| unanswered(*lane)).collect(),
+        ..LostLanes::default()
+    };
+    let mut beside_a_reject = silent(&[0]);
+    beside_a_reject.review(CAUSE_REJECT.to_string(), REJECT_FEATURE);
+    let rows = [
+        ("the other lands", [Silent, Lands], None),
+        ("the other lands first", [Lands, Silent], None),
+        ("both are silent", [Silent, Silent], Some(silent(&[0, 1]))),
+        ("the other crashes", [Silent, Crashes], Some(silent(&[0]))),
+        (
+            "the other is sent back",
+            [Silent, Rejected],
+            Some(beside_a_reject),
+        ),
+    ];
+    for (case, lanes, lost) in rows {
+        for stops in [false, true] {
+            let case = format!("{case}, the run stopped first: {stops}");
+            let mut driver = approving_speculation_stub();
+            driver.write_file = None;
+            let mut withheld = Vec::new();
+            for (n, lane) in lanes.into_iter().enumerate() {
+                let id = spawn_id("s", ROLE_IMPLEMENTER, n as u32);
+                let changed = [format!("{n}.rs"), format!("x{n}.rs")];
+                driver
+                    .write_files_by_spawn_id
+                    .insert(id.clone(), changed.to_vec());
+                match lane {
+                    Lands => {}
+                    Silent => {
+                        let says = json!([{"path": changed[0], "account": "It counts."}]);
+                        driver
+                            .emits_by_spawn_id
+                            .insert(id.clone(), answers("s", says));
+                        withheld.push(id);
+                    }
+                    Crashes => _ = driver.fail_spawn_ids.insert(id),
+                    Rejected => {
+                        let judge = spawn_id("s", ROLE_ADJUDICATOR, n as u32);
+                        (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+                    }
+                }
+            }
+            let repo = temp_git_project_with_commit();
+            let st = Store::open(":memory:").unwrap();
+            let drive = |store: &dyn EventStore, driver: &Stub, withheld: &[String]| {
+                let accounting = Accounting {
+                    inner: driver,
+                    withheld: withheld.to_vec(),
+                };
+                let deps = Deps {
+                    run_branch: branch_of(repo.path().to_str().unwrap()),
+                    repo: repo.path().to_str().unwrap().to_string(),
+                    ..stub_deps(store, &accounting, Vec::new())
+                };
+                run(&spec_cfg(2), &deps)
+            };
+            let rs = if stops && lost.is_some() {
+                let needle = "\"running\"";
+                let stopping = FailAppendContaining { inner: &st, needle };
+                let stopped = drive(&stopping, &driver, &withheld);
+                assert!(
+                    stopped.is_err(),
+                    "{case}: premise: it stops before it escalates"
+                );
+                // The log answers a lane driven again, which writes and records nothing more.
+                driver.write_files_by_spawn_id.clear();
+                driver.emits_by_spawn_id.clear();
+                let all = [0, 1].map(|n| spawn_id("s", ROLE_IMPLEMENTER, n));
+                drive(&st, &driver, &all)
+            } else {
+                drive(&st, &driver, &withheld)
+            };
+            let status = rs.expect(&case).units["s"].status;
+            let events = run_log(&st);
+            let Some(lost) = &lost else {
+                assert_eq!(status, ledger::Status::Integrated, "{case}");
+                let landed = lanes.iter().position(|lane| *lane == Lands).unwrap();
+                let repo = repo.path().to_str().unwrap();
+                let held = [0, 1].map(|n| file_at(repo, "HEAD", &format!("{n}.rs")).is_some());
+                assert_eq!(
+                    held,
+                    [landed == 0, landed == 1],
+                    "{case}: whose work landed"
+                );
+                continue;
+            };
+            assert_eq!(status, ledger::Status::Escalated, "{case}");
+            let reason = escalation_reason_of(&events, "s");
+            assert_eq!(reason, lost.escalation_reason(2), "{case}");
+            for files in &lost.unanswered {
+                assert!(reason.contains(&no_answer(files)), "{case}: {reason}");
+            }
+            let outage = LostLanes::default().escalation_reason(2);
+            assert!(
+                !reason.contains(&outage),
+                "{case}: not every lane crashed: {reason}"
+            );
+            let some_crashed = reason.contains("crashed or lost to infrastructure");
+            assert_eq!(some_crashed, lanes.contains(&Crashes), "{case}: {reason}");
+            let failed = count_of_type(&events, ledger::TYPE_UNIT_FAILED);
+            assert_eq!(failed, usize::from(lanes.contains(&Rejected)), "{case}");
+        }
+    }
+}
+
+/// A HAND-BACK IS JUDGED ONCE, AND BY WHAT ITS OWN SESSION SAID (spec 221). Each row stops a run and drives
+/// it again, the log answering for a session that handed back and a new one running where none did; `late.rs`
+/// is what its tree came to hold since, for which nobody answered.
+#[test]
+fn a_run_driven_again_asks_nothing_of_a_hand_back_it_took_and_a_new_session_for_its_own() {
+    let id = |tries| spawn_retry_id("s", ROLE_IMPLEMENTER, 0, implementer_retry(tries));
+    let author = |retry| spawn_retry_id("s", ROLE_SDET_AUTHOR, 0, retry);
+    type Row<'a> = (
+        &'static str,
+        &'a dyn Fn(&mut Stub),
+        &'static str,
+        Option<String>,
+        &'a [&'a [&'static str]],
+    );
+    let taken = |driver: &mut Stub| _ = driver.fail_spawn_ids.insert(author(0));
+    let author_waits = |driver: &mut Stub| {
+        driver.fail_spawn_ids.insert(author(0));
+        driver
+            .park_spawn_ids
+            .insert(author(*review_retry_window(1).start()));
+    };
+    let dies = |driver: &mut Stub| _ = driver.park_after_emits_ids.insert(id(0));
+    let lands = |_: &mut Stub| {};
+    // (the case, how the first drive ends, the append that stops it, the session the run asks for when it is
+    // driven again, and the files each refusal since names)
+    let rows: [Row; 4] = [
+        (
+            "its hand-back was taken, and its tree not committed yet",
+            &taken,
+            STATUS_INFRA_RETRY,
+            Some(id(0)),
+            &[],
+        ),
+        (
+            "an outage followed the hand-back, and its writer is asked anew",
+            &author_waits,
+            "nothing stops it",
+            Some(id(1)),
+            &[&["feature.rs", "late.rs"]],
+        ),
+        (
+            "its session answered and died before it handed back",
+            &dies,
+            "nothing stops it",
+            Some(id(0)),
+            &[&["feature.rs", "late.rs"]],
+        ),
+        ("it landed", &lands, "nothing stops it", None, &[]),
+    ];
+    for (case, ends, needle, asked, refused) in rows {
+        let repo = temp_git_project_with_commit();
+        let st = Store::open(":memory:").unwrap();
+        let drive = |store: &dyn EventStore, driver: &Stub, withheld: &[String]| {
+            let accounting = Accounting {
+                inner: driver,
+                withheld: withheld.to_vec(),
+            };
+            let deps = Deps {
+                run_branch: branch_of(repo.path().to_str().unwrap()),
+                repo: repo.path().to_str().unwrap().to_string(),
+                ..stub_deps(store, &accounting, Vec::new())
+            };
+            run(&sdet_lane_cfg(true), &deps)
+        };
+        // A host records each session it is asked for; the stub records none.
+        let asks_for = |id: &str| {
+            let (role, asked) = (ROLE_IMPLEMENTER, writers_contract("s"));
+            let mut request = crate::spawn::test_request("s", "s", role, 0, &asked);
+            request.id = id.to_string();
+            spawn_store::park_in_run(&st, &request, "", "").unwrap();
+        };
+        crate::run_store::ensure_started(&st, &[]).unwrap();
+        asks_for(&id(0));
+        let mut first = sdet_lane_driver();
+        ends(&mut first);
+        let says = json!([{"path": "feature.rs", "account": "It counts."}]);
+        first.emits_by_spawn_id.insert(id(0), answers("s", says));
+        let stopping = FailAppendContaining { inner: &st, needle };
+        _ = drive(&stopping, &first, &[id(0)]);
+        let handed_back = first.park_after_emits_ids.is_empty();
+        let green = has_status(&run_log(&st), "green");
+        assert_eq!(green, handed_back, "{case}: premise: whether it was taken");
+
+        let mut again = Stub::new();
+        if let Some(asked) = asked.as_ref().filter(|asked| **asked != id(0)) {
+            asks_for(asked);
+        }
+        let late = asked.iter().map(|id| (id.clone(), named(&["late.rs"])));
+        again.write_files_by_spawn_id = late.collect();
+        let rs = drive(&st, &again, asked.as_slice()).expect(case);
+        let events = run_log(&st);
+        let refusals = left_unanswered(&events, "s");
+        let refusals: Vec<_> = refusals.iter().filter(|files| !files.is_empty()).collect();
+        let refused: Vec<Vec<String>> = refused.iter().map(|files| named(files)).collect();
+        assert_eq!(refusals, refused.iter().collect::<Vec<_>>(), "{case}");
+        assert_eq!(rs.units["s"].status, ledger::Status::Integrated, "{case}");
+        let first = again.spawn_ids().into_iter().next();
+        assert_eq!(first, asked, "{case}: the session asked for first");
+    }
+}
+
+/// A run of the pieces `a`, which tells what `x.rs` is for, `b`, which disputes that, and `c`, whose writer
+/// edits `x.rs` and whose first session records the answers `says`, each after the one before. `c` is
+/// grounded on `grounded`, reviewed by the panel of [`reviewed_merge_cfg`] and never merged, so what is on
+/// record of `x.rs` stays what its writer and its reviewers were given. Returns the driver, the log and that,
+/// line by line.
+fn run_over_a_dispute(says: Value, grounded: &[&str]) -> (Stub, Vec<Event>, Vec<String>) {
+    let ids = ["a", "b", "c"].map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0));
+    let [a, b, c] = ids.clone();
+    let mut driver = approving_panel_stub(&["lens", "adversary"]);
+    let x = |says: &str, words: &str| json!({"path": "x.rs", says: words});
+    let own = json!({"path": "b.rs", "account": "It sums."});
+    driver.emits_by_spawn_id = HashMap::from([
+        (a.clone(), answers("a", json!([x("account", "It counts.")]))),
+        (
+            b.clone(),
+            answers("b", json!([x("no_longer", "It sums."), own])),
+        ),
+        (c, answers("c", says)),
+    ]);
+    driver.write_files_by_spawn_id =
+        HashMap::from([(a, vec!["x.rs".to_string()]), (b, vec!["b.rs".to_string()])]);
+    (driver.write_file_by_agent).insert("editor".to_string(), "x.rs".to_string());
+    let mut cfg = reviewed_merge_cfg(true);
+    cfg.agents.insert("editor".into(), agent("editor"));
+    let piece = cfg.workflow.stages.remove("s").unwrap();
+    for (name, needs, writer, on_pass) in [
+        ("a", "", "worker", "merge"),
+        ("b", "a", "worker", "merge"),
+        ("c", "b", "editor", "none"),
+    ] {
+        let review = match name {
+            "c" => piece.review.clone(),
+            _ => Default::default(),
+        };
+        let stage = Stage {
+            name: name.into(),
+            agent: writer.into(),
+            needs: (!needs.is_empty())
+                .then(|| needs.to_string())
+                .into_iter()
+                .collect(),
+            on_pass: on_pass.into(),
+            review,
+            ..piece.clone()
+        };
+        cfg.workflow.stages.insert(name.into(), stage);
+    }
+    let grounder = StubGrounder {
+        by_query: HashMap::from([("c".to_string(), named(grounded))]),
+    };
+    let repo = temp_git_project_with_commit();
+    let root = repo.path().to_str().unwrap();
+    let st = Store::open(":memory:").unwrap();
+    started_at(&st, &cfg, &[], root);
+    let accounting = Accounting {
+        inner: &driver,
+        withheld: ids.to_vec(),
+    };
+    let deps = Deps {
+        run_branch: branch_of(root),
+        repo: root.to_string(),
+        grounder: Some(&grounder),
+        ..stub_deps(&st, &accounting, Vec::new())
+    };
+    let rs = run(&cfg, &deps).unwrap();
+    assert_eq!(rs.units["c"].status, ledger::Status::Reviewed);
+    let events = run_log(&st);
+    let line = worktree::InTree {
+        repo: root,
+        tree: root,
+    };
+    use rigger_domain::run::part_accounts::{existing, Writer};
+    let on_record = existing(&st, STREAM, &line, &Writer::of(&line, &events), &["x.rs"]);
+    let lines = on_record.unwrap()[0].lines();
+    let told = lines.join("\n");
+    assert!(
+        told.contains("It counts.") && told.contains("It sums."),
+        "premise: the account and its dispute are on record: {told}"
+    );
+    (driver, events, lines)
+}
+
+/// WHAT A WRITER CONFIRMS IS GIVEN TO IT (spec 221): the account of a file it is grounded on, with the
+/// dispute standing on it, at its launch and no word of a file that has none; and that of a file it was not
+/// grounded on with the refusal, once it has changed it and left it unanswered.
+#[test]
+fn a_writer_is_given_the_account_and_the_dispute_of_each_file_it_starts_from_or_left_silent() {
+    for (grounded, known) in [(&["x.rs", "bare.rs"][..], true), (&["bare.rs"], false)] {
+        let (driver, events, lines) = run_over_a_dispute(json!([]), grounded);
+        let told: String = lines.iter().map(|line| format!("  {line}\n")).collect();
+        let on_record = fill(FILE_ON_RECORD, &[("path", "x.rs"), ("told", &told)]);
+        let known = match known {
+            true => fill(FILES_KNOWN, &[("files", &on_record)]),
+            false => String::new(),
+        };
+        let contract = author_account("c", true) + FILES_ASK + &known + &handover_contract();
+        let prompts = driver.prompts_for("editor");
+        assert!(
+            prompts[0].ends_with(&contract),
+            "{grounded:?}: {}",
+            prompts[0]
+        );
+        assert_eq!(
+            left_unanswered(&events, "c"),
+            [named(&["x.rs"])],
+            "{grounded:?}"
+        );
+        let silent = fill(FILES_SILENT, &[("files", &on_record)]);
+        assert!(
+            prompts[1].ends_with(&(PRIOR_PARTIAL_WORK.to_string() + &silent + &contract)),
+            "{grounded:?}: {}",
+            prompts[1]
+        );
+    }
+}
+
+/// EVERY REVIEWER OF A PANEL IS GIVEN EACH ANSWER WITH THE CHANGE (spec 221), and beneath one that confirms
+/// or disputes an account that account.
+#[test]
+fn every_reviewer_of_a_panel_is_given_each_answer_and_the_account_it_is_of() {
+    for (key, words) in [("holds", None), ("no_longer", Some("It sums\nand more."))] {
+        let of_x = words.map_or(json!(true), |words| json!(words));
+        let says = json!([
+            {"path": "x.rs", key: of_x},
+            {"path": "y.rs", "account": "It\nsums."},
+            {"path": "z.rs", "not_recorded": true},
+        ]);
+        let (driver, _, lines) = run_over_a_dispute(says, &[]);
+        let account: String = lines.iter().map(|line| format!("  {line}\n")).collect();
+        let row = |path: &str, key: &str, words: &str, account: &str| {
+            let slots = [
+                ("path", path),
+                ("key", key),
+                ("words", words),
+                ("account", account),
+            ];
+            fill(REVIEW_ANSWER, &slots)
+        };
+        let words = words.map_or("", |_| ": It sums and more.");
+        let answers = row("x.rs", key, words, &account)
+            + &row("y.rs", "account", ": It sums.", "")
+            + &row("z.rs", "not_recorded", "", "");
+        let given = fill(REVIEW_ANSWERS, &[("unit", "c"), ("answers", &answers)]);
+        let told = account_block(&[an_account_of("c", SAME_AS_BEFORE, "")]);
+        for agent in ["lens", "adversary", "judge"] {
+            let prompts = driver.prompts_for(agent);
+            assert_eq!(prompts.len(), 1, "{key}: {agent}");
+            let has = prompts[0].contains(&(told.clone() + &given));
+            assert!(has, "{key}: {agent} was given {}", prompts[0]);
+        }
     }
 }
 
@@ -58179,6 +58914,13 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
         let slots = [("summary", "It says more."), ("not_done", not_done)];
         fill(&run_plan(&["RUN_PLAN_ACCOUNT"]), &slots)
     };
+    let files_of = |surface: &str| {
+        let shape = picks.rendered(surface, &["FILES_SHAPE"]);
+        fill(
+            &picks.rendered(surface, &["ACCOUNT_FILES"]),
+            &[("shape", &shape)],
+        )
+    };
     let cases = [
         (
             "the emit protocol",
@@ -58426,7 +59168,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
         ),
         (
             "the ask for a writer's account of a piece whose name holds a quote",
-            author_account("a\"b"),
+            author_account("a\"b", true),
             fill(
                 &picks.rendered("conductor::author_account", &["AUTHOR_ACCOUNT"]),
                 &[
@@ -58435,6 +59177,22 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                         &picks.rendered("conductor::author_account", &["ACCOUNT_SHAPE"]),
                     ),
                     ("unit", r#"a\"b"#),
+                    ("files", &files_of("conductor::author_account")),
+                ],
+            ),
+        ),
+        (
+            "the ask for the account of a writer with no tree of its own",
+            author_account("a", false),
+            fill(
+                &picks.rendered("conductor::author_account", &["AUTHOR_ACCOUNT"]),
+                &[
+                    (
+                        "shape",
+                        &picks.rendered("conductor::author_account", &["ACCOUNT_SHAPE"]),
+                    ),
+                    ("unit", "a"),
+                    ("files", ""),
                 ],
             ),
         ),
@@ -58473,25 +59231,41 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             "the task of a session that handed back no account",
             resume_missed(
                 SpawnOpts::new(test_spawn_host()),
-                &missed(Some(AccountOf::Piece)),
+                &missed(Some(AccountOf::Piece), &["a"]),
+                "{silent}",
                 "{handover}",
             )
             .resume_task,
-            picks.rendered("conductor::resume_missed", &["MISSED_ACCOUNT"]) + "{handover}",
+            picks.rendered("conductor::resume_missed", &["MISSED_ACCOUNT"])
+                + "{silent}{handover}",
         ),
         (
             "the task of a check-in's session that handed back no closing account",
             resume_missed(
                 SpawnOpts::new(test_spawn_host()),
-                &missed(Some(AccountOf::Run)),
+                &missed(Some(AccountOf::Run), &["a"]),
+                "{silent}",
                 "{handover}",
             )
             .resume_task,
-            picks.rendered("conductor::resume_missed", &["MISSED_CLOSING_ACCOUNT"]) + "{handover}",
+            picks.rendered("conductor::resume_missed", &["MISSED_CLOSING_ACCOUNT"])
+                + "{silent}{handover}",
+        ),
+        (
+            "the task of a session whose account answers for some of the files it changed",
+            resume_missed(
+                SpawnOpts::new(test_spawn_host()),
+                &missed(None, &["a"]),
+                "{silent}",
+                "{handover}",
+            )
+            .resume_task,
+            picks.rendered("conductor::resume_missed", &["MISSED_ANSWERS"])
+                + "{silent}{handover}",
         ),
         (
             "the ask for the closing account of a run",
-            closing_account("a\"b"),
+            closing_account("a\"b", true),
             fill(
                 &picks.rendered("conductor::closing_account", &["CLOSING_ACCOUNT"]),
                 &[
@@ -58500,6 +59274,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                         &picks.rendered("conductor::closing_account", &["CLOSING_SHAPE"]),
                     ),
                     ("run", r#"a\"b"#),
+                    ("files", &files_of("conductor::closing_account")),
                 ],
             ),
         ),
@@ -58511,6 +59286,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                 planned: " the\nplan".into(),
                 delivered: "the\n work ".into(),
                 changed: "no\n\nthing".into(),
+                files: Vec::new(),
             }),
             fill(
                 &picks.rendered("conductor::closing_block", &["REVIEW_CLOSING_ACCOUNT"]),
@@ -58575,7 +59351,8 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             "the task of a session that ended with no hand-over line",
             resume_missed(
                 SpawnOpts::new(test_spawn_host()),
-                &missed(None),
+                &missed(None, &[]),
+                "",
                 "{handover}",
             )
             .resume_task,
@@ -60183,11 +60960,10 @@ fn a_refusal_of_a_check_ins_account_holds_it_back_in_every_round() {
                 "{case}: nothing goes to the operator"
             );
             let account = a_closing_account_of(&rs.run_id, "Try 1.");
-            assert_eq!(
-                accounts::closing(&events),
-                accounts::Closing::Written(account, checked),
-                "{case}"
-            );
+            let accounts::Closing::Written(told, by) = accounts::closing(&events) else {
+                panic!("{case}: it is written");
+            };
+            assert_eq!((closing_in_words(told), by), (account, checked), "{case}");
         }
     }
 }
@@ -62088,7 +62864,12 @@ fn each_lanes_builder_changes_its_own_tree_and_one_lane_lands() {
     let again = json!({
         "id": "account-again",
         "summary": "The loop now ends at seven.",
-        "account": {"of": "piece", "unit": "implement", "not_done": ""},
+        "account": {
+            "of": "piece",
+            "unit": "implement",
+            "not_done": "",
+            "files": [{"path": "change.rs", "account": "It ends the loop."}],
+        },
     });
     let told = (contextgraph::TYPE_DECISION_MADE.to_string(), again);
     const HELD: &[&str] = &[
@@ -62167,10 +62948,19 @@ fn each_lanes_builder_changes_its_own_tree_and_one_lane_lands() {
     let account = an_account_of("implement", "The loop now ends at seven.", "");
     for seat in reviewers_in_the_room() {
         let given = met.given(&turn(&seat, 1, 2));
-        let told = account_block(std::slice::from_ref(&account));
+        let told = account_block(std::slice::from_ref(&account))
+            + &answers_given("implement", &[("change.rs", "It ends the loop.")]);
         assert!(given.contains(told.trim()), "{seat} was given {given}");
     }
-    assert_eq!(accounts::of_piece(&met.events, "implement"), Some(account));
+    let decider = spawn::recorded_request_lenient(&met.events, &adjudicator_at(0, 0));
+    let decider = decider.expect("it was asked").prompt;
+    let told = answers_given("implement", &[("feature.rs", WHAT_IT_IS_FOR)]);
+    assert!(
+        decider.contains(told.trim()),
+        "the decider was given {decider}"
+    );
+    let told = accounts::of_piece(&met.events, "implement").map(in_words);
+    assert_eq!(told, Some(account));
 }
 
 /// What a file its branch tracks holds in a tree no commit is made of.

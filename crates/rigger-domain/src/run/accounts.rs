@@ -874,6 +874,7 @@ mod tests {
             unit: unit.to_string(),
             summary: summary.to_string(),
             not_done: not_done.to_string(),
+            files: Vec::new(),
         }
     }
 
@@ -1045,6 +1046,80 @@ mod tests {
     fn answering(files: Value) -> Event {
         let account = json!({"of": "piece", "unit": "u", "not_done": "", "files": files});
         carrying("u/implementer#0", "s", account)
+    }
+
+    /// An account of either kind carries what it answers about files to whoever reads it, by the session
+    /// that told it and by the unit alike.
+    #[test]
+    fn an_account_carries_its_answers() {
+        let files = json!([{"path": "a", "holds": true, "over": "none"}]);
+        let answers = vec![Answer {
+            path: "a".to_string(),
+            says: Says::Holds,
+            over: Existed::None,
+        }];
+        let start = RunStarted {
+            run: "r".to_string(),
+            ..RunStarted::default()
+        };
+        let mut closing = of_the_run("r", "w");
+        closing["files"] = files.clone();
+        let events = [
+            start.to_event().unwrap(),
+            answering(files),
+            carrying("checkin/implementer#0", "w", closing),
+        ];
+        let piece = PieceAccount {
+            files: answers.clone(),
+            ..said("u", "s", "")
+        };
+        let of_piece = [
+            account_of(&events, "u/implementer#0"),
+            of_piece(&events, "u"),
+        ];
+        assert_eq!(of_piece, [Some(piece.clone()), Some(piece)]);
+        let run = RunAccount {
+            files: answers,
+            ..closed("w")
+        };
+        let of_run = [
+            closing_of(&events, "checkin/implementer#0"),
+            of_run(&events),
+        ];
+        assert_eq!(of_run, [Some(run.clone()), Some(run)]);
+    }
+
+    /// The files an earlier attempt of a piece answered for are those its writers answered about, in any
+    /// account told at an attempt before the session's own; neither another try's of its own attempt nor
+    /// another piece's.
+    #[test]
+    fn what_an_earlier_attempt_answered_for_is_told_from_the_sessions_own() {
+        let tells = |spawn: &str, paths: &[&str]| {
+            let files: Vec<Value> = (paths.iter())
+                .map(|path| json!({"path": path, "account": "w"}))
+                .collect();
+            let unit = unit_of(spawn).unwrap();
+            let account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+            carrying(spawn, "s", account)
+        };
+        let events = [
+            tells("u/implementer#0", &["a"]),
+            tells("v/implementer#0", &["of another"]),
+            tells("u/implementer#1", &["b", "a"]),
+            tells("u/implementer#2", &["c"]),
+            tells("u/implementer#2~retry1", &["d"]),
+        ];
+        // (the session, the files earlier attempts answered for)
+        let cases: [(&str, &[&str]); 4] = [
+            ("u/implementer#0", &[]),
+            ("u/implementer#1", &["a"]),
+            ("u/implementer#2~retry1", &["a", "b"]),
+            ("v/implementer#1", &["of another"]),
+        ];
+        for (spawn, paths) in cases {
+            let answered: Vec<String> = answered_before(&events, spawn).into_iter().collect();
+            assert_eq!(answered, paths, "{spawn}");
+        }
     }
 
     /// An account answers about each file once, by its path from the top of the repository and exactly one
@@ -1419,6 +1494,7 @@ mod tests {
             planned: format!("{words} planned"),
             delivered: format!("{words} delivered"),
             changed: format!("{words} changed"),
+            files: Vec::new(),
         }
     }
 

@@ -602,6 +602,20 @@ mod tests {
         run::part_accounts::Accounts::read(&counting, "run", &line, &paths).unwrap();
         assert_eq!(reads, [as_every_emit.clone(), asked(&counting)].concat());
 
+        // The file the last answer is about has the account of the path its writer renamed it from.
+        let renamed = LineSeen {
+            renamed: vec![("untold.rs", "told.rs")],
+            brought: line.brought.clone(),
+            history: line.history.clone(),
+            ..LineSeen::default()
+        };
+        let mut event = of_run(account("b", answers([None, None])), "b-1", "/b");
+        check_emit(&log, "run", &mut event, &renamed).unwrap();
+        let body: Value = event.decode().unwrap();
+        let of_the_old = json!({"account": {"run": "a-1", "unit": "u"}});
+        let recorded = answers([Some(of_the_old.clone()), Some(of_the_old)]);
+        assert_eq!(body["account"]["files"], recorded);
+
         let refused = json!([{"path": "told.rs"}]);
         let (said, files, reads) = emitted(refused.clone());
         assert!(said.is_err(), "an answer that says nothing is refused");

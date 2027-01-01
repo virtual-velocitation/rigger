@@ -1862,6 +1862,8 @@ pub struct LineSeen {
     pub history: Vec<&'static str>,
     /// The runs whose base git fails on.
     pub fails_on: Vec<&'static str>,
+    /// Each file renamed in the writer's tree: its path now, and the one it had.
+    pub renamed: Vec<(&'static str, &'static str)>,
 }
 
 impl rigger_domain::run::part_accounts::MainLine for LineSeen {
@@ -1882,5 +1884,12 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
     fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
         let at = |of: &str| self.history.iter().position(|commit| *commit == of);
         Some(at(earlier)? <= at(commit)?)
+    }
+
+    fn renamed(&self, _run: &[Event]) -> Vec<(String, String)> {
+        let renamed = self.renamed.iter();
+        renamed
+            .map(|(now, was)| (now.to_string(), was.to_string()))
+            .collect()
     }
 }

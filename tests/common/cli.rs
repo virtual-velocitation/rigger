@@ -3955,12 +3955,57 @@ pub fn handover_contract() -> String {
     rigger_domain::prompt_surface::fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
 }
 
-/// What the conductor appends to the task of the writer of the piece `unit`: the ask for its account
-/// (spec 218), then the [`handover_contract`].
-pub fn writers_contract(unit: &str) -> String {
+/// The ask for its account (spec 218) the conductor appends to the task of the writer of the piece
+/// `unit`, which has a tree of its own: the account, with the answers it owes about the files its work
+/// changes (spec 221).
+pub fn writers_ask(unit: &str) -> String {
     use rigger_conductor::prompt_surface::{ACCOUNT_SHAPE, AUTHOR_ACCOUNT};
-    let slots = [("shape", ACCOUNT_SHAPE), ("unit", unit)];
-    rigger_domain::prompt_surface::fill(AUTHOR_ACCOUNT, &slots) + &handover_contract()
+    asked_for(AUTHOR_ACCOUNT, [("shape", ACCOUNT_SHAPE), ("unit", unit)])
+}
+
+/// The ask for the closing account of the run `run` the conductor appends to its check-in's task, as
+/// [`writers_ask`] is a piece's.
+pub fn closers_ask(run: &str) -> String {
+    use rigger_conductor::prompt_surface::{CLOSING_ACCOUNT, CLOSING_SHAPE};
+    asked_for(CLOSING_ACCOUNT, [("shape", CLOSING_SHAPE), ("run", run)])
+}
+
+/// The ask for an `account`, its `slots` filled and its data showing the answers about files, then what
+/// those are.
+fn asked_for(account: &str, slots: [(&str, &str); 2]) -> String {
+    use rigger_conductor::prompt_surface::{ACCOUNT_FILES, FILES_ASK, FILES_SHAPE};
+    use rigger_domain::prompt_surface::fill;
+    let files = fill(ACCOUNT_FILES, &[("shape", FILES_SHAPE)]);
+    fill(account, &[&slots[..], &[("files", &files)]].concat()) + FILES_ASK
+}
+
+/// The files that `again`, the task of a session that goes on since its hand-back was refused, names as
+/// left with no answer that fits: between `missed`, which it opens with, and the ask `asked`.
+pub fn told_silent<'a>(again: &'a str, missed: &str, asked: &str) -> Vec<&'a str> {
+    let after = again.strip_prefix(missed).expect(again);
+    let (told, _) = after.split_once(asked).expect(again);
+    let files = told.lines().filter_map(|line| line.strip_prefix("- "));
+    files.collect()
+}
+
+/// One answer a reviewer is given of a change, about the file `path`: that it is for `words`, in the key
+/// `account`.
+pub fn answer_given(path: &str, words: &str) -> String {
+    let words = format!(": {words}");
+    let slots = [
+        ("path", path),
+        ("key", "account"),
+        ("words", &words),
+        ("account", ""),
+    ];
+    let answer = rigger_conductor::prompt_surface::REVIEW_ANSWER;
+    rigger_domain::prompt_surface::fill(answer, &slots)
+}
+
+/// What the conductor appends to the task of the writer of the piece `unit`: the [`writers_ask`], then
+/// the [`handover_contract`].
+pub fn writers_contract(unit: &str) -> String {
+    writers_ask(unit) + &handover_contract()
 }
 
 /// The environment a run of [`install_fake_claude`]'s fake takes: `path_env` and the scratch root

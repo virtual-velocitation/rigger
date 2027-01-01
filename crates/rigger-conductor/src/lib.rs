@@ -177,10 +177,11 @@ mod questions_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
-// The config and spawn fixtures the conductor fixtures name through `super::`.
+// The config, git and spawn fixtures the conductor fixtures name through `super::`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
+    git_fixtures::git_out,
     spawn_fixtures::test_spawn_host,
 };
 // The fixtures the ledger fixtures name through `super::`.

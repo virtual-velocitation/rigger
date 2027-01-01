@@ -65,10 +65,10 @@ mod spawn_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/store.rs"]
 mod store_fixtures;
-// The config and spawn fixtures the conductor fixtures name, and the git fixtures the store
+// The config, git and spawn fixtures the conductor fixtures name, and the git fixtures the store
 // fixtures name, through `super::`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use git_fixtures::{install_refusing_hook, temp_git_project_with_commit};
+use git_fixtures::{git_out, install_refusing_hook, temp_git_project_with_commit};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
