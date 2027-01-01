@@ -31,7 +31,7 @@ use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
-use rigger::spawn::{spawn_role, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use std::path::PathBuf;
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
@@ -359,8 +359,6 @@ impl Met {
                 }
                 TYPE_SPAWN_REQUESTED => {
                     let id = id();
-                    // A seat asked again while it has a turn under way lost that turn with its driver.
-                    at_work.retain(|other| spawn_role(other) != spawn_role(&id));
                     let is_builder = |id: &String| id.contains(BUILDER);
                     let alone = match is_builder(&id) {
                         true => at_work.is_empty(),
@@ -1020,8 +1018,8 @@ fn a_meeting_outlives_the_sessions_of_its_seats() {
 /// GIVEN a meeting whose driver dies with a reviewer at work, with the builder's change in the tree and in no
 /// commit, with a gate at work on that change, or with its decider still to be called, WHEN the operator runs
 /// the project again, THEN it ends as an unbroken run does: the change lands by the one decider, uncharged,
-/// no turn that has its words is asked again, no gate that has its verdict on that commit runs again, and a
-/// seat that has spoken goes on in its session.
+/// no turn that has its words is asked again, no gate that has its verdict on that commit runs again, a
+/// seat that has spoken goes on in its session, and `rigger status` lists no agent at work.
 #[test]
 fn a_meeting_outlives_its_driver() {
     let decides = "solo/adjudicator#0".to_string();
@@ -1127,6 +1125,8 @@ fn a_meeting_outlives_its_driver() {
         assert_eq!(met.told(), told, "{output}");
         let again = [row.again, vec![(decides.clone(), String::new())]].concat();
         assert_eq!(met.sessions(), sessions_with(&again), "{output}");
+        let at_work = run_rigger_ok(met.project.path(), &["status", "--json"]);
+        assert_eq!(at_work, "[]\n", "{output}");
     }
 }
 

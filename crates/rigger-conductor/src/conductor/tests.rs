@@ -60566,6 +60566,16 @@ impl Conferred {
         causes.map(|cause| cause.unwrap().to_string()).collect()
     }
 
+    /// Nothing of the run reads as still at work: each spawn asked for has a result on the record.
+    fn assert_nothing_is_pending(&self, name: &str) {
+        let over = spawn::Step {
+            wave: Vec::new(),
+            done: true,
+        };
+        let step = spawn::step_result(&self.events).unwrap();
+        assert_eq!(step, over, "{name}: what the finished run still waits for");
+    }
+
     /// The meeting at `attempt` as the record held it before the request of the turn or spawn `until`.
     fn meeting_before(&self, attempt: u32, until: &str) -> (PieceRoom, Vec<Event>) {
         let room = PieceRoom {
@@ -62348,8 +62358,8 @@ fn a_tree_git_refuses_of_a_builder_cut_short_is_given_to_the_next_and_never_char
 /// decider still to be called, and a new driver goes on from the record. No turn on record is asked again
 /// and no gate with a verdict on that commit runs again; each seat asked is started on the whole
 /// conversation, continuing the session its last turn on record ran as; what the gate left behind is in no
-/// commit; and the same change lands by the same decider with nothing charged. So it ends too on a host that
-/// keeps no session open.
+/// commit; the same change lands by the same decider with nothing charged; and no turn its driver died in is
+/// left on the finished run as one at work. So it ends too on a host that keeps no session open.
 #[test]
 fn a_meeting_cut_short_ends_as_an_unbroken_one_does() {
     const CHANGE: &str = "it ends at seven\n";
@@ -62530,6 +62540,7 @@ fn a_meeting_cut_short_ends_as_an_unbroken_one_does() {
             Vec::<Value>::new(),
             "{name}: nothing in the tree is taken for what a reviewer left"
         );
+        met.assert_nothing_is_pending(&name);
     }
 }
 
@@ -62540,42 +62551,65 @@ fn with_sessions(mut sessions: Sittings, another: (String, String)) -> Sittings 
 }
 
 /// THE COUNT OF A SEAT'S ASKS STANDS THROUGH ITS DRIVER'S DEATH (spec 234): a reviewer that keeps its point
-/// speaks eight times in the attempt, whichever driver asked it, a turn cut short counting as none of them,
-/// and the builder answers its eighth before the decider is called, once.
+/// speaks eight times in the attempt, whichever driver asked it, and the builder answers its eighth before the
+/// decider is called, once. A turn cut short counts as none of them, whether its driver left nothing on
+/// record of it or its host's finding that it had gone silent: once its seat is asked anew the record says it
+/// was lost.
 #[test]
 fn a_seats_asks_are_counted_over_every_driver_of_its_meeting() {
     let arch = |n| first_meetings("lens:arch", n);
-    let met = confer(
-        &meeting_cfg(None),
-        Meetings {
-            says: &[
-                ("lens:arch", 0, &["The bound is off by one."]),
-                ("lens:sdet", 0, NOTHING),
-                ("adversary", 0, NOTHING),
-                ("implementer", 0, &["It stands."]),
-            ],
-            verdicts: vec![(adjudicator_at(0, 0), APPROVES)],
-            driver_dies: Some(Dies::In(arch(3))),
-            ..Meetings::default()
-        },
+    let lost = arch(3);
+    let silent = spawn::SpawnResult::liveness_fault(&lost, "it went silent", "hang");
+    let silent = (
+        spawn::TYPE_SPAWN_RESULT.to_string(),
+        serde_json::to_value(silent).unwrap(),
     );
+    for (name, on_record) in [("nothing on record", vec![]), ("its silence", vec![silent])] {
+        let met = confer(
+            &meeting_cfg(None),
+            Meetings {
+                says: &[
+                    ("lens:arch", 0, &["The bound is off by one."]),
+                    ("lens:sdet", 0, NOTHING),
+                    ("adversary", 0, NOTHING),
+                    ("implementer", 0, &["It stands."]),
+                ],
+                verdicts: vec![(adjudicator_at(0, 0), APPROVES)],
+                records: HashMap::from([(lost.clone(), on_record)]),
+                driver_dies: Some(Dies::In(lost.clone())),
+                ..Meetings::default()
+            },
+        );
 
-    assert_eq!(
-        (met.state.units["implement"].status, met.charged()),
-        (ledger::Status::Integrated, Vec::new())
-    );
-    let said = |seat: &str| {
-        let said = met.attended.said.iter();
-        said.filter(|id| spawn::spawn_role(id) == seat).count()
-    };
-    let seats = ["lens:arch", "lens:sdet", "adversary", ROLE_IMPLEMENTER];
-    assert_eq!(seats.map(said), [8; 4], "how often each spoke");
-    let asked = met.exchanges(0).concat();
-    let of_arch = asked
-        .iter()
-        .filter(|id| spawn::spawn_role(id) == "lens:arch");
-    assert_eq!(of_arch.count(), 9, "the turn cut short is asked anew");
-    assert_eq!(met.times_decided(0), 1);
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Integrated, Vec::new()),
+            "{name}"
+        );
+        let said = |seat: &str| {
+            let said = met.attended.said.iter();
+            said.filter(|id| spawn::spawn_role(id) == seat).count()
+        };
+        let seats = ["lens:arch", "lens:sdet", "adversary", ROLE_IMPLEMENTER];
+        assert_eq!(seats.map(said), [8; 4], "{name}: how often each spoke");
+        let asked = met.exchanges(0).concat();
+        let of_arch = asked
+            .iter()
+            .filter(|id| spawn::spawn_role(id) == "lens:arch");
+        assert_eq!(
+            of_arch.count(),
+            9,
+            "{name}: the turn cut short is asked anew"
+        );
+        assert_eq!(met.times_decided(0), 1, "{name}");
+        let ended = spawn::ended_by(&met.events, &lost).unwrap();
+        let why = "no words of it were recorded before its meeting went on";
+        assert_eq!(
+            ended,
+            Some(spawn::SpawnResult::failed(&lost, why)),
+            "{name}: what is recorded of the turn cut short"
+        );
+    }
 }
 
 /// A VERDICT ON A CHANGE MADE IN THE ROOM STANDS THROUGH AN OUTAGE OF THE ATTEMPT (spec 234), though the
@@ -62722,7 +62756,7 @@ fn a_run_held_in_mid_meeting_asks_no_seat_until_its_release() {
 /// A TURN UNDER WAY ENDS AND IS RECORDED WHERE THE SEAT BESIDE IT IS PARKED (spec 234): the API refuses one
 /// reviewer's turn while the others are at work, which holds the run for the orchestrator. The others finish
 /// what they had begun before the meeting ends, and once the run is released the refused seat alone is asked
-/// anew, nothing charged.
+/// anew, nothing charged and its refused turn left on no list of what is at work.
 #[test]
 fn a_turn_under_way_ends_and_is_recorded_where_the_seat_beside_it_is_parked() {
     let arch = |n| first_meetings("lens:arch", n);
@@ -62750,6 +62784,7 @@ fn a_turn_under_way_ends_and_is_recorded_where_the_seat_beside_it_is_parked() {
     assert_eq!(met.exchanges(0), [asked], "who was asked");
     let reruns = status_mark_keys(&met.events, STATUS_INFRA_RETRY);
     assert_eq!(reruns, Vec::<String>::new());
+    met.assert_nothing_is_pending("a refused turn");
 }
 
 /// A HOLD THAT CANNOT BE READ BEFORE A SEAT IS ASKED IS AN OUTAGE OF THE ATTEMPT (spec 234), as it is
