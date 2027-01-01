@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
+use crate::eventstore::{newest_of_group, Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
 use crate::labels::{Kind, Label, Listens};
 use crate::ledger::{
@@ -37,8 +37,7 @@ use super::live::{
 };
 use super::stamp::{clone_of, is_from, orchestrator_of, CloneId, Stamp};
 use super::{
-    BuiltElsewhere, LiveElsewhere, RunStarted, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
-    TYPE_RUN_STARTED,
+    BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
@@ -479,26 +478,24 @@ fn read_from_boundary(
     Ok(merged_by_position(carried, run))
 }
 
-/// The revision of the start the group of `whose`'s clone ([`Stamp::starts_group`]) holds for it: that of
-/// the run `whose` names, else the newest. The newest is looked up first and is nearly always the one,
-/// so the group is read whole only for a run its clone has started another since. `None` where the group
-/// holds no such start.
+/// The revision of the start the group of `whose`'s clone ([`Stamp::starts_group`]) holds for it
+/// ([`own_run`]): that of the run `whose` names, else the newest. The newest is asked first and is nearly
+/// always the one, so the group is read whole only for a run its clone has started another since. `None`
+/// where the group holds no such start.
 fn grouped_start(
     store: &dyn EventStore,
     stream: &str,
     whose: &Stamp,
 ) -> Result<Option<Revision>, Error> {
     let group = whose.starts_group();
-    let Some(newest) = store.latest_in_group(stream, &group)? else {
+    let Some(newest) = newest_of_group(store, stream, &group)? else {
         return Ok(None);
     };
-    let is_newest = |run| newest.meta.get(META_RUN_ID).is_some_and(|id| id == run);
-    let after = match whose.run() {
-        Some(run) if !is_newest(run) => 0,
-        _ => newest.position.saturating_sub(1),
-    };
-    let starts = store.read_group(stream, &group, after)?;
-    Ok(own_run(&starts, whose).map(|start| start.revision))
+    let own = |starts: &[Event]| own_run(starts, whose).map(|start| start.revision);
+    match own(&[newest]) {
+        None if whose.run().is_some() => Ok(own(&store.read_group(stream, &group, 0)?)),
+        own => Ok(own),
+    }
 }
 
 /// THE RUN'S HOLD, READ ONCE (spec 105): the hold the current run leaves open, the read every
