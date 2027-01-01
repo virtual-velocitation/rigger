@@ -19,9 +19,9 @@
 //! is the conductor's fault, never the API's: the decorator holds the run for the orchestrator on
 //! it ([`crate::run_store::hold_on_a_fault`], naming the spawn and its unit on the fault's first
 //! line, the size of the prompt the conductor gave it and the refusal after), for a person when the
-//! same refusal recurs after a release, and parks the spawn, recording nothing, so the drive ends with no attempt
-//! charged and no lesson, every later spawn of the drive parks on that hold too, and `rigger
-//! release` continues the run.
+//! same refusal recurs after a release, a seat of a meeting refused in a later turn among them, and
+//! parks the spawn, recording nothing, so the drive ends with no attempt charged and no lesson, every
+//! later spawn of the drive parks on that hold too, and `rigger release` continues the run.
 //! A hold it cannot write leaves the refusal to its spawn site.
 //!
 //! Four errors reach the conductor unchanged, held or not: one carrying a conductor marker, a store
@@ -170,13 +170,21 @@ impl<'a> HeldDriver<'a> {
     /// Hold the run on `e`, the API's refusal of `turn` of `unit`, as a fault
     /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that turn's spawn: the
     /// fault's first line names the spawn and its unit, the line the same refusal recurring after a
-    /// release is told apart by, and the next the size in characters of what it was given, saying that it
-    /// leaves out the decisions and questions `inner` tells the launch, and the refusal.
+    /// release is told apart by, so a turn of a unit's meeting, each a spawn of its own, is named there as
+    /// its seat's at its attempt. The next says which turn it is, the size in characters of what it was
+    /// given, leaving out the decisions and questions `inner` tells the launch, and the refusal.
     /// `None` when the hold cannot be written, leaving `e` to its spawn site.
     fn park_the_refused(&self, e: &Error, turn: &OnTurn, unit: &str) -> Option<Error> {
+        let (spawn, on) = match spawn::turn_of(&turn.id) {
+            Some(n) => {
+                let (role, attempt) = (spawn::spawn_role(&turn.id), spawn::attempt_of(&turn.id));
+                (spawn::spawn_id(unit, role, attempt), format!("turn {n}: "))
+            }
+            None => (turn.id.clone(), String::new()),
+        };
         let fault = format!(
-            "the API refused spawn {} of unit {}\na prompt of {} characters, less the decisions and questions its launch was told: {}",
-            turn.id,
+            "the API refused spawn {} of unit {}\n{on}a prompt of {} characters, less the decisions and questions its launch was told: {}",
+            spawn,
             unit,
             turn.given,
             strip_failure_marker(e)

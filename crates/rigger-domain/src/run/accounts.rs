@@ -48,6 +48,12 @@ pub const META_ACCOUNTS: &str = "accounts";
 /// other review records it.
 pub const EVIDENCE_SETTLED: &str = "settled";
 
+/// The reviewers whose meeting settled the unit, as `reviewed`, the data of its `reviewed` record, names
+/// them under [`EVIDENCE_SETTLED`]; `None` where an adjudicator approved it.
+pub fn settlers(reviewed: &Value) -> Option<&str> {
+    reviewed["evidence"][EVIDENCE_SETTLED].as_str()
+}
+
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
 
@@ -466,7 +472,7 @@ pub fn closing(run: &[Event]) -> Closing {
 /// there: the adjudicator, whose verdict on that hand-back is the first record after it that ends the
 /// attempt's review, an approve's `reviewed` or the failure a reject is charged as; or, where that
 /// `reviewed` is a meeting's that settled, which called no adjudicator, the reviewers it names
-/// ([`EVIDENCE_SETTLED`]). An attempt that failed for anything else was judged by nobody, and one the
+/// ([`settlers`]). An attempt that failed for anything else was judged by nobody, and one the
 /// emit guard refused, which is charged as a reject is, had asked no adjudicator.
 fn checked(
     since: &[Event],
@@ -482,8 +488,7 @@ fn checked(
         };
         match event.type_.as_str() {
             TYPE_UNIT_STATUS if said["status"] == Status::Reviewed.as_str() => {
-                let settled = said["evidence"][EVIDENCE_SETTLED].as_str();
-                return Checked::By(settled.map_or_else(agent, str::to_string));
+                return Checked::By(settlers(&said).map_or_else(agent, str::to_string));
             }
             TYPE_UNIT_FAILED if said["cause"] == CAUSE_REJECT && was_judged(since, by) => {
                 return Checked::RefusedBy(agent())

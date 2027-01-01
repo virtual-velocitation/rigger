@@ -214,7 +214,7 @@ const ALLOW_LIST: &[Allowed] = &[
         "crates/rigger-conductor/src/held.rs",
         OperatorMessage,
         &[
-            "the API refused spawn {} of unit {}\na prompt of {} character",
+            "the API refused spawn {} of unit {}\n{on}a prompt of {} char",
             "{}; spawn {id} has relaunched {RELAUNCH_BOUND} times with no",
         ],
     ),

@@ -558,10 +558,14 @@ impl RunCtx<'_> {
     /// a turn of it. The checks its review waited for were green then, and what its builder changes there
     /// is checked there, so a stage entered again runs none of them anew.
     pub(super) fn has_met(&self, st: &Stage, attempt: u32) -> Result<bool, Error> {
-        Ok(self.meets(st)
-            && self.requested(attempt, |id| {
-                spawn::turn_of(id).is_some() && spawn::unit_of(id) == Some(&*st.name)
-            })?)
+        if !self.meets(st) {
+            return Ok(false);
+        }
+        let run = self.recorded(&[spawn::TYPE_SPAWN_REQUESTED])?;
+        let has_turns = turns_of_the_meeting(&run, &st.name, attempt)
+            .next()
+            .is_some();
+        Ok(has_turns)
     }
 
     /// The events of `types` this run's log holds.

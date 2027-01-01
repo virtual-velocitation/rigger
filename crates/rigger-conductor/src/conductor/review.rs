@@ -765,9 +765,9 @@ impl RunCtx<'_> {
         else {
             return Ok(None);
         };
-        let evidence = approve.decode::<Value>().unwrap_or_default()["evidence"].take();
-        let said = |key: &str| evidence[key].as_str().unwrap_or_default();
-        let (prior, settled) = (said("review"), said(accounts::EVIDENCE_SETTLED));
+        let reviewed = approve.decode::<Value>().unwrap_or_default();
+        let prior = reviewed["evidence"]["review"].as_str().unwrap_or_default();
+        let settled = accounts::settlers(&reviewed).unwrap_or_default();
         let reason = format!("{}\n{prior}", approve_reused(&key, &round.base));
         if let Some(w) = wt {
             git_step(w.ensure_present())?;

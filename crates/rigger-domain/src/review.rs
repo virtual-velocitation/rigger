@@ -462,7 +462,9 @@ pub fn critiqued_hash(id: &str) -> Option<&str> {
 }
 
 /// The turns of one meeting among `log`, in log order: `starts` names the seat and the text of the turn
-/// a request starts, `None` for a request that starts none of that meeting's.
+/// a request starts, `None` for a request that starts none of that meeting's. A result that stands ahead
+/// of its request, as each does where a run is driven again over its recorded results, is said where its
+/// turn is first requested.
 fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, String)>) -> Turns {
     let started_by = |event: &Event| {
         let request = SpawnRequest::from_event(event).ok()?;
@@ -477,6 +479,8 @@ fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, Str
         Some((request.id, request.reviews, turn))
     };
     let mut first: BTreeMap<String, Turn> = BTreeMap::new();
+    // The words recorded with no request before them, by spawn id.
+    let mut ahead: BTreeMap<String, String> = BTreeMap::new();
     let mut turns = Turns {
         said: Vec::new(),
         started: Vec::new(),
@@ -489,18 +493,31 @@ fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, Str
                     seats,
                     at: event.position,
                 });
-                first.entry(id).or_insert(turn);
+                let words = ahead.remove(&id);
+                let turn = &*first.entry(id).or_insert(turn);
+                turns.said.extend(words.map(|words| Turn {
+                    words,
+                    ..turn.clone()
+                }));
             }
         } else if event.type_ == TYPE_SPAWN_RESULT {
-            turns.said.extend((|| {
-                let said = SpawnResult::from_event(event).ok()?;
-                let turn = first.get(&said.id)?.clone();
-                Some(Turn {
+            let Ok(said) = SpawnResult::from_event(event) else {
+                continue;
+            };
+            let id = said.id.clone();
+            let Ok(words) = said.words() else {
+                continue;
+            };
+            match first.get(&id) {
+                Some(turn) => turns.said.push(Turn {
                     recorded: event.position,
-                    words: said.words().ok()?,
-                    ..turn
-                })
-            })());
+                    words,
+                    ..turn.clone()
+                }),
+                None => {
+                    ahead.insert(id, words);
+                }
+            }
         }
     }
     turns

@@ -115,7 +115,7 @@ use crate::ledger::{
     CAUSE_REJECT, STATUS_ANSWERED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::accounts::EVIDENCE_SETTLED;
+use crate::run::accounts::settlers;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
@@ -826,8 +826,7 @@ pub fn project(events: &[Event]) -> Metrics {
                     // a subset of units_started.
                     "reviewed" if u.started => {
                         metrics.review_approve += 1;
-                        settles = (e.decode::<Value>())
-                            .is_some_and(|v| v["evidence"][EVIDENCE_SETTLED].is_string());
+                        settles = (e.decode::<Value>()).is_some_and(|v| settlers(&v).is_some());
                         // Flip-flop (spec 11): an approve on a sha this unit was already
                         // REJECTED on is a verdict reversal over unchanged code - reviewer
                         // noise. Matched by the worktree-sha meta stamped on both events.
