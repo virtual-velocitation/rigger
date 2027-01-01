@@ -53,7 +53,8 @@ use common::cli::{
     this_host, write_store_conn,
 };
 use common::fixtures::{
-    a_shared_log, ev, records_the_server_read, run_started, stamped, wait_until, with_kurrentdb,
+    a_shared_log, ev, put_on_a_server, records_the_server_read, run_started, stamped, wait_until,
+    with_kurrentdb,
 };
 use common::served::{
     http_answer, open_stream, open_stream_with_progress_since, open_stream_with_query,
@@ -1502,13 +1503,7 @@ fn perceive_on_a_server(conn: &str, project: &str, count: usize) {
             .metadata(br#"{"meta":{},"valid_from_nanos":1}"#.to_vec().into())
     };
     let records: Vec<_> = (0..count).map(|_| record()).collect();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let server = kurrentdb::Client::new(conn.parse().unwrap()).unwrap();
-        let options = Default::default();
-        let landed = server.append_to_stream(stream, &options, records);
-        landed.await.unwrap();
-    });
+    put_on_a_server(conn, stream, records);
 }
 
 /// A REQUEST THAT FINDS NOTHING NEW HAS A SERVER READ NEXT TO NOTHING: given a dash that holds a read of a
