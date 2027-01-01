@@ -493,7 +493,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          for each. A line he typed before the question was raised answers nothing and is refused, and so \
          is one that answers that question already. Where the host does not record who typed a line, \
          record his answer with `rigger emit`, its `by` \"owner\": it is his just the same, and is sent \
-         to no clone. Where he says \"I don't know\", pass that on so too: the question is open still and \
+         to no clone. His answer stands over yours, whichever was recorded first, and yours is refused while \
+         it does; of his, the one he typed last stands. Where he says \"I don't know\", pass that on so too: the question is open still and \
          yours again, until you hand it over anew. One you \
          raise yourself at the terminal is the owner's from the start, so raise one only where he is the \
          one to answer. No agent of a run hands one over, and a question an answer stands for is handed to \
@@ -960,7 +961,7 @@ the decision that brings it into the meeting.
 A seat owes a turn on a text when it has none, when its last one holds the text open (a remark, or
 words for the author), or when something it was not given was recorded after that turn was asked
 for: another seat's remark on the text, a decision governing the spec, a question asked about the
-spec or stated again, or an answer that stands. An "I don't know" changes nothing, and another
+spec or stated again, or an answer that says something. An "I don't know" changes nothing, and another
 seat's words for the author put no seat in debt. The critic's cold read was handed no remark, so any
 remark on the text calls the critic back.
 

@@ -322,7 +322,9 @@ question to the owner and settles nothing either. One you\n                     
 raise at the terminal is the owner's from the start, and\n                              \
 an agent's is the orchestrator's until it is handed over.\n                              \
 `by` may be left out of all of them, and an answer whose\n                              \
-`by` is \"owner\" is the owner's own\n  \
+`by` is \"owner\" is the owner's own. His stands over any\n                              \
+other's, whose answer is refused while it does; else the\n                              \
+latest stands\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \

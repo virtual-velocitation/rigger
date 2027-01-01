@@ -470,8 +470,8 @@ pub const ANSWER_REFUSED_RULES: &str = "refusing to emit DecisionMade \"{id}\": 
 /// included (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes and the
 /// holder's record type in `{type}`.
 pub const ANSWER_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\": a {type} holds \
-     that id, and an answer has an id of its own. Pick a new id; a later answer to a question \
-     replaces an earlier one whatever their ids.";
+     that id, and an answer has an id of its own. Pick a new id; an answer needs no other's id to \
+     replace it.";
 
 /// FRAMING: the emit guard's refusal of an answer to a question the log does not hold (spec 201),
 /// the decision's id in `{id}` and the id it names in `{question}`, each as its `Debug` form
@@ -571,8 +571,8 @@ pub const ANSWER_LINE: &str = "; {id} answered by {by} at {at}: \"{says}\"{repla
 /// in, by its path in `{clone}` and its machine in `{host}`.
 pub const ANSWER_TYPED_IN: &str = "{at}, typed in {clone} on {host}";
 
-/// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer a later one replaced
-/// (spec 201).
+/// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer that says something and does not
+/// stand, since another does (spec 201): a later one, or one of the owner's, whichever came first (spec 241).
 pub const ANSWER_REPLACED: &str = " (replaced)";
 
 /// FRAMING: one "I don't know" on a question's line (spec 201): its id in `{id}`, who said it in

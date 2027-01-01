@@ -7,7 +7,8 @@
 //! his word, or is given under his name ([`Answer::his`]), and any other is the orchestrator's. An open
 //! question is the owner's to answer or the orchestrator's
 //! ([`Asked::the_owners_since`]), and one raised at a terminal is marked as the owner's as it is
-//! recorded ([`raised_to_the_owner`]). A question can claim to hold a piece (spec 202): `claim
+//! recorded ([`raised_to_the_owner`]). His answer stands over any other's, whichever came first, and
+//! another's is refused while it does. A question can claim to hold a piece (spec 202): `claim
 //! {ground, ...}` beside `question`, or `claim {question, ground, ...}` on a later record of its own
 //! id for one already asked. This module declares each record's shape once ([`Question`],
 //! [`Answer`] and a claim's [`Ground`], each read by one parse), the tests that mark an event a
@@ -55,21 +56,21 @@ use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_HANDED_LINE, ANSWER_LINE,
     ANSWER_OTHER_CLONE, ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_PIECE_GOES_ON, ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS, ANSWER_REFUSED_HELD,
-    ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN,
-    ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING, ANSWER_TOLD, ANSWER_TYPED_IN,
-    ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD, ANSWER_WAITS_CLAIM,
-    ANSWER_WAITS_FINISH, ANSWER_WAITS_LAND, ANSWER_WAITS_QUESTION, ANY_ANSWER_DOES,
-    CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT,
-    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
-    CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR,
-    CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER,
-    CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_OTHER_RUN,
-    CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON, CLAIM_NOT_MENTIONED, CLAIM_PIECE, CLAIM_READING,
-    CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES,
-    CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD, QUESTIONS_ASKED,
-    QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
-    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_OWNER, QUESTION_PIECE,
-    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    ANSWER_REFUSED_HIS, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
+    ANSWER_REFUSED_SPAWN, ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING,
+    ANSWER_TOLD, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD,
+    ANSWER_WAITS_CLAIM, ANSWER_WAITS_FINISH, ANSWER_WAITS_LAND, ANSWER_WAITS_QUESTION,
+    ANY_ANSWER_DOES, CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING,
+    CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS,
+    CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM,
+    CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_LANDED,
+    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE,
+    CLAIM_NONE_OTHER_RUN, CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON, CLAIM_NOT_MENTIONED,
+    CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
+    CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD,
+    QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
+    QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_OWNER,
+    QUESTION_PIECE, QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES, QUESTION_THE_ORCHESTRATORS,
     QUESTION_THE_OWNERS, QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE, TOLD_ROW,
     UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD,
@@ -330,11 +331,16 @@ impl Form {
 }
 
 impl Asked {
-    /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
-    /// don't know" and a handing over to the owner settle nothing and replace nothing, so with those
-    /// alone, or none, it is `None` and the question is open.
+    /// THE ANSWER THAT STANDS, which settles the question: of those that say something the owner's, whichever
+    /// was recorded first, and of his the one he typed last ([`Answer::his`]), the later recorded where two were
+    /// typed at once; with none of his, the latest recorded (spec 241). An "I don't know" and a handing over to
+    /// the owner settle nothing and replace nothing, so with those alone, or none, it is `None` and the question
+    /// is open.
     pub fn standing(&self) -> Option<&Answer> {
-        self.answers.iter().rfind(|answer| answer.settles())
+        let settling = || self.answers.iter().filter(|answer| answer.settles());
+        let his = settling().filter(|answer| answer.his.is_some());
+        his.max_by_key(|answer| answer.his.as_ref().map(|typed| typed.at))
+            .or_else(|| settling().next_back())
     }
 
     /// Whether the question is open: no answer to it stands.
@@ -1197,7 +1203,8 @@ pub fn line(asked: &Asked) -> String {
 /// `answer` on its question's [`line`], with who and when, a line of the owner's passed on by when and in which
 /// clone he typed it ([`ANSWER_TYPED_IN`]): an "I don't know" through
 /// [`ANSWER_UNKNOWN_LINE`], a handing over to the owner with its reason through [`ANSWER_HANDED_LINE`],
-/// any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is not the one that `stands`.
+/// any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is not the one that `stands`, whichever
+/// was recorded first.
 fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
     let typed = answer.his.as_ref();
     let typed = typed.and_then(|typed| Some((typed.at, typed.clone.as_ref()?)));
@@ -1609,7 +1616,7 @@ pub fn owed_line(asked: &Asked, now: SystemTime) -> String {
 /// lessons and findings the log holds under an id, and is called only for a record whose own shape
 /// passes. `run` is the one read of the run `check_emit` makes for a stamped emit, `None` for the
 /// operator's. `decisions` reads a log holding every `DecisionMade`, and is called only for a
-/// question the operator restates and one handed to the owner.
+/// question the operator restates, one handed to the owner and an answer that is not the owner's own.
 pub fn refuse_emit(
     event: &Event,
     run: Option<&[Event]>,
@@ -1694,7 +1701,9 @@ fn refuse_a_question(
 /// record holds, an earlier answer included ([`ANSWER_REFUSED_HELD`]); then one naming an id no
 /// question was raised under, a later ruling's under that id hiding none
 /// ([`ANSWER_REFUSED_NO_QUESTION`]); then one that hands the owner a question an answer stands for, which
-/// is nobody's, naming that answer ([`ANSWER_REFUSED_STANDS`]).
+/// is nobody's, naming that answer ([`ANSWER_REFUSED_STANDS`]); then any other that is not the owner's own
+/// ([`read_answer`]), an "I don't know" included, to a question an answer of his stands for, naming his
+/// ([`ANSWER_REFUSED_HIS`]).
 fn refuse_an_answer(
     event: &Event,
     payload: &Value,
@@ -1725,13 +1734,20 @@ fn refuse_an_answer(
         held,
         [ANSWER_REFUSED_HELD, ANSWER_REFUSED_NO_QUESTION],
     )?;
-    if !matches!(form, Form::ForTheOwner(_)) {
+    let hands_over = matches!(form, Form::ForTheOwner(_));
+    let is_his = read_answer(event, payload).is_some_and(|(_, answer)| answer.his.is_some());
+    if is_his && !hands_over {
         return Ok(());
     }
     let asked = asked(&decisions()?);
     let on = asked.iter().find(|asked| asked.id == question);
-    let Some(stands) = on.and_then(Asked::standing) else {
+    let stands = on.and_then(Asked::standing);
+    let Some(stands) = stands.filter(|stands| hands_over || stands.his.is_some()) else {
         return Ok(());
+    };
+    let text = match hands_over {
+        true => ANSWER_REFUSED_STANDS,
+        false => ANSWER_REFUSED_HIS,
     };
     let [question, answer] = [&question, &stands.id].map(|id| debug_escaped(id));
     let slots = [
@@ -1739,7 +1755,7 @@ fn refuse_an_answer(
         ("question", &question),
         ("answer", &answer),
     ];
-    Err(fill(ANSWER_REFUSED_STANDS, &slots))
+    Err(fill(text, &slots))
 }
 
 /// THE RULE ON A CLAIM MADE ON A QUESTION ALREADY ASKED, for any writer: it refuses one with a
@@ -2076,7 +2092,7 @@ mod tests {
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
         TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
-    use crate::prompt_surface::{ANSWER_REFUSED_HIS, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
+    use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::stamp::META_CLONE;
     use crate::run::TYPE_RUN_STARTED;
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
@@ -3191,9 +3207,7 @@ mod tests {
             (
                 answering("d-1", QUESTION_ID, "go on"),
                 None,
-                "refusing to emit DecisionMade \"d-1\": a DecisionMade holds that id, and an answer \
-                 has an id of its own. Pick a new id; a later answer to a question replaces an \
-                 earlier one whatever their ids.",
+                &*fill(ANSWER_REFUSED_HELD, &[("id", "d-1"), ("type", TYPE_DECISION_MADE)]),
             ),
             (
                 answering("a-1", "q\"2", "go on"),
