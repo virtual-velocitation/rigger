@@ -2287,21 +2287,32 @@ mod tests {
         )
     }
 
-    fn settled_review(id: &str) -> Event {
+    /// The record `status` of `id`, which names its `attempt` by its replay key alone.
+    fn status_at(id: &str, status_val: &str, attempt: u32) -> Event {
+        let key = format!("{id}/{status_val}#{attempt}");
+        status(id, status_val).with_meta(META_REPLAY_KEY, &key)
+    }
+
+    fn settled_review(id: &str, attempt: u32) -> Event {
+        let mut reviewed = status_at(id, "reviewed", attempt);
+        reviewed.data = format!(
+            r#"{{"id":"{id}","status":"reviewed","evidence":{{"review":"approved","settled":"a, b"}}}}"#
+        )
+        .into_bytes();
+        reviewed
+    }
+
+    /// The mark `status` of `id`, which names its `attempt` itself.
+    fn mark_of(id: &str, status: &str, attempt: u32) -> Event {
         ev(
             TYPE_UNIT_STATUS,
-            &format!(
-                r#"{{"id":"{id}","status":"reviewed","evidence":{{"review":"approved","settled":"a, b"}}}}"#
-            ),
+            &format!(r#"{{"id":"{id}","status":"{status}","attempt":{attempt}}}"#),
         )
     }
 
     /// The builder's change in the meeting at `attempt`, as the gates started on it.
     fn changed_in_the_room(id: &str, attempt: u32) -> Event {
-        ev(
-            TYPE_UNIT_STATUS,
-            &format!(r#"{{"id":"{id}","status":"checks-start","attempt":{attempt}}}"#),
-        )
+        mark_of(id, "checks-start", attempt)
     }
 
     /// A piece whose meeting settled on the code as built, its reviewers speaking once each.
@@ -2309,7 +2320,7 @@ mod tests {
         let mut log = vec![started("same", "implementer"), status("same", "verified")];
         log.extend(turn("same", "lens:a", 0, 1));
         log.extend(turn("same", "lens:b", 0, 1));
-        log.extend([settled_review("same"), integrated("same")]);
+        log.extend([settled_review("same", 0), integrated("same")]);
         log
     }
 
@@ -2345,7 +2356,7 @@ mod tests {
         let lost = crate::spawn::spawn_turn_id("mended", "lens:a", 0, 2);
         log.push(SpawnResult::failed(lost, "lost").to_event().unwrap());
         log.extend(turn("mended", "lens:a", 0, 3));
-        log.extend([settled_review("mended"), integrated("mended")]);
+        log.extend([settled_review("mended", 0), integrated("mended")]);
 
         // To the decider twice: a reject charged, then an approve. A change in a meeting that
         // went to the decider is no settled meeting's change.
@@ -2365,8 +2376,8 @@ mod tests {
             integrated("ruled"),
         ]);
 
-        // Changed in a meeting that was rejected, then settled as it stood in the next: a settled
-        // record names no attempt and is the latest meeting's, in which nothing changed.
+        // Changed in a meeting that was rejected, then settled as it stood in the next, in which
+        // nothing changed.
         log.extend([started("again", "implementer"), status("again", "verified")]);
         log.extend(turn("again", "lens:a", 0, 1));
         log.extend(turn("again", "implementer", 0, 1));
@@ -2377,7 +2388,7 @@ mod tests {
             status("again", "verified"),
         ]);
         log.extend(turn("again", "lens:a", 1, 1));
-        log.extend([settled_review("again"), integrated("again")]);
+        log.extend([settled_review("again", 1), integrated("again")]);
 
         // A change left red: the attempt fails on the gate, which is no review's reject.
         log.extend([started("red", "implementer"), status("red", "verified")]);
@@ -2391,7 +2402,7 @@ mod tests {
         // A lane whose meeting settled and that did not land.
         log.push(started("raced", "implementer"));
         log.extend(turn("raced", "lens:a", 1, 1));
-        log.push(status("raced", "meeting-settled"));
+        log.push(status_at("raced", "meeting-settled", 1));
 
         let m = project(&log);
         let counted = MeetingCounts {
@@ -2407,6 +2418,195 @@ mod tests {
         let today = project(&reviewed_as_today());
         assert_eq!(today.meetings, MeetingCounts::default());
         assert_eq!((today.review_approve, today.review_reject), (1, 1));
+    }
+
+    /// How each attempt of the piece `p` ended, by the records after the first turn of its meetings, and how
+    /// many meetings `rigger stats` counts settled.
+    #[test]
+    fn a_meeting_ends_as_the_records_of_its_own_attempt_say() {
+        use MeetingEnd::{Approved, Failed, SentBack, Settled};
+        const APPROVE: &str = r#"{"verdict":"approve"}"#;
+        const REJECT: &str = r#"{"verdict":"reject"}"#;
+        const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+        let (unjudged, rejected) = (STATUS_SPECULATION_UNJUDGED, STATUS_SPECULATION_REJECTED);
+        let settled = |attempt| status_at("p", STATUS_MEETING_SETTLED, attempt);
+        let on_a_gate = || Failed(Some("gate:test".to_string()));
+        let asked_again = SpawnResult::ok("p/adjudicator#0~retry1", APPROVE);
+        let rows = [
+            ("still open", 1, vec![], vec![], 0),
+            (
+                "settled",
+                1,
+                vec![settled_review("p", 0)],
+                vec![(0, Settled)],
+                1,
+            ),
+            (
+                "settled, then red at the door",
+                1,
+                vec![settled_review("p", 0), failed_at("p", 0, "gate:test")],
+                vec![(0, Settled)],
+                1,
+            ),
+            (
+                "settled, and its approve given to the next attempt, which held none",
+                1,
+                vec![settled_review("p", 0), settled_review("p", 1)],
+                vec![(0, Settled), (1, Settled)],
+                1,
+            ),
+            (
+                "settled by a record that names no attempt",
+                1,
+                vec![status("p", STATUS_MEETING_SETTLED)],
+                vec![],
+                0,
+            ),
+            (
+                "approved",
+                1,
+                vec![adjudication("p", 0, APPROVE)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "approved, then taken back by a later piece's review",
+                1,
+                vec![
+                    adjudication("p", 0, APPROVE),
+                    status_at("p", "reviewed", 0),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "approved by a verdict that is not on record",
+                1,
+                vec![status_at("p", "reviewed", 0)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "sent back",
+                1,
+                vec![
+                    adjudication("p", 0, REJECT),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, SentBack)],
+                0,
+            ),
+            (
+                "a verdict recorded again in place of the first",
+                1,
+                vec![adjudication("p", 0, REJECT), adjudication("p", 0, APPROVE)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "a decider that blamed infrastructure",
+                1,
+                vec![adjudication("p", 0, INFRA)],
+                vec![],
+                0,
+            ),
+            (
+                "a decider that blamed infrastructure, then approved",
+                1,
+                vec![adjudication("p", 0, INFRA), asked_again.to_event().unwrap()],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "a decider that gave no verdict",
+                1,
+                vec![
+                    adjudication("p", 0, "I cannot tell."),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, Failed(Some(CAUSE_REJECT.to_string())))],
+                0,
+            ),
+            (
+                "failed on a gate",
+                1,
+                vec![failed_at("p", 0, "gate:test")],
+                vec![(0, on_a_gate())],
+                0,
+            ),
+            (
+                "failed at no attempt named",
+                1,
+                vec![failed("p")],
+                vec![],
+                0,
+            ),
+            (
+                "failed on a gate, then open in the next attempt",
+                2,
+                vec![failed_at("p", 0, "gate:test")],
+                vec![(0, on_a_gate())],
+                0,
+            ),
+            (
+                "two lanes that both settled, the second landed",
+                2,
+                vec![settled(0), settled(1), settled_review("p", 1)],
+                vec![(0, Settled), (1, Settled)],
+                2,
+            ),
+            (
+                "a lane nobody ruled on beside a later one that wins",
+                2,
+                vec![
+                    mark_of("p", unjudged, 0),
+                    settled(1),
+                    settled_review("p", 1),
+                ],
+                vec![(0, Failed(None)), (1, Settled)],
+                1,
+            ),
+            (
+                "two lanes nobody ruled on, and their group's failure",
+                2,
+                vec![
+                    mark_of("p", unjudged, 0),
+                    mark_of("p", unjudged, 1),
+                    failed_at("p", 1, "gate:test"),
+                ],
+                vec![(0, Failed(None)), (1, Failed(None))],
+                0,
+            ),
+            (
+                "a lane sent back beside one whose decider blamed infrastructure",
+                2,
+                vec![
+                    adjudication("p", 0, REJECT),
+                    mark_of("p", rejected, 0),
+                    adjudication("p", 1, INFRA),
+                    mark_of("p", rejected, 1),
+                ],
+                vec![(0, SentBack), (1, Failed(None))],
+                0,
+            ),
+        ];
+        for (name, held, records, ends, settled) in rows {
+            let first_turns = (0..held).flat_map(|attempt| turn("p", "lens:a", attempt, 1));
+            let log: Vec<Event> = (std::iter::once(started("p", "implementer")))
+                .chain(first_turns)
+                .chain(records)
+                .collect();
+            let of_the_piece = |(attempt, end)| (("p".to_string(), attempt), end);
+            let ends: BTreeMap<_, _> = ends.into_iter().map(of_the_piece).collect();
+            assert_eq!(meeting_ends(&log), ends, "{name}");
+            let counted = project(&log).meetings;
+            assert_eq!(
+                (counted.held, counted.settled),
+                (held.into(), settled),
+                "{name}"
+            );
+        }
     }
 
     /// Two runs name their pieces alike, and each one's meeting is its own.

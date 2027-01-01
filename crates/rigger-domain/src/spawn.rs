@@ -1707,25 +1707,31 @@ mod tests {
     }
 
     /// A VERDICT GIVEN is an adjudicator's result with a verdict line and no error, an approve, a reject and
-    /// one that blames infrastructure alike.
+    /// one that blames infrastructure alike. It is a RULING unless it blames infrastructure.
     #[test]
-    fn a_result_gives_a_verdict_by_its_role_its_line_and_its_ending_in_no_error() {
+    fn a_result_gives_a_verdict_by_its_role_its_line_and_its_ending_in_no_error_and_rules_by_its_cause(
+    ) {
         const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
         let (approve, judge) = (r#"{"verdict":"approve"}"#, "u/adjudicator#0~retry3");
         let errored = SpawnResult {
             error: "the session ended".to_string(),
             ..SpawnResult::ok(judge, approve)
         };
-        for (result, gives) in [
-            (SpawnResult::ok(judge, approve), true),
-            (SpawnResult::ok(judge, r#"{"verdict":"reject"}"#), true),
-            (SpawnResult::ok(judge, INFRA), true),
-            (SpawnResult::ok(judge, "The read is scoped."), false),
-            (SpawnResult::ok(judge, ""), false),
-            (errored, false),
-            (SpawnResult::ok("u/adversary#0", approve), false),
+        for (result, gives, rules) in [
+            (SpawnResult::ok(judge, approve), true, true),
+            (
+                SpawnResult::ok(judge, r#"{"verdict":"reject"}"#),
+                true,
+                true,
+            ),
+            (SpawnResult::ok(judge, INFRA), true, false),
+            (SpawnResult::ok(judge, "The read is scoped."), false, false),
+            (SpawnResult::ok(judge, ""), false, false),
+            (errored, false, false),
+            (SpawnResult::ok("u/adversary#0", approve), false, false),
         ] {
             assert_eq!(result.gives_a_verdict(), gives, "{result:?}");
+            assert_eq!(result.gives_a_ruling(), rules, "{result:?}");
         }
     }
 

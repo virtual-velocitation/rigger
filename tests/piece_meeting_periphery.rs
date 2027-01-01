@@ -121,6 +121,8 @@ struct Play<'a> {
     tells: &'a [(usize, &'a [&'a str])],
     /// Whether the piece is raced by a group of two lanes.
     is_raced: bool,
+    /// Whether a gate that first runs at the door is red on what the piece's first attempt built.
+    is_red_at_the_door: bool,
     /// The turns a seat's session dies in ([`critique_stub_dies`]).
     dies: &'a [(&'a str, &'a [usize])],
     /// Whether every session of a seat ends by itself after each turn.
@@ -154,12 +156,21 @@ fn set_up(play: Play) -> Met {
         leaves,
         tells,
         is_raced,
+        is_red_at_the_door,
         dies,
         ends_each_turn,
         confirms,
         deletes,
     } = play;
     let lanes = if is_raced { 2 } else { 1 };
+    // Its `inputs` meet no file of the piece, so only the checks that skip no gate run it.
+    let (door, at_door) = match is_red_at_the_door {
+        true => (
+            "  door: { run: \"! grep -qs 'solo/implementer#0$' feature.rs\", kind: core, inputs: [none] }\n",
+            ", door",
+        ),
+        false => ("", ""),
+    };
     let first_verdict = first_verdict.unwrap_or(verdict);
     let seats = tempfile::tempdir().unwrap();
     let bin = seats.path().join("bin");
@@ -199,11 +210,11 @@ fn set_up(play: Play) -> Met {
 gates:
   ok: {{ run: "true", kind: core }}
   mended: {{ run: "if [ -e change.rs ] && [ -e '{hold}' ]; then echo $$ > '{held}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi; if grep -qs BROKEN change.rs; then echo '{IS_BROKEN}'; exit 1; fi", kind: core }}
-stages:
+{door}stages:
 {founds}  solo:
     needs: [{needs}]
     agent: worker
-    gates: [ok, mended]
+    gates: [ok, mended{at_door}]
     on_pass: merge
     speculation_width: {lanes}
     review: {{ meeting: true, lenses: [arch, sdet], adversary: hunter, adjudicator: judge }}
@@ -1564,6 +1575,26 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             },
             "1 approved / 1 rejected",
             "2 held: 1 settled (1 changed by the builder), 1 went to the decider; 7.0 turns each",
+        ),
+        (
+            "two lanes, the first left red through every ask and the second settled",
+            Play {
+                leaves: &[(BUILDER, 0, "change.rs", BROKEN)],
+                is_raced: true,
+                ..mended
+            },
+            "1 approved / 0 rejected",
+            "2 held: 1 settled (0 changed by the builder), 0 went to the decider; 7.0 turns each",
+        ),
+        (
+            "two lanes that both settled, the first then red at the door",
+            Play {
+                is_raced: true,
+                is_red_at_the_door: true,
+                ..once
+            },
+            "1 approved / 0 rejected",
+            "2 held: 2 settled (0 changed by the builder), 0 went to the decider; 3.0 turns each",
         ),
     ];
     for (name, play, review, meetings) in rows {
