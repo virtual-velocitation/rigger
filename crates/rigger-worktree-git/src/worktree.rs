@@ -4884,19 +4884,22 @@ fn changed_since(dir: &str, commit: &str) -> Result<Vec<(char, Option<String>, S
     diffed(dir, commit, &tree)
 }
 
+/// Git finds the renames, whatever limit a user's config sets to the search for them.
+const RENAMES_FOUND: [&str; 2] = ["-M", "-l0"];
+
 /// How what `after` holds differs from what `before` does, two commits or trees of the repository at `dir`,
-/// as [`name_status_entries`] reads it, renames found, whatever limit a user's config sets to the search for
-/// them.
+/// as [`name_status_entries`] reads it, renames found ([`RENAMES_FOUND`]).
 fn diffed(
     dir: &str,
     before: &str,
     after: &str,
 ) -> Result<Vec<(char, Option<String>, String)>, Error> {
+    let [renames, without_limit] = RENAMES_FOUND;
     let args = [
         "diff-tree",
         "-r",
-        "-M",
-        "-l0",
+        renames,
+        without_limit,
         "--name-status",
         "-z",
         before,
@@ -5884,20 +5887,21 @@ fn names(dir: &str, base: &str, path: &str) -> Result<Vec<Named>, Error> {
 
 /// What each commit of `base`'s own first-parent line after its commit `since` changed, the oldest first
 /// ([`MainLine::touched`]), in the repository at `dir`, a merge by what it brought; none where `base` does not
-/// hold that commit. Renames are found as [`diffed`] finds them.
+/// hold that commit. Renames are found as [`diffed`] finds them ([`RENAMES_FOUND`]).
 fn touched(dir: &str, base: &str, since: &str) -> Result<Option<Vec<Touched>>, Error> {
     if !in_history(dir, since, base)? {
         return Ok(None);
     }
     // What no path begins with, before each commit.
     const MARK: char = '\u{1}';
+    let [renames, without_limit] = RENAMES_FOUND;
     let args = [
         "log",
         "--first-parent",
         "--diff-merges=first-parent",
         "--reverse",
-        "-M",
-        "-l0",
+        renames,
+        without_limit,
         "--name-status",
         "-z",
         "--no-show-signature",
@@ -6525,14 +6529,9 @@ impl<'a> Moves<'a> {
         }
         let asked: Vec<String> = asked.into_iter().map(top_pathspec).collect();
         for met in met {
-            let mut args = vec![
-                "diff-tree",
-                "-r",
-                "-M",
-                "-l0",
-                "--diff-filter=R",
-                "--name-only",
-            ];
+            let mut args = vec!["diff-tree", "-r"];
+            args.extend(RENAMES_FOUND);
+            args.extend(["--diff-filter=R", "--name-only"]);
             args.extend([NO_SUBMODULE_IGNORED, met, parent, "--"]);
             args.extend(asked.iter().map(String::as_str));
             if !git(dir, &args)?.is_empty() {
