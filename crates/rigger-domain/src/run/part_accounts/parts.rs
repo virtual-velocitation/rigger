@@ -1145,6 +1145,25 @@ mod tests {
                 ),
             ),
             (
+                "after work that is there and other work that is not",
+                vec![began("r", "m0")],
+                vec![("a", "m1")],
+                vec![
+                    tells("r/u", None, "a"),
+                    tells("r/v", Some("r/u"), "b"),
+                    tells("r/w", Some("r/v"), ""),
+                ],
+                vec![],
+                (
+                    None,
+                    vec![
+                        (PART_STANDS, "r/u"),
+                        (PART_PENDING, "r/w"),
+                        (PART_PENDING, "r/v"),
+                    ],
+                ),
+            ),
+            (
                 "after work a landing on record names",
                 vec![began("r", "m0")],
                 vec![],

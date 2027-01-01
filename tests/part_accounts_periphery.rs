@@ -2858,3 +2858,57 @@ fn an_account_of_a_part_is_reviewed_and_replaced_as_a_files_is() {
     holds(root, &[changed, added], &["docs/mail.md"]);
     reads("after a change", [1, 2]);
 }
+
+/// GIVEN a run whose one piece changes no file and says what the system is, WHEN it lands, THEN that account
+/// stands, and says how many files changed since its run began; and one of another such run replaces it that
+/// began after it, at the commit where the main line then is, whether nothing, a commit of no run or the squash
+/// of a third run's account came between.
+#[test]
+fn the_account_of_a_run_that_changed_no_file_stands() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    let files = || git_out(root, &["ls-files"]).lines().count();
+    let system = |words: &str| json!([{"of": "system", "account": words}]);
+    let changes_nothing = |run: &Run, words: &str| {
+        let writer = "u/implementer#0";
+        let told = run.tells_of_parts(root, writer, system(words));
+        run.hands_back(writer);
+        run.is_approved(writer);
+        let [_, landed] = landed_as("u", "", "");
+        run.records([landed]);
+        told
+    };
+    let replaced =
+        |words: &str, told: &Event| account(PART_REPLACED, PART_WHOLE, words, told, &[approved()]);
+    let stands =
+        |words: &str, told: &Event, files| of_part(words, told, &[approved()], None, files);
+
+    let one = changes_nothing(&Run::of(root, "one"), "One.");
+    assert_eq!(told_of_parts(&one, "over"), ["none"]);
+    assert_eq!(read(root, "."), stands("One.", &one, [0, files()]));
+    let two = changes_nothing(&Run::of(root, "two"), "Two.");
+    assert_eq!(told_of_parts(&two, "over"), [that_of(["u", "one"])]);
+    let earlier = replaced("One.", &one);
+    let expected = [stands("Two.", &two, [0, files()]), earlier.clone()].concat();
+    assert_eq!(read(root, "."), expected);
+
+    holds(
+        root,
+        &[("docs/new.txt".to_string(), "new\n".to_string())],
+        &[],
+    );
+    let expected = [stands("Two.", &two, [1, files()]), earlier.clone()].concat();
+    assert_eq!(read(root, "."), expected);
+    let third = Run::of(root, "three");
+    let three = third.builds_parts("u", system("Three."));
+    third.reaches_main();
+    let four = changes_nothing(&Run::of(root, "four"), "Four.");
+    assert_eq!(told_of_parts(&four, "over"), [that_of(["u", "three"])]);
+    let expected = [
+        stands("Four.", &four, [0, files()]),
+        replaced("Three.", &three),
+        replaced("Two.", &two),
+        earlier,
+    ];
+    assert_eq!(read(root, "."), expected.concat());
+}
