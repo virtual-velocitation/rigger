@@ -14,13 +14,15 @@ use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
     a_silent_agent, append_whole_events, backdate_store_file_by, beside_the_agents,
-    current_run_progress_events, dash_with, question_line, question_lines, read_run_events,
-    ready_to_merge, run_rigger_ok, seed_a_finished_run, seed_a_supervisor_beat, seed_on_the_run,
-    seed_released_hold, seed_run_events, start_run, temp_store_project, FINISHED_ITEM,
+    current_run_progress_events, dash_with, plant_marker, question_line, question_lines,
+    read_run_events, ready_to_merge, run_rigger_ok, seed_a_finished_run, seed_a_supervisor_beat,
+    seed_on_the_run, seed_released_hold, seed_run_events, start_run, temp_store_project,
+    FINISHED_ITEM,
 };
 use common::fixtures::{
-    a_harm, a_question, answering, asking_about, at, claiming, git_ok_with_identity, on_piece,
-    raising, requested_spawn, temp_git_project_with_commit, waiting_on, write_file,
+    a_harm, a_question, add_origin_main, answering, asking_about, at, claiming,
+    git_ok_with_identity, landed_by_hand, on_piece, raising, requested_spawn,
+    temp_git_project_with_commit, waiting_on, write_file,
 };
 use common::served::{next_record, open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
@@ -33,7 +35,7 @@ use rigger::ledger::{
 };
 use rigger::liveness;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
-use rigger::operator_lines::{a_start_sets_it_going, NOTHING_NEEDS_YOU};
+use rigger::operator_lines::{a_start_sets_it_going, NOTHING_NEEDS_YOU, STATUS_SETS_IT_GOING};
 use rigger::progress::TYPE_SUPERVISOR_BEAT;
 use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
@@ -805,6 +807,148 @@ fn a_finished_runs_work_is_ready_to_merge_on_the_page_until_it_is_merged() {
         let merged = next_matters(&mut stream).expect("no record of the merge");
         assert_eq!(merged, r#"{"matters":[]}"#, "{is_owners}: merged");
     }
+}
+
+/// The matters in the next word of them the dash sends on `stream`, whatever else it says between.
+fn matters_said(stream: &mut impl BufRead) -> Value {
+    let waited = Instant::now() + Duration::from_secs(30);
+    let frames = std::iter::from_fn(|| read_frame(stream));
+    let mut frames = frames.take_while(|_| Instant::now() < waited);
+    let said = frames.find(|frame| frame.event == "matters");
+    let said = said.expect("the dash says what the run's matters are now");
+    serde_json::from_str::<Value>(&said.data).unwrap()["matters"].take()
+}
+
+/// WHAT THE DASH READS OF A STOPPED RUN IS WHAT `rigger status` READS (spec 322): given a console open
+/// over a run whose driver is gone with an agent at work, after a run it replaced that stopped the same
+/// way, THEN the stream names the current run's agent alone; AND WHEN that agent's marker is touched,
+/// THEN the matter runs from that touch and is no longer the owner's; AND WHEN a dead driver's record
+/// is in the step lock's file, THEN `rigger status` is what to run; AND WHEN a driver beats again, THEN
+/// there is no matter; each time as `rigger status --json` says.
+#[test]
+fn the_stream_reads_the_markers_the_drivers_record_and_the_beats_of_the_current_run() {
+    const AGENT: &str = "u/implementer#0";
+    const SPEC: &str = "specs/x.md";
+    let allowed = Duration::from_secs(600);
+    let project = temp_store_project();
+    let root = project.path();
+    let workflow = format!("defaults:\n  allowed_time: {}\n", allowed.as_secs());
+    write_file(&root.join(".rigger/workflow.yml"), workflow.as_bytes());
+    start_run(root, "r0", "specs/old.md");
+    seed_on_the_run(root, requested_spawn("old/implementer#0"));
+    start_run(root, "r1", SPEC);
+    seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
+    seed_on_the_run(root, requested_spawn(AGENT));
+    seed_a_supervisor_beat(root);
+    backdate_store_file_by(root, "events.db", Duration::from_secs(960));
+    backdate_store_file_by(root, "progress.db", Duration::from_secs(900));
+    let beats = current_run_progress_events(root, TYPE_SUPERVISOR_BEAT);
+    let last_beat = *liveness::beat_times(&beats).last().unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let mut says = |matters: Vec<Matter>, when: &str| {
+        let matters: Vec<Value> = matters.iter().map(Matter::json).collect();
+        assert_eq!(matters_said(&mut stream), json!(matters), "{when}");
+        assert_eq!(beside_the_agents(root), matters, "{when}: --json");
+    };
+    let silent = |since, is_owners, way_on: &str| {
+        vec![a_silent_agent(
+            AGENT,
+            since,
+            since + allowed,
+            is_owners,
+            way_on.to_string(),
+        )]
+    };
+    let started_by = a_start_sets_it_going(SPEC);
+    says(silent(last_beat, true, &started_by), "by its last beat");
+
+    let scratch = common::default_scratch_root(root);
+    let marker = liveness::marker_path(scratch.to_str().unwrap(), "r1", AGENT).unwrap();
+    // Written whole beside its place, so that no reading meets it before it has its age.
+    let aside = root.join("marker");
+    plant_marker(&aside, 300);
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::rename(&aside, &marker).unwrap();
+    let touched = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    says(silent(touched, false, &started_by), "by its agent's marker");
+
+    write_file(&root.join(".rigger/step.lock"), b"{}");
+    says(
+        silent(touched, false, STATUS_SETS_IT_GOING),
+        "a driver's record",
+    );
+
+    seed_a_supervisor_beat(root);
+    says(vec![], "a driver is there");
+}
+
+/// FINISHED WORK HANDED OVER BY A PULL REQUEST IS SAID ONCE ITS BASE IS FETCHED (spec 322): given a
+/// console open over a finished run whose base was last fetched before it finished, THEN the stream says
+/// the run has no matter; AND once the base is fetched, that it is ready to merge by the commands of
+/// that hand-over; AND once a person records that it landed, which git does not show, that it has none
+/// again; each time as `rigger status --json` says.
+#[test]
+fn the_stream_says_a_pull_request_is_ready_once_fetched_and_until_its_landing_is_on_record() {
+    const BASE: &str = "origin/main";
+    let project = temp_git_project_with_commit();
+    let bare = tempfile::tempdir().unwrap();
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    add_origin_main(root, bare.path());
+    seed_a_finished_run(root, BASE);
+    let events = read_run_events(root);
+    let release = ledger::project(&events).unwrap();
+    let release = release
+        .release_ready(FINISHED_ITEM, BASE, || Some(HandOver::PullRequest), || None)
+        .unwrap();
+    let commands = release.pr_command.lines().map(str::to_string).collect();
+    let ready = ready_to_merge(&events, false, commands).json();
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let mut says = |matters: &[Value], when: &str| {
+        assert_eq!(matters_said(&mut stream), json!(matters), "{when}");
+        assert_eq!(beside_the_agents(root), matters, "{when}: --json");
+    };
+    says(&[], "not fetched");
+    git_ok_with_identity(root, &["fetch", "-q", "origin"]);
+    says(&[ready], "fetched");
+    seed_on_the_run(root, landed_by_hand("r1", BASE));
+    says(&[], "its landing on record");
+}
+
+/// THE DOCK SHOWS THE CURRENT RUN'S MATTERS WHICHEVER RUN IS OPEN (spec 322): given a page opened at a
+/// run of the project, WHEN the dash says what the matters are, THEN the dock shows them, and still does
+/// as another run is opened and as none is.
+#[test]
+fn a_runs_matters_stand_in_the_dock_whichever_run_is_open() {
+    let silent = |agent: &str, is_owners| {
+        a_silent_agent(agent, at(60), at(120), is_owners, "go".to_string()).json()
+    };
+    let (yours, other) = (silent("u/a#0", true), silent("u/b#0", false));
+    let drive = format!(
+        r##"{NEEDS}
+        await settle(); tell({told});
+        const shown = function(when){{
+          same([words("needsNone"), drawn("needs"), drawn("matters")], [null, [{yours}], [{other}]], when); }};
+        shown("a run is open");
+        for (const hash of ["#/brief/r2", "#/brief"]) {{ location.hash = hash; await settle(); shown(hash); }}
+        "##,
+        told = json!(json!({"matters": [yours, other]}).to_string()),
+        yours = values_of(&yours),
+        other = values_of(&other),
+    );
+    drive_page(
+        "#/brief/r1",
+        "UTC",
+        true,
+        &drive,
+        "the dock whichever run is open",
+    );
 }
 
 /// WHAT IS DRAWN OF A RUN'S MATTERS (spec 322): given a page whose run was read and whose dash has sent
