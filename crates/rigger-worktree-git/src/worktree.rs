@@ -1040,6 +1040,13 @@ impl Worktree {
             .collect())
     }
 
+    /// Every path this unit changed by the commit `to` of its branch, from where that began
+    /// ([`Self::fork_point`]): that of a file it deleted among them, and a renamed one's old path and new
+    /// ([`changed_between`]).
+    pub fn changed_by(&self, to: &str) -> Result<std::collections::HashSet<String>, Error> {
+        changed_between(&self.dir, &self.fork_point(to)?, to)
+    }
+
     /// Every path the direct diff `from..to` changed, sorted by path, each with its status,
     /// its line counts and its own patch section (`-U3`). Three reads of the one diff, each
     /// with rename detection and with no external diff, text conversion or colour a user's
@@ -5294,7 +5301,7 @@ fn stdin_object_id(dir: &str, options: &[&str], input: &str) -> Result<String, E
 const NO_SUBMODULE_IGNORED: &str = "--ignore-submodules=none";
 
 /// The paths at which the trees `from` and `to` name differ, a renamed file at both its paths.
-fn changed_between(
+pub fn changed_between(
     dir: &str,
     from: &str,
     to: &str,

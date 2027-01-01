@@ -217,7 +217,7 @@ impl<'m> UnitMeeting<'m, '_> {
                     + &run.packet_from(st, wt, &is, Some(was), Vec::new())
             }
         };
-        let told = |events: &[Event]| run.account_told(st, dir, attempt, is_lane, events);
+        let told = |events: &[Event]| run.account_told(st, wt, dir, attempt, is_lane, events);
         let (was, is) = (told(then)?, told(&now)?);
         let account = if was == is { "" } else { &*is };
         Ok(PieceMeeting::changed(&change, account))
@@ -718,10 +718,13 @@ impl RunCtx<'_> {
     /// it `is_lane`, else the unit's newest. The check-in's, which is never raced, is the run's closing
     /// account, given with the run it is of. Either is followed by what it answers about each file the
     /// change leaves changed ([`Self::answers_block`], spec 221) and what there is of the parts of the
-    /// project those are in ([`Self::parts_block`]).
+    /// project that every file the change touches in the unit's tree `wt` is in or, deleted, was
+    /// ([`Self::parts_block`]), as git has it of the commit the round judges by `events`
+    /// ([`Worktree::changed_by`]), whether an answer names it or not.
     fn account_told(
         &self,
         st: &Stage,
+        wt: Option<&Worktree>,
         dir: &str,
         attempt: u32,
         is_lane: bool,
@@ -746,8 +749,11 @@ impl RunCtx<'_> {
             (told, account.files, account.parts)
         };
         let answers = self.answers_block(events, dir, &st.name, &files)?;
-        let paths: Vec<&str> = files.iter().map(|answer| &*answer.path).collect();
-        let parts = self.parts_block(events, dir, &[(&st.name, &parts)], &paths)?;
+        let judged = recorded_review_round_start_sha(events, &st.name, attempt);
+        let judged = wt.zip(judged.filter(|sha| !sha.is_empty()));
+        let touched = judged.map(|(wt, sha)| git_step(wt.changed_by(&sha)));
+        let touched = touched.transpose()?.unwrap_or_default();
+        let parts = self.parts_block(events, dir, &[(&st.name, &parts)], &touched)?;
         Ok(told + &answers + &parts)
     }
 
@@ -767,7 +773,7 @@ impl RunCtx<'_> {
         let events = self.read_current_run()?;
         let head = recorded_review_round_start_sha(&events, &st.name, attempt).unwrap_or_default();
         let round = self.later_round(st, wt, attempt, required);
-        Ok(self.account_told(st, dir, attempt, is_lane, &events)?
+        Ok(self.account_told(st, wt, dir, attempt, is_lane, &events)?
             + &self.review_packet(st, wt, &head, round.as_ref())
             + &round.map(|round| round.reviews()).unwrap_or_default())
     }
@@ -1081,8 +1087,14 @@ impl RunCtx<'_> {
         let packet = match panel.meeting {
             true => String::new(),
             false => {
-                self.account_told(st, dir, attempt, defer_reviewed, &self.read_current_run()?)?
-                    + &self.review_packet(st, wt, &round_start_sha, round.as_ref())
+                self.account_told(
+                    st,
+                    wt,
+                    dir,
+                    attempt,
+                    defer_reviewed,
+                    &self.read_current_run()?,
+                )? + &self.review_packet(st, wt, &round_start_sha, round.as_ref())
             }
         };
         // THE STEP LOOP: the panel's review sequence ([`ReviewPanel::steps`]) runs in step order,
@@ -1664,8 +1676,9 @@ impl RunCtx<'_> {
 
     /// The accounts of every piece that landed on the run branch a standalone review stage reads at `dir`
     /// ([`account_block`]), by piece id, then what each answers about the files it changed
-    /// ([`Self::answers_block`]), then what there is of the parts of the project they are in
-    /// ([`Self::parts_block`]); empty where none that landed has one.
+    /// ([`Self::answers_block`]), then what there is of the parts of the project that every file the run
+    /// changed since it began is in or, deleted, was ([`Self::parts_block`]); empty where none that landed has
+    /// one.
     fn landed_accounts(&self, dir: &str) -> Result<String, Error> {
         let events = self.read_current_run()?;
         let run = ledger::project(&events).map_err(infra_fault)?;
@@ -1682,9 +1695,12 @@ impl RunCtx<'_> {
         let parts: Vec<_> = (accounts.iter())
             .map(|account| (&*account.unit, &account.parts[..]))
             .collect();
-        let files = accounts.iter().flat_map(|account| &account.files);
-        let paths: Vec<&str> = files.map(|answer| &*answer.path).collect();
-        let parts = self.parts_block(&events, dir, &parts, &paths)?;
+        let base = self.run_base_env();
+        let touched = match dir.is_empty() || base.is_empty() {
+            true => HashSet::new(),
+            false => git_step(worktree::changed_between(dir, base, "HEAD"))?,
+        };
+        let parts = self.parts_block(&events, dir, &parts, &touched)?;
         Ok(account_block(&accounts) + &answers + &parts)
     }
 
