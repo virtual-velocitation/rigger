@@ -535,6 +535,12 @@ mod tests {
         of_unit(TYPE_UNIT_ESCALATED, unit, secs)
     }
 
+    /// The pause of `unit` for a person's review.
+    fn paused(unit: &str, secs: u64) -> Event {
+        let paused = json!({"id": unit, "unit": unit});
+        dated(ev_value(TYPE_MANUAL_REVIEW, paused), secs)
+    }
+
     /// The failure of `unit` at its first attempt.
     fn failed(unit: &str, secs: u64) -> Event {
         let failed = json!({"id": unit, "attempts": 1, "attempt": 0, "cause": "reject"});
@@ -929,12 +935,21 @@ mod tests {
             dated(ev_value(TYPE_UNIT_RESUMED, resumed), 98),
             landed("v", 100),
         ];
-        let paused = dated(ev_value(TYPE_MANUAL_REVIEW, json!({"unit": "u"})), 97);
         let went_on = vec![
-            paused,
+            paused("u", 97),
             requested("u/implementer#0", 98),
             answered("u/implementer#0", 100),
         ];
+        let in_turn = |ended: u64| {
+            vec![
+                paused("u", 90),
+                requested("u/implementer#0", 91),
+                answered("u/implementer#0", 92),
+                paused("v", 93),
+                requested("v/implementer#0", 94),
+                answered("v/implementer#0", ended),
+            ]
+        };
         let about = |since: u64, about: About| riggers(Kind::NothingMoving, about, since, 3100);
         let untended = |since: u64| nobodys(Kind::NothingMoving, About::Run, since, since + 600);
         let piece = || About::Checks("u".to_string());
@@ -1022,6 +1037,18 @@ mod tests {
                 untended(100),
             ),
             (
+                "two pieces paused so, the later once the earlier went on, and both went on",
+                run(in_turn(100)),
+                died(),
+                untended(100),
+            ),
+            (
+                "the later of them landed, with a driver",
+                run([in_turn(95), vec![landed("v", 100)]].concat()),
+                live(),
+                about(100, About::Run),
+            ),
+            (
                 "a decision was made at a terminal since",
                 run(vec![
                     dated(unit_status("u", "green"), 100),
@@ -1056,12 +1083,11 @@ mod tests {
     fn a_run_that_says_why_it_stopped_or_is_over_is_not_nothing_moving() {
         let defect = json!({"reason": "r"});
         let unmerged = || vec![dated(ended_unmerged("u", 0), 98), landed("v", 99)];
-        let paused = |unit: &str| {
-            let paused = json!({"id": unit, "unit": unit});
-            dated(ev_value(TYPE_MANUAL_REVIEW, paused), 97)
+        let went_on = |unit: &str| {
+            let agent = format!("{unit}/implementer#0");
+            vec![requested(&agent, 98), answered(&agent, 99)]
         };
-        let other = "v/implementer#0";
-        let rows: [(&str, Vec<Event>, &[Kind]); 8] = [
+        let rows: [(&str, Vec<Event>, &[Kind]); 10] = [
             ("nothing says why", run(vec![]), &[Kind::NothingMoving]),
             (
                 "a spec defect",
@@ -1076,17 +1102,22 @@ mod tests {
             ("an escalated piece", run(vec![escalated("u", 99)]), &[]),
             (
                 "a piece paused for a person's review",
-                run(vec![paused("u")]),
+                run(vec![paused("u", 97)]),
                 &[],
             ),
             (
-                "a piece paused so beside one that was and went on",
-                run(vec![
-                    paused("u"),
-                    paused("v"),
-                    requested(other, 98),
-                    answered(other, 99),
-                ]),
+                "a piece paused so beside one paused later that went on",
+                run([vec![paused("u", 97), paused("v", 97)], went_on("v")].concat()),
+                &[],
+            ),
+            (
+                "a piece paused so once one paused before it went on",
+                run([vec![paused("u", 97)], went_on("u"), vec![paused("v", 99)]].concat()),
+                &[],
+            ),
+            (
+                "a piece paused so again once it went on",
+                run([vec![paused("u", 97)], went_on("u"), vec![paused("u", 99)]].concat()),
                 &[],
             ),
             (
