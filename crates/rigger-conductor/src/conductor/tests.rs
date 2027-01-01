@@ -61655,10 +61655,13 @@ fn a_claim_in_a_lanes_meeting_that_nobody_ruled_on_holds_the_piece() {
 }
 
 /// AN OUTAGE OF A GATE IN THE ROOM IS RERUN UNCHARGED (spec 234), of a single lane's piece and of a lane's
-/// of a group: the builder is not asked about it, and the piece lands on the gates' verdicts of the rerun.
+/// of a group: the builder is not asked about it, and the piece lands on the gates' verdicts of the rerun,
+/// where the run goes on from its record once the meeting settled too.
 #[test]
 fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_builder() {
-    for width in [1, 2] {
+    // The write refused once the meeting settled, which has the run go on from its record.
+    const AT_THE_DOOR: &str = "door-checks-start";
+    for (width, refused) in [(1, ""), (2, ""), (1, AT_THE_DOOR), (2, AT_THE_DOOR)] {
         // The gate finds the disk full each time it is run in place, as often as its rule says.
         let runs = tempfile::NamedTempFile::new().unwrap();
         let (path, full) = (runs.path().display(), no_space_is_infra()[0].limit + 1);
@@ -61691,6 +61694,7 @@ fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_
                     "change.rs",
                     "it ends at seven\n",
                 )],
+                refused,
                 ..Meetings::default()
             },
         );
@@ -61699,18 +61703,22 @@ fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_
         assert_eq!(
             (met.state.units["implement"].status, met.charged()),
             (ledger::Status::Integrated, Vec::new()),
-            "{width} wide"
+            "{width} wide, refused {refused:?}"
         );
         let asked = [
             every_reviewers(1),
             vec![first_meetings(ROLE_IMPLEMENTER, 1)],
             every_reviewers(2),
         ];
-        assert_eq!(met.exchanges(0), asked, "{width} wide: who spoke when");
+        assert_eq!(
+            met.exchanges(0),
+            asked,
+            "{width} wide, refused {refused:?}: who spoke when"
+        );
         assert_eq!(
             status_mark_keys(&met.events, STATUS_INFRA_RETRY),
             ["implement/infra-retry#0~0"],
-            "{width} wide: the rerun"
+            "{width} wide, refused {refused:?}: the rerun"
         );
         let checks = met.checks(0);
         let of_it = checks.iter().filter(|(gate, ..)| gate == "mended");
@@ -61718,10 +61726,14 @@ fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_
         assert_eq!(
             ran,
             [true, false, true],
-            "{width} wide: the runs of the gate"
+            "{width} wide, refused {refused:?}: the runs of the gate"
         );
         let change = Some("it ends at seven\n".to_string());
-        assert_eq!(file_at(repo, "HEAD", "change.rs"), change, "{width} wide");
+        assert_eq!(
+            file_at(repo, "HEAD", "change.rs"),
+            change,
+            "{width} wide, refused {refused:?}"
+        );
     }
 }
 
