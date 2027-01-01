@@ -1778,6 +1778,85 @@ mod tests {
         });
     }
 
+    /// A READ OF NAMED TYPES (spec 243) costs what it hands back, by the server's own count of the
+    /// records it read: on a log an older rigger wrote, once one read has linked it, whichever way it is
+    /// asked; and once that log has grown, from a revision past the mark, by the one read that links what
+    /// it grew by. Each read hands back its own stream's records of those types, whole.
+    #[test]
+    fn a_read_of_named_types_passes_over_the_log_once_and_then_only_what_it_hands_back() {
+        use crate::test_support::{ev, records_the_server_read, with_kurrentdb};
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let append = |stream: &str, events: &[Event]| {
+                for batch in events.chunks(1000) {
+                    store.append(stream, ExpectedRevision::Any, batch).unwrap();
+                }
+            };
+            let others = |count| -> Vec<Event> { (0..count).map(|_| ev("KWork", "{}")).collect() };
+            append(
+                "k-own",
+                &[
+                    ev("KWork", "{}"),
+                    ev("KRare", r#"{"id":"r1"}"#),
+                    ev("KLesson", r#"{"id":"l1"}"#),
+                    ev("KWork", "{}"),
+                    ev("KLesson", r#"{"id":"l2"}"#),
+                    ev("KRare", r#"{"id":"r2"}"#),
+                    ev("KRare", r#"{"id":"r1"}"#),
+                ],
+            );
+            append("k-own", &others(9_998));
+            append("k-other", &[ev("KRare", r#"{"id":"r1"}"#)]);
+            append("k-other", &others(9_999));
+            // What 20 reads, each through a store opened for it, have the server read.
+            let passed_by = |read: &dyn Fn(&Store, usize)| {
+                let before = records_the_server_read(conn);
+                for turn in 0..20 {
+                    read(&Store::open(conn).unwrap(), turn);
+                }
+                records_the_server_read(conn) - before
+            };
+
+            let whole = store.read_stream("k-own", 0, Direction::Forward).unwrap();
+            let at = |revisions: &[usize]| -> Vec<Event> {
+                revisions.iter().map(|&r| whole[r].clone()).collect()
+            };
+            let typed = |store: &Store, types: &[&str]| {
+                let only = TypeSelection::Only(types);
+                store.read_stream_typed("k-own", 0, only).unwrap()
+            };
+            assert_eq!(typed(&store, &["KRare"]), at(&[1, 5, 6]), "the first read");
+            let passed = passed_by(&|store, turn| match turn % 4 {
+                0 => assert_eq!(typed(store, &["KRare"]), at(&[1, 5, 6])),
+                1 => assert_eq!(typed(store, &["KRare", "KLesson"]), at(&[1, 2, 4, 5, 6])),
+                2 => assert_eq!(typed(store, &["KNever"]), []),
+                _ => {
+                    let held = store.read_by_record_id("k-own", &["KRare", "KLesson"], "r1");
+                    assert_eq!(held.unwrap(), at(&[1, 6]));
+                }
+            });
+            assert!(passed < 20_000, "20 reads passed over {passed} records");
+
+            append("k-own", &others(5_000));
+            append("k-own", &[ev("KRare", r#"{"id":"r3"}"#)]);
+            append("k-own", &others(5_000));
+            // The newest record linked is the last of `whole`.
+            let from = whole.len() as Revision - 1 + 1_000;
+            let rare = store.read_stream("k-own", 15_005, Direction::Forward);
+            let rare = &rare.unwrap()[..1];
+            assert_eq!((&rare[0].type_[..], rare[0].revision), ("KRare", 15_005));
+            let only = TypeSelection::Only(&["KRare"]);
+            let passed = passed_by(&|store, _| {
+                let read = store.read_stream_typed("k-own", from, only).unwrap();
+                assert_eq!(read, rare);
+            });
+            assert!(
+                passed < 50_000,
+                "20 reads from a revision past the mark passed over {passed} records"
+            );
+        });
+    }
+
     /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read of named types drives is
     /// filtered by the SERVER, so every record that leaves it - on any stream - is of a named type
     /// and never a system (`$`) type; no other type crosses the wire, and the adapter then keeps only
@@ -2046,16 +2125,18 @@ mod tests {
         );
     }
 
-    /// A read of every type except some that the server fails names the typed read, from the
-    /// stream's start and from a later revision alike.
+    /// A typed read that the server fails names the typed read, whichever types it asks for and from the
+    /// stream's start and a later revision alike.
     #[test]
-    fn a_read_of_every_type_except_some_reports_an_unreachable_server_as_a_typed_read() {
-        for from in [0, 3] {
-            assert_names_step(
-                &format!("the read from {from}"),
-                unreachable_store().read_stream_typed("run", from, TypeSelection::Except(&["E"])),
-                "kurrentdb: read typed: ",
-            );
+    fn a_typed_read_reports_an_unreachable_server_as_a_typed_read() {
+        for selection in [TypeSelection::Only(&["E"]), TypeSelection::Except(&["E"])] {
+            for from in [0, 3] {
+                assert_names_step(
+                    &format!("the read of {selection:?} from {from}"),
+                    unreachable_store().read_stream_typed("run", from, selection),
+                    "kurrentdb: read typed: ",
+                );
+            }
         }
     }
 
