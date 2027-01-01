@@ -4,7 +4,8 @@
 //! messages than a test should start processes for. Each row of an answer is held to the record's own
 //! message at the place it names. And the served page's own script is run under node, over the stand-in
 //! browser of `console_page`, for what the Messages view draws of the dash's answers: a row is found by its
-//! message's id, which its address ends with, and held to the values the record gives.
+//! message's id, which its address ends with, and held to the values the record gives. So is each question and
+//! each answer to one, raised and given by the built `rigger emit`, which stand among the messages.
 
 use crate::common;
 use crate::console_page::{
@@ -13,13 +14,17 @@ use crate::console_page::{
 
 use common::cli::{
     clone_at, copy_record, emit_decision, handed, init_event_log, pin_identity, read_run_events,
-    record_files, rigger_file, run_rigger_ok, say_with, seed_on_the_run, seed_turn,
-    temp_rigger_project, this_host, with_run_store, write_store_conn, SeatTurn, ORCHESTRATOR,
+    record_files, rigger_file, run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run,
+    seed_turn, temp_rigger_project, this_host, with_run_store, write_store_conn, SeatTurn,
+    ORCHESTRATOR,
 };
-use common::fixtures::{sorted_dir_names, stamped, started, NOTHING, REMARK};
+use common::fixtures::{
+    a_question, answering, asking_about, named, not_knowing, raising, sorted_dir_names, stamped,
+    started, NOTHING, REMARK,
+};
 use common::served::{body_of, http_probe};
 use rigger::conductor::STREAM;
-use rigger::eventstore::{Event, ExpectedRevision};
+use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::messages::{self, Act, Agent, Named, Passed, Saying};
 use rigger::run::live::Piece;
 use rigger::run::stamp::Stamp;
@@ -36,14 +41,20 @@ const ROOM: &str = "/api/console/room";
 
 /// What the dash at `served` answers of the messages of `root`'s record, asked `query`. Each of its rows is
 /// first held to be the record's message at the place it names, as `messages::view` gives it, and then
-/// stands as its words, who it is from, what closed it and the meetings it stands in.
+/// stands as its words, who it is from, what closed it and the meetings it stands in; a question's or an
+/// answer's stands as [`of_a_question`] gives it.
 fn asked(root: &Path, served: &str, query: &str) -> Value {
-    let recorded: BTreeMap<u64, Value> = (read_run_events(root).iter())
+    let events = read_run_events(root);
+    let recorded: BTreeMap<u64, Value> = (events.iter())
         .filter_map(|event| Some((event.position, messages::view(&messages::message(event)?))))
         .collect();
     let mut answer = json_at(served, &format!("{MESSAGES}{query}"));
     for list in ["messages", "changed"] {
         for row in answer[list].as_array_mut().expect("a list of rows") {
+            if row.get("question").or(row.get("answer")).is_some() {
+                *row = of_a_question(&events, row);
+                continue;
+            }
             let beside = row.as_object_mut().unwrap();
             let mut take = |key: &str| beside.remove(key).unwrap_or_else(|| panic!("no {key}"));
             let [place, from, closed, meetings] =
@@ -57,6 +68,65 @@ fn asked(root: &Path, served: &str, query: &str) -> Value {
         }
     }
     answer
+}
+
+/// The `row` of a question or of an answer to one, first held to stand at the first of `events` under its id,
+/// at that record's time and as an agent's only where it names one: its id, who asked or answered, the agent,
+/// and what it asks or answers.
+fn of_a_question(events: &[Event], row: &Value) -> Value {
+    let first = &events[places_in(events, row["id"].as_str().unwrap())[0].0];
+    assert_eq!(row["place"], first.position, "{row}");
+    assert_eq!(row["at"], utc(first.recorded_at), "{row}");
+    let from = match row["agent"].is_null() {
+        true => "terminal",
+        false => "agent",
+    };
+    assert_eq!(row["from"], from, "{row}");
+    let of = row.get("question").or(row.get("answer"));
+    json!([row["id"], row["by"], row["agent"], of])
+}
+
+/// Which of `events` are under `id`, each by its index and its place, in order.
+fn places_in(events: &[Event], id: &str) -> Vec<(usize, u64)> {
+    let is_its = |event: &Event| {
+        let data: Option<Value> = event.decode();
+        data.is_some_and(|data| data["id"] == id)
+    };
+    let under = events.iter().enumerate().filter(|(_, event)| is_its(event));
+    under.map(|(n, event)| (n, event.position)).collect()
+}
+
+/// The places on `root`'s record of each record under `id`, in order.
+fn places_of(root: &Path, id: &str) -> Vec<u64> {
+    let places = places_in(&read_run_events(root), id).into_iter();
+    places.map(|(_, place)| place).collect()
+}
+
+/// What [`asked`] gives of the question `asks` raised, asked by `by`, an `agent` or null, to which `answers` were
+/// given, the one that `stands` among them, and which stands in `meetings`, each spec's with its place there.
+fn question(
+    asks: &Value,
+    (by, agent): (&str, Value),
+    (answers, stands): (&[&str], Option<&str>),
+    meetings: Value,
+) -> Value {
+    let mut of = asks["question"].clone();
+    of["summary"] = asks["summary"].clone();
+    of["answers"] = json!(answers);
+    of["stands"] = json!(stands);
+    of["meetings"] = meetings;
+    json!([asks["id"], by, agent, of])
+}
+
+/// What [`asked`] gives of the answer `id` of `by` to `question`, which says `says`, null for an "I don't know".
+fn answer(id: &str, by: &str, question: &str, says: Value) -> Value {
+    json!([id, by, null, {"question": question, "says": says}])
+}
+
+/// `rigger emit` of the decision `payload` in `root`, `envs` in its environment.
+fn emit_as(root: &Path, envs: &[(&str, &str)], payload: &Value) {
+    let args = ["emit", "DecisionMade", &payload.to_string()];
+    run_rigger_envs_ok(root, &args, envs);
 }
 
 /// The place on `root`'s record of the message whose words are `text`.
@@ -2034,4 +2104,413 @@ fn the_palette_and_the_digit_4_open_the_messages() {
     let drive = over_the_served_core(state.path(), &drive);
     let claim = "the palette and a digit open the messages";
     drive_page("#/fleet", "UTC", true, &drive, claim);
+}
+
+/// EVERY QUESTION AND EACH ANSWER IS A ROW AT ITS PLACE among the messages: of one an agent of a run asked and two
+/// asked at a terminal, by a name and by none, each says who asked, the last by the orchestrator whose terminal
+/// it was; and each answer who gave it, by the same rule. The agent's, stated again after an "I don't know" and
+/// answered twice, is one row where it was first asked, and at each moment holds the words, the answers and the
+/// one that stood then. A page counts, pages and names them as messages; and one after a place holds beside its
+/// rows the question before it that was stated again or answered since, as it reads by the moment shown.
+#[test]
+fn every_question_and_each_answer_is_a_row_at_its_place_among_the_messages() {
+    let [one, two] = two_clones();
+    let (first, second) = (one.path(), two.path());
+    let (clone, host) = (clone_at(first).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(first, started(whose));
+    let (docs, engine) = ([(ORCHESTRATOR, "docs")], [(ORCHESTRATOR, "engine")]);
+    let agent = handed(whose, "u1/implementer#0");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(first, state.path());
+
+    let of_the_agent = asking_about("q-agent", NINE);
+    let by_a_name = named(asking_about("q-name", TEN), "byran");
+    let by_none = asking_about("q-none", TEN);
+    let again = raising("q-agent", "wait longer?", &a_question());
+    say_with(first, &docs, &[], &[], "before");
+    emit_as(first, &agent, &of_the_agent);
+    say_with(first, &docs, &[], &[], "between");
+    emit_as(second, &engine, &by_a_name);
+    emit_as(second, &engine, &by_none);
+    emit_as(second, &engine, &not_knowing("a-1", "q-agent"));
+    emit_as(
+        first,
+        &docs,
+        &named(answering("a-2", "q-name", "wait"), "byran"),
+    );
+    emit_as(first, &agent, &again);
+    emit_as(first, &docs, &answering("a-3", "q-agent", "go on"));
+    emit_as(
+        second,
+        &engine,
+        &named(answering("a-4", "q-agent", "neither"), "byran"),
+    );
+    say_with(first, &docs, &[], &[], "after");
+
+    let said = |text: &str| json!([text, "orchestrator", null, []]);
+    let implementer = || {
+        let agent = json!({"run": "r-1", "role": "implementer", "piece": "u1"});
+        ("implementer", agent)
+    };
+    let nobody = |by| (by, Value::Null);
+    let agents = |asks: &Value, answers: &[&str], stands| {
+        question(asks, implementer(), (answers, stands), json!({}))
+    };
+    let answered = question(
+        &by_a_name,
+        nobody("byran"),
+        (&["a-2"], Some("a-2")),
+        json!({}),
+    );
+    let unanswered = question(&by_a_name, nobody("byran"), (&[], None), json!({}));
+    let open = question(&by_none, nobody("engine"), (&[], None), json!({}));
+    let unknown = answer("a-1", "engine", "q-agent", Value::Null);
+    let of_a_name = answer("a-2", "byran", "q-name", json!("wait"));
+    let earlier = answer("a-3", "docs", "q-agent", json!("go on"));
+    let latest = answer("a-4", "byran", "q-agent", json!("neither"));
+    let now = agents(&again, &["a-1", "a-3", "a-4"], Some("a-4"));
+
+    let [asked_at, stated_at] = places_of(first, "q-agent")[..] else {
+        panic!("the question is stated twice");
+    };
+    let at = |id: &str| places_of(first, id)[0];
+    // (what is asked, the rows held, older, newer, the rows answered, those changed)
+    type Page<'a> = (String, [usize; 3], Vec<&'a Value>, Vec<Value>);
+    let (before, between, after) = (said("before"), said("between"), said("after"));
+    let first_words = agents(&of_the_agent, &[], None);
+    let not_known = agents(&of_the_agent, &["a-1"], None);
+    let stated_again = agents(&again, &["a-1"], None);
+    let goes_on = agents(&again, &["a-1", "a-3"], Some("a-3"));
+    let pages: Vec<Page> = vec![
+        (
+            String::new(),
+            [10, 0, 0],
+            vec![
+                &before, &now, &between, &answered, &open, &unknown, &of_a_name, &earlier, &latest,
+                &after,
+            ],
+            vec![],
+        ),
+        (
+            format!("?at={asked_at}"),
+            [2, 0, 0],
+            vec![&before, &first_words],
+            vec![],
+        ),
+        (
+            format!("?at={}", at("a-1")),
+            [6, 0, 0],
+            vec![&before, &not_known, &between, &unanswered, &open, &unknown],
+            vec![],
+        ),
+        (
+            format!("?before={}&at={stated_at}", at("q-name")),
+            [7, 0, 4],
+            vec![&before, &stated_again, &between],
+            vec![],
+        ),
+        (
+            format!("?id=q-agent&at={}", at("a-3")),
+            [8, 0, 6],
+            vec![&before, &goes_on],
+            vec![],
+        ),
+        (
+            "?id=a-1".to_string(),
+            [10, 0, 4],
+            vec![&before, &now, &between, &answered, &open, &unknown],
+            vec![],
+        ),
+        (
+            format!("?after={}", at("q-none")),
+            [10, 5, 0],
+            vec![&unknown, &of_a_name, &earlier, &latest, &after],
+            vec![now.clone(), answered.clone()],
+        ),
+        (
+            format!("?after={}&at={stated_at}", at("a-2")),
+            [7, 7, 0],
+            vec![],
+            vec![stated_again.clone()],
+        ),
+        (
+            format!("?after={stated_at}&at={stated_at}"),
+            [7, 7, 0],
+            vec![],
+            vec![],
+        ),
+        (
+            format!("?after={}", at("a-3")),
+            [10, 8, 0],
+            vec![&latest, &after],
+            vec![now.clone()],
+        ),
+        (
+            format!("?after={}", at("a-4")),
+            [10, 9, 0],
+            vec![&after],
+            vec![],
+        ),
+    ];
+    for (query, [held, older, newer], rows, changed) in pages {
+        assert_eq!(
+            asked(first, &served, &query),
+            json!({"held": held, "older": older, "newer": newer, "missing": null,
+                "messages": rows, "changed": changed}),
+            "{query}"
+        );
+    }
+}
+
+/// A QUESTION LEADS TO ITS NEWEST STATEMENT IN EACH MEETING IT STANDS IN: asked about a spec before its meeting, it
+/// stands in none; once that begins, a page after the question's place holds it as it now reads, though nothing
+/// was said; stated again, it leads there; and stated again about another spec, whose meeting is under way too,
+/// it stands where the Conference room shows it in each, now and by each earlier moment.
+#[test]
+fn a_question_leads_to_its_newest_statement_in_each_meeting_the_room_shows_it_in() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let begin = |spec, hash| {
+        let (seats, seat) = (&["critic"][..], "critic");
+        let turn = SeatTurn {
+            spec,
+            hash,
+            seats,
+            seat,
+            attempt: 0,
+        };
+        seed_turn(root, turn, REMARK);
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asks = |spec: &str, summary: &str| {
+        let mut asks = asking_about("q-1", spec);
+        asks["summary"] = json!(summary);
+        emit_as(root, &[(ORCHESTRATOR, "docs")], &asks);
+        let places = places_of(root, "q-1");
+        (asks, places[places.len() - 1])
+    };
+    let row = |asks: &Value, meetings: Value| {
+        question(asks, ("docs", Value::Null), (&[], None), meetings)
+    };
+    let (asked_first, first) = asks(NINE, "first?");
+    assert_eq!(
+        asked(root, &served, ""),
+        all_of(json!([row(&asked_first, json!({}))])),
+        "no meeting has begun"
+    );
+    let since = format!("?after={first}");
+    let changed = |row: Value| json!({"held": 1, "older": 1, "newer": 0, "missing": null, "messages": [], "changed": [row]});
+    begin(NINE, "00000000000000aa");
+    let heard = row(&asked_first, json!({NINE: first}));
+    assert_eq!(
+        asked(root, &served, &since),
+        changed(heard),
+        "its meeting began"
+    );
+    let (again, second) = asks(NINE, "second?");
+    let heard = row(&again, json!({NINE: second}));
+    assert_eq!(
+        asked(root, &served, &since),
+        changed(heard.clone()),
+        "stated again"
+    );
+
+    begin(TEN, "00000000000000bb");
+    let (_, third) = asks(TEN, "third?");
+    // Where the room shows the question last, by the spec of each meeting it does.
+    let in_the_room = |at: &str| -> Value {
+        let mut shown = json!({});
+        for spec in [TEN, NINE] {
+            let room = json_at(&served, &format!("{ROOM}?spec={spec}{at}"));
+            let entries = room["meeting"]["entries"].as_array().into_iter().flatten();
+            let of_it = entries.filter(|entry| entry["kind"] == "question" && entry["id"] == "q-1");
+            if let Some(last) = of_it.last() {
+                shown[spec] = last["at"].clone();
+            }
+        }
+        shown
+    };
+    assert_eq!(
+        in_the_room("")[TEN],
+        third,
+        "premise: the second meeting hears it"
+    );
+    for at in [first, second, third].map(|at| format!("&at={at}")) {
+        let answer = json_at(&served, &format!("{MESSAGES}?{at}"));
+        let meetings = &answer["messages"][0]["question"]["meetings"];
+        assert_eq!(*meetings, in_the_room(&at), "{at}");
+    }
+    let now = json_at(&served, MESSAGES);
+    assert_eq!(now["messages"][0]["question"]["meetings"], in_the_room(""));
+    let by_then = asked(root, &served, &format!("?at={second}"));
+    assert_eq!(
+        by_then,
+        all_of(json!([heard])),
+        "as it stood once stated again"
+    );
+}
+
+/// A QUESTION IS DRAWN WITH WHAT IT ASKS AND WHO ASKED, AND LEADS TO ITS ANSWERS, each of which leads back: given an
+/// agent's that was answered twice, one only an "I don't know" was given to and one nobody answered, the first
+/// two rows name their answers, the one that stands first, and the last two read as open in the same words, which
+/// the first does not. A click goes to the row it leads to. One that stands in a meeting leads to its newest
+/// statement there, where the Conference room has the reader on it; and the address of a question opens the view
+/// with the reader on it.
+#[test]
+fn a_question_is_drawn_with_what_it_asks_and_leads_to_its_answers_and_its_meeting() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(root, started(whose));
+    let (docs, agent) = ([(ORCHESTRATOR, "docs")], handed(whose, "u1/implementer#0"));
+    emit_as(root, &agent, &asking_about("q-1", NINE));
+    emit_as(
+        root,
+        &docs,
+        &named(asking_about("q-2", "specs/x.md"), "byran"),
+    );
+    emit_as(root, &docs, &asking_about("q-3", "specs/x.md"));
+    let turn = SeatTurn {
+        spec: NINE,
+        hash: "00000000000000aa",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_turn(root, turn, REMARK);
+    let mut again = asking_about("q-1", NINE);
+    again["summary"] = json!("Is <b>this</b> asked?");
+    emit_as(root, &agent, &again);
+    emit_as(root, &docs, &answering("a-1", "q-1", "wait"));
+    emit_as(
+        root,
+        &docs,
+        &named(answering("a-2", "q-1", "go <b>on</b>"), "byran"),
+    );
+    emit_as(root, &docs, &not_knowing("a-3", "q-2"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let stated = places_of(root, "q-1")[1];
+    let room_url = format!("{ROOM}?spec={}", NINE.replace('/', "%2F"));
+    let room = json_at(&served, &room_url);
+    let whole = format!(
+        r##"
+        await answered();
+        const IDS = ["q-1", "q-2", "q-3", "a-1", "a-2", "a-3"], TOLD = ANSWERS[URL].messages;
+        same(rows().map(idOf), IDS, "a row each, in the record's order");
+        const head = function(id){{ return rowOf(id).kids[0].kids.map(function(k){{ return k.textContent; }}); }};
+        same(IDS.map(function(id){{ return head(id)[0]; }}), ["implementer", "byran", "docs", "docs", "byran", "docs"], "who asked, and who answered");
+        same(["u1", "r-1"].filter(function(says){{ return !head("q-1")[1].includes(says); }}), [], "the agent's piece and its run");
+        same(new Set(["q-1", "q-2", "a-1"].map(function(id){{ return head(id)[1]; }})).size, 3, "an agent's, a terminal's and an answer read apart");
+        same(IDS.map(function(id, n){{ return head(id).includes(when(TOLD[n].at)); }}), IDS.map(function(){{ return true; }}), "each when it was recorded");
+
+        const said = function(id){{ return rowOf(id).kids.filter(function(k){{ return k.className === "said"; }}).map(function(k){{ return k.textContent; }}); }};
+        const asks = TOLD[0].question, all = said("q-1").join("\n");
+        same([asks.summary, asks.quote, asks.recommends].concat(asks.choices.flatMap(function(one){{ return [one.choice, one.leads_to]; }}))
+          .filter(function(part){{ return !all.includes(part); }}), [], "its words and choices, whole and as text");
+        same([asks.summary, head("q-1").includes(asks.spec)], ["Is <b>this</b> asked?", true], "as last stated, and the spec it is about");
+        same([said("a-1"), said("a-2")], [["wait"], ["go <b>on</b>"]], "an answer's words");
+        same([said("a-3").length, said("a-3")[0] !== ""], [1, true], "one that is not known says so");
+
+        const state = function(id){{ return rowOf(id).kids.find(function(k){{ return k.className === "hint"; }}).textContent; }};
+        same([state("q-2") === state("q-3"), state("q-1") === state("q-3")], [true, false], "what is open, and what is answered");
+        const answers = function(id){{ return leads(rowOf(id)).filter(function(href){{ return href.startsWith("#/messages/"); }}); }};
+        same(["q-1", "q-2", "q-3"].map(answers), [["#/messages/a-2", "#/messages/a-1"], ["#/messages/a-3"], []], "the one that stands first");
+        same(["a-1", "a-2", "a-3"].map(answers), [["#/messages/q-1"], ["#/messages/q-1"], ["#/messages/q-2"]], "each leads back");
+        for (const [from, to] of [["q-1", "a-2"], ["a-3", "q-2"]]) {{
+          links(rowOf(from))[1].click(); await settle(); reached(to, "a click");
+        }}
+        same(askedMessages.length, 0, "nothing more is asked");
+
+        const toRooms = IDS.map(function(id){{ return leads(rowOf(id)).filter(function(href){{ return href.startsWith("#/room/"); }}); }});
+        same(toRooms, [["#/room/message/{stated}/{NINE}"], [], [], [], [], []], "the newest statement in its meeting");
+        links(rowOf("q-1")).find(function(a){{ return a.getAttribute("href") === toRooms[0][0]; }}).click(); await settle();
+        const ask = askedRoom[askedRoom.length - 1]; same(ask.url, {room_url}, "its meeting is asked for");
+        ask(true, {room}); await settle();
+        const there = by("roomTranscript").kids.filter(function(li){{ return li.getAttribute("aria-current") === "true"; }});
+        same([there.length, broughtIntoView === there[0], texts(there[0]).includes(asks.summary)], [1, true, true], "the reader is on it");
+        "##,
+        room_url = json!(room_url),
+    );
+    let at_one = r##"
+        same(await answered(), [URL + "?id=q-2"], "its page is asked for");
+        reached("q-2", "the reader is on it");
+        "##;
+    let answers = answers_at(&served, &["", "?id=q-2"]);
+    for (address, drive) in [("#/messages", &*whole), ("#/messages/q-2", at_one)] {
+        let drive = over_the_messages(&answers, drive);
+        let claim = format!("a question is drawn at {address}");
+        drive_page(address, "Asia/Tokyo", true, &drive, &claim);
+    }
+}
+
+/// A QUESTION CHANGES ITS ROW AS IT IS STATED AGAIN, ANSWERED, ANSWERED ANEW AND HEARD IN A MEETING by another process, with
+/// no reload, and no other row is drawn anew; each answer appears at the last. Stepped back to before it was
+/// stated again, the row holds the words it was first asked in, and is open.
+#[test]
+fn a_question_changes_its_row_as_others_state_and_answer_it() {
+    let [one, two] = two_clones();
+    let root = one.path();
+    let docs = [(ORCHESTRATOR, "docs")];
+    let engine = |payload: &Value| emit_as(two.path(), &[(ORCHESTRATOR, "engine")], payload);
+    emit_as(root, &docs, &asking_about("q-1", NINE));
+    say_with(root, &docs, &[], &[], "last");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let at = place_of(root, "last");
+    let then = format!("?at={at}");
+    let opens = answers_at(&served, &["", &then]);
+    let mut steps = Vec::new();
+    let mut since = |last: u64| steps.push(answers_at(&served, &[&format!("?after={last}")]));
+    let again = raising(
+        "q-1",
+        "wait longer?",
+        &asking_about("q-1", NINE)["question"],
+    );
+    engine(&again);
+    since(at);
+    engine(&answering("a-1", "q-1", "wait"));
+    since(at);
+    let first = places_of(root, "a-1")[0];
+    engine(&answering("a-2", "q-1", "go on"));
+    since(first);
+    let second = places_of(root, "a-2")[0];
+    let turn = SeatTurn {
+        spec: NINE,
+        hash: "00000000000000aa",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_turn(root, turn, REMARK);
+    since(second);
+    let stated = places_of(root, "q-1")[1];
+    let drive = format!(
+        r##"
+        const STEPS = {steps}, ROOM = "#/room/message/{stated}/{NINE}";
+        await live(); await answered();
+        const is = function(ids, asks, led, what){{
+          same([rows().map(idOf), rowOf("q-1").kids[1].textContent, leads(rowOf("q-1"))], [ids, asks, led], what); }};
+        is(["q-1", LAST], "wait?", [], "asked"); const last = rowOf(LAST);
+        await again(STEPS[0]); is(["q-1", LAST], "wait longer?", [], "stated again");
+        await again(STEPS[1]); is(["q-1", LAST, "a-1"], "wait longer?", ["#/messages/a-1"], "answered");
+        await again(STEPS[2]); is(["q-1", LAST, "a-1", "a-2"], "wait longer?", ["#/messages/a-2", "#/messages/a-1"], "answered anew");
+        const answer = rowOf("a-1");
+        await again(STEPS[3]); is(["q-1", LAST, "a-1", "a-2"], "wait longer?", ["#/messages/a-2", "#/messages/a-1", ROOM], "heard in a meeting");
+        same([rowOf(LAST) === last, rowOf("a-1") === answer], [true, true], "no other row is drawn anew");
+        slide({at}); same(await answered(), [URL + "{then}"], "the moment is asked for");
+        is(["q-1", LAST], "wait?", [], "as it was first asked, and open");
+        "##,
+        steps = json!(steps),
+    );
+    let last = json_at(&served, &format!("{MESSAGES}{then}"))["messages"][1]["id"].clone();
+    let drive = format!("const LAST = {last}; {drive}");
+    let claim = "a question changes its row";
+    let drive = over_the_messages(&opens, &drive);
+    drive_page("#/messages", "UTC", true, &drive, claim);
 }
