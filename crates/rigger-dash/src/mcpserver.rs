@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::contextgraph::query::whole_graph_degree;
 use crate::contextgraph::{
     answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
-    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
+    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold, KIND_ARTIFACT,
 };
 use crate::eventstore::{from_rfc3339, Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
@@ -1044,9 +1044,11 @@ fn lookup_terms(arg: Option<&Value>) -> Vec<String> {
 
 /// WHAT A `show` OF `asked` SAYS OF WHAT A FILE IS FOR (spec 221), line by line, on both surfaces, the
 /// `show` of `rigger_graph` and `rigger graph --show`; `None` where `asked` names no file. It names one where
-/// the working tree at `tree` holds it, whatever the graph `located` by that name; and where the graph
-/// located nothing, a path some record answers about, as of a file deleted since. `read` answers what was
-/// told of a path, `None` where nothing was, and is asked of no other name.
+/// the working tree at `tree` holds it, whatever the graph `located` by that name; and where that tree
+/// does not, as it does not a file another branch made or one deleted since, a path some record answers
+/// about, whether the graph located nothing or the node of that very path, which each decision that names
+/// one leaves. `read` answers what was told of a path, `None` where nothing was, and is asked of no other
+/// name.
 pub fn file_account<E>(
     tree: Option<&Path>,
     asked: &str,
@@ -1054,8 +1056,15 @@ pub fn file_account<E>(
     read: impl FnOnce(&str) -> Result<Option<FileAccount>, E>,
 ) -> Result<Option<Vec<String>>, E> {
     let is_held = is_a_path(asked) && tree.is_some_and(|tree| tree.join(asked).is_file());
-    let may_be_told = is_a_path(asked) && matches!(located, Located::None);
-    if !is_held && !may_be_told {
+    let may_be_told = match located {
+        Located::None => true,
+        Located::One(node) => {
+            let is_named = node.id == asked && node.kind == KIND_ARTIFACT;
+            is_named || node.file.as_deref() == Some(asked)
+        }
+        Located::Many(_) => false,
+    };
+    if !is_held && !(is_a_path(asked) && may_be_told) {
         return Ok(None);
     }
     let account = read(asked)?.or_else(|| is_held.then(FileAccount::default));
@@ -1421,9 +1430,7 @@ fn none_answer(
 mod tests {
     use super::*;
     use crate::conductor::InRepo;
-    use crate::contextgraph::{
-        Node, KIND_ARCH_DECISION, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_DECISION,
-    };
+    use crate::contextgraph::{Node, KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_DECISION};
     use crate::eventstore::sqlite::Store;
     use crate::eventstore::{Direction, Filter};
     use crate::prompt_surface::prompt_groups;

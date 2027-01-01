@@ -1,7 +1,8 @@
 //! WHAT A FILE IS FOR (spec 221), the one read of it: of the accounts the writers of any run told of a
 //! file ([`Answer`]), the one that stands, which is the latest on the main line whenever rigger found it
-//! there, with who reviewed it, who confirmed it since and the disputes standing on it; those that are
-//! pending, not being on the main line; and those it replaced ([`Accounts::of`]). By the same rules it
+//! there, but that what a writer knew of the file alone never stands over a whole account; with who
+//! reviewed it, who confirmed it since and the disputes standing on it; those that are pending, not being
+//! on the main line; and those it replaced or that landed beside it ([`Accounts::of`]). By the same rules it
 //! answers which account existed for a writer ([`Accounts::existed_for`]), which the emit guard records
 //! with each answer, so that no reader works it out from times. Where a piece's work came to be is read
 //! off its run's records and the landing on record, and, where that does not name it, off git, which is
@@ -24,10 +25,10 @@ use crate::ledger::{
     TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
-    fill, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED, PART_NOT_RECORDED,
-    PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED, PART_REVIEW_ENDED,
-    PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED,
-    PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+    fill, PART_BESIDE, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED,
+    PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED,
+    PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS,
+    PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
 };
 use crate::reply::unbroken;
 use crate::spawn::TYPE_SPAWN_RESULT;
@@ -261,6 +262,11 @@ impl Said<'_> {
         }
     }
 
+    /// Whether it says what its writer knew of the file alone.
+    fn is_of_a_part(&self) -> bool {
+        matches!(self.answer.says, Says::Only(_))
+    }
+
     /// Whether its piece is known to be on the main line.
     fn is_there(&self) -> bool {
         (self.on_line.as_ref()).is_some_and(|on| !matches!(on.place, Place::Untold))
@@ -315,7 +321,8 @@ impl<'l> Accounts<'l> {
         Ok(Some(Accounts { line, runs }))
     }
 
-    /// WHAT THE FILE `path`, one of those read, IS FOR.
+    /// WHAT THE FILE `path`, one of those read, IS FOR. One that does not stand was replaced, unless it is of
+    /// what its writer knew alone and none that stands, or may, is known to be later.
     pub fn of(&self, path: &str) -> FileAccount {
         let said = self.said(path);
         let (on_line, off): (Vec<_>, Vec<_>) = (said.iter())
@@ -323,7 +330,10 @@ impl<'l> Accounts<'l> {
             .partition(|one| one.on_line.is_some());
         let latest = self.latest(&on_line);
         let is_latest = |one: &&Said| latest.iter().any(|other| std::ptr::eq(*other, *one));
-        let replaced: Vec<&Said> = on_line.into_iter().filter(|one| !is_latest(one)).collect();
+        let is_replaced =
+            |one: &&Said| !one.is_of_a_part() || latest.iter().any(|by| self.is_later(by, one));
+        let others = on_line.into_iter().filter(|one| !is_latest(one));
+        let (replaced, beside): (Vec<_>, Vec<_>) = others.partition(is_replaced);
         let standing = match (&latest[..], newest_first(&latest).pop()) {
             ([one], Some(account)) if one.is_there() => {
                 let (confirmed, disputed) = answers_to(one, &said);
@@ -341,19 +351,19 @@ impl<'l> Accounts<'l> {
             standing,
             pending: newest_first(&off),
             replaced: newest_first(&replaced),
-            beside: Vec::new(),
+            beside: newest_first(&beside),
         }
     }
 
     /// WHICH ACCOUNT OF THE FILE `path`, one of those read, EXISTS FOR A WRITER of the run `run`: that of the
-    /// last piece of its own run to have landed one on the run's branch, else the one that stands on the
-    /// main line.
+    /// last piece of its own run to have landed one on the run's branch, a whole one where any did, else the
+    /// one that stands on the main line.
     pub fn existed_for(&self, run: &str, path: &str) -> Existed {
         let said = self.said(path);
         let own = said.iter().filter(|one| one.run.id == run);
         let own = own.filter(|one| one.account().is_some());
         let landed = own.filter_map(|one| Some((one.run.landed(&one.handed_back.unit)?, one)));
-        if let Some((_, last)) = landed.max_by_key(|(at, _)| *at) {
+        if let Some((_, last)) = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at)) {
             return Existed::Account(last.whose());
         }
         match self.of(path).standing {
@@ -369,17 +379,27 @@ impl<'l> Accounts<'l> {
         runs.flat_map(|run| run.said(self.line, path)).collect()
     }
 
-    /// Those of `said` that none of them is known to be later than: one, unless the order of some cannot be
-    /// told.
+    /// Those of `said` that none of them stands over ([`Accounts::stands_over`]): one, unless the order of
+    /// some cannot be told.
     fn latest<'s>(&self, said: &[&'s Said<'s>]) -> Vec<&'s Said<'s>> {
         let mut latest: Vec<&Said> = Vec::new();
         for one in said {
-            if !latest.iter().any(|kept| self.is_later(kept, one)) {
-                latest.retain(|kept| !self.is_later(one, kept));
+            if !latest.iter().any(|kept| self.stands_over(kept, one)) {
+                latest.retain(|kept| !self.stands_over(one, kept));
                 latest.push(one);
             }
         }
         latest
+    }
+
+    /// Whether the account of `a` is known to stand over that of `b`: it is the later, but that of what its
+    /// writer knew alone stands over no whole one, and a whole one that is there over any such.
+    fn stands_over(&self, a: &Said, b: &Said) -> bool {
+        match (a.is_of_a_part(), b.is_of_a_part()) {
+            (true, false) => false,
+            (false, true) if a.is_there() => true,
+            _ => self.is_later(a, b),
+        }
     }
 
     /// Whether the piece of `a` is known to be later on the main line than that of `b`: the commit that
@@ -439,7 +459,8 @@ fn newest_first(said: &[&Said]) -> Vec<Account> {
 
 impl FileAccount {
     /// What a person at a terminal and an agent are told of it, line by line: the account that stands, or
-    /// that none does, then those pending, then those replaced, each with who wrote and reviewed it.
+    /// that none does, then those pending, those beside it and those replaced, each with who wrote and
+    /// reviewed it.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = match &self.standing {
             Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
@@ -450,6 +471,7 @@ impl FileAccount {
             Standing::Stands(stands) => stands.lines(),
         };
         lines.extend(lines_of(PART_PENDING, &self.pending));
+        lines.extend(lines_of(PART_BESIDE, &self.beside));
         lines.extend(lines_of(PART_REPLACED, &self.replaced));
         lines
     }

@@ -497,7 +497,8 @@ its builder told again in its meeting. What stands is the latest on the main lin
 brought the piece, as the landing on record names it or else git shows it (`conductor::InRepo`), whenever
 rigger found it there; two pieces one commit brought stand in the order they landed in their run, or, of two
 runs, as one's own commit holds the other's. Where that leaves two with no order, both are given and neither
-stands. An account whose piece is not on the main line is shown as pending, a run's own piece taken back
+stands. What a writer knew of a file that had none (`only`) never stands over a whole account, in whatever
+order the two landed, and is shown beside it where it did not come before. An account whose piece is not on the main line is shown as pending, a run's own piece taken back
 there among them. The one that stands is shown with who wrote it, in which run and when; who reviewed or
 refused it, an adjudicator, or the reviewers of a meeting that settled, or why nobody did; that it was
 written without sight of the one it replaced, where `over` names another; and who confirmed or disputed it
