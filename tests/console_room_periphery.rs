@@ -14,18 +14,23 @@ use common::cli::spec_meeting::{
     PAIR_WORKFLOW, SPEC, SPEC_HASH, SPEC_REL,
 };
 use common::cli::{
-    clone_at, close_as_printed, emit_decision, init_event_log, pin_identity, rigger_file, say_with,
-    seed_critique, seed_old_pass, seed_turn, seed_turn_start, temp_project, write_store_conn,
-    LiveCall, SeatTurn, ORCHESTRATOR,
+    clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
+    read_run_events, rigger_file, say_with, seed_critique, seed_old_pass, seed_on_the_run,
+    seed_turn, seed_turn_start, temp_project, this_host, write_store_conn, LiveCall, SeatTurn,
+    ORCHESTRATOR,
 };
 use common::fixtures::{
-    answering, asking_about, sorted_dir_names, wait_until_for, ASKS_THE_AUTHOR, NOTHING, REMARK,
+    answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
+    ASKS_THE_AUTHOR, NOTHING, REMARK,
 };
 use common::repo::{end_critique_stub_after_each_turn, hold_critique_turns, StubEnds};
 use common::workflow_probe::write_workflow;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore, Filter};
+use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::review::{close_decision, turn_spawn_id};
+use rigger::run::live::Piece;
+use rigger::run::stamp::Stamp;
 use rigger::spawn::{SpawnResult, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -788,6 +793,98 @@ fn a_message_about_the_spec_in_mid_meeting_is_told_with_its_answer_and_no_other_
             nothing("critic"),
             settled(),
         ]
+    );
+}
+
+/// NO ORCHESTRATOR'S OWN WORDS: given a meeting under way, when an agent of a run says something about the
+/// spec by the built `rigger say`, and rigger itself and the owner's word are on the record about it too, then
+/// none is told, though each stands beside an orchestrator's message with the same label, which is.
+#[test]
+fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(root, started(whose));
+    seed_turn(root, of_the_pair("critic", 0), REMARK);
+
+    let by_file = format!("file:{SPEC_REL}");
+    let labels = ["spec:9", &by_file];
+    let agent = handed(whose, "u1/implementer#0");
+    say_with(root, &agent, &[], &labels, "an agent's");
+    let piece = |unit: &str| Piece {
+        run: "r-1".to_string(),
+        unit: unit.to_string(),
+        orchestrator: "docs".to_string(),
+    };
+    let passed = Passed {
+        line: "row-1".to_string(),
+        at: UNIX_EPOCH,
+    };
+    for (act, text) in [
+        (Act::Meets([piece("u1"), piece("u2")]), "rigger's own"),
+        (Act::Passes(passed), "the owner's word"),
+    ] {
+        let saying = Saying {
+            text: text.to_string(),
+            about: labels.iter().map(|label| label.parse().unwrap()).collect(),
+            act,
+        };
+        let by = Stamp::of_clone(&clone, &host, Some("docs".to_string()));
+        let (_, event) = messages::sent(&saying, &by, None, None, &Named::new(), &BTreeMap::new());
+        seed_on_the_run(root, stamped(event, whose));
+    }
+    let docs = [(ORCHESTRATOR, "docs")];
+    let own = say_with(root, &docs, &[], &labels, "an orchestrator's");
+
+    let on_record = read_run_events(root);
+    let sent: Vec<String> = (on_record.iter().filter_map(messages::message))
+        .map(|message| message.text)
+        .collect();
+    let all = [
+        "an agent's",
+        "rigger's own",
+        "the owner's word",
+        "an orchestrator's",
+    ];
+    assert_eq!(sent, all, "each is on the record as a message");
+    assert_eq!(
+        told(root, &room_of(root, None)),
+        [
+            turn("critic", "remark", REMARK),
+            json!({"by": "docs", "kind": "message", "id": own, "text": "an orchestrator's",
+                "answers": null}),
+        ]
+    );
+}
+
+/// ONE RECORD THAT IS A DECISION AND AN ANSWER, a shape `rigger emit` refuses and a log may hold, is told
+/// once: as the decision it is, with what it answers and the words that were open when it was made.
+#[test]
+fn a_record_that_is_a_decision_and_an_answer_is_told_once() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    seed_turn(root, of_the_pair("critic", 0), ASKS_THE_AUTHOR);
+    seed_turn(root, of_the_pair("builder", 0), NOTHING);
+    emit_decision(root, &asking_about("q-1", SPEC_REL));
+    let mut both = deciding("d-1", "it goes on");
+    both["answer"] = answering("d-1", "q-1", "go on")["answer"].take();
+    let (clone, name) = clone_at(root);
+    let whose = ["", &*clone, &*this_host(), &*name];
+    seed_on_the_run(root, stamped(ev_value("DecisionMade", both), whose));
+
+    let told = told(root, &room_of(root, None));
+    let kinds: Vec<&Value> = told.iter().map(|entry| &entry["kind"]).collect();
+    assert_eq!(kinds, ["turn", "turn", "question", "decision"]);
+    assert_eq!(
+        told[3],
+        json!({"by": name, "kind": "decision", "id": "d-1", "summary": "it goes on",
+            "request": null, "answers": {"question": "q-1", "says": "go on"}, "closes": false,
+            "open": [["critic", ASKS_THE_AUTHOR]]})
     );
 }
 
