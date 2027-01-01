@@ -1787,7 +1787,7 @@ impl FeedView {
 }
 
 /// The `/api/console/run/brief` body (spec 323): where an open run stands, in the workflow it last
-/// recorded ([`brief`]), beside whether it is its clone's latest run and what stands of the archive.
+/// recorded, and what came of it ([`brief`]), beside whether it is its clone's latest run and what stands of the archive.
 #[derive(Debug, Serialize)]
 pub struct BriefView {
     pub latest: bool,

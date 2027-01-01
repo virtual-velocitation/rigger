@@ -33,15 +33,8 @@ pub struct Next {
     pub standing: Vec<String>,
 }
 
-impl Next {
-    /// Whether nothing comes next, the run being done or stopped on a defect of its spec.
-    pub(super) fn is_over(&self) -> bool {
-        is_over(&self.states)
-    }
-}
-
-/// Whether a run that holds `states` is done or stopped on a defect of its spec.
-fn is_over(states: &[State]) -> bool {
+/// Whether a run that holds `states` is done or stopped on a defect of its spec, so nothing comes next.
+pub(super) fn is_over(states: &[State]) -> bool {
     states.contains(&State::Done) || states.contains(&State::SpecDefect)
 }
 

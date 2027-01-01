@@ -19,7 +19,9 @@
 //! needs-you lines, rather than composing its own copy of any of these six facts - the "CLI's
 //! use of the core" half of this criterion.
 
-/// A run's brief (spec 323): where it stands, told from its records alone.
+/// A run's brief (spec 323): where it stands and what came of it, told from its records alone. Gated as
+/// the domain's `telling` is, whose rule says which decisions are listed.
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub mod brief;
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.

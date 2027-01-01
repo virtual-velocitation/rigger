@@ -327,7 +327,13 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                clone's current run and not known to be done,
                                                whether it is its clone's latest, whether the
                                                archive was read
-                                               and how many of its records could not be read
+                                               and how many of its records could not be read; and
+                                               what came of it: its closing account and who
+                                               checked it, each piece's account, each piece that
+                                               landed, every failed attempt with its reason and
+                                               each decision with what replaced it, each of these
+                                               parts but the closing account with how many of its
+                                               own records could not be read
    GET /api/console/run/feed?id=&after=&text=
                                         --->  at most 100 lines of that run's feed past the
                                                position `after`, those that hold `text`, whether

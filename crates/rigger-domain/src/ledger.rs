@@ -803,6 +803,10 @@ pub const STATUS_REVIEW_TIER: &str = "review-tier";
 /// The `cause` of a `UnitFailed` whose attempt a review rejected, or the emit guard refused a record
 /// of ([`Unit::cause`]).
 pub const CAUSE_REJECT: &str = "reject";
+/// The `cause` of a `UnitFailed` whose attempt git refused a step of ([`Unit::refusal`]).
+pub const CAUSE_GIT_REFUSED: &str = "git-refused";
+/// What the `cause` of a `UnitFailed` whose attempt failed a gate puts before that gate's id.
+pub const CAUSE_GATE_PREFIX: &str = "gate:";
 
 // Run-event types the conductor emits (folded here into run state).
 pub const TYPE_UNIT_STARTED: &str = "UnitStarted";

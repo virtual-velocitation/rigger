@@ -1706,7 +1706,7 @@ pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&
 
 /// Who recorded `event` ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
 /// nothing says.
-pub(crate) fn recorder_of(event: &Event) -> Option<String> {
+pub fn recorder_of(event: &Event) -> Option<String> {
     let body: Option<Value> = event.decode();
     let named = body.and_then(|body| said(&body, "by"));
     let by = recorded_by(event, named.as_deref()).map(str::to_string);

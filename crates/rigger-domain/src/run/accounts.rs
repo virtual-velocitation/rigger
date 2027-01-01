@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{
@@ -60,7 +60,7 @@ const ACCOUNT_KEY: &str = "account";
 
 /// A piece's account: the piece, what its change does and why, and what was asked and not done,
 /// empty where all of it was.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PieceAccount {
     pub unit: String,
     pub summary: String,
@@ -69,7 +69,7 @@ pub struct PieceAccount {
 
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
 /// of it is done and what was changed or dropped, each in words.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunAccount {
     pub run: String,
     pub summary: String,
@@ -431,7 +431,8 @@ pub enum Closing {
 
 /// Who checked an account, by agent id: whose verdict ended the review of the hand-back it was made
 /// for, or, of a meeting that settled with no verdict (spec 234), its reviewers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Checked {
     By(String),
     RefusedBy(String),
