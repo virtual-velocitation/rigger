@@ -1619,6 +1619,45 @@ fn an_addressed_message_is_gone_to_once_and_not_as_the_room_is_read_again() {
     drive_page("#/room/message/3/specs/1-a.md", "UTC", true, &drive, claim);
 }
 
+/// A READER TAKEN FURTHER UP IS NO LONGER AT THE LAST: given one at the last message of a meeting, when they open a
+/// message further up in a longer one, or in the same, and the view is then made smaller, then they stay at that
+/// message; at the last they are brought back to it.
+#[test]
+fn a_reader_who_opens_a_message_further_up_stays_there_as_the_room_is_made_smaller() {
+    let message = |at: u64| {
+        json!({"at": at, "when": WHEN, "by": "lens", "kind": "turn", "says": "remark",
+            "words": format!("words {at}"), "earlier_text": null, "after_the_end": false})
+    };
+    let short = a_room(json!([message(3)]));
+    let mut long = a_room(json!([message(5), message(6), message(7)]));
+    long["meeting"]["spec"] = json!("specs/2.md");
+    let drive = over_the_room(&format!(
+        r##"
+        const room = document.getElementById("room"), entries = function(){{ return list("roomTranscript"); }};
+        const last = async function(answer){{ await settle(); askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        room.bottom = 500; await last({short});
+        room.scrollTop = 100; room.fire("scroll"); broughtIntoView = null; room.resized();
+        same(broughtIntoView === entries()[0], true, "a reader at the last is brought back to it");
+
+        // From here on what has no edge of its own ends below what is in sight.
+        El.prototype.bottom = 900;
+        location.hash = "#/room/message/6/specs/2.md"; await last({long});
+        same(broughtIntoView === entries()[1], true, "a message further up in a longer one is opened");
+        room.scrollTop = 200; room.fire("scroll"); broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "the reader stays there");
+
+        entries()[2].bottom = 500; room.fire("scroll"); room.resized();
+        same(broughtIntoView === entries()[2], true, "at its last they are brought back");
+        entries()[2].bottom = 900; const link = function(e){{ return e.tagName === "A" ? e : e.kids.map(link).find(Boolean); }};
+        link(entries()[1]).click(); same(broughtIntoView === entries()[1], true, "its link leads there again");
+        broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "and they stay there");
+        "##
+    ));
+    let claim = "a reader further up stays there";
+    drive_page("#/room/meeting/specs/1-a.md", "UTC", true, &drive, claim);
+}
+
 /// AN ANSWER NAMES ITS MEETING IN THE ADDRESS THAT NAMED NONE, and nowhere else: one that comes before
 /// the page has loaded keeps the moment written there, and one that comes once another view is open
 /// moves nobody.

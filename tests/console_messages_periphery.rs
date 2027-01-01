@@ -1230,6 +1230,97 @@ fn what_moves_the_last_message_with_nobody_scrolling_takes_no_reader_from_it() {
     }
 }
 
+/// ROWS THAT JOIN BELOW A READER LEAVE THEM NO LONGER AT THE LAST: given a reader at the last message shown at an
+/// older one's address, when the newer are asked for and join, as rows of their own or in the row of rigger's own
+/// that is the last already, and the view is then made smaller or the page's fonts come, then nobody is moved:
+/// not where nothing else was done, not where they read on short of the last, and not where they followed a link
+/// to a message further up. Once they have reached the last they are brought back to it, as is one whose last
+/// message itself grew, when the ask it holds was closed.
+#[test]
+fn newer_messages_that_join_below_a_reader_leave_them_where_they_are_when_the_page_moves_the_last()
+{
+    for is_riggers in [false, true] {
+        let dir = temp_rigger_project();
+        let root = dir.path();
+        init_event_log(root);
+        let ids = ["one", "two", "three", "four"].map(|text| {
+            let event = match (is_riggers, text) {
+                (true, _) => riggers_own(root, &[], text),
+                (false, "four") => sent(root, Act::Asks, None, &[], text),
+                (false, _) => sent(root, Act::Tells, None, &[], text),
+            };
+            let id = event.decode::<Value>().unwrap()["id"].clone();
+            seed_on_the_run(root, event);
+            id
+        });
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let second = ids[1].as_str().unwrap();
+        let opens = answers_at(&served, &[&format!("?id={second}"), &after(root, "two")]);
+        emit_decision(root, &closing("d-1", ids[3].as_str().unwrap()));
+        let closed = answers_at(&served, &[&after(root, "four")]);
+        for moves in [r#"document.fonts.fire("loadingdone")"#, "view.resized()"] {
+            for reads_on in [
+                "",
+                r#"view.scrollTop = 140; view.fire("scroll");"#,
+                r##"location.hash = "#/messages/" + IDS[0]; await settle(); reached(IDS[0], "the link is followed"); view.scrollTop = 101; view.fire("scroll");"##,
+            ] {
+                let drive = format!(
+                    r##"
+                    const IDS = {ids}, view = by("messages"), moved = function(){{ {moves}; }};
+                    await answered(); view.scrollTop = 100; view.fire("scroll"); moved();
+                    same(broughtIntoView === items()[items().length - 1], true, "premise: the reader is at the last");
+                    // From here on what has no edge of its own ends below what is in sight.
+                    El.prototype.bottom = 900; view.bottom = 500; broughtIntoView = null;
+                    by("messagesNewer").click(); await answered();
+                    same([words(), broughtIntoView], [["one", "two", "three", "four"], null], "the newer join");
+                    {reads_on}
+                    broughtIntoView = null; moved();
+                    same(broughtIntoView === null, true, "nobody is moved");
+
+                    const last = items()[items().length - 1];
+                    last.bottom = 500; view.scrollTop = 300; view.fire("scroll");
+                    last.bottom = 900; moved();
+                    same(broughtIntoView === last, true, "a reader really at the last is brought back");
+                    last.bottom = 500; broughtIntoView = null; await again({closed});
+                    same(broughtIntoView === ({is_riggers} ? null : items()[3]), true, "and kept there as the last is closed");
+                    "##,
+                    ids = json!(ids),
+                );
+                let drive = over_the_messages(&opens, &drive);
+                let claim =
+                    format!("nobody is moved, rigger's own {is_riggers}: {moves} {reads_on}");
+                let address = format!("#/messages/{second}");
+                drive_page(&address, "UTC", true, &drive, &claim);
+            }
+        }
+    }
+}
+
+/// A ROW OPENED BY ITS READER IS READ FROM ITS START: given a reader at the last, a closed row of rigger's own, when
+/// they open it, so that its end is out of sight, and the view is then made smaller, they are not taken to its end.
+#[test]
+fn a_reader_who_opens_the_last_row_is_not_taken_to_its_end_as_the_view_is_made_smaller() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    for text in ["one", "two"] {
+        seed_on_the_run(root, riggers_own(root, &[], text));
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = r##"
+        await answered(); const fold = folded(items()[0]), view = by("messages");
+        broughtIntoView = null; view.resized();
+        same(broughtIntoView === items()[0], true, "premise: the reader is at the last");
+        fold.open = true; further(); fold.fire("toggle"); view.resized();
+        same(broughtIntoView === null, true, "the reader stays at its start");
+        "##;
+    let drive = over_the_messages(&answers_at(&served, &[""]), drive);
+    let claim = "a row opened is read from its start";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
 /// A VIEW AT AN OLDER MESSAGE STAYS THERE: opened at the address of one that is not the newest, it appends
 /// nothing that is said then, moves nobody and tells of nothing below, while its count of the newer follows the
 /// record. Once the reader has gone on to the newest, what is said next appears as it does there.
