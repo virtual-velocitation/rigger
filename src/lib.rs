@@ -131,6 +131,8 @@ pub use rigger_driver::hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::liveness;
 #[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_driver::matters;
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::sidecar;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_grounder::ingest;

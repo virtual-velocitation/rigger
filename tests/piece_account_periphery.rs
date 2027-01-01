@@ -1,8 +1,12 @@
 //! Periphery for spec 218's account of a piece: the built binary drives a piece whose writer hands it
 //! back with no account and then with one, over the stand-in session host, and is read for what the
 //! writer is told, what its reviewers are given and what a person then reads of the run in `rigger
-//! status`; one whose writer never records any, which is not integrated; and one lanes race for,
-//! which is told in the winner's words, and as not landed where its stage merges nothing. `rigger emit`
+//! status`; one whose writer never records any, which is not integrated; one whose writer leaves one of the
+//! files it changed unanswered (spec 221), and is told which; one sent back, whose next attempt is held to
+//! its own answers; one a second driver goes on with; one whose writer starts from a file with a disputed
+//! account; and one lanes race for, which is told in the winner's words, and as not landed where its stage
+//! merges nothing, which a lane that leaves its file unanswered loses, and which is handed over saying so
+//! where every lane loses. `rigger emit`
 //! and a session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
 //! for a run from before accounts were recorded, one that has none yet, one that follows a run that
 //! has, one whose pieces told theirs, landed, not landed or taken back out, and one whose piece was
@@ -10,17 +14,28 @@
 
 use crate::common;
 use common::cli::{
-    append_whole_events, courier_project, project_of_agents, read_run_events, run_on_arms,
-    run_rigger_envs, run_rigger_ok, started_run,
+    answer_given, append_whole_events, courier_project, emit_answers, fake_claude_env,
+    init_event_log, install_fake_claude, project_of_agents, read_run_events, run_on_arms,
+    run_rigger_envs, run_rigger_ok, run_until_refused, started_run, told_silent, writers_ask,
+    LiveCall,
 };
-use common::fixtures::{ev_value, piece_account, read_text, recorded_task, status_markers};
+use common::fixtures::{
+    ev_value, git_ok_with_identity, lacked, piece_account, read_text, recorded_task,
+    status_markers, wait_until_for, REJECT_FEATURE,
+};
 use common::mcp::McpSession;
+use common::repo::words_in;
 
+use rigger::conductor::META_ESCALATION_REASON;
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
-use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
+use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
+use rigger_conductor::prompt_surface::{
+    FILE_ANSWERED_BEFORE, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ANSWER,
+};
+use rigger_domain::prompt_surface::fill;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -43,7 +58,7 @@ const ACCOUNTS_ON_ITS_SECOND_TRY: &str = r#"  *"Do the unit."*)
     own_account=1
     if [ -e "$here/worker-1" ]; then
         printf '%s\n' "$first" > "$here/worker-2"
-        "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Work can be asked for.\nIt could not before.","account":{"of":"piece","unit":"solo","not_done":"The docs."}}' >&2
+        "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Work can be asked for.\nIt could not before.","account":{"of":"piece","unit":"solo","not_done":"The docs.","files":[{"path":"work.rs","account":"Where work is asked for."}]}}' >&2
     else
         printf '%s\n' "$first" > "$here/worker-1"
     fi
@@ -77,13 +92,16 @@ const NEVER_ACCOUNTS: &str = r#"  *"Do the unit."*)
 "#;
 
 /// The worker of each lane that races for the piece records an account naming its lane, the second
-/// lane's only after the first's, so the last one told is never the first lane's; the adjudicator
-/// leaves what it was told in the directory of the stand-in.
+/// lane's only after the first's, so the last one told is never the first lane's, with an answer about the
+/// file it changed but in the lane `SILENT` names; the adjudicator leaves what it was told in the directory
+/// of the stand-in.
 const EACH_LANE_ACCOUNTS: &str = r#"  *"Do the unit."*)
     own_account=1
     lane=${RIGGER_SPAWN##*#}
+    answer='{"path":"work.rs","account":"Where work is asked for."}'
+    [ "$lane" != SILENT ] || answer=
     await_first_lane "$here"
-    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Lane '"$lane"'.","account":{"of":"piece","unit":"solo","not_done":""}}' >&2
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Lane '"$lane"'.","account":{"of":"piece","unit":"solo","not_done":"","files":['"$answer"']}}' >&2
     first_lane_told "$here"
     echo "pub fn work() {}" > work.rs
     ;;
@@ -133,24 +151,14 @@ fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_re
     assert!(ok, "the piece lands: {out}\n{err}");
     let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
 
-    let asked = "Before you hand your work over, record your account of it by calling the \
-                 rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\"account-solo\",\
-                 \"summary\":\"<your account>\",\"account\":{\"of\":\"piece\",\"unit\":\"solo\",\
-                 \"not_done\":\"<what was asked and not done, or empty>\"}}\n";
-    assert!(told("worker-1").contains(asked), "{}", told("worker-1"));
+    let asked = writers_ask("solo");
+    assert!(told("worker-1").contains(&asked), "{}", told("worker-1"));
     let again = told("worker-2");
-    let missed = "Your last result came with no account of your work, so rigger has not taken it. \
-                  Finish the work if it is unfinished, record its account, then hand it over.\n\n";
-    assert!(again.starts_with(&format!("{missed}{asked}")), "{again}");
+    assert_eq!(told_silent(&again, MISSED_ACCOUNT, &asked), ["work.rs"]);
 
     let events = read_run_events(root);
-    let refusals: Vec<String> = status_markers(&events, "infra-retry")
-        .map(|mark| mark.decode::<Value>().unwrap()["evidence"]["infra-retry"].to_string())
-        .collect();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    let missing = "the session ended without handing over (no account of its piece); its last \
-                   line \\\"RIGGER-HANDOVER\\\"";
-    assert!(refusals[0].contains(missing), "{refusals:?}");
+    let refused = json!({"line": false, "account": "piece", "files": ["work.rs"]});
+    assert_eq!(lacked(&events, "infra-retry"), [refused]);
 
     let given = "THE WRITER'S ACCOUNT of solo, recorded with the change under review for a person \
                  who does not read code: Work can be asked for. It could not before.\nAsked and \
@@ -182,56 +190,472 @@ fn a_piece_whose_writer_never_records_an_account_is_not_integrated() {
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), NEVER_ACCOUNTS);
     assert!(!ok, "the run halts: {out}\n{err}");
-    let missing = "the session ended without handing over (no account of its piece)";
-    assert!(err.contains(missing), "{err}");
+    let events = read_run_events(root);
+    let missing = json!({"line": false, "account": "piece", "files": ["work.rs"]});
+    assert_eq!(lacked(&events, "infra-halt"), [missing]);
+    let halt = status_markers(&events, "infra-halt").next().unwrap();
+    let halt = halt.decode::<Value>().unwrap()["evidence"]["infra-halt"].clone();
+    let (_cause, why) = halt.as_str().unwrap().split_once(": ").unwrap();
+    assert!(err.contains(why), "{why} in {err}");
     let bin = fake.path().join("bin");
     assert_eq!(read_text(&bin.join("worker")), "launched\n".repeat(3));
     for reviewer in ["lens", "judge"] {
         assert!(!bin.join(reviewer).exists(), "{reviewer} reviewed it");
     }
-    let events = read_run_events(root);
     let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
     assert_eq!(landed.count(), 0);
     assert_eq!(told_of_pieces(root), [""; 0]);
 }
 
-/// GIVEN a piece two lanes race for, each handing back an account of its own and the losing lane's
-/// told last, WHEN the run is driven, THEN the adjudicator that approved the first lane read that
-/// lane's account alone, and `rigger status` tells it as the piece's, whether its stage merges or not,
-/// saying so where the piece has not landed.
+/// A founder lands `old.rs`, whose account it writes. The worker leaves four files changed, `old.rs` under
+/// a new name among them, and one it deleted and a test beside them; it answers for three of the four, and
+/// for all only once it was run again. Every launch of it, and each reviewer, leaves what it was told in the
+/// directory of the stand-in.
+const ANSWERS_THREE_OF_FOUR: &str = r#"  *"Found it."*)
+    own_account=1
+    printf 'pub fn count() {}\npub fn total() {}\n' > old.rs
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-base","summary":"Counts are kept.","account":{"of":"piece","unit":"base","not_done":"","files":[{"path":"old.rs","account":"It keeps the counts."}]}}' >&2
+    ;;
+  *"Do the unit."*)
+    own_account=1
+    if [ -e "$here/worker-1" ]; then
+        printf '%s\n' "$first" > "$here/worker-2"
+        last=',{"path":"there.rs","only":"It adds."}'
+    else
+        printf '%s\n' "$first" > "$here/worker-1"
+        git mv old.rs new.rs
+        git rm -q dead.rs
+        mkdir -p tests
+        for file in work.rs gen.rs there.rs; do echo "pub fn work() {}" >> "$file"; done
+        printf '#[test]\nfn works() {}\n' > tests/works.rs
+    fi
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Work can be asked for.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"work.rs","account":"Where work is asked for."},{"path":"new.rs","holds":true},{"path":"gen.rs","generated":"A tool writes it."}'"${last-}"']}}' >&2
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge"
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+
+/// GIVEN a piece that changed four files, renamed one of them, deleted another and wrote a test, WHEN its
+/// writer hands it back with an answer for three, THEN the hand-back is refused naming the fourth alone,
+/// and the piece lands once it answers for that one too; each of its reviewers is given the four answers,
+/// and with the one that the renamed file's account still holds, that account.
+#[test]
+fn a_piece_lands_only_with_an_answer_for_each_file_it_changed_and_its_reviewers_read_them() {
+    let founded = "stages:\n  base:\n    agent: founder\n    gates: [ok]\n    on_pass: merge\n  \
+                   solo:\n    needs: [base]\n";
+    let workflow = REVIEWED_PIECE.replace("stages:\n  solo:\n", founded);
+    let agents = [
+        ("founder", "Found it."),
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, &workflow);
+    let root = project.path();
+    for file in ["there.rs", "dead.rs"] {
+        std::fs::write(root.join(file), "pub fn add() {}\n").unwrap();
+    }
+    git_ok_with_identity(root, &["add", "there.rs", "dead.rs"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = ANSWERS_THREE_OF_FOUR;
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), arms);
+    assert!(ok, "the piece lands: {out}\n{err}");
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
+
+    let events = read_run_events(root);
+    let refused = json!({"line": false, "account": null, "files": ["there.rs"]});
+    assert_eq!(lacked(&events, "infra-retry"), [refused]);
+    let again = told("worker-2");
+    let silent = told_silent(&again, MISSED_ANSWERS, &writers_ask("solo")).to_vec();
+    assert_eq!(silent, ["there.rs"]);
+    let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+    assert_eq!(landed.count(), 2);
+
+    let held = [
+        ("path", "new.rs"),
+        ("key", "holds"),
+        ("words", ""),
+        ("account", ""),
+    ];
+    let held = fill(REVIEW_ANSWER, &held);
+    let others = [
+        answer_given("work.rs", "Where work is asked for."),
+        answer_given("gen.rs", "A tool writes it.").replace("(account)", "(generated)"),
+        answer_given("there.rs", "It adds.").replace("(account)", "(only)"),
+    ];
+    for reviewer in ["lens", "judge"] {
+        let told = told(reviewer);
+        for answer in &others {
+            assert_eq!(
+                told.matches(answer).count(),
+                1,
+                "{reviewer}: {answer}{told}"
+            );
+        }
+        let (_, account) = told.split_once(&held).expect(&told);
+        let account = account.lines().next().unwrap();
+        assert!(
+            account.contains("It keeps the counts."),
+            "{reviewer}: {account}"
+        );
+    }
+}
+
+/// GIVEN a piece two lanes race for, each handing back an account of its own and the first lane's told
+/// first, WHEN the run is driven, THEN the adjudicator that approved the first lane that answered for the
+/// file it changed read that lane's account alone, a lane that did not having lost, and `rigger status`
+/// tells it as the piece's, whether its stage merges or not, saying so where the piece has not landed.
 #[test]
 fn a_raced_piece_is_told_in_the_words_of_the_lane_that_won_whether_or_not_it_merges() {
-    // (what the stage does on a pass, how many landings the run records, the piece as it is told)
-    for (on_pass, landings, told) in [
-        ("merge", 1, "  solo: Lane 0."),
-        ("none", 0, "  solo (not landed): Lane 0."),
+    // (what the stage does on a pass, the lane that leaves its file unanswered, the files each lane left so,
+    // how many landings the run records, whose account the adjudicator reads, the piece as it is told)
+    let answered: [&[&str]; 2] = [&[], &[]];
+    for (on_pass, silent, left, landings, read, told) in [
+        ("merge", "none", answered, 1, "Lane 0.", "  solo: Lane 0."),
+        (
+            "none",
+            "none",
+            answered,
+            0,
+            "Lane 0.",
+            "  solo (not landed): Lane 0.",
+        ),
+        (
+            "merge",
+            "0",
+            [&["work.rs"], &[]],
+            1,
+            "Lane 1.",
+            "  solo: Lane 1.",
+        ),
     ] {
+        let case = format!("{on_pass}, {silent} silent");
         let raced = format!("on_pass: {on_pass}\n    speculation_width: 2");
         let project = reviewed_piece_project(&REVIEWED_PIECE.replace("on_pass: merge", &raced));
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
-        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), EACH_LANE_ACCOUNTS);
-        assert!(ok, "{on_pass}: {out}\n{err}");
+        let arms = EACH_LANE_ACCOUNTS.replace("SILENT", silent);
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
         let events = read_run_events(root);
         let told_by: Vec<&str> = (events.iter())
             .filter(|e| e.type_ == TYPE_DECISION_MADE)
             .map(|e| e.meta[META_SPAWN].as_str())
             .collect();
         let lanes = ["solo/implementer#0", "solo/implementer#1"];
-        assert_eq!(
-            told_by, lanes,
-            "{on_pass}: premise: the lost lane's is last"
-        );
+        assert_eq!(told_by, lanes, "{case}: premise: the second lane's is last");
+        let handed_back = lacked(&events, "lane-hand-back");
+        let left = left.map(|files| json!({"line": false, "account": null, "files": files}));
+        assert_eq!(handed_back, left, "{case}");
         let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
-        assert_eq!(landed.count(), landings, "{on_pass}");
+        assert_eq!(landed.count(), landings, "{case}");
 
         let judge = read_text(&fake.path().join("bin").join("judge"));
-        let read: Vec<&str> = (judge.split("does not read code: ").skip(1))
+        let said: Vec<&str> = (judge.split("does not read code: ").skip(1))
             .map(|said| said.split("\\n").next().unwrap())
             .collect();
-        assert_eq!(read, ["Lane 0."], "{on_pass}: {judge}");
+        assert_eq!(said, [read], "{case}: {judge}");
         let told = ["what each piece changed:", told];
-        assert_eq!(told_of_pieces(root), told, "{on_pass}");
+        assert_eq!(told_of_pieces(root), told, "{case}");
+    }
+}
+
+/// The worker answers for the two files it changed and is sent back, changes one of them again and answers
+/// for that one, with `SAYS` of the other, and for both once it is asked again. Every launch of it leaves what
+/// it was told in the directory of the stand-in.
+const SENT_BACK_ONCE: &str = r#"  *"Do the unit."*)
+    own_account=1
+    echo launched >> "$here/launches"
+    n=$(($(wc -l < "$here/launches")))
+    printf '%s\n' "$first" > "$here/worker-$n"
+    other=',{"path":"b.rs","account":"It sums."}'
+    case $n in
+        1) echo one > a.rs; echo one > b.rs ;;
+        2) echo two >> a.rs; other='SAYS' ;;
+    esac
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"It counts.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"a.rs","account":"It adds."}'"$other"']}}' >&2
+    ;;
+  *"Review it."*)
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    if [ -e "$here/worker-2" ]; then echo '{"verdict":"approve"}'; else echo 'REJECTS'; fi
+    ;;
+"#;
+
+/// GIVEN a piece whose first attempt answered for the two files it changed and was sent back, WHEN its second
+/// answers for one of them, or confirms of the other an account the first alone wrote, THEN that hand-back is
+/// refused naming the other and saying that a rejected attempt's answers do not count, and the piece lands
+/// once it answers, charged for the reject alone.
+#[test]
+fn what_a_rejected_attempt_answered_does_not_count_for_the_next() {
+    for says in ["", r#",{"path":"b.rs","holds":true}"#] {
+        let project = reviewed_piece_project(REVIEWED_PIECE);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let arms = SENT_BACK_ONCE
+            .replace("SAYS", says)
+            .replace("REJECTS", REJECT_FEATURE);
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        assert!(ok, "{says:?}: {out}\n{err}");
+        let events = read_run_events(root);
+        let refused = json!({"line": false, "account": null, "files": ["b.rs"]});
+        assert_eq!(lacked(&events, "infra-retry"), [refused], "{says:?}");
+        let bin = fake.path().join("bin");
+        let again = recorded_task(&bin.join("worker-3"));
+        let silent = told_silent(&again, MISSED_ANSWERS, &writers_ask("solo"));
+        assert_eq!(silent, ["b.rs"], "{says:?}");
+        assert!(again.contains(FILE_ANSWERED_BEFORE), "{says:?}: {again}");
+        assert_eq!(read_text(&bin.join("launches")), "launched\n".repeat(3));
+        let ended = [TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED]
+            .map(|of| events.iter().filter(|e| e.type_ == of).count());
+        assert_eq!(ended, [1, 1], "{says:?}: charged once, and landed");
+    }
+}
+
+/// Each lane that races for the piece changes a file of its own and answers for none, or crashes where its
+/// number is `CRASHES`.
+const NO_LANE_ANSWERS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    lane=${RIGGER_SPAWN##*#}
+    echo launched >> "$here/lane$lane"
+    case $lane in CRASHES) exit 1 ;; esac
+    echo "pub fn work() {}" > "lane$lane.rs"
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"It works.","account":{"of":"piece","unit":"solo","not_done":"","files":[]}}' >&2
+    ;;
+"#;
+
+/// GIVEN a piece each of whose two lanes loses, for a file it left unanswered or by a crash, WHEN the run
+/// escalates it, at once or once a second driver met the lanes again, THEN nothing lands, and the reason the
+/// operator reads names each file left unanswered and no other, and is not the one given where every lane
+/// crashed; the second driver runs no lane that handed back again and gives the same reason.
+#[test]
+fn a_piece_whose_every_lane_loses_is_handed_over_with_the_files_left_unanswered() {
+    // (the lanes that crash, the files the others left unanswered)
+    let rows = [
+        ("*", &[][..]),
+        ("none", &["lane0.rs", "lane1.rs"]),
+        ("1", &["lane0.rs"]),
+    ];
+    let mut reasons = Vec::new();
+    for (crashes, left) in rows {
+        let arms = NO_LANE_ANSWERS.replace("CRASHES", crashes);
+        let reason = [false, true].map(|stops| {
+            let case = format!("lanes {crashes} crash, stopped first: {stops}");
+            let raced = "on_pass: merge\n    speculation_width: 2";
+            let project = reviewed_piece_project(&REVIEWED_PIECE.replace("on_pass: merge", raced));
+            let root = project.path();
+            let scratch = tempfile::tempdir().unwrap();
+            let (fake, path) = install_fake_claude(&arms);
+            let envs = fake_claude_env(&path, scratch.path());
+            if stops {
+                init_event_log(root);
+                let escalates = format!("NEW.type = '{TYPE_UNIT_ESCALATED}'");
+                run_until_refused(root, &escalates, &envs);
+            }
+            let (out, err, _) = run_rigger_envs(root, &["run"], &envs);
+            let events = read_run_events(root);
+            let of = |kind: &str| {
+                events
+                    .iter()
+                    .filter(|e| e.type_ == kind)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(of(TYPE_UNIT_INTEGRATED).len(), 0, "{case}: {out}\n{err}");
+            let escalated = of(TYPE_UNIT_ESCALATED);
+            assert_eq!(escalated.len(), 1, "{case}: {out}\n{err}");
+            for lane in ["0", "1"]
+                .iter()
+                .filter(|lane| left.contains(&&*format!("lane{lane}.rs")))
+            {
+                let launched = read_text(&fake.path().join("bin").join(format!("lane{lane}")));
+                assert_eq!(launched, "launched\n", "{case}: lane {lane} ran once");
+            }
+            escalated[0].meta[META_ESCALATION_REASON].clone()
+        });
+        assert_eq!(reason[0], reason[1], "lanes {crashes} crash");
+        for file in ["lane0.rs", "lane1.rs"] {
+            assert_eq!(
+                reason[0].contains(file),
+                left.contains(&file),
+                "{}",
+                reason[0]
+            );
+        }
+        reasons.push(reason[0].clone());
+    }
+    let every_lane_crashed = &reasons[0];
+    for reason in &reasons[1..] {
+        assert!(!reason.contains(every_lane_crashed), "{reason}");
+    }
+}
+
+/// The worker answers for the file it changed in the launches `ANSWERS` matches; a second piece's hands back
+/// what the stand-in says for it. Each of those two, its work
+/// done, stays at work while its `hold-` file stands. The test author leaves a file that no writer answers for.
+const ANSWERS_IN_SOME: &str = r#"  *"Do the unit."*)
+    own_account=1
+    echo launched >> "$here/launches"
+    echo "pub fn work() {}" > work.rs
+    case $(($(wc -l < "$here/launches"))) in
+        ANSWERS) "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"It works.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"work.rs","account":"Where work is asked for."}]}}' >&2 ;;
+    esac
+    : > "$here/worker"
+    while [ -e "$here/hold-worker" ]; do sleep 0.05; done
+    ;;
+  *"Found it."*)
+    echo "pub fn next() {}" > next.rs
+    ;;
+  *"Test it."*)
+    echo "pub fn late() {}" > late.rs
+    : > "$here/tester"
+    while [ -e "$here/hold-tester" ]; do sleep 0.05; done
+    ;;
+  *"Review it."*)
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+
+/// GIVEN a run whose driver ended, WHEN a second driver goes on from the record,
+/// THEN it asks nothing again of a hand-back that was taken, whether the test author was still at work on it or it had
+/// landed; and where it ends with the writer still at work, the answers that session gave are not those of the
+/// session that follows, which is asked for its own.
+#[test]
+fn a_hand_back_taken_is_not_judged_again_and_a_new_session_gives_its_own_answers() {
+    let marking = |key: &str| format!("instr(NEW.meta, '\"{key}')");
+    let none = json!({"line": false, "account": "piece", "files": ["work.rs"]});
+    /// What ends the first driver.
+    #[derive(Debug)]
+    enum Ends {
+        /// Its death with this agent at work, which has done what it does.
+        AtWork(&'static str),
+        /// The log's refusal of an event.
+        Refused(String),
+    }
+    // (what ends the first driver, the launches of the writer that answer, what each refused hand-back lacked,
+    // the launches)
+    let rows = [
+        (Ends::AtWork("tester"), "1", vec![], 1),
+        (Ends::Refused(marking("next/")), "1", vec![], 1),
+        (Ends::AtWork("worker"), "1|3", vec![none], 3),
+    ];
+    for (ends, answers, refusals, launches) in rows {
+        let next =
+            "  next:\n    needs: [solo]\n    agent: founder\n    gates: [ok]\n    on_pass: merge\n";
+        let agents = [
+            ("founder", "Found it."),
+            ("tester", "Test it."),
+            ("worker", "Do the unit."),
+            ("lens", "Review it."),
+            ("judge", "Judge it."),
+        ];
+        let tested = "grounder: nop\n  test_author: tester";
+        let workflow = REVIEWED_PIECE.replace("grounder: nop", tested) + next;
+        let project = project_of_agents(&agents, &workflow);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let (fake, path) = install_fake_claude(&ANSWERS_IN_SOME.replace("ANSWERS", answers));
+        let envs = fake_claude_env(&path, scratch.path());
+        init_event_log(root);
+        let bin = fake.path().join("bin");
+        match &ends {
+            Ends::Refused(refused) => run_until_refused(root, refused, &envs),
+            Ends::AtWork(agent) => {
+                let hold = bin.join(format!("hold-{agent}"));
+                std::fs::write(&hold, "").unwrap();
+                let driver = LiveCall::start(root, &["run"], &envs);
+                let is_at_work = wait_until_for(2400, || bin.join(agent).exists());
+                assert!(is_at_work, "{agent} is at work");
+                drop(driver);
+                std::fs::remove_file(hold).unwrap();
+            }
+        }
+        let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
+        assert!(ok, "{ends:?}: {out}\n{err}");
+        let events = read_run_events(root);
+        assert_eq!(lacked(&events, "infra-retry"), refusals, "{ends:?}");
+        let launched = read_text(&bin.join("launches"));
+        assert_eq!(launched, "launched\n".repeat(launches), "{ends:?}");
+        let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+        assert_eq!(landed.count(), 2, "{ends:?}");
+    }
+}
+
+/// GIVEN two files whose accounts one piece of the run wrote and another disputed, WHEN a third piece that the
+/// project's grounder grounds on the first file alone is launched, THEN it is given that file's account and
+/// dispute and nothing of the other's; and WHEN it changes the other and leaves it unanswered, THEN the refusal
+/// gives it the other's.
+#[test]
+fn a_writer_is_given_the_disputed_account_of_a_file_it_starts_from_and_of_one_it_left_silent() {
+    let said = |near: Value, far: Value, own: &str| {
+        let own = json!({"path": own, "account": "Its own."});
+        let (mut near, mut far) = (near, far);
+        (near["path"], far["path"]) = (json!("near.rs"), json!("far.rs"));
+        json!([near, far, own])
+    };
+    let wrote = json!({"account": "It counts."});
+    let told = said(wrote, json!({"account": "It sums."}), "told.rs");
+    let moved = json!({"no_longer": "It adds now."});
+    let disputed = said(moved, json!({"no_longer": "It halves now."}), "disputed.rs");
+    let answered = json!([{"path": "far.rs", "account": "It halves."}]);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    case "$RIGGER_SPAWN" in
+    tells/*) echo told > told.rs; {told} ;;
+    disputes/*) echo disputed > disputed.rs; {disputed} ;;
+    *)
+        n=1; [ ! -e "$here/worker-1" ] || n=2
+        printf '%s\n' "$first" > "$here/worker-$n"
+        echo halved >> far.rs
+        if [ $n = 1 ]; then {nothing}; else {answered}; fi ;;
+    esac
+    ;;
+"#,
+        told = emit_answers("tells", &told),
+        disputed = emit_answers("disputes", &disputed),
+        nothing = emit_answers("solo", &json!([])),
+        answered = emit_answers("solo", &answered),
+    );
+    let stage = |name: &str, needs: &str| {
+        format!("  {name}:\n    needs: [{needs}]\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n")
+    };
+    let stages = [("tells", ""), ("disputes", "tells"), ("solo", "disputes")];
+    let workflow = format!(
+        "defaults:\n  grounder: grep\ngates:\n  ok: {{ run: \"true\", kind: core }}\nstages:\n{}",
+        stages.map(|(name, needs)| stage(name, needs)).concat()
+    );
+    let project = project_of_agents(&[("worker", "Do the unit.")], &workflow);
+    let root = project.path();
+    for (file, holds) in [("near.rs", "// solo\n"), ("far.rs", "// apart\n")] {
+        std::fs::write(root.join(file), holds).unwrap();
+    }
+    git_ok_with_identity(root, &["add", "near.rs", "far.rs"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the pieces land: {out}\n{err}");
+
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
+    let (launched, again) = (told("worker-1"), told("worker-2"));
+    let (_, launched) = launched.split_once(&writers_ask("solo")).unwrap();
+    let silent = told_silent(&again, MISSED_ANSWERS, &writers_ask("solo"));
+    assert_eq!(silent, ["far.rs"]);
+    let (refused, _) = again.split_once(&writers_ask("solo")).unwrap();
+    let known = ["It counts.", "It adds now.", "It sums.", "It halves now."];
+    // (what the writer is told of files, the account and the dispute it is given there, in order)
+    for (given, words) in [(launched, &known[..2]), (refused, &known[2..])] {
+        assert_eq!(words_in(given, &known), words, "{given}");
     }
 }
 

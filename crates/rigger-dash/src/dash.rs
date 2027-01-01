@@ -75,6 +75,7 @@ pub use crate::contextgraph::query::{
     REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT, WHOLE_GRAPH_FILES_UNRESOLVED,
 };
 use crate::eventstore::{utc, Event, Position};
+use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
@@ -5268,6 +5269,9 @@ fn report_error(
 /// place on the log it is handed, where one is, consulted ONLY on a `/api/console/room` request.
 /// `messages_provider` reads the page it is handed of that project's messages (spec 321), as they stood at
 /// the place on the log it is handed, where one is, consulted ONLY on a `/api/console/messages` request.
+/// `matters_provider` answers the matters of that project's current run (spec 322) from the run's
+/// records, its progress and what its pieces wait on, which it is handed, consulted ONLY by the
+/// console's stream ([`serve_console_stream`]), on that stream's thread.
 ///
 /// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
@@ -5283,7 +5287,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, V, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -5301,6 +5305,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, V, I, C, B>(
     places_provider: A,
     room_provider: N,
     messages_provider: J,
+    matters_provider: U,
     record_provider: V,
     configured_max_retries: u32,
     run_branch: B,
@@ -5324,6 +5329,10 @@ where
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
     J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
     V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -5341,6 +5350,7 @@ where
     let owed_provider = Arc::new(owed_provider);
     let memory_provider = Arc::new(memory_provider);
     let places_provider = Arc::new(places_provider);
+    let matters_provider = Arc::new(matters_provider);
     let record = RecordRead::new(record_provider);
     let (requests, taken) = channel();
     std::thread::spawn(move || accept_on(&listener, &record, &requests));
@@ -5363,6 +5373,7 @@ where
             &places_provider,
             &room_provider,
             &messages_provider,
+            &matters_provider,
             configured_max_retries,
             &run_branch,
             base,
@@ -5538,7 +5549,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -5556,6 +5567,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, I, C, B>(
     places_provider: &Arc<A>,
     room_provider: &N,
     messages_provider: &J,
+    matters_provider: &Arc<U>,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -5578,6 +5590,10 @@ where
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
     J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
+        + Send
+        + Sync
+        + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5618,10 +5634,12 @@ where
                 .map(percent_decode)
                 .filter(|s| !s.is_empty());
             let provider = Arc::clone(provider);
+            let matters_provider = Arc::clone(matters_provider);
             std::thread::spawn(move || {
                 serve_console_stream(
                     stream,
                     provider.as_ref(),
+                    matters_provider.as_ref(),
                     instance.as_deref(),
                     since,
                     progress_since,
@@ -5905,7 +5923,7 @@ where
 /// for the same "real cadence in production, fast in tests" shape.
 const DASH_STREAM_POLL_MS_ENV: &str = "RIGGER_DASH_STREAM_POLL_MS";
 /// Env override for the `liveness` frame's cadence (milliseconds), matching Design's "every
-/// 5 s while any spawn is live".
+/// 5 s while any spawn is live", and for how often the run's matters are asked for (spec 322).
 const DASH_STREAM_LIVENESS_MS_ENV: &str = "RIGGER_DASH_STREAM_LIVENESS_MS";
 /// Env override for the `heartbeat` frame's cadence (milliseconds), matching Design's
 /// "every 15 s".
@@ -5932,7 +5950,7 @@ fn env_duration_ms(key: &str, default_ms: u64) -> Duration {
 /// current, so its native reconnect sends a meaningful `Last-Event-ID` request header
 /// (`handle_conn` reads it back) instead of replaying from whatever `since=` the URL was
 /// constructed with at page-load, which a browser's automatic retry never re-evaluates.
-/// `progress`/`liveness`/`heartbeat` carry no `id:` - `progress` in particular lives in a
+/// `progress`/`liveness`/`matters`/`heartbeat` carry no `id:` - `progress` in particular lives in a
 /// SEPARATE position space from `since=`'s (its own `progress_since` cursor already resumes
 /// it), and stamping it here would corrupt `Last-Event-ID`'s meaning for the event feed.
 fn write_sse(
@@ -5979,22 +5997,28 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// to observe, or a line recorded between the snapshot fetch and that first poll would be
 /// silently and permanently lost, in neither the snapshot (already fetched) nor the stream
 /// (floored away)), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
-/// any spawn is live), and `heartbeat` (every [`DASH_STREAM_HEARTBEAT_MS_ENV`]
-/// unconditionally). One comment line comes with the headers, since a browser says that the
+/// any spawn is live), `matters` (the matters of the run as `matters_provider` answers them, spec 322,
+/// from the run's records, its progress and what its pieces wait on as this poll read them: as the page
+/// connects, though there are none, and whenever the answer differs from the one last sent, asked once
+/// in that same period and never for a stream that names an `instance`), and `heartbeat` (every
+/// [`DASH_STREAM_HEARTBEAT_MS_ENV`] unconditionally). One comment line comes with the headers, since a browser says that the
 /// stream opened only at the first byte of its body. A `provider` failure degrades to a silent retry on the next poll - the
 /// same best-effort discipline every other `/api/*` route keeps, never a torn-down
 /// connection with no explanation (the client's own health strip reads staleness from the
-/// frame cadence, not from a socket close). BEFORE any of that: the retained-window guard
+/// frame cadence, not from a socket close) - and so does a failure of `matters_provider`, asked again a
+/// period later. BEFORE any of that: the retained-window guard
 /// documented on its own `if` below, which may answer `410` and return without ever
 /// writing the `200`/`text/event-stream` header at all.
-fn serve_console_stream<F>(
+fn serve_console_stream<F, U>(
     mut stream: TcpStream,
     provider: &F,
+    matters_provider: &U,
     instance: Option<&str>,
     since: Position,
     progress_since: Position,
 ) where
     F: Fn(Option<&str>) -> Result<DashInputs, String>,
+    U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>,
 {
     // THE STREAM's retained-window guard (spec 94 criterion 3's own CONSTRAINTS WALK,
     // "Stream drop": "a gap beyond the server's retained window triggers a snapshot
@@ -6054,6 +6078,9 @@ fn serve_console_stream<F>(
     let mut last_liveness = Instant::now()
         .checked_sub(liveness_every)
         .unwrap_or_else(Instant::now);
+    // When the run's matters were last asked for, and the answer last sent, `None` until one was.
+    let mut matters_asked = last_liveness;
+    let mut matters_sent: Option<Vec<Matter>> = None;
     let mut last_heartbeat = Instant::now();
 
     loop {
@@ -6096,6 +6123,19 @@ fn serve_console_stream<F>(
                     return;
                 }
                 last_liveness = Instant::now();
+            }
+
+            if instance.is_none() && matters_asked.elapsed() >= liveness_every {
+                matters_asked = Instant::now();
+                let told = matters_provider(&events, &progress_events, &questions.waiting).ok();
+                if let Some(matters) = told.filter(|told| matters_sent.as_ref() != Some(told)) {
+                    let told: Vec<_> = matters.iter().map(Matter::json).collect();
+                    let v = serde_json::json!({ "matters": told });
+                    if write_sse(&mut stream, "matters", None, &v).is_err() {
+                        return;
+                    }
+                    matters_sent = Some(matters);
+                }
             }
         }
 
@@ -6774,6 +6814,7 @@ mod tests {
                 places_unread,
                 room_unread,
                 messages_unread,
+                matters_unread,
                 record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -10949,6 +10990,7 @@ mod tests {
                 &Arc::new(places_unread),
                 &room_unread,
                 &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11035,6 +11077,15 @@ mod tests {
     // A provider of the project's messages that no request but the messages' may consult.
     fn messages_unread(_: &Sought, _: Option<Position>) -> Result<MessagesView, String> {
         panic!("only the messages' request reads the messages")
+    }
+
+    /// A provider of the run's matters that no request but the console stream's may consult.
+    fn matters_unread(
+        _: &[Event],
+        _: &[Event],
+        _: &BTreeMap<String, questions::Waiting>,
+    ) -> Result<Vec<Matter>, String> {
+        panic!("only the console's stream reads the run's matters")
     }
 
     /// A provider of whether the record can be read that no request but the liveness's may consult.
@@ -11446,6 +11497,7 @@ mod tests {
                 &Arc::new(places_unread),
                 &room_unread,
                 &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11548,6 +11600,7 @@ mod tests {
                     &Arc::new(places_unread),
                     &room_unread,
                     &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11637,6 +11690,7 @@ mod tests {
                     &Arc::new(places_unread),
                     &room_unread,
                     &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11774,6 +11828,7 @@ mod tests {
                     &Arc::new(places_unread),
                     &room_unread,
                     &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11882,6 +11937,7 @@ mod tests {
                     &Arc::new(places_unread),
                     &room_unread,
                     &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11984,6 +12040,7 @@ mod tests {
                 &Arc::new(places_unread),
                 &room_unread,
                 &messages_unread,
+                &Arc::new(matters_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12084,6 +12141,7 @@ mod tests {
                     &Arc::new(places_unread),
                     &room_unread,
                     &messages_unread,
+                    &Arc::new(matters_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12233,6 +12291,7 @@ mod tests {
                         &Arc::new(places_unread),
                         &room_unread,
                         &messages_unread,
+                        &Arc::new(matters_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12318,6 +12377,9 @@ mod tests {
             &Arc::new(places_unread),
             &room_unread,
             &messages_unread,
+            &Arc::new(
+                |_: &[Event], _: &[Event], _: &BTreeMap<String, questions::Waiting>| Ok(vec![]),
+            ),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

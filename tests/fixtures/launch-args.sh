@@ -139,20 +139,29 @@ session_told() {
     printf '%s' "$st_told"
 }
 
-# Records the account of the piece `$1`, in the same words each time, as this launch's spawn,
+# The answers an account gives about the files its work changed, one for each file of the tree this
+# launch works in, in the same words each time, as `answers_for` beside `Accounting` gives them: a
+# hand-back that leaves a changed file unanswered is not taken.
+answers_for_its_files() {
+    git ls-files --cached --others --exclude-standard --deduplicate |
+        sed 's/.*/{"path":"&","account":"It holds a part of the work."}/' | paste -s -d , -
+}
+
+# Records the account of the piece `$1`, in the same words each time, with an answer for each file
+# (`answers_for_its_files`), as this launch's spawn,
 # `RIGGER_SPAWN`, through the rigger under test, whose binary `RIGGER_TEST_BIN` names
 # (`tests/common/mod.rs::rigger_courier`): a piece handed back without one is not taken. A
 # stand-in whose task does not say again what the session it goes on with was asked calls it itself.
 record_account() {
     own_account=1
-    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$1"'","summary":"The system behaves as before.","account":{"of":"piece","unit":"'"$1"'","not_done":""}}' > /dev/null
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$1"'","summary":"The system behaves as before.","account":{"of":"piece","unit":"'"$1"'","not_done":"","files":['"$(answers_for_its_files)"']}}' > /dev/null
 }
 
 # Records the closing account of the run `$1`, in the same words each time, as `record_account` does a
 # piece's.
 record_closing_account() {
     own_account=1
-    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$1"'","summary":"The system behaves as before.","account":{"of":"run","run":"'"$1"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' > /dev/null
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$1"'","summary":"The system behaves as before.","account":{"of":"run","run":"'"$1"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing.","files":['"$(answers_for_its_files)"']}}' > /dev/null
 }
 
 # In a lane other than the first of those racing for one unit, waits until the first has told its

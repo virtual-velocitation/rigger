@@ -1101,6 +1101,9 @@ impl Neighbors for Near<'_> {
 }
 
 impl CodeHalf for Near<'_> {
+    fn view(&self) -> Option<&dyn CodeView> {
+        Some(self.state().view)
+    }
     fn groupings(&self) -> &Groupings {
         let view = self.state().view;
         view.groupings()

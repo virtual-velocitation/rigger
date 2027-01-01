@@ -113,6 +113,8 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .dock p{margin:0 0 8px;overflow-wrap:anywhere}
 .dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
 .dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.dock pre{margin:4px 0;font:12.5px/1.45 var(--mono);white-space:pre-wrap;font-variant-ligatures:none}
+.dock #mattersHead{margin-top:18px}
 #needsStopped{color:var(--crit);font-size:12.5px}
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
@@ -249,6 +251,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       <p id="needsStopped" hidden></p>
       <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
       <ul id="needs"></ul>
+      <h2 id="mattersHead" hidden>Stopped or waiting, not yours yet</h2>
+      <ul id="matters"></ul>
     </aside>
   </main>
 
@@ -586,35 +590,124 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var HANDED_OVER_MS = 60000;
 
   // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
-  // list `rigger status` prints under "needs you", which the core answers fold_reset and fold_push
-  // with at the head. `entries` is null until a run was folded, and once one cannot be; `stopped`
-  // is what is said of the page having stopped updating, "" while it has not.
-  var NEEDS = { entries: null, stopped: "" };
+  // list `rigger status` prints under "needs you". `fold` is what the core answered fold_reset or
+  // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
+  // has stopped or finished in the run (spec 322), null until it has; and `stopped` is what is said of
+  // the page having stopped updating, "" while it has not.
+  var NEEDS = { fold: null, matters: null, stopped: "" };
 
   // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
   // one a fold at the head holds, null where none is recorded and undefined while that was not read.
-  var RUN = { shown: null, head: undefined };
+  // `line` is that status line as the core says it.
+  var RUN = { shown: null, head: undefined, line: "" };
 
-  // Keep the list a fold at the head answers with, or why it could not be folded, and its run. Where
-  // it could not be, a run already known stays and that none is recorded is no longer said.
+  // What each kind of matter is, in words. Of a run nothing moves in while its driver is there, all that
+  // is known is what DRIVER_IS_THERE says: it may be at a long check.
+  var MATTER_IS = {
+    gate_failed: "A gate failed at the run's end",
+    no_sign_of_life: "No sign of life",
+    nothing_moving: "Nothing moving",
+    ready_to_merge: "Ready to merge",
+  };
+  var DRIVER_IS_THERE = "The driver shows signs of life, and nothing has been recorded";
+
+  // What a matter is about, in words, "" for the run as a whole.
+  function aboutMatter(matter) {
+    var about = matter.about;
+    if (about.agents) return "At work: " + about.agents.join(", ");
+    if (about.checks) return "What may be running: the checks of " + about.checks;
+    if (!about.gates) return "";
+    var gates = about.gates.join(", ");
+    return matter.kind === "gate_failed" ? gates : "What may be running: the gates at the run's end, " + gates;
+  }
+
+  // The time a matter says as `text`, in the reader's zone. One that is no time fails.
+  function timeOf(text) {
+    var at = Date.parse(text);
+    if (isNaN(at)) throw new Error("no time: " + text);
+    return whenText(at / 1000);
+  }
+
+  // The list's entry of a matter, which carries the values it was sent with. It is the dash that says
+  // whose the matter is. One this page cannot read fails.
+  function matterItem(matter) {
+    var isRiggers = matter.who === "rigger";
+    var what = MATTER_IS[matter.kind];
+    if (!what) throw new Error("no such matter: " + matter.kind);
+    var item = document.createElement("li");
+    ["kind", "since", "who", "owners_at", "allowed_time", "of_project"].forEach(function (value) {
+      item.setAttribute("data-" + value.replace("_", "-"), matter[value]);
+    });
+    function say(tag, className, words) {
+      if (words) item.appendChild(textEl(tag, className, words));
+    }
+    say("b", "", matter.kind === "nothing_moving" && isRiggers ? DRIVER_IS_THERE : what);
+    say("div", "", aboutMatter(matter));
+    say("div", "", "Since " + timeOf(matter.since));
+    say("div", "", isRiggers ? "rigger has it" : "Nobody has it yet");
+    say(
+      "div",
+      "",
+      (matter.is_owners ? "Yours since " : "Yours from ") + timeOf(matter.owners_at) + ", by " +
+        (matter.of_project ? "the project's" : "rigger's own") + " number for " +
+        (matter.allowed_time === "long" ? "allowed_time_long" : "allowed_time")
+    );
+    say("pre", "", matter.commands.join("\n"));
+    say("div", "hint", matter.caution);
+    return item;
+  }
+
+  // Keep what a fold at the head answers, its list or why it could not be folded, and its run, and draw
+  // what needs a person: that list and then each matter that is the reader's, with every other matter in
+  // a list under it. Where it could not be folded, a run already known stays and that none is recorded
+  // is no longer said.
   function keepNeeds(fold) {
+    NEEDS.fold = fold;
     RUN.head = fold.error ? RUN.head || undefined : fold.run;
     sayRun();
-    var entries = fold.error ? null : fold.dock;
-    NEEDS.entries = entries;
     var list = document.getElementById("needs");
     list.replaceChildren();
-    (entries || []).forEach(function (entry) {
+    (fold.dock || []).forEach(function (entry) {
       var item = document.createElement("li");
       item.appendChild(textEl("b", "mono", entry.subject));
       item.appendChild(textEl("div", "", entry.detail));
       list.appendChild(item);
     });
-    var none = document.getElementById("needsNone");
-    none.textContent = entries
-      ? "Nothing needs you"
-      : "Cannot tell what needs you: " + fold.error;
-    none.hidden = !!entries && entries.length > 0;
+    var others = document.getElementById("matters");
+    others.replaceChildren();
+    (NEEDS.matters || []).forEach(function (matter) {
+      (matter.is_owners ? list : others).appendChild(matterItem(matter));
+    });
+    document.getElementById("mattersHead").hidden = others.children.length === 0;
+    var said = list.children.length ? "" : "Nothing needs you";
+    if (!NEEDS.matters) said = "Cannot tell yet all that needs you: whether the run has stopped is not read yet";
+    if (fold.error) said = "Cannot tell what needs you: " + fold.error;
+    sayAt("needsNone", said);
+    sayStatusLine();
+  }
+
+  // Draw the run's matters as the dash sent them in `data`. What cannot be read leaves the last ones.
+  function keepMatters(data) {
+    try {
+      var matters = JSON.parse(data).matters;
+      matters.forEach(matterItem);
+    } catch (err) {
+      return;
+    }
+    NEEDS.matters = matters;
+    keepNeeds(NEEDS.fold);
+  }
+
+  // The status line is the core's, of the moment the slider is at, but for its last word, which the core
+  // says of the record alone: while a matter is the reader's it says that a person is needed.
+  function sayStatusLine() {
+    if (!RUN.line) return;
+    var isNeeded = (NEEDS.matters || []).some(function (matter) {
+      return matter.is_owners;
+    });
+    document.getElementById("statusline").textContent = isNeeded
+      ? RUN.line.replace(/\S+$/, "needs-you")
+      : RUN.line;
   }
 
   function sayStopped(words) {
@@ -632,10 +725,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   function render() {
     var state = callOp("fold_at", { position: STATE.cursor });
-    var statusEl = document.getElementById("statusline");
-    if (statusEl && state && state.statusline) {
-      statusEl.textContent = state.statusline;
-    }
+    if (state.statusline) RUN.line = state.statusline;
+    sayStatusLine();
     if (!state.error) RUN.shown = state.run;
     sayRun();
     renderCursor();
@@ -1555,7 +1646,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       if (STATE.positions.indexOf(wire.position) === -1) {
         // An event sent twice is answered with the moment the slider shows, so only a new one is
         // read; and one the core could not fold is missing from every later fold, so none is.
-        if (NEEDS.entries) keepNeeds(fold);
+        if (!NEEDS.fold.error) keepNeeds(fold);
         STATE.positions.push(wire.position);
         STATE.positions.sort(function (a, b) {
           return a - b;
@@ -1568,6 +1659,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       }
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
+    });
+    source.addEventListener("matters", function (evt) {
+      keepMatters(evt.data);
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:

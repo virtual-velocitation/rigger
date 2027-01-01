@@ -1527,3 +1527,252 @@ fn a_clones_own_run_is_read_from_a_server_without_a_pass_over_its_log() {
         assert!(read < BEFORE, "50 reads had the server read {read} records");
     });
 }
+
+/// A PROJECT'S READ OF EVERY TYPE EXCEPT SOME ON A SERVER ANSWERS AS ITS STREAM READ DOES (spec
+/// 243): given a server two projects share, when one reads every type but the refused ones from a
+/// revision, then it is handed its own stream's other events from there, each whole as the stream
+/// read hands it, a start stored compressed among them; and a record that does not open fails the
+/// read that would hand it over, as a typed read and naming it, and no read that refuses its type or
+/// starts past it. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_projects_read_of_every_type_except_some_on_a_server_answers_as_its_stream_read_does() {
+    use common::fixtures::{a_stored_start, put_on_a_server, test_request, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::eventstore::{Error, META_GROUP};
+    use rigger::spawn::{SpawnEvent, TYPE_SPAWN_REQUESTED};
+    const STARTS: &str = TYPE_SPAWN_REQUESTED;
+    with_kurrentdb(|conn| {
+        let server = Server::open(conn).unwrap();
+        let (ours, theirs) = (Namespaced::new(&server, "p"), Namespaced::new(&server, "q"));
+        let request = test_request("u1", "implement", "implementer", 0, "build it");
+        let appended = [
+            ev("RunNote", "{}").with_meta("k", "v"),
+            request.to_event().unwrap(),
+            ev("DecisionMade", r#"{"id":"d-p"}"#).with_meta(META_GROUP, "g"),
+            ev("RunNote", r#"{"n":3}"#),
+        ];
+        for event in &appended {
+            for store in [&ours, &theirs] {
+                let one = std::slice::from_ref(event);
+                store.append(STREAM, ExpectedRevision::Any, one).unwrap();
+            }
+        }
+        let stream_from = |from| ours.read_stream(STREAM, from, Direction::Forward);
+        let typed = |from, refused: &[&str]| {
+            ours.read_stream_typed(STREAM, from, TypeSelection::Except(refused))
+        };
+        let whole = stream_from(0).unwrap();
+        let as_appended = whole.iter().map(|e| (&e.type_, &e.data, &e.meta));
+        assert!(as_appended.eq(appended.iter().map(|e| (&e.type_, &e.data, &e.meta))));
+
+        // (from, the types refused, the revisions handed over)
+        type Row<'a> = (i64, &'a [&'a str], &'a [usize]);
+        let rows: [Row; 8] = [
+            (-1, &[], &[0, 1, 2, 3]),
+            (0, &[], &[0, 1, 2, 3]),
+            (1, &[], &[1, 2, 3]),
+            (3, &[], &[3]),
+            (4, &[], &[]),
+            (0, &[STARTS], &[0, 2, 3]),
+            (1, &["RunNote", "DecisionMade"], &[1]),
+            (0, &["RunNote", "DecisionMade", STARTS], &[]),
+        ];
+        for (from, refused, revisions) in rows {
+            let expected: Vec<Event> = revisions.iter().map(|&r| whole[r].clone()).collect();
+            let read = typed(from, refused).unwrap();
+            assert_eq!(read, expected, "from {from} but {refused:?}");
+        }
+
+        // A start whose stored bytes are no frame, though its envelope says they are.
+        let id = uuid::Uuid::new_v4();
+        let damaged = a_stored_start(id, b"{}".to_vec(), br#"{"zstd":true}"#.to_vec());
+        put_on_a_server(conn, Namespaced::scoped_name("p", STREAM), vec![damaged]);
+        let after = [ev("RunNote", r#"{"n":5}"#)];
+        ours.append(STREAM, ExpectedRevision::Any, &after).unwrap();
+        let after = stream_from(5).unwrap();
+        assert_eq!(after.len(), 1);
+
+        let Err(Error::Backend(said)) = stream_from(4) else {
+            panic!("the stream read must fail on the damaged start")
+        };
+        assert!(said.contains(&id.to_string()), "{said}");
+        let as_typed = said.replacen("kurrentdb: read stream: ", "kurrentdb: read typed: ", 1);
+        assert_ne!(as_typed, said, "the stream read names its own step");
+        for from in [0, 4] {
+            let Err(Error::Backend(typed_said)) = typed(from, &[]) else {
+                panic!("the read from {from} must fail on the damaged start")
+            };
+            assert_eq!(typed_said, as_typed, "from {from}");
+        }
+        assert_eq!(typed(5, &[]).unwrap(), after);
+        let mut others: Vec<Event> = [0, 2, 3].map(|r| whole[r].clone()).to_vec();
+        others.extend(after);
+        assert_eq!(typed(0, &[STARTS]).unwrap(), others);
+    });
+}
+
+/// A PROJECT'S READS OF NAMED TYPES ON A SERVER ANSWER AS ITS STREAM READ DOES, AND COST NO PASS OVER IT
+/// (spec 243): given a server two projects share, whose logs grow by 150 records at a time as an older
+/// rigger writes them, when two stores read one project's records by type at once after each growth, then
+/// they and every later read by type, by record id and of the questions are handed that project's own
+/// records, whole and once; a read after them passes over fewer than 100 records; and nothing but records
+/// is read off the log, whose next append lands on the stream's own end. It needs a container runtime,
+/// and is skipped with a notice where there is none.
+#[test]
+fn a_projects_reads_of_named_types_on_a_server_answer_as_its_stream_read_does_at_no_pass_over_it() {
+    use common::fixtures::{records_the_server_read, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    const GROWN: usize = 150;
+    with_kurrentdb(|conn| {
+        let (server, beside) = (Server::open(conn).unwrap(), Server::open(conn).unwrap());
+        let ours = Namespaced::new(&server, "p");
+        let theirs = Namespaced::new(&server, "q");
+        let question = asking_about("twice", "specs/x.md");
+        let grown: Vec<Event> = (0..GROWN)
+            .map(|n| match n % 30 {
+                3 => ev("DecisionMade", &question.to_string()),
+                13 => ev("DecisionMade", &numbered_decision(n).to_string()),
+                23 => ev("LessonLearned", r#"{"id":"twice"}"#),
+                _ => ev("RunNote", &format!(r#"{{"id":"twice","n":{n}}}"#)),
+            })
+            .collect();
+        let typed = |store: &Server, from, types: &[&str]| {
+            let store = Namespaced::new(store, "p");
+            let read = store.read_stream_typed(STREAM, from, TypeSelection::Only(types));
+            read.unwrap()
+        };
+
+        for growth in 0..3 {
+            let end = (growth * GROWN) as i64;
+            for store in [&ours, &theirs] {
+                let at_its_end = match growth {
+                    0 => ExpectedRevision::NoStream,
+                    _ => ExpectedRevision::Exact(end - 1),
+                };
+                store.append(STREAM, at_its_end, &grown).unwrap();
+            }
+            let whole = ours.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            assert_eq!(whole.len(), (growth + 1) * GROWN, "growth {growth}");
+            let cut = |from: i64, types: &[&str]| -> Vec<Event> {
+                let asked = |e: &&Event| e.revision >= from && types.contains(&&e.type_[..]);
+                whole.iter().filter(asked).cloned().collect()
+            };
+
+            // Both pass over more than 100 records that no link names yet.
+            let later = end + 20;
+            let (first, second) = std::thread::scope(|scope| {
+                let second = scope.spawn(|| typed(&beside, later, &["LessonLearned"]));
+                let first = typed(&server, 0, &["DecisionMade"]);
+                (first, second.join().unwrap())
+            });
+            assert_eq!(first, cut(0, &["DecisionMade"]), "growth {growth}");
+            assert_eq!(second, cut(later, &["LessonLearned"]), "growth {growth}");
+
+            let last = whole.len() as i64 - 1;
+            for types in [&["DecisionMade"][..], &["LessonLearned", "DecisionMade"]] {
+                for from in [0, 3, 4, end - 1, end, end + 1, later, last, last + 1] {
+                    let read = typed(&server, from, types);
+                    assert_eq!(read, cut(from, types), "growth {growth}: {types:?}, {from}");
+                }
+            }
+            let carried = ["DecisionMade", "LessonLearned"];
+            let held = ours.read_by_record_id(STREAM, &carried, "twice").unwrap();
+            let mut of_id = cut(0, &carried);
+            of_id.retain(|e| payload_ids(std::slice::from_ref(e)) == ["twice"]);
+            assert_eq!(of_id.len(), (growth + 1) * 10, "premise");
+            assert_eq!(held, of_id, "growth {growth}: by record id");
+            of_id.retain(|e| e.type_ == "DecisionMade");
+            let questions = ours.read_question_records(STREAM).unwrap();
+            assert_eq!(questions, of_id, "growth {growth}: the questions");
+
+            let before = records_the_server_read(conn);
+            assert_eq!(typed(&beside, 0, &["NeverRecorded"]), []);
+            let passed = records_the_server_read(conn) - before;
+            assert!(
+                passed < 100,
+                "growth {growth}: {passed} records read for none"
+            );
+
+            let forward = Direction::Forward;
+            let log = ours.read_all(0, forward, &Filter::default()).unwrap();
+            assert_eq!(log, whole, "growth {growth}: the project's log");
+            let all = server.read_all(0, forward, &Filter::default()).unwrap();
+            assert_eq!(all.len(), 2 * whole.len(), "growth {growth}: the log");
+        }
+    });
+}
+
+/// A PROJECT'S LOOKUP OF A TYPE'S NEWEST RECORD ON A SERVER LINKS FOR EVERY READER AFTER IT (spec 243):
+/// given a server two projects share, each with 150 records as an older rigger writes them, when one
+/// looks up a type it never recorded and then another store asks, then each lookup answers that project's
+/// own newest record and none of another's, before what the first one linked and after it, the lookups
+/// that follow together pass over fewer than 100 records, and a read by type is answered from those
+/// links. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_projects_lookup_of_a_types_newest_record_on_a_server_links_for_every_reader_after_it() {
+    use common::fixtures::{records_the_server_read, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    with_kurrentdb(|conn| {
+        let (server, after) = (Server::open(conn).unwrap(), Server::open(conn).unwrap());
+        let (ours, theirs) = (Namespaced::new(&server, "p"), Namespaced::new(&server, "q"));
+        let grown = |named: [(usize, &str); 2]| -> Vec<Event> {
+            let mut records = vec![ev("RunNote", "{}"); 150];
+            for (at, type_) in named {
+                records[at] = ev(type_, "{}");
+            }
+            records
+        };
+        for (store, named) in [
+            (&ours, [(0, "Rare"), (50, "LessonLearned")]),
+            (&theirs, [(100, "Rare"), (120, "OnlyTheirs")]),
+        ] {
+            let records = grown(named);
+            store
+                .append(STREAM, ExpectedRevision::NoStream, &records)
+                .unwrap();
+        }
+
+        assert_eq!(ours.last_position(STREAM, "NeverRecorded").unwrap(), None);
+
+        let later = Namespaced::new(&after, "p");
+        let before = records_the_server_read(conn);
+        for (type_, newest) in [
+            ("Rare", Some(0)),
+            ("LessonLearned", Some(50)),
+            ("RunNote", Some(149)),
+            ("OnlyTheirs", None),
+            ("NeverRecorded", None),
+        ] {
+            assert_eq!(
+                later.last_position(STREAM, type_).unwrap(),
+                newest,
+                "{type_}"
+            );
+        }
+        let passed = records_the_server_read(conn) - before;
+        assert!(passed < 100, "5 lookups passed over {passed} records");
+
+        let named = TypeSelection::Only(&["Rare", "LessonLearned"]);
+        let read = later.read_stream_typed(STREAM, 0, named).unwrap();
+        let revisions: Vec<i64> = read.iter().map(|e| e.revision).collect();
+        assert_eq!(revisions, [0, 50]);
+
+        let past = [ev("LessonLearned", "{}"), ev("RunNote", "{}")];
+        ours.append(STREAM, ExpectedRevision::Exact(149), &past)
+            .unwrap();
+        for (store, type_, newest) in [
+            (&ours, "LessonLearned", Some(150)),
+            (&ours, "Rare", Some(0)),
+            (&theirs, "Rare", Some(100)),
+            (&theirs, "OnlyTheirs", Some(120)),
+            (&theirs, "LessonLearned", None),
+        ] {
+            assert_eq!(
+                store.last_position(STREAM, type_).unwrap(),
+                newest,
+                "{type_}"
+            );
+        }
+        assert_eq!(ours.last_position("never-written", "Rare").unwrap(), None);
+    });
+}

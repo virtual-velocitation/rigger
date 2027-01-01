@@ -50,7 +50,8 @@ pub const RIGGER_GROUND_TESTS: &str = RIGGER_GRAPH_TESTS;
 
 /// CONTRACT: the `rigger_graph` description the spawn-bound and lookup surfaces share. It names
 /// the tool's three forms and their arguments, the CLI form each is the same as, the sections a
-/// `lookup` reply carries and the tree it answers from.
+/// `lookup` reply carries, what a `show` of a file adds, by what names one reads the parts of the project
+/// and the tree it answers from.
 pub const RIGGER_GRAPH: &str =
     "Three lookups in one tool; pass exactly one of `lookup`, `show` or \
 `around`. `lookup` <term>... answers each term from three sources in one reply, each section \
@@ -66,7 +67,9 @@ answers from your own working tree: the graph takes each file that differs there
 commit it was built at from your tree, and the label heading the section says so; a tree that \
 cannot be compared withholds every graph hit and counts them in the label. Same as `rigger graph --lookup <term>...`. `show` \
 <entity> gives its definition site, or for a name no entity carries the names it is nearest \
-to (same as `rigger graph --show <entity>`); `around` \
+to; of a file's path its `account` says what the file is for, who wrote that, who reviewed it and how many changes reached the file since, or that \
+it is not recorded, with the `group` and the `concepts` it is in, and a `show` of either by its id, or of `.`, \
+the system, says what that is for (same as `rigger graph --show <entity>`); `around` \
 <file|entity> (optionally `depth`) its structural neighborhood (same as `rigger graph --around \
 <file|entity> --depth <n>`). Worked examples - who calls <name>: pass `around` <name>; where is \
 <name> defined: pass `show` <name>.";

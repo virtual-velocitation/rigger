@@ -5,41 +5,59 @@
 //! built dash sends of a real project; and for what is said when the list cannot be told or the page
 //! has stopped updating. An open question about the run's spec (spec 231) is read on the page over
 //! the core the dash serves, with its status line, beside `rigger status` and its `--line` form; and so is one
-//! the owner does not know the answer to (spec 241, criterion 2). The served styles are read for a narrow window.
+//! the owner does not know the answer to (spec 241, criterion 2). What has stopped or finished in the run
+//! (spec 322) is read on the page from the frames the built dash streams of it, beside what `rigger status
+//! --json` carries. The served styles are read for a narrow window.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
-    append_whole_events, claimed_text, clone_at, emit_decision, handed_text, question_line,
-    question_lines, recorded_at, rigger_file, run_rigger_envs_ok, run_rigger_ok, scoped_run_stream,
-    seed_run_events, start_run, temp_store_project, the_owners_since, this_host, typed, typed_now,
-    HostsRecord,
+    a_silent_agent, append_whole_events, backdate_store_file_by, beside_the_agents, claimed_text,
+    clone_at, current_run_progress_events, dash_with, emit_decision, handed_text, plant_marker,
+    question_line, question_lines, read_run_events, ready_to_merge, recorded_at, rigger_file,
+    run_rigger_envs_ok, run_rigger_ok, scoped_run_stream, seed_a_finished_run,
+    seed_a_supervisor_beat, seed_on_the_run, seed_released_hold, seed_run_events, start_run,
+    temp_store_project, the_owners_since, this_host, typed, typed_now, HostsRecord, FINISHED_ITEM,
 };
 use common::fixtures::{
-    a_harm, a_question, answering, asking_about, at, claiming, handing_over, insert_aged_rows,
-    on_piece, raising, stamped, waiting_on, what_an_answer_does, OF_B,
+    a_harm, a_question, add_origin_main, answering, asking_about, at, claiming,
+    git_ok_with_identity, handing_over, insert_aged_rows, landed_by_hand, on_piece, raising,
+    requested_spawn, stamped, temp_git_project_with_commit, waiting_on, what_an_answer_does,
+    write_file, OF_B,
 };
-use common::served::{open_stream, page_blocks, read_frame, served_console_body};
+use common::served::{next_record, open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
 use rigger::console::{self, VIEWS};
 use rigger::contextgraph::{META_ACTOR, TYPE_DECISION_MADE};
 use rigger::eventstore::{utc, Event};
 use rigger::ledger::{
-    AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
+    self, AttentionEntry, HandOver, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STARTED,
 };
+use rigger::liveness;
+use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
+use rigger::operator_lines::{a_start_sets_it_going, NOTHING_NEEDS_YOU, STATUS_SETS_IT_GOING};
+use rigger::progress::TYPE_SUPERVISOR_BEAT;
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::META_SPAWN;
 use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The driver's `needs`, which fails unless the dock lists just `listed`, each entry's piece and
 /// words joined as `rigger status` joins them, says `said` in the list's place and `stopped` of the
-/// page's updating, null where it says nothing; and `record`, which streams one event.
+/// page's updating, null where it says nothing; `record`, which streams one event; `tell`, which
+/// streams the run's matters as `data` holds them; and `drawn`, the values each matter in `list`
+/// carries. Each stream opens with `opensWith`, that the run has no matter, or with nothing for null.
 const NEEDS: &str = r#"
+let opensWith = '{"matters":[]}';
+const listening = EventSource.prototype.addEventListener;
+EventSource.prototype.addEventListener = function(type, told){ listening.call(this, type, told);
+  if (type === "matters" && opensWith !== null) Promise.resolve(opensWith).then(function(data){ told({ data: data }); }); };
+const tell = function(data){ source.on.matters({ data: data }); };
 const place = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== null) throw new Error("no place beside every view: " + id); return e; };
 const words = function(id){ return place(id).hidden ? null : place(id).textContent; };
@@ -47,7 +65,24 @@ const needs = function(listed, said, stopped, when){
   same([place("dock").hidden, place("needs").kids.map(function(li){ return texts(li).join(": "); }), words("needsNone"), words("needsStopped")],
     [false, listed, said, stopped], when); };
 const record = function(event){ source.on.event({ data: JSON.stringify(event) }); };
+const entries = function(list){ return place(list).kids.filter(function(li){ return li.getAttribute("data-kind") !== null; }); };
+const drawn = function(list){ return entries(list).map(function(li){
+  return ["kind", "since", "who", "owners-at", "allowed-time", "of-project"].map(function(value){ return li.getAttribute("data-" + value); }); }); };
 "#;
+
+/// The values the page's entry of `matter`, as `--json` carries it, is to carry.
+fn values_of(matter: &Value) -> Value {
+    let keys = [
+        "kind",
+        "since",
+        "who",
+        "owners_at",
+        "allowed_time",
+        "of_project",
+    ];
+    let text = |value: &Value| value.as_str().map_or(value.to_string(), str::to_string);
+    json!(keys.map(|key| text(&matter[key])))
+}
 
 /// The driver's `CORE` answering as the served core does over `FOLDS`, the dock after each position
 /// from 0 on: at the head it holds for a reset or a new record, at the moment asked for otherwise,
@@ -74,8 +109,10 @@ fn needs_you_of_status(root: &Path) -> Vec<String> {
 /// list that names something.
 fn as_status_and_page_say(needs: &[String]) -> (Vec<String>, Value) {
     if needs.is_empty() {
-        let nothing = "Nothing needs a human right now. Walk away - you will be tapped.";
-        return (vec![nothing.to_string()], json!("Nothing needs you"));
+        return (
+            vec![NOTHING_NEEDS_YOU.to_string()],
+            json!("Nothing needs you"),
+        );
     }
     (needs.to_vec(), Value::Null)
 }
@@ -102,16 +139,6 @@ fn folds_of(snapshot: &Value) -> Value {
         json!([position.unwrap_or(&json!(0)), dock.entries()])
     };
     (0..=run.len()).map(after).collect()
-}
-
-/// The next record the dash sends on `stream`.
-fn next_record(stream: &mut impl BufRead) -> Value {
-    loop {
-        let frame = read_frame(stream).expect("the dash streams the record");
-        if frame.event == "event" {
-            return serde_json::from_str(&frame.data).unwrap();
-        }
-    }
 }
 
 /// Run `drive` over [`NEEDS`] and [`CORE_OVER_FOLDS`] against the console page handed the snapshot
@@ -319,12 +346,13 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
         record(root);
         let (listed, said) = as_status_and_page_say(&needs);
         assert_eq!(needs_you_of_status(root), listed, "{step}: rigger status");
-        let event = next_record(&mut stream);
+        let event = next_record(&mut stream).data;
         drive += &format!(
             "record({event}); needs({}, {said}, null, {});\n",
             json!(needs),
             json!(step),
         );
+        let event = serde_json::from_str(&event).unwrap();
         recorded["events"].as_array_mut().unwrap().push(event);
     }
     drive_over_the_snapshot(
@@ -598,7 +626,7 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
             same(saidBy(["statusline"]), {}, "back before the answer");
             "#,
             page_says(&open, "open"),
-            next_record(&mut stream),
+            next_record(&mut stream).data,
             page_says(&answered, "answered"),
             json!([open.1]),
         );
@@ -710,6 +738,423 @@ fn a_page_that_stopped_updating_says_since_when_until_the_stream_is_open_again()
         let drive = format!("{opening}{drive}");
         drive_page("", "America/New_York", true, &drive, case);
     }
+}
+
+/// The next word of the run's matters the dash sends on `stream`, or `None` where it sends another
+/// record first, or says for longer than any here waits only that it is open.
+fn next_matters(stream: &mut impl BufRead) -> Option<String> {
+    let waited = Instant::now() + Duration::from_secs(30);
+    let frames = std::iter::from_fn(|| read_frame(stream));
+    let mut frames = frames.take_while(|_| Instant::now() < waited);
+    let frame = frames.find(|frame| frame.event != "heartbeat")?;
+    (frame.event == "matters").then_some(frame.data)
+}
+
+/// How often a dash that looks at a run's matters anew is asked to: often enough for a test to wait for.
+const QUICK: [(&str, &str); 2] = [
+    ("RIGGER_DASH_STREAM_LIVENESS_MS", "50"),
+    ("RIGGER_DASH_STREAM_HEARTBEAT_MS", "500"),
+];
+
+/// A RUN THAT STOPPED IS ON THE PAGE, LIVE (spec 322): given a run whose driver is gone with an agent
+/// at work, held and released since its last beat, in a project whose `allowed_time` is not rigger's
+/// number, WHEN its console is open as that time and the time held run out, THEN with no record
+/// streamed the matter goes from a list of its own, beside "Nothing needs you", into what needs the
+/// reader, on every view and wherever the slider is, and the status line's word from the run's own to
+/// the one for a person; AND it carries the values `rigger status --json` does, with what to run.
+#[test]
+fn a_stopped_runs_matter_moves_into_what_needs_you_once_its_time_runs_out() {
+    const AGENT: &str = "u/implementer#0";
+    const SPEC: &str = "specs/x.md";
+    let allowed = Duration::from_secs(600);
+    // How long before its moment the page is opened: time enough for a busy machine to open it.
+    let before = Duration::from_secs(8);
+    let held = Duration::from_secs(120);
+
+    let project = temp_store_project();
+    let root = project.path();
+    let workflow = format!("defaults:\n  allowed_time: {}\n", allowed.as_secs());
+    write_file(&root.join(".rigger/workflow.yml"), workflow.as_bytes());
+    start_run(root, "r1", SPEC);
+    seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
+    seed_on_the_run(root, requested_spawn(AGENT));
+    let ago = allowed + held - before;
+    backdate_store_file_by(root, "events.db", ago + Duration::from_secs(60));
+    seed_released_hold(root, 60 + held.as_secs(), 60);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    seed_a_supervisor_beat(root);
+    backdate_store_file_by(root, "progress.db", ago);
+    let mut stream = open_stream(served.parse().unwrap(), snapshot["head"].as_u64().unwrap());
+    let apart = next_matters(&mut stream).expect("the matters as the page connects");
+    let yours = next_matters(&mut stream).expect("no record before its time runs out");
+
+    let beats = current_run_progress_events(root, TYPE_SUPERVISOR_BEAT);
+    let since = *liveness::beat_times(&beats).last().unwrap();
+    let events = read_run_events(root);
+    let hold = liveness::hold_intervals(&events, since)[0];
+    let stood = hold.end.duration_since(hold.start).unwrap();
+    assert_eq!(stood.as_secs(), held.as_secs(), "premise: it was held");
+    let matter = |is_owners| {
+        let owners_at = since + allowed + stood;
+        a_silent_agent(
+            AGENT,
+            since,
+            owners_at,
+            is_owners,
+            a_start_sets_it_going(SPEC),
+        )
+        .json()
+    };
+    let sent = |frame: &str| serde_json::from_str::<Value>(frame).unwrap();
+    assert_eq!(sent(&apart), json!({"matters": [matter(false)]}), "before");
+    assert_eq!(sent(&yours), json!({"matters": [matter(true)]}), "after");
+    assert_eq!(beside_the_agents(root), [matter(true)], "--json");
+
+    let folded = console::fold(&events, 0, root).unwrap().statusline;
+    let escalated = Event::new(TYPE_UNIT_ESCALATED, br#"{"id":"u"}"#.to_vec());
+    let needing = console::fold(&[escalated], 0, root).unwrap();
+    let word = |line: &str| line.rsplit(' ').next().unwrap().to_string();
+    let calls = folded.replace(&word(&folded), &word(&needing.statusline));
+    assert_ne!(calls, folded, "premise: the record alone needs nobody");
+    let drive = format!(
+        r#"
+        await settle();
+        const every = function(said, needed, others, line, when){{
+          const views = function(where){{ for (const view of {views}) {{ tab(view);
+            same([words("needsNone"), drawn("needs"), drawn("matters"), saidBy(["statusline"])],
+              [said, needed, others, [line]], view + ", " + where + when); }} }};
+          slide({head}); views("live, "); slide(SNAPSHOT.events[1].position); views("stepped back, "); }};
+        const MATTER = {values}, TOLD = {told};
+        every("Nothing needs you", [], [MATTER], {folded}, "before its time");
+        tell({yours});
+        every(null, [MATTER], [], {calls}, "after it");
+        same(entries("needs").map(texts)[0].filter(function(text){{ return TOLD.includes(text); }}), TOLD, "what to run");
+        "#,
+        views = json!(VIEWS.map(|(view, _)| view)),
+        head = snapshot["head"],
+        values = values_of(&matter(true)),
+        told = matter(true)["commands"],
+        folded = json!(folded),
+        calls = json!(calls),
+        yours = json!(yours),
+    );
+    let drive = over_the_served_core(state.path(), &drive);
+    let drive = format!(
+        "{NEEDS} opensWith = {}; Object.assign(SNAPSHOT, {snapshot}); {drive}",
+        json!(apart)
+    );
+    // The harness holds the driver between backticks, and a command of a matter names one.
+    let drive = drive.replace('`', "\\u0060");
+    drive_page("", "UTC", true, &drive, "a stopped run is on the page");
+}
+
+/// FINISHED WORK IS ON THE PAGE UNTIL IT IS MERGED (spec 322): given a finished run whose work is not
+/// on its base, in a repository with no remote, WHEN its console is open, THEN the page carries the
+/// matter `rigger status --json` does, ready to merge, with its commands and its caution, apart until
+/// rigger's own long time has run out and under what needs the reader from then on; AND once those
+/// commands are run, the dash streams that the run has no matter.
+#[test]
+fn a_finished_runs_work_is_ready_to_merge_on_the_page_until_it_is_merged() {
+    let long = rigger::watch::DEAD_DRIVER_QUIET_BOUND;
+    for (aged, is_owners) in [(Duration::ZERO, false), (long, true)] {
+        let project = temp_git_project_with_commit();
+        let root = project.path();
+        git_ok_with_identity(root, &["branch", "-M", "main"]);
+        seed_a_finished_run(root, "main");
+        backdate_store_file_by(root, "events.db", aged);
+        let events = read_run_events(root);
+        let release = ledger::project(&events).unwrap();
+        let release = release
+            .release_ready(FINISHED_ITEM, "main", || Some(HandOver::Merge), || None)
+            .unwrap();
+        let commands = release.pr_command.lines().map(str::to_string).collect();
+        let matter = ready_to_merge(&events, is_owners, commands).json();
+        assert_eq!(
+            json!(beside_the_agents(root)),
+            json!([matter]),
+            "{is_owners}"
+        );
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_with(root, state.path(), &QUICK);
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let mut stream = open_stream(served.parse().unwrap(), snapshot["head"].as_u64().unwrap());
+        let told = next_matters(&mut stream).expect("the matters as the page connects");
+        let sent: Value = serde_json::from_str(&told).unwrap();
+        assert_eq!(sent, json!({"matters": [matter]}), "{is_owners}");
+
+        let (list, other) = match is_owners {
+            true => ("needs", "matters"),
+            false => ("matters", "needs"),
+        };
+        let drive = format!(
+            r#"
+            await settle();
+            same([drawn("{list}"), drawn("{other}")], [[{values}], []], "where it stands");
+            const said = entries("{list}").map(texts)[0];
+            same([{commands}, {caution}].map(function(text){{ return said.includes(text); }}), [true, true], "what to run and the caution");
+            "#,
+            values = values_of(&matter),
+            commands = json!(release.pr_command),
+            caution = json!(MERGED_IN_ALTERED_FORM),
+        );
+        let drive = format!("opensWith = {}; {drive}", json!(told));
+        drive_over_the_snapshot(
+            &snapshot,
+            &folds_of(&snapshot),
+            &drive,
+            "finished work is on the page",
+        );
+
+        git_ok_with_identity(root, &["merge", "-q", FINISHED_ITEM]);
+        let merged = next_matters(&mut stream).expect("no record of the merge");
+        assert_eq!(merged, r#"{"matters":[]}"#, "{is_owners}: merged");
+    }
+}
+
+/// The matters in the next word of them the dash sends on `stream`, whatever else it says between.
+fn matters_said(stream: &mut impl BufRead) -> Value {
+    let waited = Instant::now() + Duration::from_secs(30);
+    let frames = std::iter::from_fn(|| read_frame(stream));
+    let mut frames = frames.take_while(|_| Instant::now() < waited);
+    let said = frames.find(|frame| frame.event == "matters");
+    let said = said.expect("the dash says what the run's matters are now");
+    serde_json::from_str::<Value>(&said.data).unwrap()["matters"].take()
+}
+
+/// WHAT THE DASH READS OF A STOPPED RUN IS WHAT `rigger status` READS (spec 322): given a console open
+/// over a run whose driver is gone with an agent at work, after a run it replaced that stopped the same
+/// way, THEN the stream names the current run's agent alone; AND WHEN that agent's marker is touched,
+/// THEN the matter runs from that touch and is no longer the owner's; AND WHEN a dead driver's record
+/// is in the step lock's file, THEN `rigger status` is what to run; AND WHEN a driver beats again, THEN
+/// there is no matter; each time as `rigger status --json` says.
+#[test]
+fn the_stream_reads_the_markers_the_drivers_record_and_the_beats_of_the_current_run() {
+    const AGENT: &str = "u/implementer#0";
+    const SPEC: &str = "specs/x.md";
+    let allowed = Duration::from_secs(600);
+    let project = temp_store_project();
+    let root = project.path();
+    let workflow = format!("defaults:\n  allowed_time: {}\n", allowed.as_secs());
+    write_file(&root.join(".rigger/workflow.yml"), workflow.as_bytes());
+    start_run(root, "r0", "specs/old.md");
+    seed_on_the_run(root, requested_spawn("old/implementer#0"));
+    start_run(root, "r1", SPEC);
+    seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
+    seed_on_the_run(root, requested_spawn(AGENT));
+    seed_a_supervisor_beat(root);
+    backdate_store_file_by(root, "events.db", Duration::from_secs(960));
+    backdate_store_file_by(root, "progress.db", Duration::from_secs(900));
+    let beats = current_run_progress_events(root, TYPE_SUPERVISOR_BEAT);
+    let last_beat = *liveness::beat_times(&beats).last().unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let mut says = |matters: Vec<Matter>, when: &str| {
+        let matters: Vec<Value> = matters.iter().map(Matter::json).collect();
+        assert_eq!(matters_said(&mut stream), json!(matters), "{when}");
+        assert_eq!(beside_the_agents(root), matters, "{when}: --json");
+    };
+    let silent = |since, is_owners, way_on: &str| {
+        vec![a_silent_agent(
+            AGENT,
+            since,
+            since + allowed,
+            is_owners,
+            way_on.to_string(),
+        )]
+    };
+    let started_by = a_start_sets_it_going(SPEC);
+    says(silent(last_beat, true, &started_by), "by its last beat");
+
+    let scratch = common::default_scratch_root(root);
+    let marker = liveness::marker_path(scratch.to_str().unwrap(), "r1", AGENT).unwrap();
+    // Written whole beside its place, so that no reading meets it before it has its age.
+    let aside = root.join("marker");
+    plant_marker(&aside, 300);
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::rename(&aside, &marker).unwrap();
+    let touched = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    says(silent(touched, false, &started_by), "by its agent's marker");
+
+    write_file(&root.join(".rigger/step.lock"), b"{}");
+    says(
+        silent(touched, false, STATUS_SETS_IT_GOING),
+        "a driver's record",
+    );
+
+    seed_a_supervisor_beat(root);
+    says(vec![], "a driver is there");
+}
+
+/// FINISHED WORK HANDED OVER BY A PULL REQUEST IS SAID ONCE ITS BASE IS FETCHED (spec 322): given a
+/// console open over a finished run whose base was last fetched before it finished, THEN the stream says
+/// the run has no matter; AND once the base is fetched, that it is ready to merge by the commands of
+/// that hand-over; AND once a person records that it landed, which git does not show, that it has none
+/// again; each time as `rigger status --json` says.
+#[test]
+fn the_stream_says_a_pull_request_is_ready_once_fetched_and_until_its_landing_is_on_record() {
+    const BASE: &str = "origin/main";
+    let project = temp_git_project_with_commit();
+    let bare = tempfile::tempdir().unwrap();
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    add_origin_main(root, bare.path());
+    seed_a_finished_run(root, BASE);
+    let events = read_run_events(root);
+    let release = ledger::project(&events).unwrap();
+    let release = release
+        .release_ready(FINISHED_ITEM, BASE, || Some(HandOver::PullRequest), || None)
+        .unwrap();
+    let commands = release.pr_command.lines().map(str::to_string).collect();
+    let ready = ready_to_merge(&events, false, commands).json();
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let mut says = |matters: &[Value], when: &str| {
+        assert_eq!(matters_said(&mut stream), json!(matters), "{when}");
+        assert_eq!(beside_the_agents(root), matters, "{when}: --json");
+    };
+    says(&[], "not fetched");
+    git_ok_with_identity(root, &["fetch", "-q", "origin"]);
+    says(&[ready], "fetched");
+    seed_on_the_run(root, landed_by_hand("r1", BASE));
+    says(&[], "its landing on record");
+}
+
+/// THE DOCK SHOWS THE CURRENT RUN'S MATTERS WHICHEVER RUN IS OPEN (spec 322): given a page opened at a
+/// run of the project, WHEN the dash says what the matters are, THEN the dock shows them, and still does
+/// as another run is opened and as none is.
+#[test]
+fn a_runs_matters_stand_in_the_dock_whichever_run_is_open() {
+    let silent = |agent: &str, is_owners| {
+        a_silent_agent(agent, at(60), at(120), is_owners, "go".to_string()).json()
+    };
+    let (yours, other) = (silent("u/a#0", true), silent("u/b#0", false));
+    let drive = format!(
+        r##"{NEEDS}
+        await settle(); tell({told});
+        const shown = function(when){{
+          same([words("needsNone"), drawn("needs"), drawn("matters")], [null, [{yours}], [{other}]], when); }};
+        shown("a run is open");
+        for (const hash of ["#/brief/r2", "#/brief"]) {{ location.hash = hash; await settle(); shown(hash); }}
+        "##,
+        told = json!(json!({"matters": [yours, other]}).to_string()),
+        yours = values_of(&yours),
+        other = values_of(&other),
+    );
+    drive_page(
+        "#/brief/r1",
+        "UTC",
+        true,
+        &drive,
+        "the dock whichever run is open",
+    );
+}
+
+/// WHAT IS DRAWN OF A RUN'S MATTERS (spec 322): given a page whose run was read and whose dash has sent
+/// no word of its matters, THEN it does not say that nothing needs its reader, whether or not its fold
+/// lists something; AND WHEN matters of every kind are streamed, THEN each that is the owner's stands
+/// after what the fold lists and each other one in a list of its own, in the order sent, its times in
+/// the reader's zone, and no two that differ in who has them, in whose number the time is or in being
+/// the owner's read alike; AND a word of them that cannot be read, and a new fold, leave them as they
+/// were; AND once there is none, the page says that nothing needs its reader.
+#[test]
+fn a_runs_matters_are_drawn_as_last_read_after_what_its_fold_lists() {
+    let matter = |kind, about, who, of_project, is_owners| Matter {
+        kind,
+        about,
+        since: at(1_767_310_200),
+        who,
+        due: Due {
+            at: at(1_767_319_200),
+            length: Length::Long,
+            of_project,
+            is_owners,
+        },
+        commands: vec![],
+        caution: None,
+    };
+    let (rigger, nobody) = (Who::Rigger, Who::NobodyYet);
+    let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let gates = || About::Gates(named(&["gate-a", "gate-b"]));
+    let sent = [
+        matter(Kind::GateFailed, gates(), rigger, false, false),
+        matter(Kind::GateFailed, gates(), nobody, false, false),
+        matter(Kind::GateFailed, gates(), nobody, true, false),
+        matter(Kind::GateFailed, gates(), nobody, true, true),
+        matter(
+            Kind::NoSignOfLife,
+            About::Agents(named(&["u/implementer#0"])),
+            nobody,
+            true,
+            true,
+        ),
+        matter(Kind::NothingMoving, gates(), rigger, true, true),
+        matter(Kind::NothingMoving, About::Run, rigger, true, false),
+        matter(Kind::NothingMoving, About::Run, nobody, true, false),
+        matter(
+            Kind::NothingMoving,
+            About::Checks("u-1".to_string()),
+            rigger,
+            true,
+            false,
+        ),
+        matter(Kind::ReadyToMerge, About::Run, nobody, true, false),
+    ]
+    .map(|matter| matter.json());
+    let [yours, others] = [true, false].map(|is_owners| {
+        let of = (sent.iter()).filter(|matter| matter["is_owners"] == is_owners);
+        of.map(values_of).collect::<Value>()
+    });
+    let unread = [
+        json!("no JSON"),
+        json!("{}"),
+        json!(r#"{"matters":null}"#),
+        json!(json!({"matters": [sent[0], {"kind": "of no kind"}]}).to_string()),
+        json!(json!({"matters": [{"kind": "gate_failed", "about": "run"}]}).to_string()),
+    ];
+    let drive = format!(
+        r#"{NEEDS} opensWith = null;
+        let dock = [];
+        CORE.fold_reset = CORE.fold_push = function(){{ return {{ dock: dock }}; }};
+        await settle();
+        const cannotTell = words("needsNone"); let position = 6;
+        const refold = function(entries){{ dock = entries; record({{ type: "UnitStarted", position: position++ }}); }};
+        const LISTED = [{{ kind: "escalated", subject: "u-1", detail: "given up" }}];
+        refold(LISTED); same([words("needsNone"), place("needs").kids.length], [cannotTell, 1], "something listed and no word of the matters");
+        refold([]); tell('{{"matters":[]}}');
+        needs([], "Nothing needs you", null, "none of them");
+        same(cannotTell === null || cannotTell === words("needsNone"), false, "it cannot tell before");
+
+        const all = function(when){{
+          same([words("needsNone"), drawn("needs"), drawn("matters")], [null, {yours}, {others}], when); }};
+        tell({told}); all("sent");
+        refold(LISTED); all("beside what the fold lists");
+        same(texts(place("needs").kids[0]), ["u-1", "given up"], "the fold's first");
+        for (const data of {unread}) {{ tell(data); all("unread: " + data); }}
+
+        const drawnAll = entries("needs").concat(entries("matters")).map(function(li){{ return li.textContent; }});
+        same(new Set(drawnAll).size, {count}, "no two read alike");
+        const LOCAL = [1767310200000, 1767319200000].map(function(at){{
+          return new Date(at).toLocaleString("en-US", {{ timeZone: "America/New_York", dateStyle: "medium", timeStyle: "short" }}); }});
+        drawnAll.forEach(function(text){{ same(LOCAL.map(function(time){{ return text.includes(time); }}), [true, true], text); }});
+        const named = function(name){{ return drawnAll.filter(function(text){{ return text.includes(name); }}).length; }};
+        same(["gate-a", "gate-b", "u/implementer#0", "u-1"].map(named), [5, 5, 1, 1], "what each is about");
+
+        tell('{{"matters":[]}}'); refold([]);
+        needs([], "Nothing needs you", null, "none again"); same(drawn("matters"), [], "none again");
+        "#,
+        told = json!(json!({"matters": sent}).to_string()),
+        unread = json!(unread),
+        count = sent.len(),
+    );
+    drive_page("", "America/New_York", true, &drive, "a run's matters");
 }
 
 /// AT EVERY WINDOW WIDTH the place that says what needs a person shows: no style of the page takes

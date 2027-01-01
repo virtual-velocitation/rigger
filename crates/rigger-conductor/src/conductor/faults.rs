@@ -488,8 +488,9 @@ pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &st
     Error(fault_text(
         format!(
             "{INFRA_MARKER}infra: unit {unit:?}'s author session ended without its hand-over line \
-             ({AUTHOR_HANDOVER_LINE}) or the account it owes at attempt {attempt}, past the \
-             failure taxonomy's infra limit, so the step halts and the unit is charged no attempt"
+             ({AUTHOR_HANDOVER_LINE}), the account it owes or an answer about a file it changed at \
+             attempt {attempt}, past the failure taxonomy's infra limit, so the step halts and the \
+             unit is charged no attempt"
         ),
         format!(
             "It ended so {misses} {times}. Each infra-retry mark records what was missing, the \
@@ -597,12 +598,15 @@ impl InfraRetries {
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
 ///   implementer or the sdet-author) that ended without its handover line, or a writer that
-///   recorded no account it owes ([`RunCtx::handover_miss`]), whose rerun continues that session.
+///   recorded no account it owes or left a file it changed with no answer that fits
+///   ([`RunCtx::handover_miss`]), whose rerun continues that session.
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
 ///   (git refusing a checkpoint commit or the merge of the run branch into its worktree, or
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
+/// - [`CAUSE_UNANSWERED`]: the builder changed files in the unit's meeting and had no ask left to answer
+///   for them in (spec 221), so no gate and no reviewer judged them.
 pub(super) const CAUSE_REJECT: &str = ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
@@ -610,6 +614,7 @@ pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
 pub(super) const CAUSE_GIT_REFUSED: &str = "git-refused";
+pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
 
 /// The most characters of a missed hand-over's last line its evidence records.
 pub(super) const HANDOVER_LAST_LINE_CHARS: usize = 200;

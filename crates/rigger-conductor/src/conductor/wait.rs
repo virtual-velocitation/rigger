@@ -312,11 +312,13 @@ fn waited_block(questions: &str, stood: &Stood, says_left: bool) -> String {
 
 impl Stood {
     /// Take in the end of its builder's turn, whose work is what stands since: judged by no review,
-    /// and what git refused of the work before it over.
+    /// and what git refused of the work before it over, as are the files that had no answer: no turn's work
+    /// is taken without one for each (spec 221).
     fn built(&mut self) {
         self.approved = false;
         self.kept = None;
         self.left.refusal.clear();
+        self.left.unanswered.clear();
     }
 
     /// Take in a review's verdict on the work: an approve leaves nothing a review found to repair.

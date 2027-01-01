@@ -1,7 +1,7 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
 //! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! per-spawn liveness markers, the peers side-car, the installed Claude Code hooks and the
-//! supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! per-spawn liveness markers, a run's matters, the peers side-car, the installed Claude Code hooks
+//! and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 /// The session host, which binary it is and how it is started, and the one reader of `claude
@@ -29,6 +29,10 @@ pub mod driver;
 pub mod hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod liveness;
+/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+/// becomes the owner's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod matters;
 /// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
 /// note, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
@@ -93,6 +97,10 @@ mod config_fixtures;
 mod event_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/git.rs"]
+mod git_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/progress_frames.rs"]
 mod progress_frame_fixtures;
 #[cfg(test)]
@@ -107,10 +115,11 @@ mod questions_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
-// The config and spawn fixtures the conductor fixtures name through `super::`.
+// The config, git and spawn fixtures the conductor fixtures name through `super::`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
+    git_fixtures::git_out,
     spawn_fixtures::test_spawn_host,
 };
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]

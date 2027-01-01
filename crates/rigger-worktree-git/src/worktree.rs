@@ -9,8 +9,12 @@ use crate::spawn::SpawnEvent;
 
 pub use rigger_domain::worktree::{Error, StepError};
 
-use rigger_domain::ledger::REVIEW_BRANCHES;
+use rigger_domain::ledger::{names_an_item, REVIEW_BRANCHES};
 use rigger_domain::reply::{escaped_list, normalize_ws};
+use rigger_domain::run::landing::{landed_pieces, Brought, PieceWork};
+use rigger_domain::run::part_accounts::count::{FileLine, Reached};
+use rigger_domain::run::part_accounts::{Changed, MainLine, Named, Renames, Touched};
+use rigger_domain::run::{current_run_base, current_run_base_tip};
 
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1020,6 +1024,27 @@ impl Worktree {
         Ok(git(&self.dir, &["merge-base", &base, to])?
             .trim()
             .to_string())
+    }
+
+    /// Every file this unit leaves changed from where its branch began ([`Self::fork_point`]), sorted by
+    /// path: what its commits changed and what no commit records, an untracked file included. A renamed
+    /// file is given by its path now, as one that was there; a deleted one, and one changed back, not at all.
+    pub fn left_changed(&self) -> Result<Vec<Changed>, Error> {
+        let changes = changed_since(&self.dir, &self.fork_point("HEAD")?)?.into_iter();
+        let left = changes.filter(|(status, _, _)| *status != 'D');
+        Ok(left
+            .map(|(status, _, path)| Changed {
+                path,
+                was_there: status != 'A',
+            })
+            .collect())
+    }
+
+    /// Every path this unit changed by the commit `to` of its branch, from where that began
+    /// ([`Self::fork_point`]): that of a file it deleted among them, and a renamed one's old path and new
+    /// ([`changed_between`]).
+    pub fn changed_by(&self, to: &str) -> Result<std::collections::HashSet<String>, Error> {
+        changed_between(&self.dir, &self.fork_point(to)?, to)
     }
 
     /// Every path the direct diff `from..to` changed, sorted by path, each with its status,
@@ -4858,8 +4883,50 @@ fn step_failed(step: impl std::fmt::Display, answer: impl std::fmt::Display) -> 
     ))
 }
 
+/// What the tree rooted at `dir` holds changed since `commit`, committed or not, untracked files
+/// included ([`diffed`]). It is read through an index of its own, so the tree's stays as it is.
+fn changed_since(dir: &str, commit: &str) -> Result<Vec<(char, Option<String>, String)>, Error> {
+    let scratch = tempfile::tempdir().map_err(|e| step_failed("making a private index", e))?;
+    let tree = staged_tree(dir, &scratch.path().join("index"))?;
+    diffed(dir, commit, &tree)
+}
+
+/// Git finds the renames, whatever limit a user's config sets to the search for them.
+const RENAMES_FOUND: [&str; 2] = ["-M", "-l0"];
+
+/// How what `after` holds differs from what `before` does, two commits or trees of the repository at `dir`,
+/// as [`name_status_entries`] reads it, renames found ([`RENAMES_FOUND`]).
+fn diffed(
+    dir: &str,
+    before: &str,
+    after: &str,
+) -> Result<Vec<(char, Option<String>, String)>, Error> {
+    let [renames, without_limit] = RENAMES_FOUND;
+    let args = [
+        "diff-tree",
+        "-r",
+        renames,
+        without_limit,
+        "--name-status",
+        "-z",
+        before,
+        after,
+        "--",
+    ];
+    name_status_entries(&git(dir, &args)?)
+        .ok_or_else(|| git_failed(&args, "its answer ends inside an entry"))
+}
+
+/// Each file of `changes` ([`diffed`]) that was renamed, by its path before and after.
+fn renames(changes: Vec<(char, Option<String>, String)>) -> Vec<(String, String)> {
+    let renamed = changes.into_iter();
+    renamed
+        .filter_map(|(_, before, after)| Some((before?, after)))
+        .collect()
+}
+
 /// The tree `git add -A` stages over HEAD in the tree rooted at `dir`, written through the index
-/// at `index` rather than the tree's own ([`Worktree::keep_tree_aside`]).
+/// at `index` rather than the tree's own.
 fn staged_tree(dir: &str, index: &std::path::Path) -> Result<String, Error> {
     let with_index = |args: &[&str]| -> Result<String, Error> {
         let mut command = crate::subprocess::git_in(dir).map_err(|e| git_failed(args, e))?;
@@ -5234,7 +5301,7 @@ fn stdin_object_id(dir: &str, options: &[&str], input: &str) -> Result<String, E
 const NO_SUBMODULE_IGNORED: &str = "--ignore-submodules=none";
 
 /// The paths at which the trees `from` and `to` name differ, a renamed file at both its paths.
-fn changed_between(
+pub fn changed_between(
     dir: &str,
     from: &str,
     to: &str,
@@ -5454,7 +5521,6 @@ pub enum Landing {
 /// One landing may read as not there: that of several runs squashed as one, once `base` by a change
 /// of its own came to hold what the last began with.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Landing, Error> {
-    use std::collections::HashSet;
     let there = |yes| match yes {
         true => Landing::There,
         false => Landing::NotThere,
@@ -5488,42 +5554,10 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
             earlier = Work::between(dir, &begun, start, None)?;
         }
     }
-    let paths: HashSet<&String> = judged.iter().flat_map(|work| &work.paths).collect();
-    let paths: Vec<String> = paths.into_iter().map(|path| top_pathspec(path)).collect();
-    let since = format!("{fork}..{base}");
-    let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
-    args.extend([&since, "--"]);
-    args.extend(paths.iter().map(String::as_str));
-    let touching = git(dir, &args)?;
-    let commits: Vec<(Option<u64>, &str)> = touching.lines().map(dated).collect();
-    let lacks = |commit: &str, works: &[Work]| {
-        for work in works {
-            if let Some(merge) = merged_over(dir, work.over, work.to, commit, Conflicts::Kept)? {
-                return Ok(Some(merge.paths));
-            }
-        }
-        Ok::<_, Error>(None)
-    };
-    // Which of `commits` first held all of `works`, and which were asked before it.
-    let first = |commits: &[(Option<u64>, &str)], works: &[Work]| {
-        let (mut seen, mut lacking) = (works[0].from.to_string(), works[0].paths.clone());
-        let mut asked = Vec::new();
-        for (at, (_, commit)) in commits.iter().enumerate() {
-            if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
-                match lacks(commit, works)? {
-                    None => return Ok((Some(at), asked)),
-                    Some(found) => (seen, lacking) = (commit.to_string(), found),
-                }
-                asked.push(at);
-            }
-        }
-        Ok::<_, Error>((None, asked))
-    };
+    let commits = touching(dir, &fork, base, &judged)?;
     // Where `base` first held what the work was made on, and where it was first as late as the run.
-    let (held, _) = first(&commits, std::slice::from_ref(&earlier))?;
-    let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
-    let made = commits.iter().position(|at| at.0 >= dated(&started).0);
-    let made = made.unwrap_or(commits.len());
+    let (held, _) = first_holding(dir, &commits, std::slice::from_ref(&earlier))?;
+    let made = first_as_late_as(dir, &commits, start)?;
     if held.is_none() && as_the_fork {
         // The item is as the fork is, and so on every base: `base` can have taken the run's undoing
         // only where it may have held what that undid.
@@ -5537,8 +5571,8 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         return Ok(Landing::NotThere);
     }
     let after = &commits[made.max(held.unwrap_or(0))..];
-    let (landed, asked) = first(after, &judged)?;
-    if landed.is_some() || lacks(base, &judged)?.is_none() {
+    let (landed, asked) = first_holding(dir, after, &judged)?;
+    if landed.is_some() || lacking(dir, base, &judged)?.is_none() {
         return Ok(Landing::There);
     }
     let works = if held.is_some() {
@@ -5547,7 +5581,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         &judged[..]
     };
     let now = (!after.is_empty()).then_some(base);
-    for commit in asked.into_iter().map(|at| after[at].1).chain(now) {
+    for commit in (asked.into_iter().map(|at| after[at].1.as_str())).chain(now) {
         let mut altered = true;
         for work in works {
             altered = altered && work.altered_in(dir, commit)?;
@@ -5557,6 +5591,680 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         }
     }
     Ok(Landing::NotThere)
+}
+
+/// The first-parent commits of `base` since `fork` that change a path one of `works` changes, or all of
+/// them where there are none, oldest first, each with the time it was made.
+fn touching(
+    dir: &str,
+    fork: &str,
+    base: &str,
+    works: &[Work],
+) -> Result<Vec<(Option<u64>, String)>, Error> {
+    let paths: std::collections::HashSet<&String> =
+        works.iter().flat_map(|work| &work.paths).collect();
+    let paths: Vec<String> = paths.into_iter().map(|path| top_pathspec(path)).collect();
+    let since = format!("{fork}..{base}");
+    let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
+    args.extend([&since, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let commits = git(dir, &args)?;
+    let commits = commits.lines().map(dated);
+    Ok(commits.map(|(at, id)| (at, id.to_string())).collect())
+}
+
+/// The paths at which git's merge of the first of `works` that `commit` lacks would change it, or none
+/// where `commit` holds them all.
+fn lacking(
+    dir: &str,
+    commit: &str,
+    works: &[Work],
+) -> Result<Option<std::collections::HashSet<String>>, Error> {
+    for work in works {
+        if let Some(merge) = merged_over(dir, work.over, work.to, commit, Conflicts::Kept)? {
+            return Ok(Some(merge.paths));
+        }
+    }
+    Ok(None)
+}
+
+/// Which of `commits` ([`touching`]) first held all of `works`, and which were asked before it.
+fn first_holding(
+    dir: &str,
+    commits: &[(Option<u64>, String)],
+    works: &[Work],
+) -> Result<(Option<usize>, Vec<usize>), Error> {
+    let (mut seen, mut left) = (works[0].from, works[0].paths.clone());
+    let mut asked = Vec::new();
+    for (at, (_, commit)) in commits.iter().enumerate() {
+        if left.is_subset(&changed_between(dir, seen, commit)?) {
+            match lacking(dir, commit, works)? {
+                None => return Ok((Some(at), asked)),
+                Some(found) => (seen, left) = (commit, found),
+            }
+            asked.push(at);
+        }
+    }
+    Ok((None, asked))
+}
+
+/// The first of `commits` ([`touching`]) made as late as commit `start`, their number where none was.
+fn first_as_late_as(
+    dir: &str,
+    commits: &[(Option<u64>, String)],
+    start: &str,
+) -> Result<usize, Error> {
+    let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
+    let made = commits.iter().position(|at| at.0 >= dated(&started).0);
+    Ok(made.unwrap_or(commits.len()))
+}
+
+/// For each of `pieces`, those of one run, the commit of `base`'s own first-parent line that brought its
+/// work, in the repository at `dir` (spec 221), whatever `base` did to that since, or none where git
+/// shows no such commit. Any read git cannot answer is an error in git's words.
+///
+/// It is the first of these on that line:
+///
+/// - the one that took the item in as the piece left it: a squash, at which git's merges of the piece and
+///   of the whole item change nothing ([`taken_by`]), or the first whose history holds the piece's
+///   commit - a merge commit, that very commit where a fast-forward put it on the line, or the landing
+///   of another piece, which merged it;
+/// - the one that took the item in so as another piece left it, whose history holds this one: git does
+///   not show a piece whose lines a later one rewrote, and what became of them came with the later;
+/// - the one that took the piece's own change alone, and not what it was made on, as the piece left it or
+///   as later ones rewrote it ([`taken_alone`]), asked only where what it was made on is known.
+pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<String>>, Error> {
+    // For each piece, the commit that took the item in as it left it, and those that took it alone.
+    let mut brought = Vec::new();
+    for (at, PieceWork { from, tip }) in pieces.iter().enumerate() {
+        let merged = first_descendant(dir, tip, base)?;
+        if merged.as_ref() == Some(tip) {
+            brought.push((merged, Vec::new()));
+            continue;
+        }
+        // A base that merged the piece may have squashed it before.
+        let before = merged.as_ref().map(|merged| format!("{merged}^"));
+        let before = before.as_deref().unwrap_or(base);
+        let met = |commit: &str| -> Result<Option<String>, Error> {
+            Ok(merge_bases(dir, commit, before)?.into_iter().next())
+        };
+        let made_on = from.clone().unwrap_or_else(|| format!("{tip}^"));
+        let (mut whole, mut alone) = (None, Vec::new());
+        if let Some(fork) = met(tip)? {
+            let item = Work::between(dir, &fork, tip, None)?;
+            let works = [Work::between(dir, &made_on, tip, Some(&made_on))?, item];
+            whole = match taken_by(dir, &works, &fork, before)? {
+                None => taken_unseen(dir, &works, &fork, before)?,
+                taken => taken,
+            };
+        }
+        if let (Some(_), Some(met)) = (from, met(&made_on)?) {
+            alone = taken_alone(dir, &made_on, tip, &pieces[at + 1..], &met, before)?;
+        }
+        brought.push((whole.or(merged), alone));
+    }
+    let mut places = Vec::new();
+    for (at, PieceWork { tip, .. }) in pieces.iter().enumerate() {
+        let (own, alone) = &brought[at];
+        let mut first = own.as_ref();
+        let mut others: Vec<&String> = alone.iter().collect();
+        for (other, (place, _)) in pieces.iter().zip(&brought) {
+            if let Some(place) = place.as_ref().filter(|place| Some(*place) != first) {
+                if in_history(dir, tip, &other.tip)? {
+                    others.push(place);
+                }
+            }
+        }
+        for other in others {
+            first = match first {
+                Some(first) if in_history(dir, first, other)? => Some(first),
+                _ => Some(other),
+            };
+        }
+        places.push(first.cloned());
+    }
+    Ok(places)
+}
+
+/// The commit that brought each piece of the run whose events are `run` whose work stands on its branch
+/// ([`landed_pieces`]) to the base at `commit`, in the repository at `repo`, in the order they landed. One
+/// git shows no such commit of is left out, and so is one whose own commit that repository lacks.
+pub fn brought(repo: &str, run: &[Event], commit: &str) -> Result<Vec<Brought>, Error> {
+    let mut held = Vec::new();
+    for (unit, work) in landed_pieces(run) {
+        if ref_commit(repo, &work.tip)?.is_some() {
+            held.push((unit, work));
+        }
+    }
+    let (units, works): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let places = places(repo, &works, commit)?;
+    let by = |(unit, commit): (_, Option<_>)| commit.map(|commit| Brought { unit, commit });
+    Ok(units.into_iter().zip(places).filter_map(by).collect())
+}
+
+/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), and what reached one file there
+/// ([`FileLine`]), as the repository at this path shows it; an empty path names none, which shows nothing.
+pub struct InRepo<'r>(pub &'r str);
+
+impl MainLine for InRepo<'_> {
+    /// A base that names an item ([`names_an_item`]) is no main line, so nothing is there.
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
+        let base = current_run_base(run)?;
+        if names_an_item(&base) {
+            return Some(Vec::new());
+        }
+        let InRepo(repo) = self;
+        if repo.is_empty() {
+            return None;
+        }
+        let commit = ref_commit(repo, &base).ok()??;
+        brought(repo, run, &commit).ok()
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        let InRepo(repo) = self;
+        let is_held = || in_history(repo, earlier, commit).ok();
+        (!repo.is_empty()).then(is_held)?
+    }
+
+    /// It shows no writer's tree.
+    fn renamed(&self, _run: &[Event]) -> Option<Vec<Renames>> {
+        None
+    }
+
+    fn names(&self, base: &str, path: &str) -> Option<Vec<Named>> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| names(repo, base, path).ok())?
+    }
+
+    fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| diffed(repo, from, to).map(renames).ok())?
+    }
+}
+
+impl FileLine for InRepo<'_> {
+    fn reached(&self, base: &str, since: &str, names: &[Named]) -> Option<Reached> {
+        let InRepo(repo) = self;
+        (!repo.is_empty()).then(|| reached(repo, base, since, names).ok())??
+    }
+
+    fn made(
+        &self,
+        base: &str,
+        since: &str,
+        commits: &[String],
+        works: &[PieceWork],
+    ) -> Option<Vec<Vec<usize>>> {
+        let InRepo(repo) = self;
+        made(repo, base, since, commits, works).ok()
+    }
+
+    fn changed(&self, work: &PieceWork, names: &[Named]) -> Option<bool> {
+        let InRepo(repo) = self;
+        let changed = changed_between(repo, work.from.as_ref()?, &work.tip).ok()?;
+        Some(names.iter().any(|name| changed.contains(&name.path)))
+    }
+
+    /// As [`landed_since`] tells it of work git does not show; one it cannot judge may be there.
+    fn may_hold(&self, base: &str, work: &PieceWork) -> bool {
+        let InRepo(repo) = self;
+        let from = work.from.as_deref().unwrap_or(&work.tip);
+        !matches!(
+            landed_since(repo, from, &work.tip, base),
+            Ok(Landing::NotThere)
+        )
+    }
+}
+
+/// The last commit of `base`'s own first-parent line that added the file `path`, or deleted it, as `kind`
+/// names it in `--diff-filter`, a rename doing each to one of its two paths; none where none did.
+fn last_to(dir: &str, kind: &str, base: &str, path: &str) -> Result<Option<String>, Error> {
+    let kind = format!("--diff-filter={kind}");
+    let args = [
+        "log",
+        "--max-count=1",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--no-show-signature",
+        "--format=%H",
+        "--no-patch",
+        &kind,
+        base,
+        "--",
+        &top_pathspec(path),
+    ];
+    let commit = git(dir, &args)?;
+    Ok(Some(commit.trim().to_string()).filter(|commit| !commit.is_empty()))
+}
+
+/// The files commit `commit` renamed from what its first parent, which it must have, held: each path
+/// before and after.
+fn renamed_by(dir: &str, commit: &str) -> Result<Vec<(String, String)>, Error> {
+    Ok(renames(diffed(dir, &format!("{commit}^"), commit)?))
+}
+
+/// The names the file at `path` of `base`, or the last that was there, has had on `base`'s own
+/// first-parent line, the latest first, each with the commit that gave it ([`MainLine::names`]), in the
+/// repository at `dir`. A file written where another stood that was renamed away is a file of its own, and
+/// one written where a deleted one stood is that one again.
+fn names(dir: &str, base: &str, path: &str) -> Result<Vec<Named>, Error> {
+    let mut names = Vec::new();
+    let (mut name, mut at) = (path.to_string(), base.to_string());
+    loop {
+        let added = last_to(dir, "A", &at, &name)?;
+        let before = match &added {
+            Some(added) => ref_commit(dir, &format!("{added}^"))?,
+            None => None,
+        };
+        let (Some(added), Some(before)) = (added, before) else {
+            break;
+        };
+        let renamed = renamed_by(dir, &added)?.into_iter();
+        if let Some((old, _)) = { renamed }.find(|(_, new)| *new == name) {
+            names.push(Named {
+                path: std::mem::replace(&mut name, old),
+                since: Some(added),
+            });
+            at = before;
+            continue;
+        }
+        let Some(deleted) = last_to(dir, "D", &before, &name)? else {
+            break;
+        };
+        if renamed_by(dir, &deleted)?
+            .iter()
+            .any(|(old, _)| *old == name)
+        {
+            names.push(Named {
+                path: name,
+                since: Some(added),
+            });
+            return Ok(names);
+        }
+        at = format!("{deleted}^");
+    }
+    names.push(Named {
+        path: name,
+        since: None,
+    });
+    Ok(names)
+}
+
+/// What each commit of `base`'s own first-parent line after its commit `since` changed, the oldest first
+/// ([`MainLine::touched`]), in the repository at `dir`, a merge by what it brought; none where `base` does not
+/// hold that commit. Renames are found as [`diffed`] finds them ([`RENAMES_FOUND`]).
+fn touched(dir: &str, base: &str, since: &str) -> Result<Option<Vec<Touched>>, Error> {
+    if !in_history(dir, since, base)? {
+        return Ok(None);
+    }
+    // What no path begins with, before each commit.
+    const MARK: char = '\u{1}';
+    let [renames, without_limit] = RENAMES_FOUND;
+    let args = [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--reverse",
+        renames,
+        without_limit,
+        "--name-status",
+        "-z",
+        "--no-show-signature",
+        "--format=%x01%H",
+        &format!("{since}..{base}"),
+        "--",
+    ];
+    let told = git(dir, &args)?;
+    let step = |told: &str| {
+        let (by, files) = told.split_once('\0')?;
+        let files = name_status_entries(files.strip_prefix('\n').unwrap_or(files))?;
+        Some(Touched {
+            by: by.to_string(),
+            files: (files.into_iter())
+                .map(|(_, was, path)| (was, path))
+                .collect(),
+        })
+    };
+    let steps: Option<Vec<Touched>> = told.split(MARK).skip(1).map(step).collect();
+    let steps = steps.ok_or_else(|| git_failed(&args, "its answer ends inside an entry"))?;
+    Ok(Some(steps))
+}
+
+/// What became of the file that had `names` ([`names`]) on `base` after its commit `since`
+/// ([`FileLine::reached`]), in the repository at `dir`; none where `base` does not hold that commit.
+///
+/// It is read off `base`'s first-parent line, so what a branch did and undid before it was merged is no
+/// change. Of a merge the commits it brought that changed the file are given, under any name it no longer
+/// has there too, as the branch may have known it by; and the merge itself only where it made the change.
+fn reached(dir: &str, base: &str, since: &str, names: &[Named]) -> Result<Option<Reached>, Error> {
+    if !in_history(dir, since, base)? {
+        return Ok(None);
+    }
+    let not_before = format!("^{since}");
+    let list = |args: &[&str], paths: &[String]| -> Result<Vec<String>, Error> {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let commits = git(
+            dir,
+            &[&["rev-list"], args, &[&not_before, "--"], &paths].concat(),
+        )?;
+        Ok(commits.lines().map(str::to_string).collect())
+    };
+    let mut commits = Vec::new();
+    let mut upto = base.to_string();
+    for name in names {
+        let path = [top_pathspec(&name.path)];
+        let given = name.since.as_ref().map(|given| format!("{given}^"));
+        let not_given = given.as_ref().map(|before| format!("^{before}"));
+        let mut line = vec!["--first-parent", &upto];
+        line.extend(not_given.as_deref());
+        let merges = list(&[&["--merges"], &line[..]].concat(), &path)?;
+        for commit in list(&line, &path)? {
+            if !merges.contains(&commit) {
+                commits.push(commit);
+                continue;
+            }
+            let others = names.iter().filter(|other| other.path != name.path);
+            let lost = others.filter(|other| !path_in_ref(dir, &commit, &other.path));
+            let paths: Vec<String> = ([name].into_iter().chain(lost))
+                .map(|name| top_pathspec(&name.path))
+                .collect();
+            let first = format!("^{commit}^");
+            let brought = list(&["--full-history", "--no-merges", &commit, &first], &paths)?;
+            if brought.is_empty() {
+                let args = [
+                    "diff-tree",
+                    "-c",
+                    "-r",
+                    "--name-only",
+                    "--no-commit-id",
+                    "-z",
+                    &commit,
+                ];
+                let itself = nul_paths(&git(dir, &args)?).contains(&name.path);
+                commits.extend(itself.then_some(commit));
+            } else {
+                commits.extend(brought);
+            }
+        }
+        let Some(before) = given else { break };
+        upto = before;
+    }
+    let mut seen = std::collections::HashSet::new();
+    commits.retain(|commit| seen.insert(commit.clone()));
+    let is_gone = match names.first() {
+        Some(Named { path, .. }) if !path_in_ref(dir, base, path) => {
+            last_to(dir, "D", base, path)?.is_some()
+        }
+        _ => false,
+    };
+    Ok(Some(Reached { commits, is_gone }))
+}
+
+/// How the subject of a commit ends by which rigger takes the landing at `commit` back off a run's branch.
+pub fn takes_back(commit: &str) -> String {
+    format!("(revert {commit})")
+}
+
+/// For each of `commits` of `base` since its commit `since`, in the repository at `dir`, those of `works`, by
+/// their places, whose own commit it is or whose landing it takes back ([`takes_back`]). A piece's own
+/// commits are its tip and each first parent before it, back to what the commit it was made on holds: the
+/// landing of a piece has the piece's own line as its first parent, so what it merged in is not its. Of one
+/// it is not known on what it was made, that is its tip alone.
+fn made(
+    dir: &str,
+    base: &str,
+    since: &str,
+    commits: &[String],
+    works: &[PieceWork],
+) -> Result<Vec<Vec<usize>>, Error> {
+    use std::collections::{HashMap, HashSet};
+    let not_before = format!("^{since}");
+    let history = git(dir, &["rev-list", "--parents", base, &not_before])?;
+    let parents: HashMap<&str, Vec<&str>> = (history.lines())
+        .filter_map(|line| {
+            let mut ids = line.split(' ');
+            Some((ids.next()?, ids.collect()))
+        })
+        .collect();
+    let listed = [
+        "log",
+        "--no-walk=unsorted",
+        "--no-show-signature",
+        "--format=%s",
+    ];
+    let each: Vec<&str> = commits.iter().map(String::as_str).collect();
+    let subjects = git(dir, &[&listed[..], &each, &["--"]].concat())?;
+    let mut made: Vec<Vec<usize>> = (subjects.lines())
+        .map(|subject| {
+            let taken_back =
+                |(_, work): &(usize, &PieceWork)| subject.ends_with(&takes_back(&work.tip));
+            (works.iter().enumerate().filter(taken_back))
+                .map(|(at, _)| at)
+                .collect()
+        })
+        .collect();
+    for (at, PieceWork { from, tip }) in works.iter().enumerate() {
+        let (mut held, mut next) = (HashSet::new(), Vec::from_iter(from.as_deref()));
+        while let Some(commit) = next.pop() {
+            if let Some(parents) = parents.get(commit).filter(|_| held.insert(commit)) {
+                next.extend(parents);
+            }
+        }
+        let mut own = Some(&**tip);
+        while let Some((commit, parents)) = own
+            .and_then(|own| Some((own, parents.get(own)?)))
+            .filter(|(own, _)| !held.contains(own))
+        {
+            if let Some(its) = commits.iter().position(|of| of == commit) {
+                made[its].push(at);
+            }
+            own = from.as_ref().and(parents.first().copied());
+        }
+    }
+    Ok(made)
+}
+
+/// What each step to the tree at `dir` renamed, a writer's of the run whose events are `run`, the latest first
+/// ([`MainLine::renamed`]); none where that run recorded no commit it began at. Each step is read from what
+/// the one before it left, so a name a file had between two of them only is told too.
+fn renamed_in(dir: &str, run: &[Event]) -> Result<Option<Vec<Renames>>, Error> {
+    let Some(mut at) = current_run_base_tip(run) else {
+        return Ok(None);
+    };
+    let mut steps = Vec::new();
+    if let Some(base) = current_run_base(run) {
+        let left = git(dir, &["merge-base", &base, &at])?;
+        let files = renames(diffed(dir, left.trim(), &at)?);
+        steps.push(Renames { by: None, files });
+    }
+    for (unit, PieceWork { tip, .. }) in landed_pieces(run) {
+        if in_history(dir, &tip, "HEAD")? {
+            let files = renames(diffed(dir, &at, &tip)?);
+            steps.push(Renames {
+                by: Some(unit),
+                files,
+            });
+            at = tip;
+        }
+    }
+    let files = renames(changed_since(dir, &at)?);
+    steps.push(Renames { by: None, files });
+    steps.reverse();
+    Ok(Some(steps))
+}
+
+/// [`InRepo`] as a writer's emit asks it: with what was renamed in the writer's tree, the worktree at `tree`,
+/// or the checkout at `repo` where that is empty.
+pub struct InTree<'r> {
+    pub repo: &'r str,
+    pub tree: &'r str,
+}
+
+impl MainLine for InTree<'_> {
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
+        InRepo(self.repo).brought(run)
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        InRepo(self.repo).holds(commit, earlier)
+    }
+
+    fn names(&self, base: &str, path: &str) -> Option<Vec<Named>> {
+        InRepo(self.repo).names(base, path)
+    }
+
+    fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
+        InRepo(self.repo).touched(base, since)
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        InRepo(self.repo).moved(from, to)
+    }
+
+    fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>> {
+        // A writer with no tree of its own works in the run's checkout.
+        let dir = if self.tree.is_empty() {
+            self.repo
+        } else {
+            self.tree
+        };
+        (!dir.is_empty()).then(|| renamed_in(dir, run).ok())??
+    }
+}
+
+impl FileLine for InTree<'_> {
+    fn reached(&self, base: &str, since: &str, names: &[Named]) -> Option<Reached> {
+        InRepo(self.repo).reached(base, since, names)
+    }
+
+    fn made(
+        &self,
+        base: &str,
+        since: &str,
+        commits: &[String],
+        works: &[PieceWork],
+    ) -> Option<Vec<Vec<usize>>> {
+        InRepo(self.repo).made(base, since, commits, works)
+    }
+
+    fn changed(&self, work: &PieceWork, names: &[Named]) -> Option<bool> {
+        InRepo(self.repo).changed(work, names)
+    }
+
+    fn may_hold(&self, base: &str, work: &PieceWork) -> bool {
+        InRepo(self.repo).may_hold(base, work)
+    }
+}
+
+/// The commits of `base`'s first-parent line since commit `met` that took alone what a piece changed
+/// between the commits `from` and `tip`: as it left it, and as each of the `later` pieces left it that
+/// rewrote some of it, which is that piece's own change and what it left standing of the earlier ones.
+fn taken_alone(
+    dir: &str,
+    from: &str,
+    tip: &str,
+    later: &[PieceWork],
+    met: &str,
+    base: &str,
+) -> Result<Vec<String>, Error> {
+    let alone = |changes: &[Change]| -> Result<Option<String>, Error> {
+        let works = (changes.iter()).map(|(from, to)| Work::between(dir, from, to, Some(from)));
+        taken_by(dir, &works.collect::<Result<Vec<_>, _>>()?, met, base)
+    };
+    // The changes that make up the piece's work as it stands.
+    let mut changes = vec![(from.to_string(), tip.to_string())];
+    let mut taken = Vec::from_iter(alone(&changes)?);
+    for PieceWork { from, tip } in later {
+        let Some(from) = from else { continue };
+        let (mut rewritten, mut standing) = (false, Vec::new());
+        for change in changes {
+            let before = left_of(dir, &change, from)?;
+            let rewrote = match &before {
+                Some((from, to)) => {
+                    merged_over(dir, Some(from), to, tip, Conflicts::Kept)?.is_some()
+                }
+                None => false,
+            };
+            if rewrote {
+                standing.extend(left_of(dir, &change, tip)?);
+            } else {
+                standing.push(change);
+            }
+            rewritten |= rewrote;
+        }
+        changes = standing;
+        if rewritten {
+            // First, as [`taken_by`] asks no commit made before what the first was made on.
+            changes.insert(0, (from.clone(), tip.clone()));
+            taken.extend(alone(&changes)?);
+        }
+    }
+    Ok(taken)
+}
+
+/// What the second of two commits changed since the first.
+type Change = (String, String);
+
+/// What stands of a change at commit `at`, or `None` where nothing does: what git takes out of `at` as it
+/// undoes the change there, `at`'s side kept where another rewrote it.
+fn left_of(dir: &str, (from, to): &Change, at: &str) -> Result<Option<Change>, Error> {
+    let Some(undone) = merged_over(dir, Some(to), from, at, Conflicts::ToTheBase)? else {
+        return Ok(None);
+    };
+    Ok(Some((commit_of(dir, &undone.tree)?, at.to_string())))
+}
+
+/// The first commit of `base`'s first-parent line that is commit `tip` or holds it in its history, or
+/// none where `base`'s does not.
+fn first_descendant(dir: &str, tip: &str, base: &str) -> Result<Option<String>, Error> {
+    if !in_history(dir, tip, base)? {
+        return Ok(None);
+    }
+    let older = format!("{tip}^@");
+    let args = [
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        base,
+        "--not",
+        &older,
+    ];
+    let line = git(dir, &args)?;
+    let line: Vec<&str> = line.lines().collect();
+    Ok(first_with(dir, tip, &line)?.map(|at| line[at].to_string()))
+}
+
+/// The commit of `base`'s first-parent line since commit `met` that brought all of `works`, the first of
+/// which was made on the commit it is from: the first made as late as that which holds them, or none where
+/// `base` held them before, as it does a change that only undoes what it never took.
+fn taken_by(dir: &str, works: &[Work], met: &str, base: &str) -> Result<Option<String>, Error> {
+    let commits = touching(dir, met, base, works)?;
+    let made = first_as_late_as(dir, &commits, works[0].from)?;
+    let before = made.checked_sub(1).map_or(met, |at| &commits[at].1);
+    if lacking(dir, before, works)?.is_none() {
+        return Ok(None);
+    }
+    let (taken, _) = first_holding(dir, &commits[made..], works)?;
+    Ok(taken.map(|at| commits[made + at].1.clone()))
+}
+
+/// [`taken_by`] of `works` that `base` holds as it stands, where none of the commits that asks is the one:
+/// it was dated before the work, by a clock that runs behind, or changed none of the work's paths, the
+/// base having renamed them before.
+fn taken_unseen(dir: &str, works: &[Work], met: &str, base: &str) -> Result<Option<String>, Error> {
+    if lacking(dir, base, works)?.is_some() || lacking(dir, met, works)?.is_none() {
+        return Ok(None);
+    }
+    let commits = touching(dir, met, base, &[])?;
+    let (taken, _) = first_holding(dir, &commits, works)?;
+    Ok(taken.map(|at| commits[at].1.clone()))
 }
 
 /// What git shows of an item on its base ([`item_on_base`]).
@@ -5750,12 +6458,7 @@ fn met_along(
         let states = merge_bases(dir, tip, parents[last])?;
         let mut took = 0;
         for state in &states {
-            let since = format!("{state}..{}", parents[last]);
-            let holding = git(dir, &["rev-list", "--ancestry-path", &since])?;
-            let holding: std::collections::HashSet<&str> = holding.lines().collect();
-            let first = parents
-                .iter()
-                .position(|at| at == state || holding.contains(at));
+            let first = first_with(dir, state, &parents[..left])?;
             took = took.max(first.unwrap_or_default());
         }
         for state in &states {
@@ -5765,6 +6468,18 @@ fn met_along(
         left = took;
     }
     Ok((met, lost))
+}
+
+/// Where on `line`, a first-parent line oldest first, the first commit stands that is `commit` or holds it
+/// in its history.
+fn first_with(dir: &str, commit: &str, line: &[&str]) -> Result<Option<usize>, Error> {
+    let Some(last) = line.last() else {
+        return Ok(None);
+    };
+    let since = format!("{commit}..{last}");
+    let holding = git(dir, &["rev-list", "--ancestry-path", &since])?;
+    let holding: std::collections::HashSet<&str> = holding.lines().collect();
+    Ok((line.iter()).position(|at| *at == commit || holding.contains(at)))
 }
 
 /// What a file or a directory a base renamed is among, over however many commits: the files it added by
@@ -5830,14 +6545,9 @@ impl<'a> Moves<'a> {
         }
         let asked: Vec<String> = asked.into_iter().map(top_pathspec).collect();
         for met in met {
-            let mut args = vec![
-                "diff-tree",
-                "-r",
-                "-M",
-                "-l0",
-                "--diff-filter=R",
-                "--name-only",
-            ];
+            let mut args = vec!["diff-tree", "-r"];
+            args.extend(RENAMES_FOUND);
+            args.extend(["--diff-filter=R", "--name-only"]);
             args.extend([NO_SUBMODULE_IGNORED, met, parent, "--"]);
             args.extend(asked.iter().map(String::as_str));
             if !git(dir, &args)?.is_empty() {
@@ -13886,6 +14596,1229 @@ mod tests {
             let ever = landed_since(below.to_str().unwrap(), start, tip, on).map_err(|e| e.0);
             assert_eq!(ever, landed, "{row}");
         }
+    }
+
+    /// WHAT BROUGHT EACH PIECE: the first commit of the base that took a piece in, by a squash of the
+    /// whole item, a squash a piece in either order, a merge commit or a fast-forward, whatever the
+    /// base did since; for a piece whose lines a later one rewrote or took out before it was there, the
+    /// commit that brought that one; and none for a piece git does not show there. Each row is a history
+    /// ([`item_history`]); the branch asked of, the base or, for one fast-forwarded to it, the item;
+    /// each piece as the commit of the item it was made on, counted from 1, 0 where the item was cut and
+    /// none where that is not known, and the one it landed as; and the step that brought each.
+    #[test]
+    fn each_piece_is_brought_by_the_first_commit_of_the_base_that_took_it_in() {
+        type Made = (Option<usize>, usize);
+        const ONE: &[Made] = &[(Some(0), 1)];
+        const TWO: &[Made] = &[(Some(0), 1), (Some(1), 2)];
+        const THREE: &[Made] = &[(Some(0), 1), (Some(1), 2), (Some(2), 3)];
+        type Row<'a> = (&'a str, &'a str, &'a [Made], &'a [Option<&'a str>]);
+        let rows: [Row; 54] = [
+            ("item a=1; base o=1", "base", ONE, &[None]),
+            (
+                "item a=1; item b=1; squash; base o=1",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; squash 1; base o=1; item b=1; squash 2",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("squash 2")],
+            ),
+            (
+                "item a=1; item b=1; base b=1; base o=1; base a=1",
+                "base",
+                TWO,
+                &[Some("base a=1"), Some("base b=1")],
+            ),
+            // The base rewrote the first's line before it took the second.
+            (
+                "item a=1; squash 1; base a=2; item b=1; base b=1",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("base b=1")],
+            ),
+            // One piece alone was taken, the first and the last.
+            (
+                "item a=1; item b=1; squash 1",
+                "base",
+                TWO,
+                &[Some("squash 1"), None],
+            ),
+            (
+                "item a=1; item b=1; base b=1",
+                "base",
+                TWO,
+                &[None, Some("base b=1")],
+            ),
+            // The base undid the work, or rewrote it, since.
+            (
+                "item a=1; item b=1; squash; base a- b=2",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; base o=1; item b=1; merge; base o=2",
+                "base",
+                TWO,
+                &[Some("merge"), Some("merge")],
+            ),
+            (
+                "item a=1; merge 1; item b=1; merge 2",
+                "base",
+                TWO,
+                &[Some("merge 1"), Some("merge 2")],
+            ),
+            // Squashed first, and merged with the next piece after.
+            (
+                "item a=1; squash 1; base o=1; item b=1; merge 2",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("merge 2")],
+            ),
+            // Both squashed, the second over the first's line, and the item merged after.
+            (
+                "item a=1; item a=2; squash; base o=1; item b=1; merge 3",
+                "base",
+                THREE,
+                &[Some("squash"), Some("squash"), Some("merge 3")],
+            ),
+            (
+                "item a=1; item b=1",
+                "item",
+                TWO,
+                &[Some("item a=1"), Some("item b=1")],
+            ),
+            // A piece of two commits, the last of which changes nothing.
+            (
+                "item a=1; item; item b=1",
+                "item",
+                &[(Some(0), 2), (Some(2), 3)],
+                &[Some("item"), Some("item b=1")],
+            ),
+            // A later piece rewrote an earlier one's line, or took it out, before the base had it.
+            (
+                "item a=1; item a=2; squash",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1 d=1; item d-; squash",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            (
+                "item a=1; item a-; item b=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            (
+                "item a=1; item a=2; squash",
+                "base",
+                &[(Some(1), 2), (Some(0), 1)],
+                &[Some("squash"), Some("squash")],
+            ),
+            // A piece that only undid another's, on a base that took neither, and then the next.
+            ("item a=1; item a-; base o=2", "base", TWO, &[None, None]),
+            (
+                "item a=1; item a-; base o=2; item b=3; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // So where the base came to hold that line by its own hand after.
+            (
+                "item a=1; item a=2; squash; base a=1",
+                "base",
+                TWO,
+                &[Some("squash"), Some("squash")],
+            ),
+            // Each was there by itself before the other was.
+            (
+                "item a=1; base a=1; item a=2; base a=2",
+                "base",
+                TWO,
+                &[Some("base a=1"), Some("base a=2")],
+            ),
+            (
+                "item a=1 d=1; squash 1; item d-; base d-",
+                "base",
+                TWO,
+                &[Some("squash 1"), Some("base d-")],
+            ),
+            // The third rewrote the first's line; the second, taken alone first, has its own place.
+            (
+                "item a=1; item b=1; item a=2; base b=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"), Some("base b=1"), Some("squash")],
+            ),
+            // A rewritten piece whose rewriting the base has not got.
+            (
+                "item a=1; item a=2; item b=1; base b=1",
+                "base",
+                THREE,
+                &[None, None, Some("base b=1")],
+            ),
+            // The third rewrote the first's line, and the base took the third alone before the rest.
+            (
+                "item a=1; item b=1; item a=2; base a=2; base b=1",
+                "base",
+                THREE,
+                &[Some("base a=2"), Some("base b=1"), Some("base a=2")],
+            ),
+            (
+                "item a=1; item b=1; item a=2; base a=2; base o=1; squash",
+                "base",
+                THREE,
+                &[Some("base a=2"), Some("squash"), Some("base a=2")],
+            ),
+            // So where each rewrote the one before it; where the base took a part of the first's work no
+            // later one rewrote; and where it did not.
+            (
+                "item c=1; item a=1; item a=2; item a=3; base a=3",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=3"); 3],
+            ),
+            (
+                "item c=1; item a=1 b=1; item a=2; base b=1; base a=2",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("base a=2"); 2],
+            ),
+            (
+                "item a=1 b=1; item a=2; base a=2",
+                "base",
+                TWO,
+                &[None, Some("base a=2")],
+            ),
+            // A piece that is not asked of was taken back before the base had the item: one that landed
+            // before a piece and the one that rewrote it, and one that landed between them, in their file.
+            (
+                "item a=1; item b=1; item b=2; item a-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("squash"); 2],
+            ),
+            (
+                "base f=a.b.c.d.e; item f=A.b.c.d.e; item f=A.b.c.d.E; item f=X.b.c.d.E; \
+                 item f=X.b.c.d.e; squash",
+                "base",
+                &[(Some(0), 1), (Some(2), 3)],
+                &[Some("squash"); 2],
+            ),
+            // The base changed the line of an earlier run's piece it had taken, and then took this run's.
+            (
+                "item a=1; squash 1; base a=2; item b=1; item b=2; base b=2",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[Some("base b=2"); 2],
+            ),
+            // The last rewrote lines of two before it: in two files, in one, taken before the rest, and
+            // where the one in between is not asked of or wrote more than was rewritten.
+            (
+                "item c=1; item a=1; item b=1; item a=2 b=2; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("squash"); 3],
+            ),
+            (
+                "base f=a.b.c.d.e.f.g; item c=1; item f=A.b.c.d.e.f.g; item f=A.b.c.d.e.f.G; \
+                 item f=X.b.c.d.e.f.Y; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("squash"); 3],
+            ),
+            (
+                "item a=1; item b=1; item c=1; item a=2 b=2; base a=2 b=2; base c=1",
+                "base",
+                &[(Some(0), 1), (Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[
+                    Some("base a=2 b=2"),
+                    Some("base a=2 b=2"),
+                    Some("base c=1"),
+                    Some("base a=2 b=2"),
+                ],
+            ),
+            (
+                "item c=1; item a=1; item b=1; item a=2 b=2; item c-; squash",
+                "base",
+                &[(Some(1), 2), (Some(3), 4)],
+                &[Some("squash"); 2],
+            ),
+            (
+                "item c=1; item a=1; item b=1 o=1; item a=2 b=2; base a=2 b=2; base o=1",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=2 b=2"), Some("base o=1"), Some("base a=2 b=2")],
+            ),
+            // And where that one was rewritten in part itself, or took a file of an earlier one's away.
+            (
+                "item a=1; item b=1; item a=2 b=2; item b=3; base a=2 b=3",
+                "base",
+                &[(Some(0), 1), (Some(1), 2), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=2 b=3"); 4],
+            ),
+            (
+                "item a=1 b=1; item a- c=2; base c=2; base b=1",
+                "base",
+                TWO,
+                &[Some("base b=1"), Some("base c=2")],
+            ),
+            // The second rewrote a line another had changed since the first, which git cannot merge onto
+            // the first's, and the third rewrote the first's other line.
+            (
+                "item a=1 b=1; item a=5; item a=2; item b=3; base a=1 b=3",
+                "base",
+                &[(Some(0), 1), (Some(2), 3), (Some(3), 4)],
+                &[Some("base a=1 b=3"), None, Some("base a=1 b=3")],
+            ),
+            (
+                "base f=a.b.c.d.e; item f=A.b.c.d.E; item f=P.b.c.d.E; item f=Q.b.c.d.E; \
+                 item f=Q.b.c.d.F; base f=A.b.c.d.F",
+                "base",
+                &[(Some(0), 1), (Some(2), 3), (Some(3), 4)],
+                &[Some("base f=A.b.c.d.F"), None, Some("base f=A.b.c.d.F")],
+            ),
+            // The base held what the second made of the first before either was made.
+            (
+                "item c=1; base a=2 b=1; item a=1 b=1; item a=2; base o=1",
+                "base",
+                &[(Some(1), 2), (Some(2), 3)],
+                &[None; 2],
+            ),
+            // What the last was made on is not known, and so not what it changed.
+            (
+                "item c=1; item a=1; item a=2; item a=3; base a=3",
+                "base",
+                &[(Some(1), 2), (Some(2), 3), (None, 4)],
+                &[None; 3],
+            ),
+            // What the second took back of the first is no rewriting of the second's.
+            (
+                "item a=1 b=1; item b- c=1; base a=1 b=1 c=1",
+                "base",
+                TWO,
+                &[Some("base a=1 b=1 c=1"), None],
+            ),
+            // A base that altered the piece's own line on its way in.
+            (
+                "base f=a.b.c; item f=a.B.c; base f=a.X.c",
+                "base",
+                ONE,
+                &[None],
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.c.d.E; base f=A.b.c.d.e; squash; base f=A.b.c.d.X",
+                "base",
+                ONE,
+                &[Some("squash")],
+            ),
+            // The item took its landed work back from the base between two pieces.
+            (
+                "item a=1; squash 1; base o=1; sync; item b=1; squash 3",
+                "base",
+                &[(Some(0), 1), (Some(2), 3)],
+                &[Some("squash 1"), Some("squash 3")],
+            ),
+            // The base had made the third's change by itself before that piece was begun.
+            (
+                "item b=1; base a=1; item c=1; item a=1; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // So, in a file it changed elsewhere before it took the item.
+            (
+                "base f=a.b.c.d.e; item b=1; base f=A.b.c.d.e; item c=1; item f=A.b.c.d.e; \
+                 base f=A.b.c.d.E; squash",
+                "base",
+                THREE,
+                &[Some("squash"); 3],
+            ),
+            // The base renamed the piece's file, and took its change under the new name.
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base g=a.b.C.d.e; base o=1",
+                "base",
+                ONE,
+                &[Some("base g=a.b.C.d.e")],
+            ),
+            // A forge whose clock runs behind dated its squash before the work.
+            (
+                "item a=1; @-100 squash; base o=1",
+                "base",
+                ONE,
+                &[Some("@-100 squash")],
+            ),
+            // What a piece was made on is not known.
+            (
+                "item a=1; item b=1; squash",
+                "base",
+                &[(None, 1), (None, 2)],
+                &[Some("squash"); 2],
+            ),
+            ("item a=1; item b=1; squash", "base", &[], &[]),
+        ];
+        for (history, on, made, brought) in rows {
+            let (repo, tip, _) = item_history(history);
+            let p = repo.path().to_str().unwrap();
+            let steps = git(p, &["log", "--format=%H %s", "--all"]).unwrap();
+            let called = |commit: &String| {
+                let step = steps
+                    .lines()
+                    .find_map(|line| line.strip_prefix(commit.as_str()));
+                step.unwrap().trim_start().to_string()
+            };
+            let states = git(p, &["rev-list", "--first-parent", "--reverse", &tip]).unwrap();
+            let states: Vec<&str> = states.lines().collect();
+            // The commit the item was cut at is the one before the first a step of its own made.
+            let own = |commit: &&str| called(&commit.to_string()).starts_with("item");
+            let cut = states.iter().position(own).unwrap() - 1;
+            let state = |n: usize| states[cut + n].to_string();
+            let pieces: Vec<PieceWork> = (made.iter())
+                .map(|(from, tip)| PieceWork {
+                    from: from.map(state),
+                    tip: state(*tip),
+                })
+                .collect();
+            let places = places(p, &pieces, on).map_err(|e| e.0).unwrap();
+            let places: Vec<Option<String>> = (places.iter())
+                .map(|place| place.as_ref().map(called))
+                .collect();
+            let brought: Vec<Option<String>> = (brought.iter())
+                .map(|step| step.map(str::to_string))
+                .collect();
+            assert_eq!(places, brought, "{history}, on {on}");
+        }
+    }
+
+    /// A PIECE LANDED OVER ANOTHER IS A MERGE WHOSE FIRST PARENT IS ITS OWN WORK, as rigger lands one: on a
+    /// base fast-forwarded to it, what brought the other is that merge, the first commit of the base's own
+    /// line that holds it; and an object the repository lacks is an error in git's words.
+    #[test]
+    fn a_piece_under_a_merge_is_brought_by_that_merge() {
+        let (repo, tip, _) = item_history("item a=1; aside b=1");
+        let p = repo.path().to_str().unwrap();
+        let at = |rev: &str| git(p, &["rev-parse", rev]).unwrap().trim().to_string();
+        // The second piece's landing: the work `b` on its own line, the first piece merged into it.
+        git(p, &["checkout", "-q", "aside"]).unwrap();
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@u",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "land",
+                "item",
+            ],
+        )
+        .unwrap();
+        let landed = at("aside");
+        let pieces = [
+            (format!("{tip}^"), tip.clone()),
+            (tip.clone(), landed.clone()),
+        ];
+        let pieces = pieces.map(|(from, tip)| PieceWork {
+            from: Some(at(&from)),
+            tip,
+        });
+        let places_on = |on: &str| places(p, &pieces, on).map_err(|e| e.0);
+        assert_eq!(
+            places_on("aside"),
+            Ok(vec![Some(landed.clone()), Some(landed)])
+        );
+
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        let lacks = in_history(p, &tip, missing).unwrap_err();
+        assert_eq!(places_on(missing), Err(lacks.0));
+    }
+
+    /// The step of a history ([`item_history`]) that made each commit of the repository at `p`, by commit.
+    fn steps_of(p: &str) -> std::collections::HashMap<String, String> {
+        let steps = git(p, &["log", "--format=%H %s", "--all"]).unwrap();
+        let steps = steps.lines().filter_map(|line| line.split_once(' '));
+        steps
+            .map(|(commit, step)| (commit.to_string(), step.to_string()))
+            .collect()
+    }
+
+    /// The commit that `step` of a history made in the repository at `p`.
+    fn commit_by(p: &str, step: &str) -> String {
+        let made = steps_of(p).into_iter().find(|(_, of)| of == step);
+        made.unwrap_or_else(|| panic!("no step {step}")).0
+    }
+
+    /// A FILE KEEPS ITS NAMES ALONG THE BASE'S OWN LINE: each it had, with the commit that gave it, whether
+    /// that renamed it by itself, by a squash or by a merge. One written where another was renamed away is a
+    /// file of its own, one written where a deleted one stood is that one again, and a copy is no rename.
+    #[test]
+    fn a_file_is_followed_through_each_name_the_base_gave_it() {
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, Option<&'a str>)]);
+        let rows: [Row; 11] = [
+            ("base f=a.b.c; base f=a.b.C", "f", &[("f", None)]),
+            ("base f=a.b.c", "never", &[("never", None)]),
+            (
+                "base f=a.b.c; base o=1; base f- g=a.b.c; base g=a.b.C",
+                "g",
+                &[("g", Some("base f- g=a.b.c")), ("f", None)],
+            ),
+            ("base f=a.b.c; base f- g=a.b.c", "f", &[("f", None)]),
+            (
+                "base f=a.b.c; base f- g=a.b.c; base f=x.y.z; base f=x.y.Z",
+                "f",
+                &[("f", Some("base f=x.y.z"))],
+            ),
+            (
+                "base f=a.b.c; base f- g=a.b.c; base g- f=a.b.c",
+                "f",
+                &[
+                    ("f", Some("base g- f=a.b.c")),
+                    ("g", Some("base f- g=a.b.c")),
+                    ("f", None),
+                ],
+            ),
+            ("base f=a.b.c; base f-; base f=a.b.C", "f", &[("f", None)]),
+            (
+                "base e=a.b.c; base e- f=a.b.c; base f-; base f=x.y.z",
+                "f",
+                &[("f", Some("base e- f=a.b.c")), ("e", None)],
+            ),
+            ("base f=a.b.c; base h=a.b.c", "h", &[("h", None)]),
+            (
+                "base f=a.b.c; item f- g=a.b.c; item g=a.b.c.d; base o=1; merge",
+                "g",
+                &[("g", Some("merge")), ("f", None)],
+            ),
+            (
+                "base f=a.b.c; item f- g=a.b.c; base o=1; squash",
+                "g",
+                &[("g", Some("squash")), ("f", None)],
+            ),
+        ];
+        for (history, path, named) in rows {
+            let history = format!("{history}; item");
+            let (repo, ..) = item_history(&history);
+            let p = repo.path().to_str().unwrap();
+            let named = named.iter().map(|(path, step)| Named {
+                path: path.to_string(),
+                since: step.map(|step| commit_by(p, step)),
+            });
+            let named: Vec<Named> = named.collect();
+            assert_eq!(
+                InRepo(p).names("base", path),
+                Some(named),
+                "{path} of {history}"
+            );
+            assert_eq!(
+                InRepo(p).names("gone", path),
+                None,
+                "a base git does not hold"
+            );
+        }
+        assert_eq!(InRepo("").names("base", "f"), None, "no repository");
+    }
+
+    /// WHAT EACH COMMIT OF THE BASE'S OWN LINE CHANGED after one of its commits, the oldest first: every file
+    /// by its path after, a renamed one's path before too and a deleted one's alone; of a merge or a squash,
+    /// what it brought, and nothing of the commits the branch had for itself. It cannot be told of a commit
+    /// the base does not hold, nor of a base or a repository git does not.
+    #[test]
+    fn each_commit_of_the_base_tells_the_files_it_changed() {
+        type Changed<'a> = &'a [(Option<&'a str>, &'a str)];
+        // (a history, the step to tell from, what each later commit of the base changed)
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, Changed<'a>)]);
+        let rows: [Row; 5] = [
+            ("base f=a.b.c", "base f=a.b.c", &[]),
+            (
+                "base f=a.b.c g=u.v.w; base f=a.b.C; base f- g- h=a.b.C",
+                "base f=a.b.c g=u.v.w",
+                &[
+                    ("base f=a.b.C", &[(None, "f")]),
+                    ("base f- g- h=a.b.C", &[(None, "g"), (Some("f"), "h")]),
+                ],
+            ),
+            (
+                "base f=a.b.c; base f=a.b.C; base f- h=a.b.C",
+                "base f=a.b.C",
+                &[("base f- h=a.b.C", &[(Some("f"), "h")])],
+            ),
+            (
+                "base f=a.b.c; item f- g=a.b.c; item g=a.b.c.d k=x; item k-; base o=1; merge",
+                "base f=a.b.c",
+                &[("base o=1", &[(None, "o")]), ("merge", &[(Some("f"), "g")])],
+            ),
+            (
+                "base f=a.b.c; item f- g=a.b.c; item g=a.b.c.d; base o=1; squash",
+                "base o=1",
+                &[("squash", &[(Some("f"), "g")])],
+            ),
+        ];
+        for (history, since, changed) in rows {
+            let (repo, ..) = item_history(&format!("{history}; item z=1"));
+            let p = repo.path().to_str().unwrap();
+            git(p, &["config", "diff.renameLimit", "1"]).unwrap();
+            git(p, &["config", "log.showSignature", "true"]).unwrap();
+            let step = |(step, files): &(&str, Changed)| {
+                let file = |(was, path): &(Option<&str>, &str)| {
+                    (was.map(str::to_string), path.to_string())
+                };
+                Touched {
+                    by: commit_by(p, step),
+                    files: files.iter().map(file).collect(),
+                }
+            };
+            let expected: Vec<Touched> = changed.iter().map(step).collect();
+            let since = commit_by(p, since);
+            let in_tree = InTree { repo: p, tree: "" };
+            let by_path = |told: Option<Vec<Touched>>| {
+                told.map(|mut told| {
+                    let files = told.iter_mut().map(|step| &mut step.files);
+                    files.for_each(|files| files.sort_by(|a, b| a.1.cmp(&b.1)));
+                    told
+                })
+            };
+            for told in [
+                InRepo(p).touched("base", &since),
+                in_tree.touched("base", &since),
+            ] {
+                assert_eq!(by_path(told), Some(expected.clone()), "{history}");
+            }
+            let of_the_item = commit_by(p, "item z=1");
+            let untold = [
+                ("base", &*of_the_item),
+                ("base", "0000000000000000000000000000000000000000"),
+                ("gone", &since),
+            ];
+            for (base, since) in untold {
+                assert_eq!(InRepo(p).touched(base, since), None, "{base} {since}");
+            }
+            assert_eq!(InRepo("").touched("base", &since), None, "no repository");
+        }
+    }
+
+    /// A file that was moved and edited is followed however many others that commit moved and edited, and
+    /// whatever limit this clone's git is set to look for renames within.
+    #[test]
+    fn a_rename_is_followed_whatever_limit_git_is_set_to() {
+        let first = "base f=a.b.c.d.e.f h=u.v.w.x.y.z";
+        let moved = "base f- h- g=a.b.c.d.e.F i=u.v.w.x.y.Z";
+        let (repo, ..) = item_history(&format!("{first}; {moved}; item"));
+        let p = repo.path().to_str().unwrap();
+        git(p, &["config", "diff.renameLimit", "1"]).unwrap();
+        for (path, before) in [("g", "f"), ("i", "h")] {
+            let named = [(path, Some(commit_by(p, moved))), (before, None)].map(|(path, since)| {
+                let path = path.to_string();
+                Named { path, since }
+            });
+            assert_eq!(InRepo(p).names("base", path), Some(named.to_vec()));
+        }
+    }
+
+    /// WHAT REACHED A FILE after a commit of a branch: each commit of its own that changed the file, under
+    /// whichever name; of a merge, those it brought since that changed it, and itself only where it made the
+    /// change; nothing of what a merged branch did and undid, or brought back from before that commit; and
+    /// whether the branch deleted the file. It cannot be told of a commit the branch does not hold.
+    #[test]
+    fn what_reached_a_file_is_every_commit_since_that_changed_it() {
+        // (the history, the branch, the file, the step after which, the steps, whether it is gone)
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            &'a str,
+            Option<(&'a [&'a str], bool)>,
+        );
+        let rows: [Row; 17] = [
+            (
+                "base f=a.b.c; base f=A.b.c; base o=1; base f=A.B.c; item",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["base f=A.b.c", "base f=A.B.c"], false)),
+            ),
+            (
+                "base f=a.b.c; base f=A.b.c; item",
+                "base",
+                "f",
+                "base f=A.b.c",
+                Some((&[], false)),
+            ),
+            (
+                "base f=a.b.c.d.e.f.g; item f=A.b.c.d.e.f.g; item o=1; item f=A.B.c.d.e.f.g; \
+                 base f=a.b.c.d.e.f.G; merge",
+                "base",
+                "f",
+                "base f=a.b.c.d.e.f.g",
+                Some((
+                    &[
+                        "item f=A.b.c.d.e.f.g",
+                        "item f=A.B.c.d.e.f.g",
+                        "base f=a.b.c.d.e.f.G",
+                    ],
+                    false,
+                )),
+            ),
+            (
+                "base f=a.b.c; item f=A.b.c; item f=B.b.c; squash",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["squash"], false)),
+            ),
+            (
+                "base f=a.b.c; item f=A.b.c; item f=B.b.c",
+                "item",
+                "f",
+                "base f=a.b.c",
+                Some((&["item f=A.b.c", "item f=B.b.c"], false)),
+            ),
+            (
+                "base f=a.b.c; item f=A.b.c; item f=a.b.c o=1; merge",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&[], false)),
+            ),
+            (
+                "base f=a.b.c; item f=A.b.c; item f=a.b.c o=1; merge 2; item f=a.B.c; merge 3",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["item f=a.B.c"], false)),
+            ),
+            (
+                "base f=a.b.c; item o=1; merge f=a.X.c",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["merge f=a.X.c"], false)),
+            ),
+            (
+                "base f=a.b.c; item o=1; base f=A.b.c; sync",
+                "item",
+                "f",
+                "base f=A.b.c",
+                Some((&[], false)),
+            ),
+            (
+                "base f=a.b.c; item o=1; base f=A.b.c; sync",
+                "item",
+                "f",
+                "base f=a.b.c",
+                Some((&["base f=A.b.c"], false)),
+            ),
+            // The branch knew the file by the name the base had taken from it.
+            (
+                "base f=a.b.c.d.e; item f=A.b.c.d.e; base f- g=a.b.c.d.e; merge; base g=A.b.c.d.E",
+                "base",
+                "g",
+                "base f=a.b.c.d.e",
+                Some((
+                    &[
+                        "item f=A.b.c.d.e",
+                        "base f- g=a.b.c.d.e",
+                        "base g=A.b.c.d.E",
+                    ],
+                    false,
+                )),
+            ),
+            // Another file has that name now.
+            (
+                "base f=a.b.c; base f- g=a.b.c; base f=x.y.z; aside g=a.b.C; aside f=x.y.Z; take; item",
+                "base",
+                "g",
+                "base f=a.b.c",
+                Some((&["base f- g=a.b.c", "aside g=a.b.C"], false)),
+            ),
+            (
+                "base f=a.b.c; base f- g=a.b.c; base f=x.y.z; base f=x.y.Z; item",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["base f=x.y.z", "base f=x.y.Z"], false)),
+            ),
+            (
+                "base f=a.b.c; base f-; item",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["base f-"], true)),
+            ),
+            (
+                "base f=a.b.c; base f-; base f=a.b.C; item",
+                "base",
+                "f",
+                "base f=a.b.c",
+                Some((&["base f-", "base f=a.b.C"], false)),
+            ),
+            (
+                "base f=a.b.c; item",
+                "base",
+                "never",
+                "base f=a.b.c",
+                Some((&[], false)),
+            ),
+            ("base f=a.b.c; item o=1", "base", "f", "item o=1", None),
+        ];
+        for (history, on, path, since, expected) in rows {
+            let (repo, ..) = item_history(history);
+            let p = repo.path().to_str().unwrap();
+            let line = InRepo(p);
+            let named = line.names(on, path).unwrap();
+            let steps = steps_of(p);
+            let read = line
+                .reached(on, &commit_by(p, since), &named)
+                .map(|reached| {
+                    let mut read: Vec<&str> =
+                        (reached.commits.iter()).map(|of| &*steps[of]).collect();
+                    read.sort();
+                    (read, reached.is_gone)
+                });
+            let expected = expected.map(|(steps, is_gone)| {
+                let mut steps = steps.to_vec();
+                steps.sort();
+                (steps, is_gone)
+            });
+            assert_eq!(read, expected, "{path} on {on} since {since}: {history}");
+            let lacked = "1".repeat(40);
+            assert_eq!(line.reached(on, &lacked, &named), None, "{history}");
+        }
+    }
+
+    /// WHOSE A COMMIT IS: a piece's are those of its own line back to what it was made on, and none of the
+    /// base's that it merged in; of one made on what is not known, the last alone; and the commit that took
+    /// a piece back off its run's branch is that piece's too. A piece changed a file where what it landed
+    /// differs there from what it was made on, which cannot be told where either is not known.
+    #[test]
+    fn a_commit_is_of_the_piece_whose_own_line_it_is_on() {
+        let first = "base f=a.b.c.d.e.f.g";
+        let history = format!(
+            "{first}; item f=A.b.c.d.e.f.g; base f=a.b.c.d.e.f.G; sync; item f=A.b.c.D.e.f.G; item o=1"
+        );
+        let (repo, tip, _) = item_history(&history);
+        let p = repo.path().to_str().unwrap();
+        let of = |step: &str| commit_by(p, step);
+        let (one, two) = (of("item f=A.b.c.D.e.f.G"), of("item o=1"));
+        let message = format!("rigger: compensate u {}", takes_back(&two));
+        let revert = ["commit", "-q", "--allow-empty", "-m", &message];
+        let undone = {
+            git_ok_at(p, "@2000000000 +0000", &["checkout", "-q", "item"]);
+            git_ok_at(p, "@2000000000 +0000", &revert);
+            git(p, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+        };
+        assert_ne!(undone, tip, "premise");
+        let commits = [
+            of("item f=A.b.c.d.e.f.g"),
+            of("base f=a.b.c.d.e.f.G"),
+            one.clone(),
+            two.clone(),
+            undone,
+        ];
+        let work = |from: Option<&String>, tip: &String| PieceWork {
+            from: from.cloned(),
+            tip: tip.clone(),
+        };
+        let start = of(first);
+        let works = [
+            work(Some(&start), &one),
+            work(Some(&one), &two),
+            work(None, &two),
+            work(Some(&start), &"1".repeat(40)),
+        ];
+        let line = InRepo(p);
+        let made = line.made("item", &start, &commits, &works);
+        let expected = [vec![0], vec![], vec![0], vec![1, 2], vec![1, 2]];
+        assert_eq!(made, Some(expected.to_vec()));
+        assert_eq!(line.made("gone", &start, &commits, &works), None);
+
+        let named = line.names("item", "f").unwrap();
+        let changed = works.each_ref().map(|work| line.changed(work, &named));
+        assert_eq!(changed, [Some(true), Some(false), None, None]);
+    }
+
+    /// A base may hold a piece it is not shown to where it changed the piece's line otherwise, and where git
+    /// cannot judge the piece; it does not where it left that line as it was.
+    #[test]
+    fn a_base_may_hold_a_piece_whose_lines_it_changed() {
+        let (repo, tip, _) = item_history("base f=a.b.c.d.e; item f=A.b.c.d.e; base f=a.b.c.d.E");
+        let p = repo.path().to_str().unwrap();
+        let work = |tip: &str| PieceWork {
+            from: Some(commit_by(p, "base f=a.b.c.d.e")),
+            tip: tip.to_string(),
+        };
+        let line = InRepo(p);
+        assert!(!line.may_hold("base", &work(&tip)));
+        assert!(line.may_hold("base", &work(&"1".repeat(40))));
+        let (repo, tip, _) = item_history("base f=a.b.c.d.e; item f=A.b.c.d.e; base f=X.b.c.d.e");
+        let p = repo.path().to_str().unwrap();
+        let from = Some(commit_by(p, "base f=a.b.c.d.e"));
+        assert!(InRepo(p).may_hold("base", &PieceWork { from, tip }));
+    }
+
+    /// WHAT OF A RUN'S WORK IS ON THE MAIN LINE ([`InRepo`]) is read off the base it recorded: the commit that
+    /// brought each piece its records say landed that this clone has and that base holds. A base the clone lacks, and a repository that is none, cannot tell; a base that names an item is
+    /// no main line, so nothing is there.
+    #[test]
+    fn what_of_a_runs_work_is_on_the_main_line_is_read_off_its_base() {
+        use crate::test_support::{commit_tree, git_ok, git_out, temp_git_project_with_commit};
+        use rigger_domain::ledger::TYPE_UNIT_INTEGRATED;
+        use serde_json::json;
+        let repo = temp_git_project_with_commit();
+        let root = repo.path();
+        git_ok(root, &["branch", "-M", "main"]);
+        let head = || git_out(root, &["rev-parse", "HEAD"]);
+        let commit = |file: &str| {
+            std::fs::write(root.join(file), file).unwrap();
+            commit_tree(root);
+            head()
+        };
+        let start = head();
+        git_ok(root, &["checkout", "-qb", "work"]);
+        let (one, two) = (commit("one"), commit("two"));
+        git_ok(root, &["checkout", "-q", "main"]);
+        git_ok(root, &["merge", "-q", "--no-ff", "--no-edit", &one]);
+        let merge = head();
+
+        let lacked = "1".repeat(40);
+        let piece = |unit: &str, commit: &str| Brought {
+            unit: unit.to_string(),
+            commit: commit.to_string(),
+        };
+        let run = |base: &str| -> Vec<Event> {
+            let started = rigger_domain::run::RunStarted {
+                run: "r".to_string(),
+                base: base.to_string(),
+                ..Default::default()
+            };
+            let landed = |(unit, commit): (&str, &String)| {
+                let body = json!({"id": unit, "commit": commit}).to_string();
+                Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes())
+            };
+            let landings = [("lacked", &lacked), ("u", &one), ("v", &two)].map(landed);
+            [vec![started.to_event().unwrap()], landings.to_vec()].concat()
+        };
+        let here = root.to_str().unwrap();
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        // (the case, the repository, the base the run recorded, the pieces that base holds)
+        let rows = [
+            ("merged", here, "main", Some(vec![piece("u", &merge)])),
+            ("a base the clone lacks", here, "origin/main", None),
+            ("an item", here, "rigger/item/x", Some(Vec::new())),
+            ("no base recorded", here, "", None),
+            ("no repository", nowhere, "main", None),
+            ("none named", "", "main", None),
+        ];
+        let in_a_tree = |repo| InTree { repo, tree: here };
+        for (row, repo, base, brought) in rows {
+            assert_eq!(in_a_tree(repo).brought(&run(base)), brought, "{row}");
+            assert_eq!(InRepo(repo).brought(&run(base)), brought, "{row}");
+        }
+
+        // (the case, the repository, a commit, one that may be in its history)
+        let rows = [
+            ("before it", here, &merge, &start, Some(true)),
+            ("itself", here, &merge, &merge, Some(true)),
+            ("after it", here, &start, &merge, Some(false)),
+            ("on a branch apart", here, &merge, &two, Some(false)),
+            ("one the clone lacks", here, &merge, &lacked, None),
+            ("none named", "", &merge, &start, None),
+        ];
+        for (row, repo, commit, earlier, held) in rows {
+            assert_eq!(in_a_tree(repo).holds(commit, earlier), held, "{row}");
+            assert_eq!(InRepo(repo).holds(commit, earlier), held, "{row}");
+        }
+    }
+
+    /// Text git tells again after a rename, `name` in it so no two files hold the same.
+    fn told_again(name: &str) -> Vec<u8> {
+        format!("a line of {name}, long enough for git to find the file again\n")
+            .repeat(4)
+            .into_bytes()
+    }
+
+    /// Rename the file at `from` under `root` to `to`, and add a line to it.
+    fn rename_edited(root: &std::path::Path, from: &str, to: &str) {
+        let held = std::fs::read(root.join(from)).unwrap();
+        write_at(root, to, &[&held[..], b"one more line\n"].concat());
+        std::fs::remove_file(root.join(from)).unwrap();
+    }
+
+    /// WHAT A PIECE LEAVES CHANGED is every file that is not as it was where its branch began, committed or
+    /// not and tracked or not, by its path now and whether it was there, a renamed one having been, whatever
+    /// limit the clone sets to git's search for renames; but
+    /// neither a deleted one, nor one git ignores, nor one changed back, nor what another piece landed on
+    /// the run's branch meanwhile. Reading it leaves the tree and its index as they were.
+    #[test]
+    fn what_a_piece_leaves_changed_is_read_from_where_its_branch_began() {
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        for name in ["kept", "gone", "before", "old", "back"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git(&repo_path, &["config", "diff.renameLimit", "1"]).unwrap();
+        write_at(repo.path(), ".gitignore", b"ignored\n");
+        git_commit_all(&repo_path, "base");
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/changed");
+        let changed = || -> Vec<(String, bool)> {
+            let changed = wt.left_changed().unwrap().into_iter();
+            changed.map(|file| (file.path, file.was_there)).collect()
+        };
+        assert_eq!(changed(), [], "nothing is changed yet");
+
+        write_at(&wt_path, "kept", b"another\n");
+        write_at(&wt_path, "added", b"one\n");
+        write_at(&wt_path, "back", b"changed\n");
+        git_commit_all(wt_path.to_str().unwrap(), "committed");
+        write_at(repo.path(), "of another", b"other\n");
+        git_commit_all(&repo_path, "another piece");
+        write_at(&wt_path, "back", &told_again("back"));
+        std::fs::remove_file(wt_path.join("gone")).unwrap();
+        rename_edited(&wt_path, "before", "after");
+        rename_edited(&wt_path, "old", "new");
+        write_at(&wt_path, "ignored", b"x\n");
+        std::fs::create_dir(wt_path.join("dir")).unwrap();
+        write_at(&wt_path, "dir/new one", b"new\n");
+
+        let status = || git(wt_path.to_str().unwrap(), &["status", "--porcelain"]).unwrap();
+        let before = status();
+        let left = ["added", "after", "dir/new one", "kept", "new"];
+        let was_there = [false, true, false, true, true];
+        let left: Vec<(String, bool)> = (left.iter().zip(was_there))
+            .map(|(path, was)| (path.to_string(), was))
+            .collect();
+        assert_eq!(changed(), left);
+        assert_eq!(status(), before, "its index is as it was");
+        wt.remove().unwrap();
+    }
+
+    /// EVERY PATH A PIECE CHANGED by a commit of its branch, from where that began: a file it deleted and the
+    /// path one had before it was renamed among them, but nothing the tree holds outside that commit, nor
+    /// what another piece landed on the run's branch meanwhile.
+    #[test]
+    fn what_a_piece_changed_holds_what_it_deleted_and_renamed() {
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        for name in ["kept", "gone", "old", "same"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git_commit_all(&repo_path, "base");
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/touched");
+        let at = wt_path.to_str().unwrap();
+        let began = head_sha_of(at);
+        write_at(&wt_path, "kept", b"another\n");
+        std::fs::remove_file(wt_path.join("gone")).unwrap();
+        git_commit_all(at, "first");
+        let first = head_sha_of(at);
+        write_at(&wt_path, "added", b"one\n");
+        rename_edited(&wt_path, "old", "new");
+        git_commit_all(at, "second");
+        write_at(repo.path(), "of another", b"other\n");
+        git_commit_all(&repo_path, "another piece");
+        write_at(&wt_path, "same", b"not in a commit\n");
+
+        // (the commit, the paths it changed from where the branch began)
+        let rows: [(&str, &[&str]); 3] = [
+            (&began, &[]),
+            (&first, &["gone", "kept"]),
+            ("HEAD", &["added", "gone", "kept", "new", "old"]),
+        ];
+        for (to, paths) in rows {
+            let mut changed: Vec<String> = wt.changed_by(to).unwrap().into_iter().collect();
+            changed.sort();
+            assert_eq!(changed, paths, "{to}");
+        }
+        assert!(wt.changed_by("nowhere").is_err());
+        wt.remove().unwrap();
+    }
+
+    /// What was renamed between two commits is told both ways, and as one rename where a file had another name
+    /// between them; of a commit the repository lacks, and with no repository, it cannot be told.
+    #[test]
+    fn what_was_renamed_between_two_commits_is_told_either_way() {
+        let repo = init_repo();
+        let at = repo.path().to_str().unwrap();
+        for name in ["first", "kept"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git_commit_all(at, "base");
+        let began = head_sha_of(at);
+        rename_edited(repo.path(), "first", "second");
+        git_commit_all(at, "once");
+        rename_edited(repo.path(), "second", "third");
+        git_commit_all(at, "twice");
+        let pairs = |was: &str, now: &str| Some(vec![(was.to_string(), now.to_string())]);
+        let rows = [
+            (at, [&*began, "HEAD"], pairs("first", "third")),
+            (at, ["HEAD", &began], pairs("third", "first")),
+            (at, ["HEAD~1", "HEAD"], pairs("second", "third")),
+            (at, ["HEAD", "HEAD"], Some(vec![])),
+            (at, ["nowhere", "HEAD"], None),
+            ("", [&began, "HEAD"], None),
+        ];
+        for (repo, [from, to], moved) in rows {
+            assert_eq!(InRepo(repo).moved(from, to), moved, "{from} to {to}");
+            let in_tree = InTree { repo, tree: "" };
+            assert_eq!(in_tree.moved(from, to), moved, "{from} to {to}, a writer's");
+        }
+    }
+
+    /// WHAT EACH STEP TO A WRITER'S TREE RENAMED ([`InTree`]), the latest first, whatever limit the clone sets to
+    /// git's search for renames: what its tree did since the last piece that landed in it, what each of
+    /// those pieces did, and what its run began with that the base did not hold. A piece that landed beside
+    /// it is no step of its, and where there is no tree the run's checkout is read. Git cannot tell it where
+    /// the run named no commit it began at or a base this clone lacks, or where git fails on the tree.
+    #[test]
+    fn a_writers_tree_tells_what_each_step_to_it_renamed() {
+        use rigger_domain::ledger::TYPE_UNIT_INTEGRATED;
+        use serde_json::json;
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        // Each step renames both files of the one before it, `a<n>` and `b<n>`, to those of `n + 1`.
+        let step = |root: &std::path::Path, n: u32| {
+            for name in ["a", "b"] {
+                rename_edited(root, &format!("{name}{n}"), &format!("{name}{}", n + 1));
+            }
+        };
+        let lands = |n: u32| {
+            step(repo.path(), n);
+            git_commit_all(&repo_path, &format!("step {n}"));
+            git(&repo_path, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        for name in ["a0", "b0"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git(&repo_path, &["config", "diff.renameLimit", "1"]).unwrap();
+        git_commit_all(&repo_path, "base");
+        git(&repo_path, &["branch", "base"]).unwrap();
+        let (begun, one, two) = (lands(0), lands(1), lands(2));
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/renamed");
+        let beside = lands(3);
+        step(&wt_path, 3);
+
+        let run = |base: &str, base_tip: &str, landed: &[(&str, &String)]| -> Vec<Event> {
+            let started = rigger_domain::run::RunStarted {
+                run: "r".to_string(),
+                base: base.to_string(),
+                base_tip: base_tip.to_string(),
+                ..Default::default()
+            };
+            let landed = landed.iter().map(|(unit, commit)| {
+                let body = json!({"id": unit, "commit": commit}).to_string();
+                Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes())
+            });
+            [started.to_event().unwrap()]
+                .into_iter()
+                .chain(landed)
+                .collect()
+        };
+        let landed = [("one", &one), ("two", &two), ("beside", &beside)];
+        let tree = wt_path.to_str().unwrap();
+        let renames = |by: &str, from: u32, to: u32| Renames {
+            by: Some(by.to_string()).filter(|by| !by.is_empty()),
+            files: (["a", "b"].iter())
+                .map(|name| (format!("{name}{from}"), format!("{name}{to}")))
+                .collect(),
+        };
+        let none = |by: &str| Renames {
+            files: vec![],
+            ..renames(by, 0, 0)
+        };
+        // (the case, the run's records, the tree, what each step renamed)
+        let rows = [
+            (
+                "two pieces landed in it",
+                run("base", &begun, &landed),
+                tree,
+                Some(vec![
+                    renames("", 3, 4),
+                    renames("two", 2, 3),
+                    renames("one", 1, 2),
+                    renames("", 0, 1),
+                ]),
+            ),
+            (
+                "nothing landed",
+                run("base", &begun, &[]),
+                tree,
+                Some(vec![renames("", 1, 4), renames("", 0, 1)]),
+            ),
+            (
+                "begun where the base is, one of its pieces landed before",
+                run("base", "base", &[("before", &begun), ("one", &one)]),
+                tree,
+                Some(vec![
+                    renames("", 2, 4),
+                    renames("one", 1, 2),
+                    renames("before", 0, 1),
+                    none(""),
+                ]),
+            ),
+            (
+                "no base named",
+                run("", &begun, &landed[..1]),
+                tree,
+                Some(vec![renames("", 2, 4), renames("one", 1, 2)]),
+            ),
+            (
+                "no tree",
+                run("base", &begun, &landed[1..]),
+                "",
+                Some(vec![
+                    none(""),
+                    renames("beside", 3, 4),
+                    renames("two", 1, 3),
+                    renames("", 0, 1),
+                ]),
+            ),
+            (
+                "no commit it began at",
+                run("base", "", &landed),
+                tree,
+                None,
+            ),
+            (
+                "a base the clone lacks",
+                run("gone", &begun, &landed),
+                tree,
+                None,
+            ),
+        ];
+        let in_tree = |tree| InTree {
+            repo: &repo_path,
+            tree,
+        };
+        for (row, run, tree, renamed) in &rows {
+            assert_eq!(in_tree(tree).renamed(run), *renamed, "{row}");
+            assert_eq!(
+                InRepo(&repo_path).renamed(run),
+                None,
+                "{row}: it shows no tree"
+            );
+        }
+        let nested = wt_path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        git(nested.to_str().unwrap(), &["init", "-q"]).unwrap();
+        assert_eq!(
+            in_tree(tree).renamed(&rows[0].1),
+            None,
+            "git fails on the tree"
+        );
+        wt.remove().unwrap();
     }
 
     /// A CONFLICT IS READ LINE BY LINE, AND NO LINE SHOWS A LANDING: where git cannot merge the run's

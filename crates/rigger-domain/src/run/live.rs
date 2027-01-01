@@ -56,6 +56,19 @@ pub fn records_of(events: &[Event], run: &str) -> Vec<Event> {
     its.map(|(e, _)| e.clone()).collect()
 }
 
+/// The records of every run among `events`, by its id, each run's as [`records_of`] gives them.
+pub fn records_of_each(events: &[Event]) -> BTreeMap<String, Vec<Event>> {
+    let mut runs: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+    for (event, of) in events.iter().zip(run_of_each(events)) {
+        if is_among(event, &of, &of) {
+            if let Some(run) = of {
+                runs.entry(run).or_default().push(event.clone());
+            }
+        }
+    }
+    runs
+}
+
 /// Whether `record`, of the run `of` ([`run_of_each`]), is among the records of `run`. A start that
 /// does not decode is among no other run's: it says nothing of the run it stands in, and a reader of
 /// that run's start would find it in place of the run's own.

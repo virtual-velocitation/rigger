@@ -2,14 +2,15 @@
 //! `rigger run` (spec 318) withhold the release-ready handoff on: its landing is on record (spec 311),
 //! or git shows its item merged (spec 206); and what git shows of a run's work on its base (spec 218):
 //! of its item, and of what the run's own pieces landed, which `rigger status` tells and `rigger watch`
-//! records once the whole of it is there ([`Landings::record_found`]).
+//! records once the whole of it is there, with the commit that brought each piece
+//! ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
 use rigger_domain::run::landing::{self, Landed, Shown};
 use rigger_domain::run::RunStarted;
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 /// What decides what git shows of a run's work on its base: the run's item, the commit it was at
 /// when the run started, its tip, and the commit its base is at.
@@ -24,14 +25,14 @@ struct ItemAt {
 impl ItemAt {
     /// Where the item of the run whose events are `run` stands in the repository at `repo`, and
     /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
-    /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
+    /// last commit the run landed ([`landing::last_landed_commit`]). A run that recorded no start
     /// reads as started at its tip. `None` when the repository does not hold the base or the tip.
     fn of(repo: &str, run: &[Event], base: &str) -> Result<Option<ItemAt>, Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
         let item = conductor::current_run_item(run);
         let tip = match commit(&format!("refs/heads/{item}"))? {
             Some(tip) => Some(tip),
-            None => match conductor::last_landed_commit(run) {
+            None => match landing::last_landed_commit(run) {
                 Some(landed) => commit(&landed)?,
                 None => None,
             },
@@ -64,9 +65,9 @@ impl ItemAt {
 
 /// The last answer for each repository, and for each run looked for by its id, with where the work and
 /// the base stood when it was given, so a dashboard asked for `/api/state` over and over, or a watch,
-/// walks a base's history again only once one of them moved.
+/// walks a base's history again only once one of them moved. The threads of a dashboard's streams share it.
 #[derive(Default)]
-pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
+pub(crate) struct Landings(Mutex<HashMap<String, (ItemAt, Landing)>>);
 
 /// Whether the landing of the run whose events are `run` is on record, among its own records or, for a
 /// done run, among `decisions` ([`landing::of`]). Decisions that cannot be read are a no.
@@ -147,6 +148,12 @@ impl Landings {
         }
     }
 
+    /// [`Self::shown`] with when the base was last brought up to date in the repository at `repo`.
+    pub(crate) fn shown_as_of(&self, repo: &str, run: &[Event]) -> Shown {
+        let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(repo, base).ok()?;
+        self.shown(repo, run, as_of)
+    }
+
     /// What git shows on `base` of what the run whose events are `run` landed itself, with the commit
     /// `base` is at; `None` where that is nothing: it landed no commit, or none that its item did not
     /// hold, or as it was, when it started. It is judged at each commit a piece landed that no other of
@@ -158,7 +165,7 @@ impl Landings {
         run: &[Event],
         base: &str,
     ) -> Result<Option<(Landing, String)>, Error> {
-        let landed: Vec<String> = conductor::landed_commits(run).collect();
+        let landed: Vec<String> = landing::landed_commits(run).collect();
         if landed.is_empty() {
             return Ok(None);
         }
@@ -203,10 +210,11 @@ impl Landings {
     }
 
     /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
-    /// repository of the store at `loc`, and record the landing of each whose whole work is there
-    /// ([`rigger::run_store::record_landing`]). A run is judged done by the log and the episode archive
-    /// beside it, where an ended run's plan is, so an archive that cannot be read, or is not that log's, is an
-    /// error. `store` is what the watch reads the log through.
+    /// repository of the store at `loc`, and record the landing of each whose whole work is there, with
+    /// what [`brought`](rigger::worktree::brought) each of its pieces ([`rigger::run_store::record_landing`]). A
+    /// run is judged done by the log and the episode archive beside it, where an ended run's plan is, so
+    /// an archive that cannot be read, or is not that log's, is an error. `store` is what the watch reads
+    /// the log through.
     pub(super) fn record_found(
         &self,
         store: &mut KeptStore,
@@ -244,7 +252,15 @@ impl Landings {
             }
             if let Shown::There(commit) = self.shown(&repo, &records, |_| None) {
                 let base = runscope::current_run_base(&records).unwrap_or_default();
-                let landed = Landed { run, base, commit };
+                // Where git fails it names none: a reader asks git of a piece it does not name.
+                let pieces =
+                    rigger::worktree::brought(&repo, &records, &commit).unwrap_or_default();
+                let landed = Landed {
+                    run,
+                    base,
+                    commit,
+                    pieces,
+                };
                 on_the_run(|_, store| {
                     Ok(rigger::run_store::record_landing(store, start, &landed)?)
                 })?;
@@ -261,7 +277,8 @@ impl Landings {
         at: ItemAt,
         judge: impl FnOnce(&ItemAt) -> Result<Landing, Error>,
     ) -> Landing {
-        let mut held = self.0.borrow_mut();
+        // A judgement that panicked left what is held as it was before it.
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, landing)) = held.get(of).filter(|(stood, _)| *stood == at) {
             return *landing;
         }

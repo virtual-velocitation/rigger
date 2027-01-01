@@ -404,7 +404,8 @@ asking.
   quota, when the quota came back and nothing resumed, and for work not found on the main line, when
   that could first be told. When the time is up the matter is mine. rigger's own retries restart
   nothing: they are bounded by the attempt limit, and a piece that runs out of attempts is "nobody
-  yet" with its time, not mine at once.
+  yet" with its time, not mine at once. A gate failed at a run's end is a matter of its run, as a
+  piece out of attempts is.
 - The orchestrator takes a matter by saying what it is waiting for and by when, and I read that:
   "the orchestrator, waiting on checks, expects it by 17:00". If it gives no time, the allowed time
   applies. Only an act about that matter renews the claim, and a renewal says what is different this

@@ -2,6 +2,8 @@ use super::*;
 use rigger::code_facts::Recorded;
 use rigger::operator_lines;
 use rigger_domain::code_view::{tests_hidden_line, Tests, ViewFilter};
+use rigger_domain::prompt_surface::{fill, PART_IN};
+use rigger_domain::run::part_accounts::parts::{self, Parts};
 
 /// The value of a `--tests` option, `raw`: `exclude`, `include` or `only` through the one parser
 /// every reader shares, else the refusal that names the three.
@@ -336,17 +338,20 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///   missing file, a line past end-of-file, no definition of the node's name and kind at its line,
 ///   a nameless node, or a source the grammar cannot tag degrades to the site plus an explicit
 ///   note, never an error (the recorded graph facts are still shown; only the body is
-///   unavailable, and the surface says so).
+///   unavailable, and the surface says so). Of a file, the group and the concepts it is in follow and
+///   what it is for; of a group or a concept, what that is for ([`mcpserver::what_for`]).
 /// - MANY matches (an ambiguous bare name, path, flat `<file>::<name>` or qualified term): LISTS
 ///   the sorted candidates, each with its file, and prints NO body - the graph's honesty rule is
 ///   never to guess among candidates.
-/// - NONE: a not-found note (never an error), [`print_not_found`], the same not-found an
-///   `--around` whose walk holds no node answers.
+/// - NONE: for a file the graph holds no node of, for the system, `.`, and for the address of an earlier
+///   account of a part, what each is for, else a not-found note (never an error), [`print_not_found`],
+///   the same not-found an `--around` whose walk holds no node answers.
 ///
-/// It writes no record and no file of its own: it reads the projection, the log for a record's id,
-/// and the working tree, and a declared extractor's answer through a session it closes, though its
-/// read, as every reader's, may advance the code store and memo a changed file's facts;
-/// deterministic for a given tree, graph, log and extractor.
+/// It writes no record and no file of its own: it reads the projection, the log for a record's id and
+/// for what was told of a file or a part, git for what of that is on the main line and what reached it there
+/// since, and the working tree, and a declared extractor's answer through a session it closes, though its
+/// read, as every reader's, may advance the code store and memo a changed file's facts; deterministic for a given tree, graph, log,
+/// history and extractor.
 fn cmd_graph_show(entity: &str, tests: Tests) -> Res {
     let site = Site::here();
     let records = owning_graph_to_read(&site)?;
@@ -369,12 +374,23 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
     // The label heads the answer (6.1), counting what the locate withheld.
     println!("{}", graph.stamp_label());
     print_tests_hidden(hidden);
+    let held = tree.as_deref().ok();
+    let repo = root.as_ref().ok().and_then(|root| root.to_str());
+    let line = rigger::worktree::InRepo(repo.unwrap_or_default());
+    let parts = graph.code_view().map(Parts::of);
+    let told = mcpserver::what_for(parts.as_ref(), held, entity, &located, |asked| {
+        let told = over_the_log(site, |store| {
+            parts::show(store, conductor::STREAM, &line, parts.as_ref(), asked)
+        });
+        told.map(Option::flatten)
+    })?;
     match located {
         Located::None => match logged_site(site, entity)? {
             Some(site) => {
                 print_entity_site(&tree, &root, &site, None);
                 println!("  ({})", rigger::sidecar::LOGGED_SITE_NOTE);
             }
+            None if told.is_some() => println!("show {entity}"),
             None => print_not_found("show", entity, graph, hidden)?,
         },
         Located::Many(cands) => print_candidates("show", entity, &cands),
@@ -383,6 +399,15 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
             let found = with_its_question(site, found)?;
             print_entity_site(&tree, &root, &found, stored_end);
         }
+    }
+    let Some(mcpserver::WhatFor { account, around }) = told else {
+        return Ok(());
+    };
+    for part in around.into_iter().flatten() {
+        println!("{}", fill(PART_IN, &[("part", &part.named())]));
+    }
+    for line in account {
+        println!("{line}");
     }
     Ok(())
 }
@@ -956,6 +981,8 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // the real work below, so the instance stays discoverable even if this emit is the only
     // traffic in the run for a while. Best-effort/warn-only; never fails the emit.
     refresh_registry_entry(&loc, &selection);
+    let site = Site::here();
+    let tree = site.tree()?;
     over_the_run_store_at(&loc, &selection, |store| {
         // Same args shape the MCP tool receives, so the append - the shared core both surfaces
         // call - behaves identically here and over MCP. A non-empty spawn id (the flag's, else the
@@ -978,6 +1005,11 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         let emitted = mcpserver::emit_event(
             store,
             conductor::STREAM,
+            &rigger::worktree::InTree {
+                repo: &loc.repo_root(),
+                tree: &tree.to_string_lossy(),
+            },
+            &|| open_head(&site, &tree),
             || loc.graph(&selection),
             &tool_args,
         )?;

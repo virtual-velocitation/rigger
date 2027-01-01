@@ -965,6 +965,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 common::served::places_unread,
                 common::served::room_unread,
                 common::served::messages_unread,
+                common::served::matters_unread,
                 common::served::record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),

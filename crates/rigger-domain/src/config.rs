@@ -932,6 +932,49 @@ pub struct ReviewDepth {
     pub high_risk_paths: Vec<String>,
 }
 
+/// One allowed time, and whose number it is.
+#[cfg(any(feature = "store", not(feature = "core")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllowedTime {
+    pub time: Duration,
+    /// True for the number the project set, false for rigger's own.
+    pub of_project: bool,
+}
+
+/// The two allowed times of a project (spec 322).
+#[cfg(any(feature = "store", not(feature = "core")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllowedTimes {
+    pub short: AllowedTime,
+    pub long: AllowedTime,
+}
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+impl AllowedTimes {
+    /// `defaults.allowed_time` and `allowed_time_long`, each the project's above 0. Rigger's own
+    /// are the two bounds of `rigger watch`'s dead-driver signal: its heartbeat bound for the
+    /// short time, its quiet bound for the long one.
+    pub fn of(defaults: &Defaults) -> Self {
+        let read = |secs: u64, riggers: Duration| AllowedTime {
+            time: match secs {
+                0 => riggers,
+                _ => Duration::from_secs(secs),
+            },
+            of_project: secs != 0,
+        };
+        Self {
+            short: read(
+                defaults.allowed_time,
+                crate::watch::DEAD_DRIVER_HEARTBEAT_BOUND,
+            ),
+            long: read(
+                defaults.allowed_time_long,
+                crate::watch::DEAD_DRIVER_QUIET_BOUND,
+            ),
+        }
+    }
+}
+
 /// Defaults are workflow-wide fallbacks for stages that do not set their own.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -994,6 +1037,14 @@ pub struct Defaults {
     /// [`crate::obligations::bound`] reads it.
     #[serde(default)]
     pub obligation_age_bound: u64,
+    /// The short allowed time in SECONDS (spec 322): how long a matter may stand before it
+    /// becomes the owner's. `0` (the default) leaves it at rigger's own; [`AllowedTimes`] reads
+    /// it.
+    #[serde(default)]
+    pub allowed_time: u64,
+    /// The long allowed time in SECONDS, read as `allowed_time` is.
+    #[serde(default)]
+    pub allowed_time_long: u64,
     /// The default partition strategy applied to every wave (§3.2, §8); a stage's
     /// own `partition` overrides it. `by-blast-radius` makes each wave's ready
     /// stages disjoint by blast-radius before they run; empty (the default) leaves

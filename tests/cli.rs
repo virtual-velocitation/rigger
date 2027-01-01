@@ -30516,8 +30516,8 @@ fn status_json_appends_no_dashboard_entry_when_none_was_ever_recorded() {
 /// here. This seeds one real in-flight spawn (a `SpawnRequested` with no matching result, the
 /// exact frontier shape `progress::consolidate` reads) alongside a recorded dash URL a real
 /// `rigger dash` answers on, and proves: the array keeps EXACTLY the agent entry's fields
-/// untouched, the dashboard object is the one APPENDED entry, and a lookup by id finds the
-/// agent - never the dashboard object, which
+/// untouched, the dashboard object is APPENDED once after it and the run's one matter after that
+/// (spec 322), and a lookup by id finds the agent - never the dashboard object, which
 /// carries no `id` at all.
 #[test]
 fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
@@ -30548,11 +30548,17 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
     let arr = json_value
         .as_array()
         .unwrap_or_else(|| panic!("`--json` must print a bare array; stdout:\n{json_out}"));
+    let told_by = |entry: &serde_json::Value| {
+        let keys = ["id", "dashboard", "kind"].into_iter();
+        keys.filter(|key| entry.get(key).is_some()).collect()
+    };
+    let told: Vec<Vec<&str>> = arr.iter().map(told_by).collect();
     assert_eq!(
-        arr.len(),
-        2,
-        "one real in-flight agent plus one appended dashboard entry, never fewer or more \
-         (a corrupting append would drop or duplicate an entry); stdout:\n{json_out}"
+        told,
+        [["id"], ["dashboard"], ["kind"]],
+        "one real in-flight agent, one appended dashboard entry and the matter of a run with no \
+         driver, never fewer or more (a corrupting append would drop or duplicate an entry); \
+         stdout:\n{json_out}"
     );
 
     // A lookup by id must find the REAL agent entry, with its fields untouched by the append, and it must
@@ -30581,8 +30587,8 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
         "the real agent entry must never carry a `dashboard` key; stdout:\n{json_out}"
     );
 
-    // The dashboard entry itself: present, carries the serving url, and is the one OTHER
-    // array element (never confusable with the agent entry above - neither key overlaps).
+    // The dashboard entry itself: present, carries the serving url, and is never confusable with
+    // the agent entry above - neither key overlaps.
     let dashboard = arr
         .iter()
         .find(|a| a.get("dashboard").is_some())
@@ -30650,6 +30656,7 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
     assert_eq!(doing, [STARTING, "reading conductor.rs"], "{text}");
     let activity = |agents: &serde_json::Value| -> serde_json::Value {
         (agents.as_array().unwrap().iter())
+            .filter(|entry| entry.get("id").is_some())
             .map(|agent| json!([agent["id"], agent["latest_activity"]]))
             .collect()
     };
@@ -30744,6 +30751,8 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
         let emitted = rigger::mcpserver::emit_event(
             &store,
             "run",
+            &rigger::worktree::InRepo(""),
+            &common::fixtures::no_head,
             || rigger::contextgraph::wired(None),
             &args,
         )
@@ -40625,8 +40634,9 @@ fn mcp_survives_a_malformed_json_line_and_keeps_answering_afterward() {
 /// Spec 119, SHOW IS ONE RENDERER: GIVEN a committed tree holding a const, a field, a function,
 /// an architecture decision and a design-doc section, and a finding in the record half, WHEN the
 /// operator runs `rigger graph --show` on each exact id, THEN a node with a file prints today's
-/// `site:` header line, one line per remaining `site_fields` entry and its body or note, while
-/// the finding prints its kind, degree, `by`, `unit` and `summary` with no `site:`, no body and
+/// `site:` header line, one line per remaining `site_fields` entry and its body or note, an id that is
+/// a file's path the group it is in, where it is in one, and that no account of it is recorded after them
+/// (spec 221), while the finding prints its kind, degree, `by`, `unit` and `summary` with no `site:`, no body and
 /// no note; and each output's header and entry lines, read back as ordered entry and value
 /// pairs, equal `site_fields` of the located site after the CLI's newline transform. The cases the
 /// fold seeded that no extractor produces (an empty kind, a `Makefile` definition, a field with no
@@ -40653,6 +40663,14 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
     let shown = SHOWN_TREE_IDS.map(|id| common::cli::graph_ok(root, &["graph", "--show", id]));
     let stale =
         |at: &str| format!("  (source unavailable at {at}; the recorded location may be stale)\n");
+    use rigger_domain::prompt_surface::{fill, PART_IN, PART_NAMED, PART_NOT_RECORDED};
+    let untold = |at: &str, parts: &str| format!("{}{parts}{PART_NOT_RECORDED}\n", stale(at));
+    let group = [
+        ("of", "group"),
+        ("id", "community/1/0"),
+        ("name", "src/limits.rs"),
+    ];
+    let group = fill(PART_IN, &[("part", &fill(PART_NAMED, &group))]) + "\n";
     assert_eq!(
         shown,
         [
@@ -40685,7 +40703,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 title One renderer\n\
              \x20 doc docs/decisions/one-renderer.md\n"
                 .to_string()
-                + &stale("docs/decisions/one-renderer.md:0"),
+                + &untold("docs/decisions/one-renderer.md:0", ""),
             "show docs/x.md#sec\n\
              \x20 site: docs/x.md:0   kind design-doc   degree 0\n\
              \x20 title Sec\n\
@@ -40697,7 +40715,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 lang rust\n\
              \x20 doc_comment limits\n"
                 .to_string()
-                + &stale("src/limits.rs:0"),
+                + &untold("src/limits.rs:0", &group),
         ],
         "each node's show output"
     );

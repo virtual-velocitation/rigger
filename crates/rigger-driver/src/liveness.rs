@@ -22,7 +22,8 @@
 //! those spans, computed from records alone. [`hold_intervals`], [`retry_delays`] and
 //! [`beat_times`] read those records. The host's stream-silence stop weighs all three;
 //! `rigger status --json`'s `liveness_age_s`, and the console's Agents view, which shows what it
-//! does, weigh the holds alone. Every other marker-age reader stays on wall-clock age: an
+//! does, weigh the holds alone, as [`crate::matters`] does to leave the time a run was held out of an
+//! allowed time. Every other marker-age reader stays on wall-clock age: an
 //! age with an open hold subtracted never reaches the bound `rigger watch` needs to see a dead
 //! supervisor.
 
@@ -234,16 +235,31 @@ impl<'a> MarkerRoots<'a> {
     }
 }
 
+/// When each `wave` spawn's liveness marker was last touched, keyed by spawn id. Each marker is read
+/// where [`MarkerRoots`] says it lives: under the root its request in `events` (the run's slice)
+/// recorded, else under `scratch_root`. A spawn with no marker (absent, or a degenerate id
+/// [`marker_path`] refuses) is simply missing, and so is every spawn when `events` holds a request
+/// whose id cannot be read - a display read degrades, it never fails.
+pub fn marker_touches(
+    events: &[Event],
+    scratch_root: &str,
+    run_id: &str,
+    wave: &[spawn::WaveItem],
+) -> std::collections::BTreeMap<String, SystemTime> {
+    let Ok(roots) = MarkerRoots::of(events, scratch_root) else {
+        return std::collections::BTreeMap::new();
+    };
+    wave.iter()
+        .filter_map(|w| Some((w.id.clone(), roots.touched_at(run_id, &w.id)?)))
+        .collect()
+}
+
 /// Each `wave` spawn's liveness-marker age in whole seconds at `now`, keyed by spawn id: its
-/// [`silent_time`] since its last touch, outside `holds` - the ONE marker read behind every surface
-/// that presents agent liveness (`rigger status`, `rigger watch`, the dash, the `rigger_activity`
-/// MCP tool). The surfaces do not share one reading: `rigger status` alone passes its run's
+/// [`silent_time`] since its last touch ([`marker_touches`]), outside `holds` - the ONE age read
+/// behind every surface that presents agent liveness (`rigger status`, `rigger watch`, the dash, the
+/// `rigger_activity` MCP tool). The surfaces do not share one reading: `rigger status` alone passes its run's
 /// [`hold_intervals`], and every other surface passes an empty slice, which reads wall-clock age
 /// (the console's Agents view then counts the holds out of the dash's).
-/// Each marker is read where [`MarkerRoots`] says it lives: under the root its request in `events`
-/// (the run's slice) recorded, else under `scratch_root`. A spawn with no marker (absent, or a
-/// degenerate id [`marker_path`] refuses) is simply missing, and so is every spawn when `events`
-/// holds a request whose id cannot be read - a display read degrades, it never fails.
 pub fn marker_ages(
     events: &[Event],
     scratch_root: &str,
@@ -252,14 +268,11 @@ pub fn marker_ages(
     now: SystemTime,
     holds: &[Span],
 ) -> std::collections::BTreeMap<String, u64> {
-    let Ok(roots) = MarkerRoots::of(events, scratch_root) else {
-        return std::collections::BTreeMap::new();
-    };
-    wave.iter()
-        .filter_map(|w| {
-            let mtime = roots.touched_at(run_id, &w.id)?;
-            let age = silent_time(mtime, now, holds, &[], None).as_secs();
-            Some((w.id.clone(), age))
+    marker_touches(events, scratch_root, run_id, wave)
+        .into_iter()
+        .map(|(id, touched)| {
+            let age = silent_time(touched, now, holds, &[], None).as_secs();
+            (id, age)
         })
         .collect()
 }
@@ -518,8 +531,8 @@ fn unsupervised(last_line: SystemTime, now: SystemTime, beats: &[SystemTime]) ->
 
 /// Whether no supervisor watched the stretch from the beat at `from` to `to`: it runs past
 /// [`SUPERVISED_BEAT_GAP`]. A `to` a clock set backwards dates before `from` is no such stretch.
-/// [`unsupervised`] reads each gap by it, and `rigger status` the stretch since a run's latest
-/// beat.
+/// [`unsupervised`] reads each gap by it, `rigger status` the stretch since a run's latest beat, and
+/// [`crate::matters`] both, and the stretch since a run last moved.
 pub fn unwatched(from: SystemTime, to: SystemTime) -> bool {
     to.duration_since(from)
         .is_ok_and(|gap| gap > SUPERVISED_BEAT_GAP)
@@ -2084,6 +2097,30 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// When each spawn's marker was last touched, to the instant, where its request says it lives; a
+    /// spawn with no marker is missing.
+    #[test]
+    fn marker_touches_are_the_instants_and_miss_a_spawn_with_no_marker() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().to_str().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let marked = park_bounded(&store, "marked-unit", 300);
+        park_bounded(&store, "unmarked-unit", 300);
+        touched(root, &marked.id);
+        let marker = marker_path(root, TEST_RUN, &marked.id).unwrap();
+        let instant = at(1_000) + Duration::from_millis(250);
+        let file = std::fs::File::options().write(true).open(marker).unwrap();
+        file.set_modified(instant).unwrap();
+        let events = run_log(&store);
+        let wave = spawn::step_result(&events).unwrap().wave;
+        assert_eq!(wave.len(), 2);
+        let touches = marker_touches(&events, root, TEST_RUN, &wave);
+        let expected = std::collections::BTreeMap::from([(marked.id, instant)]);
+        assert_eq!(touches, expected);
+        let missing = marker_touches(&events, "", TEST_RUN, &wave);
+        assert_eq!(missing.len(), 0, "no scratch root holds a marker");
     }
 
     /// A marker's age reads through the hold intervals it is handed, and an empty slice reads
