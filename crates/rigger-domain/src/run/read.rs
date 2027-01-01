@@ -116,11 +116,12 @@ pub struct HeldRun {
 }
 
 impl HeldRun {
-    /// The run of the reader `store` is for, as it stands on `stream`. An asking that fails leaves what is
-    /// held, and the next reads what it missed.
+    /// The run of the reader `store` is for, as it stands on `stream`. Where going on fails a first read is
+    /// made, which may answer all the same: a perception record that cannot be decoded is one the store
+    /// never hands it. An asking that fails leaves what is held, and the next reads what it missed.
     pub fn read(&mut self, store: &dyn EventStore, stream: &str) -> Result<&[Event], Error> {
         let stands = match &mut self.held {
-            Some(held) => held.go_on(store, stream)?,
+            Some(held) => held.go_on(store, stream).unwrap_or(false),
             None => false,
         };
         if !stands {
