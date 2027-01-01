@@ -1510,8 +1510,8 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     let whole = || vec![run("--workspace"), docs("--workspace")];
     let every_root_test = || vec![run("-p rigger -E package(rigger)")];
     let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
-    // Any production file or rendered document also selects the sweep, which reads every
-    // production file and checks every committed document.
+    // Any production file or rendered document also selects the sweep, which reads the literals
+    // of the `prompt_surface` modules and checks every committed document.
     let sweep = "binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
     let cli = "binary_id(rigger::all) & test(/^cli::/)";
     let sweep_alone = || vec![run(&format!("-p rigger -E {sweep}"))];
