@@ -24,7 +24,9 @@ use common::fixtures::{
     answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
     ASKS_THE_AUTHOR, NOTHING, REMARK,
 };
-use common::repo::{end_critique_stub_after_each_turn, hold_critique_turns, StubEnds};
+use common::repo::{
+    critique_stub_dies, end_critique_stub_after_each_turn, hold_critique_turns, StubEnds,
+};
 use common::served::{body_of, http_probe};
 use common::workflow_probe::write_workflow;
 use rigger::eventstore::sqlite::Store;
@@ -265,6 +267,32 @@ fn a_seat_lost_in_mid_turn_shows_the_error_and_then_its_turn() {
     let said = said.as_str().unwrap().split_once(" - no remediation");
     assert_eq!(said.map(|(said, _)| said), Some(&*why));
     let lost = json!({"by": "critic", "kind": "lost", "why": null});
+    assert_eq!(told, [lost, nothing("critic"), settled()]);
+}
+
+/// A CRASHED SEAT, in the built verb's own meeting (spec 238): given a seat whose session dies in mid turn,
+/// when the call starts it again, then the room is told of the loss, with the reason the call printed, and then
+/// of the turn.
+#[test]
+fn a_seat_whose_session_crashes_shows_why_and_then_its_turn() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_dies(work.path(), "critic", &[0]);
+    let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+    assert!(ok, "the seat is started again: {out}\n{err}");
+
+    let printed = |line: &str| {
+        Some(
+            line.split_once("no turn of critic was recorded - ")?
+                .1
+                .to_string(),
+        )
+    };
+    let why = err.lines().find_map(printed).expect("the call says why");
+    let lost = json!({"by": "critic", "kind": "lost", "why": why});
+    let told = told(root, &room_of(root, Some(SPEC_REL)));
     assert_eq!(told, [lost, nothing("critic"), settled()]);
 }
 

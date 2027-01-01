@@ -52,6 +52,13 @@ pub trait Meeting {
     /// Write a [`line`](Self::line) on the meeting's log.
     fn log(&self, line: &str);
 
+    /// Take note that the turn `id` was lost, `why` as the meeting's log says it, where the record holds no
+    /// result of it. A meeting whose host records that itself takes none.
+    fn lost(&self, id: &str, why: &str) -> Result<(), Error> {
+        let _ = (id, why);
+        Ok(())
+    }
+
     /// Why a session was lost, as the meeting's log says the error `why` its host ended it in.
     fn cause(&self, why: &Error) -> String {
         why.to_string()
@@ -433,4 +440,297 @@ fn hear<M: Meeting>(
     meeting.log(&said);
     session.end();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rigger_domain::agent::{no_result_error, AgentFailure};
+    use std::cell::RefCell;
+
+    use crate::test_support::{agent, test_spawn_host, wait_until_for};
+
+    /// What has happened in a meeting of these tests, which each side of it waits on.
+    #[derive(Default)]
+    struct Happened(Mutex<HashSet<String>>);
+
+    impl Happened {
+        fn note(&self, what: String) {
+            self.0.lock().unwrap().insert(what);
+        }
+
+        fn await_that(&self, what: &str) {
+            let has = || self.0.lock().unwrap().contains(what);
+            assert!(wait_until_for(2400, has), "{what}");
+        }
+    }
+
+    /// When the second seat's session fails by itself.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fails {
+        /// Ahead of the turn that is the first seat's second loss, both heard at once.
+        BesideTheLoss,
+        /// Ahead of the meeting's end, its host saying so only past that end, which it was never told of.
+        ToldPastTheEnd,
+        /// Past the meeting's end, its host having asked its room nothing.
+        PastTheEnd,
+    }
+
+    /// A host whose sessions of the seat `dead` each fail by themselves, and the first of `other` as `fails`
+    /// says; every other session stays at work until its room ends it.
+    struct Host<'a> {
+        fails: Fails,
+        happened: &'a Happened,
+    }
+
+    /// The error a host gives for the session `id`, marked with its class.
+    fn died(id: &str) -> Error {
+        no_result_error(AgentFailure::RateLimit, format!("{id} died"))
+    }
+
+    impl AgentDriver for Host<'_> {
+        fn spawn(
+            &self,
+            _: &AgentDef,
+            _: &str,
+            _: &SpawnOpts,
+            _: &dyn Fn(&str, serde_json::Value) -> Result<(), Error>,
+        ) -> Result<AgentResult, Error> {
+            unreachable!("a meeting converses")
+        }
+
+        fn converse(
+            &self,
+            _: &AgentDef,
+            _: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, Error> {
+            let (id, happened) = (&*opts.id, self.happened);
+            match id {
+                "dead#0" => {}
+                "dead#1" => happened.await_that("other#0 is at work"),
+                "other#0" => {
+                    if self.fails != Fails::PastTheEnd {
+                        assert_eq!(room.next(true), Next::Wait);
+                    }
+                    happened.note(format!("{id} is at work"));
+                    happened.await_that(match self.fails {
+                        Fails::BesideTheLoss => "dead#1 fails",
+                        // The meeting ends its sessions in order, so this one's end is past too.
+                        Fails::ToldPastTheEnd | Fails::PastTheEnd => "working#0 was ended",
+                    });
+                }
+                _ => {
+                    while room.next(true) != Next::End {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    happened.note(format!("{id} was ended"));
+                    return Err(Error(format!("{id} was ended by its room")));
+                }
+            }
+            happened.note(format!("{id} fails"));
+            Err(died(id))
+        }
+    }
+
+    /// A meeting that asks each of its seats for a turn whenever it has no session at work, and keeps what it
+    /// is told.
+    struct Seats<'a> {
+        seats: &'a [&'a str],
+        fails: Fails,
+        happened: &'a Happened,
+        /// The turn whose loss cannot be recorded.
+        refuses: &'a str,
+        lost: RefCell<Vec<String>>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Meeting for Seats<'_> {
+        type Record = ();
+
+        fn step(&mut self, (): (), sessions: &[Session]) -> Result<((), Step), Error> {
+            let at_work = speaking(sessions);
+            let owing = self
+                .seats
+                .iter()
+                .filter(|s| !at_work.contains(&s.to_string()));
+            let asked = owing.map(|seat| {
+                let before = sessions.iter().filter(|session| session.seat == *seat);
+                let turn = format!("{seat}#{}", before.count());
+                let opts = SpawnOpts {
+                    id: turn.clone(),
+                    ..SpawnOpts::new(test_spawn_host())
+                };
+                Asked {
+                    seat: seat.to_string(),
+                    turn,
+                    message: String::new(),
+                    starts: Some((agent(seat), opts)),
+                }
+            });
+            let asked: Vec<Asked> = asked.collect();
+            if !asked.is_empty() {
+                return Ok(((), Step::Ask(asked)));
+            }
+            let is_second = sessions.iter().any(|session| session.opts.id == "dead#1");
+            if is_second && self.seats.len() > 1 && self.fails == Fails::BesideTheLoss {
+                self.happened.await_that("other#0 fails");
+                // Both sessions' threads have a moment to tell the meeting, which then hears them at once.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(((), Step::Hear))
+        }
+
+        fn read_again(&mut self, _: bool) -> Result<Option<()>, Error> {
+            Ok(None)
+        }
+
+        fn spoken(&self, (): &(), _: &str) -> Result<String, Option<String>> {
+            Err(None)
+        }
+
+        fn said(&self, _: &str, _: &str) {
+            unreachable!("no seat says a word")
+        }
+
+        fn line(&self, id: &str, said: &str) -> String {
+            format!("{id}: {said}")
+        }
+
+        fn log(&self, line: &str) {
+            self.log.borrow_mut().push(line.to_string());
+        }
+
+        fn lost(&self, id: &str, why: &str) -> Result<(), Error> {
+            if id == self.refuses {
+                return Err(Error(format!("{id} is not recorded")));
+            }
+            self.lost.borrow_mut().push(format!("{id}: {why}"));
+            Ok(())
+        }
+    }
+
+    /// EVERY SESSION THAT FAILED BY ITSELF IS LOST (spec 238): given a seat lost twice running while a third
+    /// is at work, when a second seat's session fails by itself before the meeting ends, whenever its host says
+    /// so, then each lost turn is noted once with its own reason, without the mark of its class, that reason
+    /// said, and a session the meeting ended, or one that failed past that end, is no loss. A loss that cannot be recorded ends the meeting with why,
+    /// every reason said first.
+    #[test]
+    fn a_loss_that_ends_the_meeting_leaves_every_session_that_failed_by_itself_lost() {
+        let all: &[&str] = &["dead", "other", "working"];
+        let first = "dead#0: no turn of dead was recorded - dead#0 died";
+        let again = "dead#1: dead's session has ended, so a new one is handed the record";
+        let second = "dead#1: no turn of dead was recorded - dead#1 died";
+        let other = "other#0: no turn of other was recorded - other#0 died";
+        let (d0, d1, o0) = (
+            "dead#0: dead#0 died",
+            "dead#1: dead#1 died",
+            "other#0: other#0 died",
+        );
+        // (the case, its seats, when the second fails, the turn whose loss is refused, the losses noted, the
+        // log, what ends the meeting)
+        type Row<'a> = (
+            &'a str,
+            &'a [&'a str],
+            Fails,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a str,
+        );
+        let (beside, told_late) = (Fails::BesideTheLoss, Fails::ToldPastTheEnd);
+        let all_lost: &[&str] = &[d0, d1, o0];
+        let rows: [Row; 7] = [
+            (
+                "beside the loss",
+                all,
+                beside,
+                "",
+                all_lost,
+                &[first, again, other],
+                second,
+            ),
+            (
+                "told past the end",
+                all,
+                told_late,
+                "",
+                all_lost,
+                &[first, again, other],
+                second,
+            ),
+            (
+                "past the end",
+                all,
+                Fails::PastTheEnd,
+                "",
+                &[d0, d1],
+                &[first, again],
+                second,
+            ),
+            (
+                "one seat",
+                &all[..1],
+                beside,
+                "",
+                &[d0, d1],
+                &[first, again],
+                second,
+            ),
+            (
+                "the first loss refused",
+                &all[..1],
+                beside,
+                "dead#0",
+                &[],
+                &[first],
+                "dead#0 is not recorded",
+            ),
+            (
+                "the second loss refused",
+                &all[..1],
+                beside,
+                "dead#1",
+                &[d0],
+                &[first, again, second],
+                "dead#1 is not recorded",
+            ),
+            (
+                "a loss past the second refused",
+                all,
+                told_late,
+                "other#0",
+                &[d0, d1],
+                &[first, again, other, second],
+                "other#0 is not recorded",
+            ),
+        ];
+        for (case, seats, fails, refuses, lost, log, ends) in rows {
+            let happened = Happened::default();
+            if seats.len() == 1 {
+                happened.note("other#0 is at work".to_string());
+            }
+            let mut meeting = Seats {
+                seats,
+                fails,
+                happened: &happened,
+                refuses,
+                lost: RefCell::default(),
+                log: RefCell::default(),
+            };
+            let host = Host {
+                fails,
+                happened: &happened,
+            };
+            let (met, sessions) = hold(&mut meeting, &host, ());
+
+            assert_eq!(met.expect_err(case).0, ends, "{case}");
+            assert_eq!(*meeting.lost.borrow(), lost, "{case}: noted");
+            assert_eq!(*meeting.log.borrow(), log, "{case}: said");
+            let open = sessions.iter().filter(|session| session.open);
+            assert_eq!(open.count(), 0, "{case}: every session is over");
+        }
+    }
 }
