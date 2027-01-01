@@ -231,8 +231,13 @@ pub const AUTHOR_HANDOVER_LINE: &str = "RIGGER-HANDOVER";
 /// shape.
 pub const REQUIRED_PROTOCOL: &str = " On a reject, your verdict line also lists every item the \
      next attempt must fix, as \"required\":[{\"finding\":\"<what must change>\",\"path\":\"<the \
-     repo-relative file it is in>\",\"correctness\":<true for a correctness defect, else \
-     false>,\"pattern\":\"<the defect's shape when it recurs across sites, else empty>\"}].";
+     repo-relative file it is in>\",\"correctness\":<true for wrong code, an unmet \
+     criterion, a missing test for a behaviour a criterion names or, in a meeting, a breach of the \
+     engineering principles, else false>,\"pattern\":\"<the defect's shape when it recurs across \
+     sites, else empty>\"}]. Where the change already held a defect when an earlier round of this \
+     piece's review judged it, end its finding with \"missed in review since round <n>\", the \
+     earliest such round. Look it up in the commits those rounds judged, and leave it out where you \
+     cannot.";
 
 /// CONTRACT: the `run_at` a reject may carry on its verdict line, the agent ids that key it, in
 /// the `{agents}` slot, and what an entry states, replaces and leaves.
