@@ -102,12 +102,12 @@ fn attempt_of(unit: &Unit) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::test_support::{ev, run_started};
 
     /// The stage `name`, which needs `needs`.
-    fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
+    pub(in crate::console) fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
         DeclaredStage {
             name: name.to_string(),
             needs: needs.iter().map(|need| need.to_string()).collect(),

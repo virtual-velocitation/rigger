@@ -22,6 +22,8 @@
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
 pub mod map;
+/// What is next in a run (spec 323): its state, its entries and the one at hand.
+pub mod next;
 /// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
 pub mod theater;
 
