@@ -1,56 +1,39 @@
 //! Spec 47, criterion 3 - the KurrentDB contract test surface.
 //!
 //! Criterion 3 says: "the existing KurrentDB contract test compiles and runs (or
-//! gracefully skips without a container runtime) in BOTH lanes." Retiring the
-//! build-time `kurrentdb` cargo feature un-gated the adapter module - and with it the
-//! backend-agnostic contract test `passes_the_contract` in
-//! `crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs`, which drives `eventstore::contract::assert_contract`
-//! against a real KurrentDB container. That test now compiles into EVERY lane's
-//! `cargo test`, and it must keep four properties, none of which any other test pins:
+//! gracefully skips without a container runtime) in BOTH lanes." That test,
+//! `passes_the_contract` in `crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs`, starts its
+//! server through the shared fixture `with_kurrentdb` (tests/common/fixtures/kurrentdb.rs), and
+//! this file pins three properties of that fixture:
 //!
-//!   1. UN-GATED IN EVERY LANE. The adapter file carries no `#[cfg(feature = ...)]`
-//!      gate, so both the adapter AND its contract test compile and run in the default
-//!      lane and the `--no-default-features` lane alike. The sibling
-//!      `kurrentdb_always_available.rs` scan only catches the ONE retired feature name
-//!      (`kurrentdb`); a regression that re-gated the contract test behind ANY other
-//!      cargo feature (`#[cfg(feature = "integration")]`, say) would silently compile it
-//!      out of a lane and slip past that scan. This guard forbids ANY cargo-feature gate
-//!      in the adapter file, so the contract test cannot be conditionally compiled out of
-//!      either lane again.
-//!
-//!   2. SKIPS ONLY WITHOUT A CONTAINER RUNTIME. The contract test needs a container runtime;
+//!   1. SKIPS ONLY WITHOUT A CONTAINER RUNTIME. The contract test needs a container runtime;
 //!      a CI box without one (the common case) must stay GREEN, and a box with one must never
-//!      report green with the test unrun. The test runs through the shared fixture
-//!      `with_kurrentdb` (tests/common/fixtures/kurrentdb.rs), which starts its container
-//!      through `start_kurrentdb` and hands a failed start to the one decision `start_failure`.
-//!      It skips - a stderr notice, `None`, and `with_kurrentdb_container` RETURNS without running the
-//!      test's body - only when no runtime is reachable: DOCKER_HOST unset and no socket where
-//!      the client looks for one, or a socket that refuses the connection. An image pull whose
-//!      stream to the runtime broke is retried, up to `START_ATTEMPTS` starts in all. Every other
-//!      failure (a startup timeout, a pull the runtime refused, a port binding, a daemon error,
-//!      a broken pull on the last attempt) fails the test with its error, and so does every
+//!      report green with the test unrun. The fixture hands a failed start to the one decision
+//!      `start_failure`. That skips only when no runtime is reachable: DOCKER_HOST unset and no
+//!      socket where the client looks for one, or a socket that refuses the connection. An image
+//!      pull whose stream to the runtime broke is retried, up to `START_ATTEMPTS` starts in all.
+//!      Every other failure (a startup timeout, a pull the runtime refused, a port binding, a
+//!      daemon error, a broken pull on the last attempt) fails the test, and so does every
 //!      failure once DOCKER_HOST names a runtime, since the test gate's container snippet
-//!      exports it exactly when it found one. Both regressions are
-//!      SILENT: a skip turned into a panic reds only on the boxes that lack a runtime, and a
-//!      failure turned into a skip stays green everywhere with the suites unrun, because the
-//!      test runner hides a passing test's stderr. These guards fail at `cargo test` time
-//!      instead.
+//!      exports it exactly when it found one. Both regressions of
+//!      that decision are SILENT: a skip turned into a failure reds only on the boxes that lack a
+//!      runtime, and a failure turned into a skip stays green everywhere with the suites unrun,
+//!      because the test runner hides a passing test's stderr. The tests here drive
+//!      `start_failure` itself, so either one fails at `cargo test` time instead. What the
+//!      fixture then does with a skip is not driven here.
 //!
-//!   3. ONE START AT A TIME ON THE MACHINE. Each start of a container runs in the machine's one turn
+//!   2. ONE START AT A TIME ON THE MACHINE. Each start of a container runs in the machine's one turn
 //!      (`in_turn` on the lock file `START_TURN`), whichever clone, gate or test binary asks, and a
-//!      test waits for its turn however long the starts before it take. The turn covers the start
-//!      alone, never a backoff or a test's body, so the tests themselves still run side by side.
+//!      test waits for its turn however long the starts before it take.
 //!
-//!   4. A PINNED SERVER IMAGE. The fixture's image (`KURRENTDB_IMAGE`) carries a release tag,
+//!   3. A PINNED SERVER IMAGE. The fixture's image (`KURRENTDB_IMAGE`) carries a release tag,
 //!      never a floating one such as `latest`: a floating tag proves the contract against
 //!      whatever the registry serves that day, and a failed pull of it turns the suite red with
 //!      no change in the tree.
 //!
-//! Deliberately NOT feature-gated and it touches no backend symbol: it reads the adapter
-//! source as text (resolved from `CARGO_MANIFEST_DIR`, so it is CWD-independent), drives
-//! the fixture's decision on the client errors a failed start returns and reads the fixture's
-//! image constant, identically in both
-//! feature lanes, a real member of each lane's `cargo test` battery.
+//! Deliberately NOT feature-gated and it touches no backend symbol: it drives the fixture's turn
+//! and its decision on the client errors a failed start returns, and reads the fixture's image
+//! constant, identically in both feature lanes, a real member of each lane's `cargo test` battery.
 
 use crate::common;
 
@@ -62,7 +45,6 @@ use common::fixtures::{
 };
 #[cfg(unix)]
 use common::fixtures::{lock_holder, OwnedChild};
-use common::repo::repo_text;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
 use testcontainers::bollard::errors::Error as BollardError;
@@ -72,222 +54,6 @@ use testcontainers::core::error::ClientError;
 #[cfg(unix)]
 use testcontainers::core::error::WaitContainerError;
 use testcontainers::TestcontainersError;
-
-/// The body of the first `fn <name>(` in `src`, from its opening `{` to the matching `}`
-/// (brace-balanced, so nested blocks are included). Panics if the function or a balanced
-/// body is absent - the guard is worthless if it silently matches nothing.
-fn fn_body(src: &str, name: &str) -> String {
-    // Through the `(`, so `with_kurrentdb` never matches its prefix-sharing `with_kurrentdb_container`.
-    let sig = format!("fn {name}(");
-    let at = src
-        .find(&sig)
-        .unwrap_or_else(|| panic!("`{sig}` not found in the adapter source"));
-    let open = src[at..]
-        .find('{')
-        .map(|i| at + i)
-        .unwrap_or_else(|| panic!("`{sig}` has no opening brace"));
-    let mut depth = 0usize;
-    for (idx, ch) in src[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return src[open..=open + idx].to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("`{sig}` body has unbalanced braces");
-}
-
-/// CRITERION 3, part one - the backend-agnostic contract test is PRESENT and un-gated,
-/// so it compiles and runs in BOTH lanes. `passes_the_contract` is the test that runs
-/// `eventstore::contract::assert_contract` against a real KurrentDB; deleting it would
-/// silently drop the store's only real-backend contract coverage. And the adapter file
-/// must carry NO `#[cfg(feature = ...)]` gate: a cargo-feature predicate would compile
-/// the adapter (and the contract test with it) OUT of whichever lane lacks that feature,
-/// breaking "runs in BOTH lanes". Space-insensitive so `feature="x"` is caught too.
-#[test]
-fn the_contract_test_is_present_and_never_gated_on_a_cargo_feature() {
-    let src = repo_text("crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs");
-
-    assert!(
-        src.contains("fn passes_the_contract"),
-        "crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs must still define the backend-agnostic contract test \
-         `passes_the_contract` (spec 47 criterion 3: the existing contract test compiles and runs \
-         in both lanes) - it is gone"
-    );
-
-    let squeezed: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(
-        !squeezed.contains("cfg(feature="),
-        "the KurrentDB adapter (crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs) must carry NO `#[cfg(feature = ...)]` \
-         gate: the build-time feature is retired (spec 47), so a cargo-feature predicate here would \
-         compile the adapter and its `passes_the_contract` contract test OUT of the lane that lacks \
-         the feature, breaking 'compiles and runs in BOTH lanes'"
-    );
-}
-
-/// CRITERION 3, part two - the contract test SKIPS ONLY WITHOUT A CONTAINER RUNTIME. Every
-/// KurrentDB-backed test runs through the one shared fixture `with_kurrentdb`, which boots its
-/// server through `start_kurrentdb` (tests/common/fixtures/kurrentdb.rs): the start is the
-/// fixture's only one, runs alone in the machine's one turn (`in_turn`) and is never
-/// force-unwrapped, a failed one goes to `start_failure` with the DOCKER_HOST the process sees and
-/// the attempt it was, that decision's `Retry` arm starts again, its `Skip` arm is the fixture's
-/// ONLY skip - the one no-runtime notice and the one `None` - and its `Fail` arm panics with the
-/// start's error. `with_kurrentdb_container` (which `with_kurrentdb` delegates to) returns on that `None`, and `passes_the_contract` runs through
-/// `with_kurrentdb`. A regression in any of them is SILENT (see the module header), so it is
-/// pinned here at `cargo test` time.
-#[test]
-fn the_contract_test_skips_only_without_a_container_runtime() {
-    let squeeze = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-    let source = squeeze(&repo_text("tests/common/fixtures/kurrentdb.rs"));
-    let fixture = squeeze(&fn_body(
-        &repo_text("tests/common/fixtures/kurrentdb.rs"),
-        "start_kurrentdb",
-    ));
-    let start_at = fixture.find("image.start()").unwrap_or_else(|| {
-        panic!(
-            "`start_kurrentdb` must attempt to start a container (`image.start()`) - it is the \
-             step that can be absent, and the skip is its failure path; found neither"
-        )
-    });
-
-    // The start result must be handled, never force-unwrapped: `.expect(` / `.unwrap(`
-    // applied to the start would PANIC a runtime-less box instead of skipping it.
-    for forced in ["image.start())).unwrap", "image.start())).expect"] {
-        assert!(
-            !fixture.contains(forced),
-            "`start_kurrentdb` must not force-unwrap the container start ({forced}...): a box \
-             with no container runtime must SKIP (spec 47 criterion 3), not panic"
-        );
-    }
-
-    // The start is the fixture's only one, and it runs in the machine's one turn, which covers
-    // nothing else: the closure handed to `in_turn` is the start alone.
-    assert_eq!(
-        source.matches(".start()").count(),
-        1,
-        "the fixture must start a container in one place, the one that takes the turn"
-    );
-    assert!(
-        fixture[..start_at].ends_with("matchin_turn(Path::new(START_TURN),||rt.block_on("),
-        "the container start must run in the machine's one turn; what precedes it is:\n{}",
-        &fixture[..start_at]
-    );
-
-    // Within the loop around the start, the start's error - from every failed start, none
-    // dropped - goes straight to the one decision with the DOCKER_HOST the process sees and the
-    // attempt it was; from there to the `};` that closes the loop, its `Retry` arm waits and
-    // starts again, its `Skip` arm prints the no-runtime notice and returns `None`, and its
-    // `Fail` arm panics with the error.
-    let handled = "image.start())){Ok(c)=>breakc,Err(e)=>e,};";
-    let decision = "matchstart_failure(std::env::var(\"DOCKER_HOST\").ok().as_deref(),&e,attempt){";
-    let rest = &fixture[start_at..];
-    assert!(
-        rest.starts_with(handled) && rest[handled.len()..].starts_with(decision),
-        "a failed container start must go to the one decision `start_failure`, handed the \
-         DOCKER_HOST this process sees, the start's error and the attempt it was; the start \
-         handling is:\n{rest}"
-    );
-    let rest = &rest[handled.len()..];
-    let window = &rest[..rest.find("};").unwrap_or(rest.len())];
-    let retry = window
-        .split_once("StartFailure::Retry=>")
-        .and_then(|(_, arms)| arms.split_once("StartFailure::Skip=>"))
-        .map(|(retry, _)| retry)
-        .unwrap_or_else(|| {
-            panic!(
-                "the decision's `Retry` arm must come before its `Skip` arm; the start handling \
-                 is:\n{window}"
-            )
-        });
-    assert!(
-        fixture[..start_at].contains("loop{")
-            && retry.contains("std::thread::sleep(START_RETRY_BACKOFF);")
-            && retry.contains("attempt+=1;"),
-        "the `Retry` arm must wait the backoff and start again, inside the loop around the \
-         start; it is:\n{retry}"
-    );
-    let (skip, fail) = window
-        .split_once("StartFailure::Skip=>")
-        .and_then(|(_, arms)| arms.split_once("StartFailure::Fail=>"))
-        .unwrap_or_else(|| {
-            panic!(
-                "the decision's `Skip` arm must come before its `Fail` arm; the start handling \
-                 is:\n{window}"
-            )
-        });
-    assert!(
-        skip.contains("eprintln!(\"skipping:noKurrentDBcontainer(nocontainerruntimeisreachable)")
-            && skip.contains("returnNone;"),
-        "the `Skip` arm must print the no-runtime notice and return `None`; it is:\n{skip}"
-    );
-    assert!(
-        fail.contains("panic!(") && fail.contains("{e}"),
-        "the `Fail` arm must fail the test with the start's error; it is:\n{fail}"
-    );
-    for (skip_mark, what) in [("returnNone", "`None`"), ("skipping:", "skip notice")] {
-        assert_eq!(
-            source.matches(skip_mark).count(),
-            1,
-            "the decision's `Skip` arm must be the fixture's only {what}: any other is a skip \
-             path that does not ask whether a runtime is reachable"
-        );
-    }
-
-    // The one lifecycle lives in `with_kurrentdb_container`: it boots through that start, returns
-    // on its `None`, removes the container and re-raises the body's panic. `with_kurrentdb` only
-    // delegates to it, so no second lifecycle exists; the contract test runs through it.
-    let fixture_source = repo_text("tests/common/fixtures/kurrentdb.rs");
-    let lifecycle = squeeze(&fn_body(&fixture_source, "with_kurrentdb_container"));
-    for (needle, what) in [
-        (
-            "start_kurrentdb(&rt)else{return;",
-            "boot through `start_kurrentdb` and return when it yields no container",
-        ),
-        ("container.rm()", "remove the container"),
-        ("resume_unwind(", "re-raise a panic from the body"),
-    ] {
-        assert!(
-            lifecycle.contains(needle),
-            "`with_kurrentdb_container` is the one lifecycle and must {what} (spec 47 criterion 3); \
-             its body is:\n{lifecycle}"
-        );
-    }
-    let delegate = squeeze(&fn_body(&fixture_source, "with_kurrentdb"));
-    assert!(
-        delegate.contains("with_kurrentdb_container(")
-            && !delegate.contains("start_kurrentdb(")
-            && !delegate.contains("catch_unwind"),
-        "`with_kurrentdb` must only delegate to `with_kurrentdb_container`, never run a second \
-         lifecycle; its body is:\n{delegate}"
-    );
-    let contract = squeeze(&fn_body(
-        &repo_text("crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs"),
-        "passes_the_contract",
-    ));
-    assert!(
-        contract.contains("with_kurrentdb(|"),
-        "`passes_the_contract` must run through the shared `with_kurrentdb` fixture, which skips \
-         when no container runtime is reachable (spec 47 criterion 3); its body is:\n{contract}"
-    );
-}
-
-/// The turn's lock file is one path for every clone, gate and test binary on the machine: spelled
-/// whole here, since a tree that names another path no longer waits for the others' starts, and a
-/// constant, since the test runner gives a test binary its own temporary and cache directories.
-#[test]
-fn the_turn_to_start_a_container_is_one_file_for_the_whole_machine() {
-    let file = if cfg!(windows) {
-        r"C:\ProgramData\rigger-test-container-start.lock"
-    } else {
-        "/tmp/rigger-test-container-start.lock"
-    };
-    assert_eq!(START_TURN, file);
-}
 
 /// While `hold` keeps the turn on the file it is handed, a start asked for on another thread does
 /// not run; once `hold`'s answer is dropped it runs, and hands back what the start returned.

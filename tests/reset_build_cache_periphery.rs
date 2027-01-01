@@ -588,7 +588,6 @@ fn a_gate_whose_guard_parent_cannot_be_created_faults_runs_nothing_and_writes_no
         ),
         kind: Kind::Core,
         autonomy: Autonomy::AutoNotify,
-        history: Vec::new(),
     };
     let got = ExecRunner.run(
         &gate,

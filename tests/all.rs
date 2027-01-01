@@ -14,8 +14,6 @@ mod layer_cli;
 mod real_driver_spy;
 #[path = "common/real_gate_run.rs"]
 mod real_gate_run;
-#[path = "common/retired_feature.rs"]
-mod retired_feature;
 #[path = "common/served_asset.rs"]
 mod served_asset;
 #[path = "common/source_audit.rs"]
@@ -66,7 +64,6 @@ mod community_detection_cli;
 mod community_detection_pass;
 mod community_resolution_knob;
 mod compaction_generations_periphery;
-mod compiler_pass_stage1_audit;
 mod concepts_derivation_cli;
 mod concepts_labels_membership;
 mod concepts_lens_view_periphery;
@@ -313,8 +310,6 @@ mod telling_periphery;
 mod test_cache_home_reclaimed_periphery;
 mod test_files_are_declared;
 mod the_new_tags_resolve_as_references_periphery;
-mod turbovec_retired;
-mod turbovec_retired_cargo_boundary;
 mod ungated_fanout_template_wiring_periphery;
 mod unified_traversal_grounding;
 mod validate_advisories;

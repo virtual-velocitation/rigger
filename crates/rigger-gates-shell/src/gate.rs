@@ -1,7 +1,5 @@
-//! Rigger's verification discipline: a gate is a command plus a trust level, it
-//! yields compact evidence (never a raw log), and its autonomy moves on a
-//! bidirectional ratchet so a graduated gate can never silently auto-pass bad
-//! work. `Runner` is the interface; `ExecRunner` is the adapter.
+//! Rigger's verification discipline: a gate is a command, and it yields compact
+//! evidence (never a raw log). `Runner` is the interface; `ExecRunner` is the adapter.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -706,68 +704,6 @@ mod tests {
         build_declaring, contended, try_exclusive_lock, wait_until_for, DECLARED_BJL,
         REFUSED_DECLARATIONS,
     };
-
-    fn gate(autonomy: Autonomy, passes: usize) -> Gate {
-        gate_with_kind(Kind::Core, autonomy, passes)
-    }
-
-    fn gate_with_kind(kind: Kind, autonomy: Autonomy, passes: usize) -> Gate {
-        Gate {
-            id: "g".into(),
-            run: String::new(),
-            kind,
-            autonomy,
-            history: (0..passes).map(|_| HistoryEntry { pass: true }).collect(),
-        }
-    }
-
-    #[test]
-    fn promotes_after_clean_passes() {
-        assert!(propose_promotion(&gate(Autonomy::Manual, 3)));
-        assert!(!propose_promotion(&gate(Autonomy::Manual, 2)));
-        assert!(!propose_promotion(&gate(Autonomy::Silent, 3)));
-    }
-
-    #[test]
-    fn elevated_gate_can_never_become_silent() {
-        // A Core gate at AutoNotify ratchets up to Silent.
-        let core = gate_with_kind(Kind::Core, Autonomy::AutoNotify, 3);
-        assert!(
-            propose_promotion(&core),
-            "a reliable Core gate at auto_notify is still proposable"
-        );
-        assert_eq!(next_autonomy(&core), Autonomy::Silent);
-
-        // An Elevated gate at AutoNotify has reached its ceiling: it is NOT
-        // proposed for promotion, and even if one were forced the next step caps
-        // at AutoNotify, never Silent.
-        let elevated_top = gate_with_kind(Kind::Elevated, Autonomy::AutoNotify, 3);
-        assert!(
-            !propose_promotion(&elevated_top),
-            "an elevated gate at its auto_notify ceiling must not be proposed for silent"
-        );
-        assert_eq!(
-            next_autonomy(&elevated_top),
-            Autonomy::AutoNotify,
-            "an elevated promotion can never step to silent"
-        );
-
-        // From Manual, a reliable Elevated gate still earns AutoNotify - the
-        // ceiling stops it at notify, it does not freeze it at manual.
-        let elevated_from_manual = gate_with_kind(Kind::Elevated, Autonomy::Manual, 3);
-        assert!(propose_promotion(&elevated_from_manual));
-        assert_eq!(next_autonomy(&elevated_from_manual), Autonomy::AutoNotify);
-    }
-
-    #[test]
-    fn demotes_on_failure_only_when_graduated() {
-        assert_eq!(
-            auto_demote(&gate(Autonomy::Silent, 0), false),
-            (Autonomy::Manual, true)
-        );
-        assert!(!auto_demote(&gate(Autonomy::Manual, 0), false).1);
-        assert!(!auto_demote(&gate(Autonomy::Silent, 0), true).1);
-    }
 
     #[test]
     fn exec_runner_reports_pass_fail() {
@@ -1916,7 +1852,6 @@ test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
             run: run.into(),
             kind: Kind::Core,
             autonomy: Autonomy::Manual,
-            history: vec![],
         }
     }
 

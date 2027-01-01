@@ -9,20 +9,16 @@
 //! actually found when the record was authored - each one cited by file:line and paired with
 //! the nearby `#[cfg(any(feature = "store", not(feature = "core")))]` line that excludes it.
 //!
-//! THE SPLIT THIS FILE MAKES, deliberately (mirrors `tests/compiler_pass_stage1_audit.rs`,
-//! spec 87): the checks below that are cheap (pure Rust, read files already on disk, no
+//! THE SPLIT THIS FILE MAKES, deliberately: the checks below that are cheap (pure Rust, read files already on disk, no
 //! subprocess, no recompile) run on every `cargo test`, always, and are the PRIMARY, always-
 //! enforced guard - they re-run the identical textual scan that produced the record and fail if
 //! the tree has drifted from it in either direction (a new occurrence, or a stale citation). The
 //! one check that is not cheap - it actually builds the library for `wasm32-unknown-unknown`
-//! plus a native `--features core` build and test pass - is gated behind
-//! `RIGGER_CORE_LANE_VERIFY=1`, the same opt-in shape `RIGGER_COMPILER_PASS_VERIFY=1` (spec 87)
-//! already uses: a real, permanent per-`cargo test` cost (a wasm cross-
-//! compile plus a from-scratch native recompile under a feature combination no other test
-//! builds) is not paid by every future unit's gate cycle to reprove a fact the cheap tests
-//! already guard against regressing. The expensive check was run by hand while this unit was
-//! authored and confirmed clean - see this file's own `verification` field in the JSON and this
-//! unit's own `DecisionMade` record.
+//! plus a native `--features core` build and test pass - is `#[ignore]`d: a real, permanent
+//! per-`cargo test` cost (a wasm cross-compile plus a from-scratch native recompile under a
+//! feature combination no other test builds) is not paid by every future unit's gate cycle to
+//! reprove a fact the cheap tests already guard against regressing. The weekly `test` job of
+//! `.github/workflows/rust.yml` runs it alone.
 
 use crate::common;
 
@@ -264,20 +260,10 @@ fn no_core_module_imports_the_banned_set_outside_its_cited_store_gate() {
 /// the core-only dependency graph for that target), and a clean native test pass, all on the
 /// `--no-default-features --features core` lane, scoped to `--lib` (the binary is intentionally
 /// store-only - spec 93 Design's THE FEATURE SPLIT names "the binary" as one of the things
-/// `store` gates - so `--lib` is the correct, not a narrowed, scope here). Skipped (not failed)
-/// unless `RIGGER_CORE_LANE_VERIFY=1` is set.
+/// `store` gates - so `--lib` is the correct, not a narrowed, scope here).
 #[test]
+#[ignore = "builds and tests the core lane, native and wasm32; the weekly test job runs it alone"]
 fn rigger_core_lane_verify_rederives_a_clean_native_and_wasm_build() {
-    if std::env::var("RIGGER_CORE_LANE_VERIFY").as_deref() != Ok("1") {
-        eprintln!(
-            "skipping rigger_core_lane_verify_rederives_a_clean_native_and_wasm_build: set \
-             RIGGER_CORE_LANE_VERIFY=1 to actually re-run the native build, the \
-             wasm32-unknown-unknown build and the native test pass this checks (see this \
-             file's own module doc comment for why it is opt-in)"
-        );
-        return;
-    }
-
     let run = |args: &[&str], label: &str| {
         let out = Command::new("cargo")
             .args(args)

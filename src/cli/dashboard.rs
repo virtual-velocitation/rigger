@@ -301,24 +301,17 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         let landings = Landings::default();
         move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             let decisions = decisions_since_the_start(events);
-            let (root, landed) = match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => {
-                    let landed = landings.landed(&root, events, base, || {
-                        on_record(events, || {
-                            dash_read_decisions(&events_db, &identity, &decisions)
-                        })
-                    });
-                    (root.clone(), landed)
-                }
-                DashAttach::Instance(inst) => {
-                    let landed = landings.landed(&inst.root, events, base, || {
-                        on_record(events, || dash_attach_read(&inst, &decisions))
-                    });
-                    (inst.root, landed)
-                }
-                DashAttach::Empty => return Some(HandOver::PullRequest),
-            };
-            (!landed).then(|| hand_over(&root, base))
+            match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => landings.to_land(&root, events, base, || {
+                    on_record(events, || {
+                        dash_read_decisions(&events_db, &identity, &decisions)
+                    })
+                }),
+                DashAttach::Instance(inst) => landings.to_land(&inst.root, events, base, || {
+                    on_record(events, || dash_attach_read(&inst, &decisions))
+                }),
+                DashAttach::Empty => Some(HandOver::PullRequest),
+            }
         }
     };
 
