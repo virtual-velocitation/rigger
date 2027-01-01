@@ -7,7 +7,7 @@
 //! `recorded_lenient` has exactly one production caller today (`console::palette_commands`),
 //! and that caller's own use of it - one malformed entry loses only its own row, a valid
 //! entry alongside it survives - is already proven crossing the real exported ABI in
-//! `crates/console-core/tests/exported_abi_periphery.rs`
+//! `crates/rigger-console-wasm/tests/exported_abi_periphery.rs`
 //! (`console_call_palette_commands_degrades_on_a_malformed_recorded_spawn_through_the_public_abi`,
 //! `console_call_palette_commands_keeps_a_valid_spawn_alongside_a_malformed_one_through_the_public_abi`).
 //! Those tests observe `recorded_lenient` only through `.into_keys()` - `palette_commands`

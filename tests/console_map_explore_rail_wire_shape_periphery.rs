@@ -1,10 +1,10 @@
 //! Periphery (contract) test for spec 84 criterion 2's own EXPLORE RAIL / SEARCH wire output:
 //! `RailCandidate` (every `map_landmarks`/`map_bridges`/`map_changing`/`map_argued_about` chip)
 //! and `SearchHit` (every `map_search` result row) are the two row shapes a WebAssembly host's
-//! JS caller parses out of `graph_query`'s own `map_*` kind replies - `console-core`'s
+//! JS caller parses out of `graph_query`'s own `map_*` kind replies - `rigger-console-wasm`'s
 //! `op_map_query` wraps a `Vec` of one or the other in a `{"candidates": [...]}` or
 //! `{"hits": [...]}` envelope and serializes it straight to JSON (see that fn's own doc in
-//! `crates/console-core/src/lib.rs`).
+//! `crates/rigger-console-wasm/src/lib.rs`).
 //!
 //! `console::map`'s own unit tests read these structs' fields directly (`.id`, `.name`, ...) -
 //! never through `serde_json` - so a `#[serde(rename)]` slip or an accidentally-renamed field

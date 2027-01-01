@@ -35794,7 +35794,7 @@ fn the_scratch_root_has_one_home() {
     let main = main_parent.path().join("main");
     std::fs::create_dir(&main).unwrap();
     init_repo(&main);
-    let main_top = rigger_worktree_git::discover::discover(&main)
+    let main_top = rigger_worktree::discover::discover(&main)
         .unwrap()
         .unwrap()
         .toplevel
@@ -35813,7 +35813,7 @@ fn the_scratch_root_has_one_home() {
     std::fs::write(broken.join(".git"), format!("gitdir: {}\n", gone.display())).unwrap();
     let broken = broken.to_str().unwrap().to_string();
     // git's own refusal of discover's command there, as git words it, so no row pins git's text.
-    let refused = rigger_process::subprocess::git_in(&broken)
+    let refused = rigger_os::subprocess::git_in(&broken)
         .unwrap()
         .args([
             "rev-parse",
@@ -35866,8 +35866,7 @@ fn the_scratch_root_has_one_home() {
                 keyed
             }
             Err(words) => {
-                let refusal =
-                    rigger_worktree_git::discover::discover(Path::new(repo)).expect_err(case);
+                let refusal = rigger_worktree::discover::discover(Path::new(repo)).expect_err(case);
                 assert!(
                     refusal.contains(words),
                     "{case}: git's refusal carries {words:?}: {refusal}"

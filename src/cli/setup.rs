@@ -875,7 +875,7 @@ impl CodeStoreOpened {
 /// Opens the code store of the project the cwd lies in as `mode` says, advancing it to the
 /// operator checkout's head.
 pub(crate) fn open_project_code_store(
-    mode: rigger_store::code::Mode,
+    mode: rigger_code_store::code::Mode,
 ) -> Result<CodeStoreOpened, String> {
     let site = Site::here();
     let store = project_code_store(&site)?;
@@ -932,7 +932,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         .grep_guard;
     // Advance the code store to the head before the rebuild, so a `graph.db` migrated to the
     // records-only fold never stands without the snapshot that answers its code.
-    let code_store = open_project_code_store(rigger_store::code::Mode::Write)?;
+    let code_store = open_project_code_store(rigger_code_store::code::Mode::Write)?;
     code_store.warn_if_behind();
     // Pay the one cold rebuild a `graph.db` owes (spec 101) - folded under an older fold rule, or
     // missing an event the log holds, in the cases `rebuild_owed_graph` names: the only command
@@ -4322,7 +4322,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git_init_quiet(dir.path());
         init_project(dir.path(), &repo_sets()).expect("init must scaffold");
-        let memo = rigger_store::code::Store::new(dir.path()).memo_dir();
+        let memo = rigger_code_store::code::Store::new(dir.path()).memo_dir();
         let entry = memo.join("entry.facts");
         let relative = entry.strip_prefix(dir.path()).unwrap().to_str().unwrap();
         assert_eq!(
@@ -6237,7 +6237,7 @@ mod tests {
         assert_eq!(found, expected);
     }
 
-    /// Every production `SpawnHost` comes from `rigger_driver::hooks::resolve_spawn_host`: no
+    /// Every production `SpawnHost` comes from `rigger_agent_host::hooks::resolve_spawn_host`: no
     /// production line of the tracked sources outside its body builds one by hand.
     #[test]
     fn no_production_line_but_the_resolver_builds_a_spawn_host() {

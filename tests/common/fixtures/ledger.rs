@@ -28,7 +28,7 @@ pub fn rebuild_from_the_log(graph_db: &std::path::Path, log: &[Event], batch: us
 pub fn owe_a_rebuild(graph: &dyn rigger::contextgraph::RecordFold, graph_db: &std::path::Path) {
     let decision = super::event_of("DecisionMade", super::decision_json("d-owed", "s", &[], ""));
     super::folds(graph, &[super::placed_at(decision, 1, 1)]);
-    rigger_store_sqlite::sqlite::open_connection(graph_db.to_str().unwrap())
+    rigger_persistence::sqlite::open_connection(graph_db.to_str().unwrap())
         .unwrap()
         .pragma_update(
             None,

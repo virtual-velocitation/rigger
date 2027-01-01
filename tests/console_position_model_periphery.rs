@@ -3,7 +3,7 @@
 //! spec: "the served page's source is asserted to call those ops and to carry the mock's
 //! markup and tokens" (browser execution itself is outside the gate set; the logic these
 //! calls drive - `fold_at`, `scrub_track` - is proven natively in `crates/rigger-console/src/console/mod.rs` and
-//! `crates/console-core`'s own tests). This file mirrors `tests/console_shell_periphery.rs`'s
+//! `crates/rigger-console-wasm`'s own tests). This file mirrors `tests/console_shell_periphery.rs`'s
 //! real-socket harness verbatim (see that file's own doc comment for why an in-process
 //! `route(...)` call is not enough on its own).
 //!
@@ -94,7 +94,7 @@ fn the_served_console_page_folds_each_snapshot_after_its_records_of_questions_fr
 /// beyond the server's retained window triggers a snapshot re-fetch";
 /// `adj-u94c3-r2-verdict-reject-retained-window-gap-refetch`). A real `EventSource` sets
 /// `readyState` to `CLOSED` only for a DEFINITIVE server refusal (`write_retained_window_
-/// gone`, `crates/rigger-dash/src/dash.rs`'s own `410`) - never for an ordinary dropped connection, which it
+/// gone`, `crates/rigger-servers/src/dash.rs`'s own `410`) - never for an ordinary dropped connection, which it
 /// retries on its own with no page-side call at all (`readyState` stays `CONNECTING` for
 /// that case, and this page must only say that it stopped updating then, or every routine
 /// reconnect would refetch the whole snapshot). `onerror` must act on exactly that `CLOSED` signal by re-fetching

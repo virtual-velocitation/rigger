@@ -2,7 +2,7 @@
 //! gate declared in `.rigger/workflow.yml`. That gate only judges a unit's OWN diff against
 //! the run base; this test walks EVERY `.rs` file under `src/`, `crates/` and `tests/` in the checked-out
 //! tree and fails, naming file and line, on any of the gate's forbidden shapes found outside
-//! the two sanctioned lifecycle helpers (`crates/rigger-process/src/reap.rs`, `tests/common/mod.rs`) - or on a
+//! the two sanctioned lifecycle helpers (`crates/rigger-os/src/reap.rs`, `tests/common/mod.rs`) - or on a
 //! process-group signal call, shell-out, `--` argv separator or negative-pid `format!` found
 //! INSIDE those two files (and on any reaper-only shape inside the test helper),
 //! where calling the internal signal API directly is exactly the point and must NOT be
@@ -264,7 +264,7 @@ fn has_marker_shape(line: &str, (marker, tail): MarkerShape) -> bool {
     })
 }
 
-/// The two files spec 78 sanctions to call the signal API directly (`crates/rigger-process/src/reap.rs`'s
+/// The two files spec 78 sanctions to call the signal API directly (`crates/rigger-os/src/reap.rs`'s
 /// `send_signal`, `tests/common/mod.rs`'s `delivered`, behind `terminate_pid`, `stop_pid` and
 /// `interrupt_pid`, and `is_alive`) - this audit's own
 /// record of the boundary, checked against each scanned file's REPO-RELATIVE, forward-slash
@@ -274,7 +274,7 @@ const SANCTIONED_FILES: [&str; 2] = [REAPER, "tests/common/mod.rs"];
 /// The reaper, whose `send_signal` and `end_job` are the sites of the two Windows termination
 /// calls: the one file [`scan_tree`] never flags for a [`reaper_only_shapes`] entry (the test
 /// helper is sanctioned for the unix signal call only).
-const REAPER: &str = "crates/rigger-process/src/reap.rs";
+const REAPER: &str = "crates/rigger-os/src/reap.rs";
 
 /// The shapes only [`REAPER`] may carry, each with its finding label: both Windows termination
 /// calls, then the three confined signal calls (the thread, queued and descriptor signal call
@@ -645,7 +645,7 @@ mod tests {
         kill_process_is_never_flagged_inside_either_sanctioned_file: never_flagged(
             &[
                 (
-                    "crates/rigger-process/src/reap.rs",
+                    "crates/rigger-os/src/reap.rs",
                     &format!(
                         "    let _ = rustix::process::{}rpid, signal);\n",
                         kill_process_open()
@@ -663,12 +663,12 @@ mod tests {
         );
         /// A shell-out remains banned even inside a sanctioned file.
         a_shell_out_inside_a_sanctioned_file_is_still_caught: caught_in(
-            "crates/rigger-process/src/reap.rs",
+            "crates/rigger-os/src/reap.rs",
             &shell_out_to(&suffixed_kill("all")),
         );
         /// So does a shell-out naming its utility in another case.
         a_shell_out_in_another_case_inside_a_sanctioned_file_is_still_caught: caught_as(
-            "crates/rigger-process/src/reap.rs",
+            "crates/rigger-os/src/reap.rs",
             &shell_out_to(&join("TASK", "KILL.EXE")),
             "Command::new",
         );
@@ -679,13 +679,13 @@ mod tests {
         );
         /// A negative-pid format! remains banned even inside a sanctioned file.
         a_negative_pid_format_inside_a_sanctioned_file_is_still_caught: caught_in(
-            "crates/rigger-process/src/reap.rs",
+            "crates/rigger-os/src/reap.rs",
             &format!("let arg = format!(\"{}\", pgid);\n", join("-", "{}")),
         );
         /// The reaper's send_signal is the one Windows process-termination site.
         a_windows_termination_call_in_reap_rs_is_never_flagged: never_flagged(
             &[(
-                "crates/rigger-process/src/reap.rs",
+                "crates/rigger-os/src/reap.rs",
                 &format!("            {}handle, 1);\n", windows_termination_open()),
             )],
             "reap.rs's own Windows process-termination call must never be flagged",
@@ -698,7 +698,7 @@ mod tests {
         );
         /// The reaper's end_job is the one Windows job-termination site.
         a_job_termination_call_in_reap_rs_is_never_flagged: never_flagged(
-            &[("crates/rigger-process/src/reap.rs", &job_termination_call())],
+            &[("crates/rigger-os/src/reap.rs", &job_termination_call())],
             "reap.rs's own Windows job-termination call must never be flagged",
         );
         /// The test helper may not end a job either.
@@ -728,7 +728,7 @@ mod tests {
         );
         /// A shell-out to the Windows termination utility is banned even inside reap.rs.
         a_taskkill_shell_out_inside_a_sanctioned_file_is_still_caught: caught_as(
-            "crates/rigger-process/src/reap.rs",
+            "crates/rigger-os/src/reap.rs",
             &shell_out_to(&task_kill()),
             "Command::new",
         );
@@ -743,7 +743,7 @@ mod tests {
     /// the two sanctioned lifecycle files.
     const OUTSIDE_THE_SANCTIONED_FILES: &str = "no-os-kill gate FAILED: an OS-level kill, a \
         process-group target, or a direct signal call was introduced outside the sanctioned \
-        lifecycle helpers (crates/rigger-process/src/reap.rs, tests/common/mod.rs). Lifecycle is \
+        lifecycle helpers (crates/rigger-os/src/reap.rs, tests/common/mod.rs). Lifecycle is \
         handle-bound: Child::kill()/wait(), or the shared helper. See \
         specs/78-no-os-level-kills.md\n";
 
@@ -758,7 +758,7 @@ mod tests {
     fn a_call_only_the_reaper_makes() -> String {
         format!(
             "no-os-kill gate FAILED: a call only the reaper may make ({}, {}, {}, {} or {}) was \
-             introduced outside crates/rigger-process/src/reap.rs, the one file that may make \
+             introduced outside crates/rigger-os/src/reap.rs, the one file that may make \
              them. See specs/78-no-os-level-kills.md\n",
             join("Terminate", "Process"),
             join("TerminateJob", "Object"),
@@ -774,7 +774,7 @@ mod tests {
         let [rustix, current, libc] = group_signal_words();
         format!(
             "no-os-kill gate FAILED: a process-group signal call ({rustix}, {current} or {libc}) \
-             was introduced; no file may signal a group, crates/rigger-process/src/reap.rs and \
+             was introduced; no file may signal a group, crates/rigger-os/src/reap.rs and \
              tests/common/mod.rs included. See specs/78-no-os-level-kills.md\n"
         )
     }

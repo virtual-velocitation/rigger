@@ -32,7 +32,12 @@ fn every_build_but_the_browsers_resolves_the_parser() {
         ),
         (
             "the browser build of the console's core",
-            &["-p", "console-core", "--target", "wasm32-unknown-unknown"],
+            &[
+                "-p",
+                "rigger-console-wasm",
+                "--target",
+                "wasm32-unknown-unknown",
+            ],
             &[],
         ),
     ];

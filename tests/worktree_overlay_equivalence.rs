@@ -14,8 +14,8 @@ use rigger::code_view::{
 };
 use rigger::composed::{Composed, Honesty, Indexed};
 use rigger::contextgraph::{ContextGraph, Graph};
+use rigger_code_store::code::Mode;
 use rigger_domain::resolve::ProofCall;
-use rigger_store::code::Mode;
 use std::borrow::Cow;
 use std::path::Path;
 

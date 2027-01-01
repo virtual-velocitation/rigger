@@ -508,7 +508,7 @@ pub struct PaletteCommand {
 }
 
 /// The eight views the tab bar renders, left to right (Design §1's own row; §6.9: "the
-/// digits 0-7 switch views") - the SAME `data-view` slugs `crates/rigger-dash/src/console.html`'s tab
+/// digits 0-7 switch views") - the SAME `data-view` slugs `crates/rigger-servers/src/console.html`'s tab
 /// markup already carries, so a palette pick needs no second slug table kept in step by
 /// hand.
 pub const VIEWS: [(&str, &str); 8] = [
@@ -541,7 +541,7 @@ pub const VIEWS: [(&str, &str); 8] = [
 /// replay entries that don't depend on it at all.
 ///
 /// CURSOR CONTRACT: this function trusts its caller to have scoped `events` to the position
-/// it asks about. `crates/console-core`'s `op_palette_commands` is the one caller; it takes an
+/// it asks about. `crates/rigger-console-wasm`'s `op_palette_commands` is the one caller; it takes an
 /// explicit `position` argument (spec 94 c4's own REQUIRED
 /// FIX, adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync - an earlier round scoped
 /// through an AMBIENT session cursor instead, which a `fold_push`/`fold_reset`

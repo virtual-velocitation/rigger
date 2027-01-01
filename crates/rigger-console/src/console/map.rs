@@ -3,7 +3,7 @@
 //! [`crate::contextgraph::Graph`] (the same payload `graph_load` already parses) plus a viewport
 //! and a camera zoom - no store, no clock, no I/O, so this compiles for `wasm32-unknown-unknown`
 //! exactly like the rest of `core` (spec 93's own purity rule). [`build`] runs once per loaded
-//! graph (the console-core member crate's `map_build` op, spec 93 Design section 4) and caches its
+//! graph (the rigger-console-wasm member crate's `map_build` op, spec 93 Design section 4) and caches its
 //! result; [`frame`] runs every camera/zoom change (`map_frame`) and is cheap enough to call every
 //! frame.
 //!
@@ -923,7 +923,7 @@ pub fn bridges_between_districts(model: &MapModel, limit: usize) -> Vec<RailCand
 /// Changing right now (Design, EXPLORE RAIL: "the live run's blast radius") - the map's own
 /// entities among `touched`, ranked by whole-map degree. This module has no way to know whether
 /// a run is live or what it is touching (that is the RUN's own event log, outside a pure function
-/// over a `Graph`), so the CALLER (the console-core session, which already folds that log) hands
+/// over a `Graph`), so the CALLER (the rigger-console-wasm session, which already folds that log) hands
 /// the touched-entity-id set in; an empty `touched` (no run is live, or a live run has not yet
 /// computed a blast radius) answers an empty list - the EMPTY-STATE Design names, never a
 /// fabricated placeholder.
@@ -1257,7 +1257,7 @@ mod tests {
         module_of_a_directory_module_is_the_directory_not_the_file_within_it:
             assert_eq!(module_of("src/contextgraph/query.rs"), "contextgraph");
         module_of_a_crate_member_is_its_crate_name:
-            assert_eq!(module_of("crates/console-core/src/lib.rs"), "console-core");
+            assert_eq!(module_of("crates/rigger-console-wasm/src/lib.rs"), "rigger-console-wasm");
         district_purpose_falls_back_to_the_bare_module_name_when_uncurated:
             assert_eq!(district_purpose("some_future_module"), "some_future_module");
     }
@@ -1267,7 +1267,7 @@ mod tests {
         for file in [
             "src/worktree.rs",
             "src/contextgraph/query.rs",
-            "crates/console-core/src/lib.rs",
+            "crates/rigger-console-wasm/src/lib.rs",
             "shim/mock-rigger-server.mjs",
             "build.rs",
         ] {

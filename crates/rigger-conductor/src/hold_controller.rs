@@ -7,7 +7,7 @@
 use std::time::SystemTime;
 
 use rigger_domain::hold_probe::{HoldProbe, ProbeOutcome};
-use rigger_store_sqlite::progress_store::append_stamped;
+use rigger_persistence::progress_store::append_stamped;
 
 use crate::eventstore::EventStore;
 use crate::run::{read::read_owed_probe, STREAM};

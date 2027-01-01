@@ -1,11 +1,11 @@
 //! THE REPOSITORY DISCOVERY AUDIT: "no repository" is what discovery found, never what a git
-//! failure looked like. `rigger_worktree_git::discover::rev_parse` alone tells a start no
+//! failure looked like. `rigger_worktree::discover::rev_parse` alone tells a start no
 //! repository encloses from git refusing inside one, and every wrapper that resolves a
 //! repository from it passes the refusal on as an error. Two shapes in production code under
 //! `src/` and `crates/` fail the suite, naming file and line:
 //!
 //! 1. A RAW DISCOVERY FLAG: a string literal that is one of git's discovery flags, outside
-//!    `crates/rigger-worktree-git/src/discover.rs`, so a caller runs discovery past the one place
+//!    `crates/rigger-worktree/src/discover.rs`, so a caller runs discovery past the one place
 //!    that tells the two apart.
 //! 2. A SWALLOWED DISCOVERY FAILURE: a call to `rev_parse` or to one of those wrappers whose
 //!    result, before any `?`, is chained into a method that drops the error (`.ok()`,
@@ -22,7 +22,7 @@ use crate::source_audit;
 use source_audit::{cfg_test_ranges, in_ranges, ref_punct, tokenize, Finding, RawKind, RawTok};
 
 /// The one file that runs repository discovery.
-const DISCOVERY_FILE: &str = "crates/rigger-worktree-git/src/discover.rs";
+const DISCOVERY_FILE: &str = "crates/rigger-worktree/src/discover.rs";
 
 /// The `git rev-parse` flags that discover a repository from a start directory.
 const DISCOVERY_FLAGS: &[&str] = &[

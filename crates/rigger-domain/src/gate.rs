@@ -1,7 +1,7 @@
 //! The gate model: a gate is a command, and the autonomy its stage or `defaults` declares says
 //! whether it pauses for a person. A run never changes an autonomy. Also the gate vocabulary
 //! the adapters share: names both the gate runner and the worktree reclaimer resolve through, so
-//! the two can never spell them differently. The runner itself lives in the `rigger-gates-shell`
+//! the two can never spell them differently. The runner itself lives in the `rigger-gates`
 //! adapter.
 
 /// The scratch-dir naming suffix [`ExecRunner::run`] appends to `target_dir` to derive the

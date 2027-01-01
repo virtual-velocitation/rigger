@@ -1,7 +1,7 @@
 //! Shared build-cache guard fixtures: a gate command whose background child outlives the gate's
 //! run, and the exclusive try-lock `rigger reset --build-cache` takes on the guard, with its
 //! answer while another open holds the guard. Mounted only
-//! where the library has `rigger::gate` - the gate crate and the root suites.
+//! where the library has `rigger::gate` - the gates crate and the root suites.
 
 use std::path::Path;
 

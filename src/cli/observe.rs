@@ -10,7 +10,7 @@ use rigger_domain::reply::normalize_ws;
 use rigger_domain::run::accounts::{self, Checked, Closing};
 use rigger_domain::run::landing::{self, Landing, Shown};
 use rigger_domain::watch::DASH_SAYS_WRONG;
-use rigger_process::host::{clone_is_gone, is_this_machine};
+use rigger_os::host::{clone_is_gone, is_this_machine};
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 

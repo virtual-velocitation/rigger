@@ -2,10 +2,10 @@
 //! the real dependency resolver.
 //!
 //! Both adapters compile out on a Linux host, so no test here can run them. The crate's own
-//! test in `crates/rigger-process/src/keep_awake.rs` pins their dependency constraint
+//! test in `crates/rigger-os/src/keep_awake.rs` pins their dependency constraint
 //! STATICALLY, reading the committed manifest and lock as text. This file is the outside-in
 //! half: it asks `cargo tree`, which resolves a target's graph without that target's standard
-//! library installed, what each OS's build of `rigger-process` takes - the Windows adapter's
+//! library installed, what each OS's build of `rigger-os` takes - the Windows adapter's
 //! `windows-sys` under Windows alone, the macOS adapter no crate - and whether the
 //! `windows-sys` it takes is the one the lock already resolves for `rustix` beside it.
 //!
@@ -61,7 +61,7 @@ fn version_of(dependencies: &[(String, String)], name: &str) -> String {
 }
 
 /// Given the committed manifest and lock, when the resolver is asked what each OS's build of
-/// `rigger-process` takes, then Windows alone takes `windows-sys` for its power request (and for
+/// `rigger-os` takes, then Windows alone takes `windows-sys` for its power request (and for
 /// its process adapter's reads, the reaper's signal and the gate channel's named pipe), macOS
 /// takes no crate for its IOKit assertion, and Linux takes `zbus` for its logind inhibitor and
 /// its desktop portal inhibitor and `tokio` for the runtime each acquire drives its client on.
@@ -71,7 +71,7 @@ fn version_of(dependencies: &[(String, String)], name: &str) -> String {
 /// macOS, the process adapter's libproc reads), which Windows, with a console handler from
 /// `windows-sys`, does not.
 #[test]
-fn each_os_build_of_rigger_process_takes_its_own_keep_awake_adapters_crate_alone() {
+fn each_os_build_of_rigger_os_takes_its_own_keep_awake_adapters_crate_alone() {
     let rows: [(&str, &[&str]); 3] = [
         (WINDOWS, &["rigger-domain", "ring", "rustix", "windows-sys"]),
         (
@@ -84,20 +84,20 @@ fn each_os_build_of_rigger_process_takes_its_own_keep_awake_adapters_crate_alone
         ),
     ];
     for (target, crates) in rows {
-        let names: Vec<String> = direct_dependencies("rigger-process", target)
+        let names: Vec<String> = direct_dependencies("rigger-os", target)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names, crates, "the crates rigger-process takes on {target}");
+        assert_eq!(names, crates, "the crates rigger-os takes on {target}");
     }
 }
 
 /// Given the committed manifest and lock, when the resolver is asked which `windows-sys` the
-/// Windows build of `rigger-process` takes, then it is the version the lock already resolves for
+/// Windows build of `rigger-os` takes, then it is the version the lock already resolves for
 /// `rustix` on Windows, so the adapter adds no `windows-sys` of its own to the build.
 #[test]
 fn the_windows_adapters_windows_sys_is_the_one_rustix_already_resolves() {
-    let process = direct_dependencies("rigger-process", WINDOWS);
+    let process = direct_dependencies("rigger-os", WINDOWS);
     let rustix = format!(
         "rustix@{}",
         version_of(&process, "rustix").trim_start_matches('v')
@@ -105,6 +105,6 @@ fn the_windows_adapters_windows_sys_is_the_one_rustix_already_resolves() {
     assert_eq!(
         version_of(&process, "windows-sys"),
         version_of(&direct_dependencies(&rustix, WINDOWS), "windows-sys"),
-        "the windows-sys rigger-process takes on {WINDOWS}, against the one {rustix} takes"
+        "the windows-sys rigger-os takes on {WINDOWS}, against the one {rustix} takes"
     );
 }

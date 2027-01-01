@@ -1087,13 +1087,13 @@ pub struct ViewFilter { pub tests: Tests }                         // default: E
 
 | Interface | Implementations |
 |---|---|
-| `CodeView` | `Snapshot` (rigger-store); `FactsView` (in memory: used by advance, the overlay and tests); `Overlay` (section 13) |
-| `TreeSource` | `GitTreeSource` (rigger-worktree-git, every git it starts itself with `--no-optional-locks`: `ls-tree`, `diff --raw` over a copy of the worktree's index (6.1), whose modes class each path as a regular file or not, so a symlink or submodule, which a tree's listing never holds, is no difference; `ls-files --others --exclude-standard -- :/`, the whole worktree's untracked files from any directory of it; `ls-files --cached -- :/` beside that untracked listing for `text_files`, which keeps every path the index holds and an untracked one only when `in_scope` keeps it, each a regular file in the worktree; `cat-file --batch` through the existing `BlobBatch`; a worktree file's bytes read as a regular file, never through a symlink); `DirTreeSource` (rigger-store: walks the directory with the one scoped walk, `rigger_store::walk::walk_scoped`, which the grounder walks with too, and hashes each file with FNV, for a project with no git, so `rigger graph build` outside a repository keeps working; it holds the last head's listing only, so a long-lived reader holds one listing) |
+| `CodeView` | `Snapshot` (rigger-code-store); `FactsView` (in memory: used by advance, the overlay and tests); `Overlay` (section 13) |
+| `TreeSource` | `GitTreeSource` (rigger-worktree, every git it starts itself with `--no-optional-locks`: `ls-tree`, `diff --raw` over a copy of the worktree's index (6.1), whose modes class each path as a regular file or not, so a symlink or submodule, which a tree's listing never holds, is no difference; `ls-files --others --exclude-standard -- :/`, the whole worktree's untracked files from any directory of it; `ls-files --cached -- :/` beside that untracked listing for `text_files`, which keeps every path the index holds and an untracked one only when `in_scope` keeps it, each a regular file in the worktree; `cat-file --batch` through the existing `BlobBatch`; a worktree file's bytes read as a regular file, never through a symlink); `DirTreeSource` (rigger-code-store: walks the directory with the one scoped walk, `rigger_code_store::walk::walk_scoped`, which the grounder walks with too, and hashes each file with FNV, for a project with no git, so `rigger graph build` outside a repository keeps working; it holds the last head's listing only, so a long-lived reader holds one listing) |
 | `Extract` | `FactsExtractor` (rigger-grounder `facts.rs`, over the existing symbol, design and workflow extractors; its `doc_text` strips a Rust doc span's lines to their comment text, gives a C# span the text of its `///` lines with their XML tags removed, gives a Python span its docstring's body, its parts joined, dedented, and gives any other language the lines trimmed); `ProjectExtractor` (beside it, the one the store's openers compose: `FactsExtractor` under the extractors the project's workflow declares, its fingerprint `FactsExtractor`'s with none and carrying the declaration's digest with any, its `doc_text` `FactsExtractor`'s; each declared extractor's command runs as one session, started at the project's root on the first file it reads and closed when a file's answer fails, the next file starting a new one, or when the `ProjectExtractor` is dropped) |
 | `Group` | `ProductionGroupings` (rigger-domain, over the existing community and concept algorithms) |
-| `SourceLines` | `WorktreeLines` (rigger-store `code/worktree_lines.rs`: each file read through std at its path under the reader's worktree, its bytes read as UTF-8 with each invalid sequence as U+FFFD) |
+| `SourceLines` | `WorktreeLines` (rigger-code-store `code/worktree_lines.rs`: each file read through std at its path under the reader's worktree, its bytes read as UTF-8 with each invalid sequence as U+FFFD) |
 
-The store crate depends only on `rigger-domain`, std and the `ignore` gitignore engine.
+The code-store crate depends only on `rigger-domain`, std and the `ignore` gitignore engine.
 Extraction and grouping are passed into it, so it holds no language knowledge. A file's scope
 (Product or Test by path) is set by `Extract`, next to the per-language rules it comes from.
 
@@ -1421,7 +1421,7 @@ decorator over `CodeView`, and it reads through one more method of an existing i
 ```
 Overlay { base: Box<dyn CodeView>, changed: FactsView, hidden: set of paths }
 
-  open_head(root, W):                                  (rigger-store/src/code/overlay.rs)
+  open_head(root, W):                                  (rigger-code-store/src/code/overlay.rs)
     view    <- code::open_current(root)
     diff    <- source.changed_against_worktree(view.stamp.tip.tree, W)
     masked  <- diff.modified + diff.deleted                     (in scope, 7.1)
@@ -1529,7 +1529,7 @@ rigger's own segment log (109), a resolved graph held in memory and loaded from 
 
 **Reused from the code store:**
 
-- **Format.** `rigger-store/src/format.rs` is written once and used by the code snapshot, the
+- **Format.** `rigger-code-store/src/format.rs` is written once and used by the code snapshot, the
   segment log and the record base snapshot. It holds:
   - the magic plus version header;
   - the crc32 check;
@@ -1608,12 +1608,12 @@ a reader holding one open (or mapped) never blocks a writer.
 
 - **Language-agnostic.** Extraction goes through the per-language extractor registry. The
   resolver reads kinds and names only (`reference_candidate_kinds`, `NON_TARGET_KINDS`,
-  `CODE_KIND_PRECEDENCE`), which the registry already defines per language. The store crate
+  `CODE_KIND_PRECEDENCE`), which the registry already defines per language. The code-store crate
   holds no language knowledge.
 - **Process-agnostic.** The store knows nothing of runs, units or gates. It describes a commit,
   and whoever moves HEAD calls `open_current`.
 - **No external systems.** Git is read through the existing worktree crate, and no new
-  dependency is added. Discovery (`rigger_worktree_git::discover::discover`) alone decides that
+  dependency is added. Discovery (`rigger_worktree::discover::discover`) alone decides that
   no repository encloses a directory, which then uses `DirTreeSource`; git refusing inside a
   repository is an error wherever a repository is resolved, never a directory store.
 

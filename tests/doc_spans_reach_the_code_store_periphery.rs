@@ -23,10 +23,10 @@ use crate::common;
 
 use common::cli::{build_head, rebuilt_graph, repository_code_store, temp_project, BuiltGraph};
 use common::fixtures::write_files;
+use rigger_code_store::code::WorktreeLines;
 use rigger_domain::code_view::{CodeView, Compared, OpenCodeView, Tests, ViewFilter};
 use rigger_domain::composed::{Composed, Indexed};
 use rigger_domain::contextgraph::ContextGraph;
-use rigger_store::code::WorktreeLines;
 use std::path::Path;
 
 /// One file of a build: its root-relative path, its source, the file's doc span, and each

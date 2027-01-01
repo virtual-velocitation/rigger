@@ -74,8 +74,8 @@ const BACKOFF: Duration = Duration::from_secs(600);
 /// (`RIGGER_TMPDIR`, then the cache home's `XDG_CACHE_HOME` and the home directory), the state
 /// home that roots the instance registry (`XDG_STATE_HOME`, then the home directory), and the walk
 /// that finds the project's repository and store (`GIT_CEILING_DIRECTORIES`,
-/// `GIT_DISCOVERY_ACROSS_FILESYSTEM`), and the home directory ([`rigger_process::home_dir`]) by
-/// the variable it is read from on this OS ([`rigger_process::home::HOME_ENV`]), with the search
+/// `GIT_DISCOVERY_ACROSS_FILESYSTEM`), and the home directory ([`rigger_os::home_dir`]) by
+/// the variable it is read from on this OS ([`rigger_os::home::HOME_ENV`]), with the search
 /// path the driver finds its tools on ([`rigger::subprocess::PATH_ENV`]): the agent host, git and
 /// the project's gate tools, which the short search path a login manager starts a login entry on
 /// does not reach. A driver records each, set or not, and its relaunch sets or removes each on the
@@ -85,10 +85,10 @@ const ROOTS_ENV: [&str; 7] = [
     rigger::subprocess::PATH_ENV,
     rigger::worktree::SCRATCH_ROOT_ENV,
     rigger::driver::replay::CACHE_HOME_ENV,
-    rigger_process::home::HOME_ENV,
+    rigger_os::home::HOME_ENV,
     rigger::registry::STATE_HOME_ENV,
-    rigger_worktree_git::discover::CEILINGS,
-    rigger_worktree_git::discover::ACROSS_DEVICES,
+    rigger_worktree::discover::CEILINGS,
+    rigger_worktree::discover::ACROSS_DEVICES,
 ];
 
 /// A credential a driver can run on, by the variable it is named by.
@@ -173,8 +173,8 @@ struct DriverRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revived_at: Option<u64>,
     /// The driver's control group as it read when the driver started
-    /// ([`rigger_process::os_process::cgroup`]), so a later driver's cwd reaps end what this one
-    /// left in its unit ([`rigger_process::reap::record_driver_units`]). `None` on an OS without
+    /// ([`rigger_os::os_process::cgroup`]), so a later driver's cwd reaps end what this one
+    /// left in its unit ([`rigger_os::reap::record_driver_units`]). `None` on an OS without
     /// control groups, where it could not be read, and in a record an older driver wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cgroup: Option<String>,
@@ -218,7 +218,7 @@ fn units_to_take_over(
     if prior.cgroup.is_none() && prior.earlier_units.is_empty() {
         return Err("the earlier driver's record names no cgroup".to_string());
     }
-    let own = (prior.cgroup.as_deref()).and_then(rigger_process::reap::unit_in);
+    let own = (prior.cgroup.as_deref()).and_then(rigger_os::reap::unit_in);
     let earlier = prior.earlier_units.iter().map(String::as_str);
     let mut units: Vec<String> = Vec::new();
     for unit in own.into_iter().chain(earlier) {
@@ -265,7 +265,7 @@ impl KeptRecord {
     /// Hold `lock`, the step lock this driver took, as the keeper of its record, and take over the
     /// units of the dead drivers the record in it names.
     pub(super) fn hold(lock: HeldLock) -> KeptRecord {
-        KeptRecord::holding(lock, rigger_process::os_process::cgroup_is_gone)
+        KeptRecord::holding(lock, rigger_os::os_process::cgroup_is_gone)
     }
 
     /// [`KeptRecord::hold`], `is_gone` telling whether a unit no longer exists.
@@ -275,7 +275,7 @@ impl KeptRecord {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
         let dead_units = units_to_take_over(prior.as_ref(), is_gone);
-        rigger_process::reap::record_driver_units(dead_units.clone());
+        rigger_os::reap::record_driver_units(dead_units.clone());
         KeptRecord {
             _interrupt: empty_on_interrupt(lock.file()),
             lock,
@@ -399,7 +399,7 @@ impl KeptRecord {
             credentials: credentials_had(Some(parsed)),
             relaunched_at: None,
             revived_at,
-            cgroup: rigger_process::os_process::cgroup(std::process::id()),
+            cgroup: rigger_os::os_process::cgroup(std::process::id()),
             earlier_units: self.dead_units.clone().unwrap_or_default(),
         };
         let written = serde_json::to_string(&record)
@@ -1329,7 +1329,7 @@ mod tests {
         let record: DriverRecord = serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
         assert_eq!(
             record.cgroup,
-            rigger_process::os_process::cgroup(std::process::id())
+            rigger_os::os_process::cgroup(std::process::id())
         );
     }
 

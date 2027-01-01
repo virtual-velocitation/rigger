@@ -5,7 +5,7 @@
 //! deleted, so retrieval returns the current decision and never the stale one.
 //!
 //! The model, the interface and the query engine live in `rigger-domain`; the sqlite projector
-//! lives in `rigger-graph-sqlite`. This module re-exports both under the historical
+//! lives in `rigger-graph`. This module re-exports both under the historical
 //! `rigger::contextgraph` path.
 
 pub use rigger_domain::contextgraph::*;
@@ -14,15 +14,15 @@ pub use rigger_domain::contextgraph::*;
 // excluded from the `core` lane (same predicate as every other store-gated module - see
 // `lib.rs`'s own doc).
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_graph_sqlite::contextgraph::sqlite;
+pub use rigger_graph::contextgraph::sqlite;
 
 /// The one emit guard, for the emit surface outside the MCP emit path: the conductor's in-process
 /// emit, which the composition root hands the guard through `Deps::check_emit`.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_graph_sqlite::contextgraph::check_emit;
+pub use rigger_graph::contextgraph::check_emit;
 
 /// The fold's own payload judge, for a reader outside the adapter that spells the text a judged
 /// payload carries: the root tests' passed-over fixtures, which build a fold pass's expected
 /// cause from it.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_graph_sqlite::contextgraph::check_fold_payload;
+pub use rigger_graph::contextgraph::check_fold_payload;

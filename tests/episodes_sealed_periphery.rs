@@ -11,7 +11,7 @@
 //! NOT OWNED HERE: the lines a reset prints and the rows it picks (`tests/episodes_archived_periphery.rs`);
 //! an archive that is not the log's (`tests/archive_not_the_logs_periphery.rs`); the move onto a server
 //! (`tests/record_moves_onto_a_server_periphery.rs`); and the blocks by themselves, whose tests stand
-//! beside them in the store crate.
+//! beside them in the persistence crate.
 
 use crate::common;
 use crate::console_page::{dash_over, json_at};

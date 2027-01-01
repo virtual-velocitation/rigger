@@ -34,7 +34,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 /// this criterion's rendering claim is proven against.
 fn real_graph() -> Graph {
     use rigger::code_store::CodeStore;
-    use rigger_store::code::Mode;
+    use rigger_code_store::code::Mode;
 
     let dir = tempfile::tempdir().unwrap();
     copy_tree(
@@ -154,8 +154,8 @@ fn the_map_lands_labelled_against_this_repositorys_real_store() {
 /// own real store (the same graph `the_map_lands_labelled_against_this_repositorys_real_store`
 /// proves correctness against), full extent (`zoom: 0.0`), the same scale spec 84 c1's own
 /// Done-when claim renders at. Release mode only (`cfg(not(debug_assertions))` is rustc's own
-/// release-mode signal, matching `console-core`'s own `fold_reset`/`fold_push` budget tests at
-/// `crates/console-core/src/lib.rs` - a debug build's unoptimized layout pass is legitimately
+/// release-mode signal, matching `rigger-console-wasm`'s own `fold_reset`/`fold_push` budget tests at
+/// `crates/rigger-console-wasm/src/lib.rs` - a debug build's unoptimized layout pass is legitimately
 /// much slower and asserting the bound there would be a flaky, meaningless test). Only
 /// `map::frame` itself is timed - `real_graph()`'s ingest and `map::build`'s district/layout
 /// pass are a one-time-per-session cost, not part of the per-frame budget the Design text

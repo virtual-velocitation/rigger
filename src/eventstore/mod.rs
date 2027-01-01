@@ -5,7 +5,7 @@
 //! catch-up subscriptions - so a backend swaps without changing the rest of Rigger.
 //!
 //! The interface and `Event` live in `rigger-domain`; the adapters and the connection-string
-//! redaction live in `rigger-store-sqlite`. This module re-exports both under the historical
+//! redaction live in `rigger-persistence`. This module re-exports both under the historical
 //! `rigger::eventstore` path.
 
-pub use rigger_store_sqlite::eventstore::*;
+pub use rigger_persistence::eventstore::*;

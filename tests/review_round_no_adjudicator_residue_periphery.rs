@@ -1,10 +1,10 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's own
 //! diff (base `db13597`): `RunCtx::guard_review_round_tree`
 //! (`crates/rigger-conductor/src/conductor/review.rs`) and `Worktree::restore_reviewed_sha`
-//! (`crates/rigger-worktree-git/src/worktree.rs`).
+//! (`crates/rigger-worktree/src/worktree.rs`).
 //!
 //! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here).
-//! `crates/rigger-worktree-git/src/worktree.rs`'s own `mod tests` proves `restore_reviewed_sha`
+//! `crates/rigger-worktree/src/worktree.rs`'s own `mod tests` proves `restore_reviewed_sha`
 //! itself discards both tracked and untracked residue on a bare `Worktree`, called directly
 //! (`restore_reviewed_sha_discards_both_tracked_and_untracked_residue`, white-box). And
 //! `crates/rigger-conductor/src/conductor.rs`'s own `mod tests` proves

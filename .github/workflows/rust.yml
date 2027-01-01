@@ -129,9 +129,9 @@ jobs:
       # name: the core-lane one starts `cargo`, so it must not share its process with a test that
       # sets compiler variables.
       - name: the console core exports exactly its three ABI functions
-        run: cargo test -p console-core --test exports -- --ignored --exact wasm32_artifact_exports_exactly_the_three_abi_functions
+        run: cargo test -p rigger-console-wasm --test exports -- --ignored --exact wasm32_artifact_exports_exactly_the_three_abi_functions
       - name: the embedded console core equals an independent build
-        run: cargo test -p rigger-dash --lib -- --ignored --exact dash::tests::embedded_artifact_matches_a_fresh_independent_nested_build
+        run: cargo test -p rigger-servers --lib -- --ignored --exact dash::tests::embedded_artifact_matches_a_fresh_independent_nested_build
       - name: the core lane builds natively and for wasm32, and its tests pass
         run: cargo test --workspace --test all -- --ignored --exact core_lane_purity_audit::rigger_core_lane_verify_rederives_a_clean_native_and_wasm_build
 
@@ -180,7 +180,7 @@ jobs:
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.
-  # The adapter and its tests live in crates/rigger-store-sqlite. The `test`
+  # The adapter and its tests live in crates/rigger-persistence. The `test`
   # job's `cargo test --workspace` runs them too; this job lints and tests that crate alone, on
   # its lightest features: the adapter's unit tests and its contract test, which spins up a real
   # KurrentDB via testcontainers (the runner's Docker, found at its default socket) and
@@ -198,15 +198,15 @@ jobs:
       # One crate on its lightest features: nothing here builds the root package or its wasm32
       # cross-compile.
       - name: clippy
-        run: cargo clippy -p rigger-store-sqlite --no-default-features --lib --tests -- -D warnings
+        run: cargo clippy -p rigger-persistence --no-default-features --lib --tests -- -D warnings
       # The contract runs under the test runner's default address-space cap
       # (.cargo/pidns-runner.sh), like every other test: the store's runtime runs one worker,
       # so the adapter's threads fit under it.
       - name: contract test (KurrentDB via testcontainers)
-        run: cargo test -p rigger-store-sqlite --no-default-features eventstore::kurrentdb
+        run: cargo test -p rigger-persistence --no-default-features eventstore::kurrentdb
 
   # The cross-OS check (spec 125), one leg per OS the matrix names. Each leg first runs the
-  # process crate's own tests, which hold the rows for the macOS and Windows adapters: process
+  # OS crate's own tests, which hold the rows for the macOS and Windows adapters: process
   # tables, the Windows job a session's tree is held in, and the macOS watcher's wake. They run whatever else fails to
   # compile there. It then checks that the workspace compiles, every target included, so each test
   # that names its OS's adapter compiles there too; `--keep-going` goes on past a target
@@ -237,7 +237,7 @@ jobs:
           fetch-depth: 0
       - name: the toolchain rust-toolchain.toml pins
         run: rustup toolchain install --no-self-update
-      # The process crate's tests are built once, then run in steps that together run each test
+      # The OS crate's tests are built once, then run in steps that together run each test
       # once: the reap module's in seven, by the path a process is ended through, then the other
       # modules whose tests start and signal processes, then every other test. Each group's last
       # step runs what the group's others leave, so a test added to a group runs in it. Each step
@@ -246,72 +246,72 @@ jobs:
       # usual seconds: a test that hangs holds its step past it, and the step ends with a log whose
       # last name is that test. A stall that takes the runner out keeps no log at all, and then the
       # step the job's timeline shows unfinished is the only name left, so no step holds many tests.
-      - name: build the process crate's tests
+      - name: build the OS crate's tests
         shell: bash
         timeout-minutes: 5
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib --no-run
+          cargo test -p rigger-os --lib --no-run
       - name: test the watched end's freeze and walk
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end_ends reap::tests::ends::the_watched_end_freezes reap::tests::ends::the_watched_end_stops reap::tests::ends::the_watched_end_walks
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end_ends reap::tests::ends::the_watched_end_freezes reap::tests::ends::the_watched_end_stops reap::tests::ends::the_watched_end_walks
       - name: test the watched end's strangers and gone mains
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end_never reap::tests::ends::the_watched_end_of_a_main
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end_never reap::tests::ends::the_watched_end_of_a_main
       - name: test the rest of the watched end
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end --skip reap::tests::ends::the_watched_end_ends --skip reap::tests::ends::the_watched_end_freezes --skip reap::tests::ends::the_watched_end_stops --skip reap::tests::ends::the_watched_end_walks --skip reap::tests::ends::the_watched_end_never --skip reap::tests::ends::the_watched_end_of_a_main
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::ends::the_watched_end --skip reap::tests::ends::the_watched_end_ends --skip reap::tests::ends::the_watched_end_freezes --skip reap::tests::ends::the_watched_end_stops --skip reap::tests::ends::the_watched_end_walks --skip reap::tests::ends::the_watched_end_never --skip reap::tests::ends::the_watched_end_of_a_main
       - name: test the descendant end
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::ends::the_ --skip reap::tests::ends::the_watched_end
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::ends::the_ --skip reap::tests::ends::the_watched_end
       - name: test the end's chain, freeze undo and signals
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::ends:: --skip reap::tests::ends::the_
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::ends:: --skip reap::tests::ends::the_
       - name: test the reap by directory
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap::tests::reap_ reap::tests::processes_rooted_under reap::tests::signal_if_unchanged
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap::tests::reap_ reap::tests::processes_rooted_under reap::tests::signal_if_unchanged
       - name: test the rest of the reap module
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 reap:: --skip reap::tests::ends:: --skip reap::tests::reap_ --skip reap::tests::processes_rooted_under --skip reap::tests::signal_if_unchanged
-      - name: test the process crate's child_tree module
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 reap:: --skip reap::tests::ends:: --skip reap::tests::reap_ --skip reap::tests::processes_rooted_under --skip reap::tests::signal_if_unchanged
+      - name: test the OS crate's child_tree module
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 child_tree::
-      - name: test the process crate's os_process module
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 child_tree::
+      - name: test the OS crate's os_process module
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 os_process::
-      - name: test the rest of the process crate
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 os_process::
+      - name: test the rest of the OS crate
         shell: bash
         timeout-minutes: 2
         run: |
           export RUSTC_WRAPPER=
-          cargo test -p rigger-process --lib -- --nocapture --test-threads=1 --skip reap:: --skip child_tree:: --skip os_process::
+          cargo test -p rigger-os --lib -- --nocapture --test-threads=1 --skip reap:: --skip child_tree:: --skip os_process::
       - name: check the workspace and run the cross-OS suite
         shell: bash
         run: |

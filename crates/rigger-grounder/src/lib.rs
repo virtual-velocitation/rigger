@@ -21,7 +21,7 @@ pub mod lookup;
 
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_config_files::config_store;
+use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::config;
 #[cfg(any(feature = "store", not(feature = "core")))]

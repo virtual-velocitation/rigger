@@ -43,7 +43,7 @@ const INSIDE: [(&str, &str, bool); 5] = [
 /// order of the tabs, what stands inside it in its place; and the frame holds none.
 #[test]
 fn each_view_is_one_file_and_the_page_holds_the_eight_in_the_order_of_the_tabs() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rigger-dash/src");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rigger-servers/src");
     let entries = std::fs::read_dir(src.join("console")).expect("the views have a directory");
     let mut files: Vec<String> = entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

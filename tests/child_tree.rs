@@ -1,5 +1,5 @@
 //! Table B2: a tree held by the Linux keeper, the built binary re-run as `rigger-keeper`
-//! (`crates/rigger-process/src/child_tree/linux.rs`). The handle answers the main's pid and its
+//! (`crates/rigger-os/src/child_tree/linux.rs`). The handle answers the main's pid and its
 //! exact status; an end, a finish, a drop and a TERM to the keeper each leave nothing the tree
 //! started running; a finish after the main's exit first waits, to a bound, for the session's
 //! writers, its stop-failure hook and its tool server; a wait for the main's output ends, once the

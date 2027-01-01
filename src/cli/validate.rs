@@ -201,7 +201,7 @@ pub(crate) fn cmd_validate(args: &[String]) -> Res {
     // The stamp line: the tip the code store describes, advanced to the operator checkout's head
     // first, and how many files the caller's tree differs from it by. A store that cannot be
     // opened is said, never a refusal: the config is what validate judges.
-    match open_project_code_store(rigger_store::code::Mode::Read) {
+    match open_project_code_store(rigger_code_store::code::Mode::Read) {
         Ok(opened) => println!("{}", opened.line()),
         Err(e) => eprintln!("warning: the code store cannot be opened: {e}"),
     }
