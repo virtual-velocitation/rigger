@@ -8963,6 +8963,14 @@ enum GivenBy {
 
 #[cfg(unix)]
 impl GivenBy {
+    /// Who the answer is given by, as its question's line says.
+    fn named(self) -> &'static str {
+        match self {
+            GivenBy::Emit => "no name given",
+            GivenBy::Say | GivenBy::Tool => "the owner",
+        }
+    }
+
     /// Answer q-x so in `root`, `envs` in the environment: what whoever does is told of it, and the stderr.
     fn answers(self, root: &Path, envs: &[(&str, &str)]) -> (String, String) {
         use common::cli::{rigger_command, typed_now, HostsRecord};
@@ -9001,7 +9009,8 @@ impl GivenBy {
 /// itself with `solo` waiting for the question q-x, or one whose driver died in the review whose lens
 /// claimed `solo`, that claim not yet decided, when q-x is answered, by `rigger emit` or by a line of the
 /// owner's passed on by the command or the tool (spec 241), then the run comes back with no second act,
-/// what was cut off finishes, and the piece is built once more and lands, charged nothing.
+/// what was cut off finishes, and the piece is built once more and lands, charged nothing, its agents told
+/// the answer that stands and whose it is.
 #[cfg(unix)]
 #[test]
 fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
@@ -9105,6 +9114,15 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ),
             (1, vec![], 1),
             "the same run lands it once, charged nothing; {output}"
+        );
+        // The task its last adjudicator read, on the one line its host gives it.
+        let shown = std::fs::read_to_string(ended.fake.path().join("bin/shown")).unwrap();
+        let whose = format!(" answered by {} at ", by.named());
+        let stands = r#"The answer that stands: \"keep the rows\". q-x asked by "#;
+        assert_eq!(
+            [stands, &whose].map(|says| shown.matches(says).count()),
+            [1; 2],
+            "{case}: {shown}"
         );
     }
 }

@@ -4,25 +4,27 @@
 //! which follows what is recorded and not the time slider, with the console's own fold of what the
 //! built dash sends of a real project; and for what is said when the list cannot be told or the page
 //! has stopped updating. An open question about the run's spec (spec 231) is read on the page over
-//! the core the dash serves, with its status line, beside `rigger status` and its `--line` form. The
-//! served styles are read for a narrow window.
+//! the core the dash serves, with its status line, beside `rigger status` and its `--line` form; and so is one
+//! the owner does not know the answer to (spec 241, criterion 2). The served styles are read for a narrow window.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
     append_whole_events, claimed_text, clone_at, emit_decision, handed_text, question_line,
-    question_lines, run_rigger_ok, seed_run_events, start_run, temp_store_project, this_host,
+    question_lines, recorded_at, rigger_file, run_rigger_envs_ok, run_rigger_ok, scoped_run_stream,
+    seed_run_events, start_run, temp_store_project, the_owners_since, this_host, typed, typed_now,
+    HostsRecord,
 };
 use common::fixtures::{
-    a_harm, a_question, answering, asking_about, at, claiming, handing_over, on_piece, raising,
-    stamped, waiting_on, what_an_answer_does, OF_B,
+    a_harm, a_question, answering, asking_about, at, claiming, handing_over, insert_aged_rows,
+    on_piece, raising, stamped, waiting_on, what_an_answer_does, OF_B,
 };
 use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
 use rigger::console::{self, VIEWS};
 use rigger::contextgraph::{META_ACTOR, TYPE_DECISION_MADE};
-use rigger::eventstore::Event;
+use rigger::eventstore::{utc, Event};
 use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
@@ -32,6 +34,7 @@ use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON, QUESTION_WAITED_ON
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The driver's `needs`, which fails unless the dock lists just `listed`, each entry's piece and
 /// words joined as `rigger status` joins them, says `said` in the list's place and `stopped` of the
@@ -811,4 +814,84 @@ fn the_owners_question_names_each_piece_of_this_clones_run_that_waits_on_it_and_
         over_the_served_core(state.path(), &drive)
     );
     drive_page("", "UTC", true, &drive, "the pieces that wait");
+}
+
+/// THE PAGE GIVES A QUESTION BACK WHERE THE RECORD DOES (spec 241): given a question an agent raised about
+/// another spec than the run's, handed to the owner within a second, when an "I don't know" he typed earlier in
+/// that second is passed on, then it is his still; when one he typed later in it is, it is the orchestrator's;
+/// handed over again, it is his since then; and once a line of his answers it, it is nobody's. After each,
+/// `rigger status` and the page, over the records and the core the built dash serves, list the same.
+#[test]
+fn the_page_lists_the_owners_question_as_rigger_status_does_after_each_answer_of_his() {
+    let project = temp_store_project();
+    let (root, host) = (project.path(), HostsRecord::new());
+    start_run(root, "r1", "specs/x.md");
+    // A whole second an hour ago, as the host writes one, and in nanoseconds.
+    let second = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 3600;
+    let second_text = utc(at(second));
+    let rows = [
+        (2, asking_about("q-1", "specs/y.md"), 0),
+        (3, handing_over("h-1", "q-1", "only he knows"), 700),
+    ]
+    .map(|(revision, data, millis)| {
+        let recorded = (second * 1000 + millis) as i64 * 1_000_000;
+        (revision, TYPE_DECISION_MADE, data.to_string(), recorded)
+    });
+    insert_aged_rows(
+        &rigger_file(root, "events.db"),
+        &scoped_run_stream(root),
+        &rows,
+    );
+
+    let typed_at = |millis: u32| {
+        let moment = format!("{}.{millis}Z", second_text.trim_end_matches('Z'));
+        typed(&format!("l-{millis}"), &moment, "I don't know")
+    };
+    let passes_on = |line: Value| {
+        host.writes("s-1", &[line]);
+        let args = ["say", "--owner", "--answers", "q-1"];
+        run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    // What is listed then, the question since when it is the owner's or nothing where that is `None`.
+    let both_list = |his_since: Option<&str>, when: &str| {
+        let status = needs_you_of_status(root);
+        let his = his_since.map(|since| {
+            let [entry] = &status[..] else {
+                panic!("{when}: one entry: {status:#?}");
+            };
+            assert!(entry.starts_with("run: q-1 asked by "), "{when}: {entry}");
+            assert!(entry.contains(&the_owners_since(since)), "{when}: {entry}");
+            entry.clone()
+        });
+        let needs = Vec::from_iter(his);
+        let (listed, said) = as_status_and_page_say(&needs);
+        assert_eq!(status, listed, "{when}: rigger status");
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let drive = format!(
+            "await settle(); needs({}, {said}, null, {});",
+            json!(needs),
+            json!(when)
+        );
+        let drive = format!(
+            "{NEEDS} Object.assign(SNAPSHOT, {snapshot});\n{}",
+            over_the_served_core(state.path(), &drive)
+        );
+        drive_page("", "UTC", true, &drive, when);
+    };
+
+    both_list(Some(&second_text), "handed over");
+    passes_on(typed_at(400));
+    both_list(Some(&second_text), "typed before it was handed over");
+    passes_on(typed_at(900));
+    both_list(None, "typed after it was handed over");
+    emit_decision(root, &handing_over("h-2", "q-1", "he knows by now"));
+    both_list(Some(&recorded_at(root, "h-2")), "handed over again");
+    passes_on(typed_now("l-now", "go on"));
+    both_list(None, "answered");
 }
