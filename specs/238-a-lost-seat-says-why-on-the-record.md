@@ -38,6 +38,11 @@ for each loss, the one that ends the call included, and in whichever turn of its
 already there stands and nothing is added (`record_result_if_absent`): a silence stop's fault, or a
 turn that ended with no words.
 
+**When a loss ends the call,** every session that had failed by itself before the call ended it is
+recorded so and its reason printed, the one whose second loss ended the call and any other seat's
+alike, those `hold` takes in after the loop included. They are judged by the one rule `hear` has for
+what a loss is. A session the meeting itself stopped is none, though it comes back as an error too.
+
 **One reason.** The record and the terminal give the same words, without the mark of its failure class
 that a host's error carries inside it, as a piece's meeting tells it (`cause`).
 
@@ -63,18 +68,22 @@ the builder's.
   prints (`hear`, `SpecMeeting`, `record_result_if_absent`). This criterion owns the record of a
   spec's lost turn, the tests that hold today's silence about one, and the sentence on a lost seat in
   `docs/architecture.md:1226`. Proved over the built verb and its stand-in seats in
-  `tests/spec_critique_periphery.rs`, and in `tests/console_room_periphery.rs`.
+  `tests/spec_critique_periphery.rs`, in `tests/console_room_periphery.rs`, and, where the order in
+  which sessions fail must be fixed, by a test of `room::hold` with a stand-in host and meeting.
   - A session dies in its first turn, one dies in a later turn, one is stopped for silence in a later
     turn, and the API refuses a start: each leaves one failed result, for the turn it was lost in, with
     the reason the call printed. The seat is started again and the meeting goes on with the turns and
     the sessions it has today.
-  - A seat lost twice running leaves two, and the call ends with its error as today.
+  - A seat lost twice running, the other seats idle, leaves two, and the call ends with its error as
+    today.
+  - A second seat's session fails by itself before the first seat's second loss ends the call, and a
+    third is still at work: each of the two failed turns leaves one failed result with its own reason,
+    both reasons are printed, and the third leaves none. So for a seat that fails after that loss is
+    heard and before the call ends the sessions.
   - A session stopped for silence in its first turn, and one that ends a turn with no words, each leave
     the one result they leave today.
   - The built dash tells the room of a crashed seat's loss, with its reason, and then of the turn the
     seat had when it was started again.
-- [ ] both feature lanes and the core lane are green (fmt, clippy with warnings denied, test). This
-  criterion OWNS the lanes' green state only.
 
 ## Out
 
@@ -82,5 +91,5 @@ the builder's.
 - The reason on a piece's turn that the API refused: the run's hold says it, and the turn is recorded as
   lost when the run goes on.
 - Seats still at work when another seat's second loss ends the call: the call ends their turns, and
-  nothing is recorded for them.
+  nothing is recorded for them. One whose own session had already failed is recorded, as above.
 - Losses of calls made before this: their reasons are on no record.
