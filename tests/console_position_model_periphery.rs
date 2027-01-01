@@ -17,7 +17,7 @@ use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 use common::cli::{
     rigger_file, run_rigger_ok, seed_run_events, start_run, temp_project, temp_store_project,
 };
-use common::served::read_frame;
+use common::served::next_record;
 use common::served::{assert_console_body_carries, body_of, http_probe, open_stream};
 use common::served::{assert_served_console_page_carries, served_console_body};
 use rigger::run::TYPE_RUN_STARTED;
@@ -418,7 +418,7 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
             None => json!({"run": NEXT}),
         };
         seed_run_events(root, &[(TYPE_RUN_STARTED, &next.to_string())]);
-        let frame = read_frame(&mut stream).expect("the stream sends the new run's start");
+        let frame = next_record(&mut stream);
         let second = status_run_and_line(root);
         assert_eq!(second[0], "run 9b0e7c21-0d3");
         assert_ne!(
@@ -677,7 +677,7 @@ fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
                 "45426cd5-5ff1-4d37-aa19-ad48090f84a5",
                 "specs/308-a.md",
             );
-            let frame = read_frame(&mut stream).expect("the stream sends the run's start");
+            let frame = next_record(&mut stream);
             let before = serde_json::from_str::<Value>(&frame.data).unwrap()["position"]
                 .as_u64()
                 .unwrap()
