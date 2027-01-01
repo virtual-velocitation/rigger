@@ -60160,10 +60160,14 @@ struct Conference<'a> {
     dies: &'a [String],
     /// What each turn leaves in its tree, one its session dies in too.
     leaves: &'a [Leaves],
-    /// What a session records as it starts, by the id of its first turn.
+    /// What a turn records, by its id, once every reviewer is at work.
     records: HashMap<String, Vec<(String, Value)>>,
+    /// The turn the API refuses, once, as the others of its exchange are at work.
+    refuses: Mutex<Option<String>>,
     /// The spawns, by id, whose answer from the record one failed read of the store loses, once each.
     unread: Mutex<Vec<String>>,
+    /// Whether a turn of this run is refused.
+    has_refusal: bool,
     ends_each_turn: bool,
     death: &'a Death,
     attended: Mutex<Attended>,
@@ -60207,6 +60211,23 @@ impl Conference<'_> {
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// Where a turn of `attempt` was refused, go on for longer than its room takes to hear of it, as a turn
+    /// under way does; an error where the room ends the session meanwhile, its turn then left with no result.
+    fn outlasts_the_refused(&self, attempt: u32, room: &dyn Room) -> Result<(), Error> {
+        let looks = if self.has_refusal && attempt == 0 {
+            100
+        } else {
+            0
+        };
+        for _ in 0..looks {
+            if room.next(true) == Next::End {
+                return Err(Error("its room ended it at work".into()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(())
     }
 
     /// What the turn `id` says: its seat's next words, those of a turn that recorded none not among them.
@@ -60271,16 +60292,16 @@ impl AgentDriver for Conference<'_> {
             dir: opts.dir.clone(),
             duty: opts.tree_duty.clone(),
         });
-        for (type_, said) in self.records.get(&opts.id).into_iter().flatten() {
-            let said = Event::new(type_, serde_json::to_vec(said).unwrap());
-            let said = said.with_meta(META_SPAWN, &opts.id);
-            (store.append(STREAM, ExpectedRevision::Any, &[said])).unwrap();
-        }
         let (mut id, mut given) = (opts.id.clone(), given.to_string());
         loop {
             self.begins(&id, &given);
             if spawn::turn_of(&id) == Some(1) && spawn::spawn_role(&id) != ROLE_IMPLEMENTER {
                 self.all_at_work(opts.attempt);
+            }
+            for (type_, said) in self.records.get(&id).into_iter().flatten() {
+                let said = Event::new(type_, serde_json::to_vec(said).unwrap());
+                let said = said.with_meta(META_SPAWN, &opts.id);
+                (store.append(STREAM, ExpectedRevision::Any, &[said])).unwrap();
             }
             for (_, path, holds) in self.leaves.iter().filter(|(of, ..)| *of == id) {
                 std::fs::write(Path::new(&opts.dir).join(path), holds).unwrap();
@@ -60292,6 +60313,17 @@ impl AgentDriver for Conference<'_> {
             attended.at_work.retain(|at_work| at_work != seat);
             drop(attended);
             self.death.comes(Dies::In(id.clone()));
+            let mut refuses = self.refuses.lock().unwrap();
+            let is_refused = refuses.take_if(|refused| *refused == id).is_some();
+            drop(refuses);
+            if is_refused {
+                let why = "the prompt is too long".to_string();
+                return Err(rigger_domain::agent::no_result_error(
+                    rigger_domain::agent::AgentFailure::InvalidRequest,
+                    why,
+                ));
+            }
+            self.outlasts_the_refused(opts.attempt, room)?;
             if dies {
                 return Err(Error(format!("{id} died")));
             }
@@ -60503,13 +60535,14 @@ impl Conferred {
 }
 
 /// The meetings [`confer`] holds: what is said in them, the decider's verdict by its spawn's id, the
-/// turns whose session dies, what each turn leaves in its tree, what each session records as it starts,
+/// turns whose session dies, what each turn leaves in its tree, what a turn records as its exchange is at work,
 /// and what the write holds that the
 /// store refuses, which ends that drive: the hold it takes is released and the run driven again on the
 /// same record. Empty for a run that is driven once. In that second drive a failed read loses once the
 /// answer from the record of each spawn `unread` names, and with an `outage` on record the stage is at its
 /// next infra round. A run whose driver `dies` is driven again on the same record by a new one. A hold on the
-/// run stands until it was looked at [`LOOKS`] times, or until the driver that `parks` on it ended.
+/// run stands until it was looked at [`LOOKS`] times, or until the driver that `parks` on it ended, as any
+/// driver does where the API `refuses` a turn.
 #[derive(Default)]
 struct Meetings<'a> {
     says: &'a Says,
@@ -60523,6 +60556,7 @@ struct Meetings<'a> {
     driver_dies: Option<Dies>,
     ends_each_turn: bool,
     parks: bool,
+    refuses: Option<String>,
 }
 
 /// How often a hold is looked at before it is released.
@@ -60569,6 +60603,8 @@ fn confer_in(
         leaves: &meetings.leaves,
         records: meetings.records,
         unread: Mutex::new(meetings.unread),
+        has_refusal: meetings.refuses.is_some(),
+        refuses: Mutex::new(meetings.refuses),
         ends_each_turn: meetings.ends_each_turn,
         death: &death,
         attended: Mutex::default(),
@@ -62422,6 +62458,12 @@ fn a_meeting_cut_short_ends_as_an_unbroken_one_does() {
             [Some(CHANGE.to_string()), None],
             "{name}: what landed"
         );
+        let lessons = payloads_of_type(&met.events, contextgraph::TYPE_LESSON_LEARNED);
+        assert_eq!(
+            lessons,
+            Vec::<Value>::new(),
+            "{name}: nothing in the tree is taken for what a reviewer left"
+        );
     }
 }
 
@@ -62612,4 +62654,37 @@ fn a_run_held_in_mid_meeting_asks_no_seat_until_its_release() {
         sessions.sort();
         assert_eq!(met.sessions(), sessions, "{name}: the sessions started");
     }
+}
+
+/// A TURN UNDER WAY ENDS AND IS RECORDED WHERE THE SEAT BESIDE IT IS PARKED (spec 234): the API refuses one
+/// reviewer's turn while the others are at work, which holds the run for the orchestrator. The others finish
+/// what they had begun before the meeting ends, and once the run is released the refused seat alone is asked
+/// anew, nothing charged.
+#[test]
+fn a_turn_under_way_ends_and_is_recorded_where_the_seat_beside_it_is_parked() {
+    let arch = |n| first_meetings("lens:arch", n);
+    let met = confer(
+        &meeting_cfg(None),
+        Meetings {
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+            ],
+            refuses: Some(arch(1)),
+            ..Meetings::default()
+        },
+    );
+
+    assert_eq!(
+        (met.state.units["implement"].status, met.charged()),
+        (ledger::Status::Integrated, Vec::new())
+    );
+    assert!(met.parked, "the refused turn parked");
+    let mut asked = every_reviewers(1);
+    asked.push(arch(2));
+    asked.sort();
+    assert_eq!(met.exchanges(0), [asked], "who was asked");
+    let reruns = status_mark_keys(&met.events, STATUS_INFRA_RETRY);
+    assert_eq!(reruns, Vec::<String>::new());
 }
