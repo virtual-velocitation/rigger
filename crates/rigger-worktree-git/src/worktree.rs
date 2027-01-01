@@ -12306,10 +12306,11 @@ mod tests {
     ///   number, as the item's commit of that number left it, counted from 1.
     /// - `sync`: the item merges its base.
     /// - `aside`: a commit on another's branch, cut as the item is; `take`: the base merges that.
-    /// - `follow`: no commit; git's merges here follow a renamed directory with no conflict.
+    /// - `set`: no commit; each word after it, `<key>=<value>`, is a setting of git's in the repository.
     ///
-    /// The words after a step are the files its commit also changes: `f=a.b` holds the lines `a` and
-    /// `b`, and `f-` is taken out.
+    /// The words after any other step are the files its commit also changes: `f=a.b` holds the lines
+    /// `a` and `b`, `f-` is taken out, and `m@1` is the submodule `m` at the commit named by that digit
+    /// alone, one `.gitmodules` tells git to ignore.
     fn item_history(history: &str) -> (tempfile::TempDir, String, String) {
         let repo = init_repo();
         let p = repo.path().to_str().unwrap();
@@ -12358,8 +12359,11 @@ mod tests {
                 "merge" => merge("--no-ff", &states[state - 1]),
                 "sync" => merge("--no-ff", "base"),
                 "take" => merge("--no-ff", "aside"),
-                "follow" => {
-                    git(&["config", "merge.directoryRenames", "true"]);
+                "set" => {
+                    for setting in words {
+                        let (key, value) = setting.split_once('=').unwrap();
+                        git(&["config", key, value]);
+                    }
                     continue;
                 }
                 _ => assert!(
@@ -12367,7 +12371,17 @@ mod tests {
                     "{step}"
                 ),
             }
+            let mut links = Vec::new();
             for file in words {
+                if let Some((module, commit)) = file.split_once('@') {
+                    let marked = format!(
+                        "[submodule \"{module}\"]\n\tpath = {module}\n\turl = ./{module}\n\tignore = all\n"
+                    );
+                    std::fs::write(repo.path().join(".gitmodules"), marked).unwrap();
+                    std::fs::create_dir_all(repo.path().join(module)).unwrap();
+                    links.push(format!("160000,{},{module}", commit.repeat(40)));
+                    continue;
+                }
                 let (file, lines) = file.split_once('=').unwrap_or((file, ""));
                 let path = repo.path().join(file.trim_end_matches('-'));
                 if lines.is_empty() {
@@ -12378,6 +12392,9 @@ mod tests {
                 }
             }
             git(&["add", "-A"]);
+            for link in links {
+                git(&["update-index", "--add", "--cacheinfo", &link]);
+            }
             git(&["commit", "-q", "--allow-empty", "-m", step]);
             if on == "item" {
                 states.push(git(&["rev-parse", "HEAD"]));
@@ -12503,14 +12520,37 @@ mod tests {
             ),
             (
                 "a squash of a new file into a directory the base had renamed",
-                "follow; base d/f=a.b.c d/g=d.e.f; item d/new=1; \
+                "set merge.directoryRenames=true; base d/f=a.b.c d/g=d.e.f; item d/new=1; \
                  base d/f- d/g- e/f=a.b.c e/g=d.e.f; squash",
+                Landed,
+            ),
+            (
+                "a squash of a new file below a directory the base had renamed",
+                "set merge.directoryRenames=true; base d/f=a.b.c; item d/s/new=1; \
+                 base d/f- e/f=a.b.c; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed once it had merged the item's rewrite of it",
+                "base f=a.b.c.d.e; item f=V.W.X.d.e; merge; base f- g=V.W.X.d.e; \
+                 item f=V.W.X.d.Z; squash",
                 Landed,
             ),
             (
                 "a squash onto a renamed file whose name git quotes",
                 "base é\"=a.b.c.d.e; item é\"=a.b.C.d.e; base é\"- ü\\=a.b.c.d.e; squash",
                 Landed,
+            ),
+            // A setting of git's hides no path, a submodule's or one above the project.
+            (
+                "a squash, where git is set to tell only of paths below the directory it runs in",
+                "set diff.relative=true; item a=1; squash; base a=2",
+                Landed,
+            ),
+            (
+                "a submodule moved on and back before a second squash, where git is told to ignore it",
+                "base m@1; item m@2; squash; item m@1 b=1; squash",
+                TookBack,
             ),
             // No commit of the base made after the tip is the item.
             (
@@ -12686,8 +12726,9 @@ mod tests {
 
     /// NO COMMIT MADE ELSEWHERE IS MERGED: git is asked for no merge, which would leave the tree it
     /// writes among the repository's objects, over a base that gained commits at none of the item's
-    /// paths, also once it renamed a file of the item's; and is asked for one where a commit changed
-    /// a path of the item's, an earlier commit's of its own included, or the file under its new name.
+    /// paths, also once it deleted or renamed a file of the item's and changed others it added since;
+    /// and is asked for one where a commit changed a path of the item's, an earlier commit's of its own
+    /// included, or the file under its new name and nothing else.
     #[test]
     fn judging_an_item_merges_no_commit_of_the_base_made_elsewhere() {
         // Each row: the history, and whether git merges the item into a commit of it.
@@ -12698,6 +12739,23 @@ mod tests {
                 false,
             ),
             ("item a=1; base o=1; base d/a=1", false),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f-; base o=1; base o=2; base o=3 p=1",
+                false,
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base o=1; base o=2",
+                false,
+            ),
+            (
+                "base f=a.b.c.d.e k=1; item f=a.b.C.d.e; base f- g=a.b.c.d.e; \
+                 base g=A.b.c.d.e k=2",
+                false,
+            ),
+            (
+                "base d/f=a.b.c d/g=1; item d/new=1; base d/f-; base e/x=1; base e/new=2",
+                false,
+            ),
             ("item a=1; base o=1; base a=2", true),
             ("item a=1 b=1; squash; item b- c=1; base b=2", true),
             (
