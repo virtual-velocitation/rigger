@@ -1,5 +1,7 @@
 # 302: The console shows what is happening now
 
+Spec 324 replaces this spec's table of agents at work with a list of every agent of the run.
+
 ## Goal
 
 Three of the console's views hold one placeholder sentence, and the page never says whether
