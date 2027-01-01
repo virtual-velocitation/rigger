@@ -1346,12 +1346,8 @@ fn malformed_answers_are_refused_on_every_surface_and_rigger_alone_says_what_exi
     assert_eq!(existed(read_run_events(root).last().unwrap()), ["none"]);
 }
 
-/// GIVEN a project whose one piece a lens and a judge review, WHEN `rigger run` drives it and its writer
-/// says what its file is for, THEN that reads as pending and reviewed, and once a person merged the run's
-/// branch, as what the file is for.
-#[test]
-fn what_the_writer_of_a_real_run_says_of_its_file_is_read_once_it_is_merged() {
-    const WORKFLOW: &str = r#"defaults:
+/// A workflow of one piece, `solo`, and its agents, each with its persona.
+const SOLO: &str = r#"defaults:
   grounder: nop
 gates:
   ok: { run: "true", kind: core }
@@ -1362,6 +1358,17 @@ stages:
     on_pass: merge
     review: { lenses: [lens], adjudicator: judge }
 "#;
+const SOLO_AGENTS: [(&str, &str); 3] = [
+    ("worker", "Do the unit."),
+    ("lens", "Review it."),
+    ("judge", "Judge it."),
+];
+
+/// GIVEN a project whose one piece a lens and a judge review, WHEN `rigger run` drives it and its writer
+/// says what its file is for, THEN that reads as pending and reviewed, and once a person merged the run's
+/// branch, as what the file is for.
+#[test]
+fn what_the_writer_of_a_real_run_says_of_its_file_is_read_once_it_is_merged() {
     const ARMS: &str = r#"  *"Do the unit."*)
     own_account=1
     echo "pub fn work() {}" > work.rs
@@ -1374,12 +1381,7 @@ stages:
     echo '{"verdict":"approve"}'
     ;;
 "#;
-    let agents = [
-        ("worker", "Do the unit."),
-        ("lens", "Review it."),
-        ("judge", "Judge it."),
-    ];
-    let project = project_of_agents(&agents, WORKFLOW);
+    let project = project_of_agents(&SOLO_AGENTS, SOLO);
     let root = project.path();
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), ARMS);
@@ -2911,4 +2913,44 @@ fn the_account_of_a_run_that_changed_no_file_stands() {
         earlier,
     ];
     assert_eq!(read(root, "."), expected.concat());
+}
+
+/// GIVEN a project whose one piece is to say what the system is, WHEN `rigger run` drives it and its writer
+/// changes no file, THEN the piece lands as the driver records it, and its account stands with nothing to
+/// merge.
+#[test]
+fn the_account_of_a_real_run_that_only_describes_the_project_stands() {
+    const ARMS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"The system is described.","account":{"of":"piece","unit":"solo","not_done":"","parts":[{"of":"system","account":"It bills people."}]}}' >&2
+    ;;
+  *"Review it."*)
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+    let project = project_of_agents(&SOLO_AGENTS, SOLO);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), ARMS);
+    assert!(ok, "the piece lands: {out}\n{err}");
+    let events = read_run_events(root);
+    let told = (events.iter().filter(|e| e.type_ == TYPE_DECISION_MADE))
+        .find(|e| e.decode::<Value>().unwrap()["id"] == "account-solo")
+        .unwrap();
+    let mut stands = account(
+        PART_STANDS,
+        PART_WHOLE,
+        "It bills people.",
+        told,
+        &[approved()],
+    );
+    stands.pop();
+    let mut reads = read(root, ".");
+    let files = reads.pop().unwrap();
+    let (changed, _) = PART_FILES.split_once('{').unwrap();
+    assert!(files.starts_with(changed), "{files}");
+    assert_eq!(reads, stands);
 }
