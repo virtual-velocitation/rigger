@@ -19,9 +19,9 @@ use common::cli::{
     temp_project, widget_unit, write_scaffold, LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, ev_value, git_answer, git_commit_all, git_ok, raising,
-    served_task, stand_in_launches, temp_git_project_with_commit, wait_until_for, StandInLaunch,
-    NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE, WIDGET_CRITERION,
+    a_harm, a_question, claiming, commit_definitions, ev_value, git_answer, git_commit_all, git_ok,
+    raising, served_task, stand_in_launches, temp_git_project_with_commit, wait_until_for,
+    StandInLaunch, NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE, WIDGET_CRITERION,
 };
 use common::is_running;
 use common::repo::{
@@ -30,13 +30,15 @@ use common::repo::{
     hold_critique_turns, hook_words, words_in, write_critique_stub, StubEnds, StubHold,
 };
 
-use rigger::conductor::{is_settle_record, unit_branch, unit_of_gate_key, META_WORKTREE_SHA};
+use rigger::conductor::{
+    is_settle_record, unit_branch, unit_of_gate_key, META_ESCALATION_REASON, META_WORKTREE_SHA,
+};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
-use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
+use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
-use rigger_conductor::prompt_surface::{FILES_SILENT, REVIEW_ANSWER};
+use rigger_conductor::prompt_surface::{FILES_SILENT, PRIOR_UNANSWERED, REVIEW_ANSWER};
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
 use rigger_domain::prompt_surface::fill;
 use serde_json::{json, Value};
@@ -906,6 +908,113 @@ fn a_file_the_builder_changes_in_its_meeting_is_answered_for_before_any_gate_or_
     }
 }
 
+/// GIVEN a piece each of whose two lanes' builders changes a file in its meeting and never answers for it, WHEN
+/// the run escalates it, at once or once a second driver met the lanes again, THEN nothing lands, each builder
+/// was asked its eight times and no more, and the reason the operator reads gives each lane's file and nothing
+/// else.
+#[test]
+fn a_piece_whose_every_lanes_builder_never_answers_in_its_meeting_escalates_naming_each_file() {
+    let silent: Vec<(usize, &[&str])> = (0..16).map(|n| (n, &[][..])).collect();
+    for refused in [None, Some(TYPE_UNIT_ESCALATED)] {
+        let met = meet(Play {
+            max_retries: 1,
+            says: &[("lens:arch", &[POINT]), (BUILDER, &[ANSWER])],
+            leaves: &[
+                (BUILDER, 0, "lane0.rs", "of lane 0\n"),
+                (BUILDER, 8, "lane1.rs", "of lane 1\n"),
+            ],
+            tells: &silent,
+            is_raced: true,
+            refused,
+            ..Play::default()
+        });
+        let output = format!("refused: {refused:?}: {}", met.output);
+        assert_eq!((met.landed(), met.charged()), (false, vec![]), "{output}");
+        let mut answers = met.asked();
+        answers.retain(|id| id.contains(BUILDER) && id.contains("~turn"));
+        let of_lane = |lane| (1..=8).map(move |n| turn(BUILDER, lane, n));
+        let eight_each: Vec<String> = of_lane(0).chain(of_lane(1)).collect();
+        assert_eq!(answers, eight_each, "{output}");
+
+        let events = read_run_events(met.project.path());
+        let escalated = events.iter().filter(|e| e.type_ == TYPE_UNIT_ESCALATED);
+        let reasons: Vec<&str> = escalated
+            .map(|e| e.meta[META_ESCALATION_REASON].as_str())
+            .collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}: {output}");
+        let of_the_lanes: Vec<[bool; 2]> = reasons[0]
+            .split("; ")
+            .map(|why| ["lane0.rs", "lane1.rs"].map(|path| why.contains(path)))
+            .collect();
+        assert_eq!(of_the_lanes, [[true, false], [false, true]], "{reasons:?}");
+    }
+}
+
+/// GIVEN a piece handed to the operator since its builder never answered for a file in its meeting, WHEN the
+/// operator resumes it and another driver runs it, THEN the next attempt's builder is told that file from the
+/// record, and the piece lands with the change once its hand-back answers for it.
+#[test]
+fn a_piece_resumed_after_an_unanswered_file_tells_its_next_builder_which_and_lands() {
+    let silent: Vec<(usize, &[&str])> = (0..8).map(|n| (n, &[][..])).collect();
+    let mut met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+        leaves: MENDS,
+        tells: &silent,
+        ..Play::default()
+    });
+    let charged = vec!["unanswered".to_string()];
+    let ended = (met.landed(), met.charged());
+    assert_eq!(ended, (false, charged.clone()), "{}", met.output);
+
+    run_rigger_ok(met.project.path(), &["resume-unit", "solo"]);
+    met.drive();
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (true, charged), "{output}");
+    let rebuilt = served_task(&met.launches(), "solo/implementer#1");
+    let told = fill(PRIOR_UNANSWERED, &[("files", "change.rs")]);
+    assert!(rebuilt.contains(told.trim()), "{told} is not in {rebuilt}");
+    let change = met.holds(NO_SPEC_ITEM, "change.rs");
+    assert_eq!(change.as_deref(), Some(MENDED.trim()), "{output}");
+}
+
+/// GIVEN a gate that commits a file of its own to the piece once its builder handed it over, WHEN that builder
+/// next speaks in the meeting, changing nothing, THEN it is asked for that file alone before any reviewer is
+/// asked again, and the piece lands once it answers.
+#[test]
+fn a_file_a_gate_changed_after_the_hand_back_is_asked_for_at_the_builders_next_turn() {
+    let mut met = set_up(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+        tells: &[(1, &["feature.rs", "written.rs"])],
+        ..Play::default()
+    });
+    let workflow = met.project.path().join(".rigger/workflow.yml");
+    let declared = std::fs::read_to_string(&workflow).unwrap();
+    let writes = "[ -e written.rs ] || { echo one > written.rs; git add written.rs; git commit -qm written; }";
+    let writing = declared.replace(r#"run: "true""#, &format!(r#"run: "{writes}""#));
+    assert_ne!(writing, declared, "the gate writes");
+    std::fs::write(&workflow, writing).unwrap();
+    commit_definitions(met.project.path());
+    met.drive();
+
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+    let told = [
+        vec![format!("solo/{BUILDER}#0")],
+        green(),
+        reviewers(1),
+        vec![turn(BUILDER, 0, 1), turn(BUILDER, 0, 2)],
+        reviewers(2),
+    ]
+    .concat();
+    assert_eq!(met.told(), told, "{output}");
+    for (n, files) in [(0, &[][..]), (1, &["written.rs"])] {
+        let given = critique_stub_given(met.seats.path(), BUILDER, n);
+        assert_eq!(asked_about(&given), files, "turn {n}: {given}");
+    }
+}
+
 /// The files the message `given` to a builder in its meeting names as left with no answer that fits.
 fn asked_about(given: &str) -> Vec<&str> {
     let (opens, _) = FILES_SILENT.split_once("{files}").unwrap();
@@ -1256,10 +1365,12 @@ fn a_meeting_outlives_the_sessions_of_its_seats() {
 /// GIVEN runs whose meetings end in each way one can, WHEN the operator asks for the run's stats, THEN the
 /// line under the review's counts says how many were held, how many settled, in how many of those the builder
 /// changed the code, how many went to the decider and the turns each took, a turn lost with its session being
-/// none; a settled piece is counted approved, and an attempt that failed on a gate in the room is no reject.
+/// none; a settled piece is counted approved, and an attempt that failed in the room on a gate or on a file
+/// left unanswered is no reject.
 #[test]
 fn rigger_stats_says_what_the_meetings_of_a_run_did() {
     let answered: &[(&str, &[&str])] = &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])];
+    let silent: Vec<(usize, &[&str])> = (0..8).map(|n| (n, &[][..])).collect();
     let once = Play {
         max_retries: 1,
         ..Play::default()
@@ -1324,6 +1435,15 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             "1 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
         ),
         (
+            "a file left unanswered through every ask",
+            Play {
+                tells: &silent,
+                ..mended
+            },
+            "0 approved / 0 rejected",
+            "1 held: 0 settled (0 changed by the builder), 0 went to the decider; 11.0 turns each",
+        ),
+        (
             "two lanes, the first rejected and the second settled on a change",
             Play {
                 says: &[
@@ -1355,7 +1475,7 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
 }
 
 /// GIVEN a run whose piece a meeting settled, on the code as built, after an answer, or on a change that
-/// was red once, or whose meeting went to its decider, WHEN the operator replays it against the very config
+/// was red once or asked about once (spec 221), or whose meeting went to its decider, WHEN the operator replays it against the very config
 /// it ran under, THEN the re-drive holds the meeting from the words on record and every figure is the run's
 /// own.
 #[test]
@@ -1379,6 +1499,15 @@ fn rigger_replay_holds_a_meeting_again_from_the_words_on_record() {
                     (BUILDER, 1, "change.rs", MENDED),
                 ],
                 dies: &[("lens:sdet", &[0])],
+                ..Play::default()
+            },
+        ),
+        (
+            "a change answered for once it was asked about",
+            Play {
+                says: answered,
+                leaves: MENDS,
+                tells: &[(0, &[]), (1, &["feature.rs", "change.rs"])],
                 ..Play::default()
             },
         ),
