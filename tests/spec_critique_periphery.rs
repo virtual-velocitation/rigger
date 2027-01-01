@@ -3258,7 +3258,7 @@ fn a_seat_the_api_refuses_once_is_on_the_record_and_the_meeting_goes_on() {
     assert_settled_by_the_critic(&out);
     assert_eq!(critique_stub_spawns(work.path()), 2);
     let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
-    assert_eq!(losses_told(&err, "critic"), [why.clone()], "{err}");
+    assert_eq!(losses_told(&err, "critic"), [&*why], "{err}");
     assert_eq!(came_to(root, "critic"), [Some(why), None]);
 }
 
@@ -3292,7 +3292,7 @@ fn a_seat_refused_but_not_yet_over_as_another_is_lost_twice_is_on_the_record() {
     );
     assert_eq!(failure_line(ok, &err), Some(refusal_line(&second)), "{err}");
     let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
-    assert_eq!(losses_told(&err, "critic"), [why.clone()], "{err}");
+    assert_eq!(losses_told(&err, "critic"), [&*why], "{err}");
     // On a slow machine the refused seat may be started again before the builder is lost twice.
     let came = came_to(root, "critic").into_iter().flatten();
     assert_eq!(came.collect::<Vec<_>>(), [why]);
