@@ -1867,6 +1867,9 @@ pub struct LineSeen {
     pub in_tree: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
     /// The names of each file the main line renamed, the latest first, each with the commit that gave it.
     pub renamed: Vec<Vec<(&'static str, Option<&'static str>)>>,
+    /// What commits of the main line changed: each file's path before, empty where it was not renamed, and
+    /// after.
+    pub touched: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
     /// The commits that changed the file asked about, and whether the main line deleted it.
     pub changed: Vec<&'static str>,
     pub is_gone: bool,
@@ -1923,6 +1926,25 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
             rigger_domain::run::part_accounts::Named { path, since }
         });
         Some(named.collect())
+    }
+
+    fn touched(
+        &self,
+        _base: &str,
+        since: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Touched>> {
+        let at = self.history.iter().position(|commit| *commit == since)?;
+        let after = &self.history[at + 1..];
+        let steps = self.touched.iter().filter(|(by, _)| after.contains(by));
+        let file = |(was, path): &(&str, &str)| {
+            let was = Some(was.to_string()).filter(|was| !was.is_empty());
+            (was, path.to_string())
+        };
+        let step = |(by, files): &(&str, Vec<_>)| rigger_domain::run::part_accounts::Touched {
+            by: by.to_string(),
+            files: files.iter().map(file).collect(),
+        };
+        Some(steps.map(step).collect())
     }
 }
 

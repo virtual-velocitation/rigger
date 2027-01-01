@@ -1438,7 +1438,7 @@ mod tests {
     use crate::eventstore::{Direction, Filter};
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, registry_test, GroupPicks};
-    use crate::test_support::stemmed_texts;
+    use crate::test_support::{no_head, stemmed_texts};
     use rigger_worktree_git::worktree::InRepo;
     use std::io::Cursor;
 
@@ -1460,12 +1460,12 @@ mod tests {
         .to_string()
     }
 
-    /// A SHOW SAYS WHAT A FILE IS FOR of a file the caller's tree holds, whatever the graph located by that
-    /// name, and, where it located nothing or that very path, as it does of one a decision names, of a path
-    /// that is on record alone; a directory, a path out of the tree and the name of a definition is none,
-    /// and nothing is asked of these last two.
+    /// A `show` says what a part of the project is for, by its id, by `.` and by the address of an account;
+    /// and what a file is for, by its path, of one the working tree holds, whatever the graph
+    /// located by that name, and of one that is on record alone, with the group and the concepts it is in. A directory, a path out of the tree and the name of a
+    /// definition is none of these, and nothing is asked of these last two.
     #[test]
-    fn a_show_says_what_a_file_is_for_of_a_file_alone() {
+    fn a_show_says_what_a_file_and_a_part_is_for_and_nothing_else() {
         let tree = tempfile::tempdir().unwrap();
         std::fs::create_dir(tree.path().join("src")).unwrap();
         std::fs::write(tree.path().join("src/a.rs"), "").unwrap();
@@ -1481,27 +1481,37 @@ mod tests {
             Located::One(entity_site(&node, 1))
         };
         let named = |path: &str| node(KIND_ARTIFACT, path);
-        let untold = || {
-            Some(vec![
-                rigger_domain::prompt_surface::PART_NOT_RECORDED.to_string()
-            ])
-        };
-        // (the name asked, what the graph located, whether some record answers about it, what it says and
-        // whether that was asked)
-        let rows = [
-            ("src/a.rs", Located::None, false, untold(), true),
-            ("limit", located(), false, untold(), true),
-            ("gone.rs", Located::None, true, untold(), true),
+        // What is told of a part, and of a file that is in the parts whose ids are `around`.
+        let part = || Some(None);
+        let file = |around: &[&str]| Some(Some(around.iter().map(|id| id.to_string()).collect()));
+        // (the name asked, what the graph located, whether some record tells of it, what is told and whether
+        // that was asked)
+        type Row<'a> = (&'a str, Located, bool, Option<Option<Vec<String>>>, bool);
+        let rows: [Row; 20] = [
+            (".", Located::None, true, part(), true),
+            ("community/1/0", named("x"), true, part(), true),
+            ("community/1/1", Located::None, false, None, true),
+            ("account:r/u/1", Located::None, true, part(), true),
+            ("account:r/u/2", Located::None, false, None, true),
+            (
+                "src/a.rs",
+                Located::None,
+                false,
+                file(&["community/1/0", "concept/1/0"]),
+                true,
+            ),
+            ("limit", located(), false, file(&[]), true),
+            ("gone.rs", Located::None, true, file(&[]), true),
             ("gone.rs", Located::None, false, None, true),
             ("gone", located(), true, None, false),
-            ("gone.rs", named("gone.rs"), true, untold(), true),
+            ("gone.rs", named("gone.rs"), true, file(&[]), true),
             ("gone.rs", named("gone.rs"), false, None, true),
-            ("LICENSE", named("LICENSE"), true, untold(), true),
+            ("LICENSE", named("LICENSE"), true, file(&[]), true),
             (
                 "a.md",
                 node(KIND_ARCH_DECISION, "a.md"),
                 true,
-                untold(),
+                file(&[]),
                 true,
             ),
             (
@@ -1515,16 +1525,32 @@ mod tests {
             ("src", Located::None, false, None, true),
             ("src/../limit", Located::None, true, None, false),
             (&absolute, Located::None, true, None, false),
+            ("community/1/0x", located(), true, None, false),
         ];
-        for (asked, located, is_told, says, is_read) in rows {
+        let view = crate::test_support::view_of_parts(
+            &[&["src/a.rs", "src/b.rs"]],
+            &[&["d.md", "src/a.rs"]],
+            &[("d.md", "src/a.rs")],
+            &[],
+        );
+        let graph = Parts::of(&view);
+        for (asked, located, is_told, expected, is_read) in rows {
             let reads = Cell::new(0);
-            let read = |path: &str| {
-                assert_eq!(path, asked);
+            let read = |of: &AskedOf| {
+                assert!(!matches!(of, AskedOf::File(path) if *path != asked));
                 reads.set(reads.get() + 1);
-                Ok::<_, ()>(is_told.then(FileAccount::default))
+                Ok::<_, ()>(is_told.then(|| FileAccount::default().lines()))
             };
-            let account = file_account(Some(tree.path()), asked, &located, read);
-            assert_eq!(account, Ok(says), "{asked}");
+            let told = what_for(Some(&graph), Some(tree.path()), asked, &located, read);
+            let told = told.unwrap().map(|WhatFor { account, around }| {
+                assert_eq!(account, FileAccount::default().lines(), "{asked}");
+                let ids = |parts: Vec<Part>| {
+                    let clusters = parts.iter().filter_map(|part| part.cluster);
+                    clusters.map(|of| of.id.clone()).collect::<Vec<_>>()
+                };
+                around.map(ids)
+            });
+            assert_eq!(told, expected, "{asked}");
             assert_eq!(reads.get(), usize::from(is_read), "{asked}");
         }
     }
@@ -1721,8 +1747,15 @@ mod tests {
 
         // The CLI path: call the shared core directly.
         let cli_store = Store::open(":memory:").unwrap();
-        let emitted = emit_event(&cli_store, "run", &InRepo(""), || wired(None), &args)
-            .expect("the core must append");
+        let emitted = emit_event(
+            &cli_store,
+            "run",
+            &InRepo(""),
+            &no_head,
+            || wired(None),
+            &args,
+        )
+        .expect("the core must append");
         assert_eq!(
             emitted.fold,
             Fold::NotFolded(crate::test_support::unwired()),
@@ -1767,7 +1800,7 @@ mod tests {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": typ, "data": {"id": "x"} });
 
-            let err = emit_event(&store, "run", &InRepo(""), || wired(None), &args)
+            let err = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args)
                 .expect_err("a conductor-owned type must be refused, never appended");
 
             // The error names the offending type and points at the right tool.
@@ -1808,7 +1841,7 @@ mod tests {
         ] {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": "LessonLearned", "data": data });
-            let err = emit_event(&store, "run", &InRepo(""), || wired(None), &args)
+            let err = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args)
                 .expect_err("a payload the fold cannot apply must be refused");
             assert!(
                 err.contains(&format!("`{field}`")) && err.contains(shape),
@@ -1832,7 +1865,7 @@ mod tests {
         let emitting = |key: &str, value: &str| {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": "DecisionMade", "data": {"id": "d"}, "meta": {key: value} });
-            let answer = emit_event(&store, "run", &InRepo(""), || wired(None), &args);
+            let answer = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args);
             let landed = store.read_stream("run", 0, Direction::Forward).unwrap();
             (
                 answer.map(drop),
@@ -1898,7 +1931,7 @@ mod tests {
         if let Some(spawn) = spawn {
             args["meta"][crate::conductor::META_SPAWN] = json!(spawn);
         }
-        emit_event(store, "run", &InRepo(""), || wired(None), &args)
+        emit_event(store, "run", &InRepo(""), &no_head, || wired(None), &args)
     }
 
     /// The records of the three graph record types `store` holds on `run`.
@@ -2044,8 +2077,15 @@ mod tests {
             "type": "LessonLearned",
             "data": {"id": "l1", "summary": "s", "about": ["src/main.rs"]},
         });
-        let emitted = emit_event(&store, "run", &InRepo(""), || wired(Some(&graph)), &args)
-            .expect("a well-shaped lesson is appended");
+        let emitted = emit_event(
+            &store,
+            "run",
+            &InRepo(""),
+            &no_head,
+            || wired(Some(&graph)),
+            &args,
+        )
+        .expect("a well-shaped lesson is appended");
         let events = store
             .read_all(0, Direction::Forward, &Filter::default())
             .unwrap();
@@ -2088,11 +2128,18 @@ mod tests {
                     "type": "DecisionMade",
                     "data": obligation_payload(owed),
                 });
-                let outcome = emit_event(&store, "run", &InRepo(""), || wired(Some(&graph)), &args)
-                    .map(|emitted| {
-                        let decisions = graph.nodes_of_kind("decision").unwrap();
-                        (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
-                    });
+                let outcome = emit_event(
+                    &store,
+                    "run",
+                    &InRepo(""),
+                    &no_head,
+                    || wired(Some(&graph)),
+                    &args,
+                )
+                .map(|emitted| {
+                    let decisions = graph.nodes_of_kind("decision").unwrap();
+                    (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
+                });
                 let appended = store
                     .read_all(0, Direction::Forward, &Filter::default())
                     .unwrap()
@@ -2739,6 +2786,7 @@ mod tests {
             &crate::eventstore::SilentStore,
             "run",
             &InRepo(""),
+            &no_head,
             || wired(None),
             &args,
         )

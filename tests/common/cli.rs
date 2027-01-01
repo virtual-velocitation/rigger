@@ -3997,12 +3997,12 @@ pub fn closers_ask(run: &str) -> String {
 }
 
 /// The ask for an `account`, its `slots` filled and its data showing the answers about files, then what
-/// those are.
+/// those are, and what the account may say of the parts of the project.
 fn asked_for(account: &str, slots: [(&str, &str); 2]) -> String {
-    use rigger_conductor::prompt_surface::{ACCOUNT_FILES, FILES_ASK, FILES_SHAPE};
+    use rigger_conductor::prompt_surface::{ACCOUNT_FILES, FILES_ASK, FILES_SHAPE, PARTS_ASK};
     use rigger_domain::prompt_surface::fill;
     let files = fill(ACCOUNT_FILES, &[("shape", FILES_SHAPE)]);
-    fill(account, &[&slots[..], &[("files", &files)]].concat()) + FILES_ASK
+    fill(account, &[&slots[..], &[("files", &files)]].concat()) + FILES_ASK + PARTS_ASK
 }
 
 /// The files that `again`, the task of a session that goes on since its hand-back was refused, names as

@@ -15066,6 +15066,84 @@ mod tests {
         assert_eq!(InRepo("").names("base", "f"), None, "no repository");
     }
 
+    /// WHAT EACH COMMIT OF THE BASE'S OWN LINE CHANGED after one of its commits, the oldest first: every file
+    /// by its path after, a renamed one's path before too and a deleted one's alone; of a merge or a squash,
+    /// what it brought, and nothing of the commits the branch had for itself. It cannot be told of a commit
+    /// the base does not hold, nor of a base or a repository git does not.
+    #[test]
+    fn each_commit_of_the_base_tells_the_files_it_changed() {
+        type Changed<'a> = &'a [(Option<&'a str>, &'a str)];
+        // (a history, the step to tell from, what each later commit of the base changed)
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, Changed<'a>)]);
+        let rows: [Row; 5] = [
+            ("base f=a.b.c", "base f=a.b.c", &[]),
+            (
+                "base f=a.b.c g=u.v.w; base f=a.b.C; base f- g- h=a.b.C",
+                "base f=a.b.c g=u.v.w",
+                &[
+                    ("base f=a.b.C", &[(None, "f")]),
+                    ("base f- g- h=a.b.C", &[(None, "g"), (Some("f"), "h")]),
+                ],
+            ),
+            (
+                "base f=a.b.c; base f=a.b.C; base f- h=a.b.C",
+                "base f=a.b.C",
+                &[("base f- h=a.b.C", &[(Some("f"), "h")])],
+            ),
+            (
+                "base f=a.b.c; item f- g=a.b.c; item g=a.b.c.d k=x; item k-; base o=1; merge",
+                "base f=a.b.c",
+                &[("base o=1", &[(None, "o")]), ("merge", &[(Some("f"), "g")])],
+            ),
+            (
+                "base f=a.b.c; item f- g=a.b.c; item g=a.b.c.d; base o=1; squash",
+                "base o=1",
+                &[("squash", &[(Some("f"), "g")])],
+            ),
+        ];
+        for (history, since, changed) in rows {
+            let (repo, ..) = item_history(&format!("{history}; item z=1"));
+            let p = repo.path().to_str().unwrap();
+            git(p, &["config", "diff.renameLimit", "1"]).unwrap();
+            git(p, &["config", "log.showSignature", "true"]).unwrap();
+            let step = |(step, files): &(&str, Changed)| {
+                let file = |(was, path): &(Option<&str>, &str)| {
+                    (was.map(str::to_string), path.to_string())
+                };
+                Touched {
+                    by: commit_by(p, step),
+                    files: files.iter().map(file).collect(),
+                }
+            };
+            let expected: Vec<Touched> = changed.iter().map(step).collect();
+            let since = commit_by(p, since);
+            let in_tree = InTree { repo: p, tree: "" };
+            let by_path = |told: Option<Vec<Touched>>| {
+                told.map(|mut told| {
+                    let files = told.iter_mut().map(|step| &mut step.files);
+                    files.for_each(|files| files.sort_by(|a, b| a.1.cmp(&b.1)));
+                    told
+                })
+            };
+            for told in [
+                InRepo(p).touched("base", &since),
+                in_tree.touched("base", &since),
+            ] {
+                assert_eq!(by_path(told), Some(expected.clone()), "{history}");
+            }
+            let of_the_item = commit_by(p, "item z=1");
+            let untold = [
+                ("base", &*of_the_item),
+                ("base", "0000000000000000000000000000000000000000"),
+                ("gone", &since),
+            ];
+            for (base, since) in untold {
+                assert_eq!(InRepo(p).touched(base, since), None, "{base} {since}");
+            }
+            assert_eq!(InRepo("").touched("base", &since), None, "no repository");
+        }
+    }
+
     /// A file that was moved and edited is followed however many others that commit moved and edited, and
     /// whatever limit this clone's git is set to look for renames within.
     #[test]

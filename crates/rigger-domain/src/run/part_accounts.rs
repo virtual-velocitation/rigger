@@ -40,6 +40,7 @@ use crate::reply::unbroken;
 use crate::spawn::TYPE_SPAWN_RESULT;
 
 pub mod count;
+pub mod parts;
 
 use count::{FileLine, Since};
 
@@ -986,10 +987,20 @@ mod tests {
         over: Value,
         tip: Option<&str>,
     ) -> Vec<Event> {
-        let (run, unit) = piece.split_once('/').unwrap();
         let (key, words) = says;
         let files = json!([{"path": FILE, key: words, "over": over}]);
-        let account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+        telling(piece, ("files", files), tip)
+    }
+
+    /// What the piece `piece` records as its account holds `told` under its key, it hands that back, and
+    /// lands as the commit `tip`, where it does.
+    pub(super) fn telling(
+        piece: &str,
+        (key, told): (&str, Value),
+        tip: Option<&str>,
+    ) -> Vec<Event> {
+        let (run, unit) = piece.split_once('/').unwrap();
+        let account = json!({"of": "piece", "unit": unit, "not_done": "", key: told});
         let account = json!({"id": "d", "summary": "s", "account": account});
         let green = json!({"id": unit, "status": "green"});
         let mut events = vec![

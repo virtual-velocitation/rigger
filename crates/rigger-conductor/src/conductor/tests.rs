@@ -29613,8 +29613,13 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
             let mut raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data)
                 .with_meta(META_SPAWN, spawn);
             let asks = rigger_domain::questions::is_question(&raised);
-            let guarded =
-                crate::contextgraph::check_emit(&guard, STREAM, &mut raised, &worktree::InRepo(""));
+            let guarded = crate::contextgraph::check_emit(
+                &guard,
+                STREAM,
+                &mut raised,
+                &worktree::InRepo(""),
+                &crate::test_support::no_head,
+            );
             guarded.map(|()| asks)
         };
         let by_spawn = judged(shown.clone(), "s/implementer#0");
@@ -31270,8 +31275,8 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// attempt's protocol, choice and models block spec 136 tells the adjudicator, the task
 /// block's words spec 200 changed, the blank line spec 201 put ahead of the findings protocol
 /// where no evidence and no packet stand between it and the text before, the marks spec 202
-/// records before the checks start and as the stage, which does not merge, ends, and the writer's
-/// account spec 218 gives every reviewer.
+/// records before the checks start and as the stage, which does not merge, ends, the writer's
+/// account spec 218 gives every reviewer, and what spec 221 tells it of the parts of the project.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -31298,17 +31303,17 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
 // host's models (spec 136), and every review prompt's once the task block called the criterion
 // what the unit must deliver (spec 200), with the marks that the checks started and that the stage ended unmerged (spec 202), and again once
-// each opened on the writer's account (spec 218): each
-// review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] 59e90fc96c1be789"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 6eb4ae7736f5afe5"#;
+// each opened on the writer's account (spec 218) and on what the parts of the project are for
+// (spec 221): each review spawn, then each status stamp.
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] dd7ff34378a28c11"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 55a98feff69b3dcd"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 1d291046b3fd79fb"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] db836f1b98727703"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] be78d88daa18d209"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 65d5a4ff36d28cc1"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 5ce5ab44ffdcdb1e"#;
-const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] 650472277b9fa84f"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] ae08202cd5a931f6"#;
+const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] 12b6a6482c3bae57"#;
 const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
 const CHECKS_START_STAMP: &str = r#""checks-start" null None"#;
 const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
@@ -35432,9 +35437,11 @@ fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
 /// A conductor pass THAT DOES NOT INGEST BUT STARTS A CRITERION'S UNIT IN A REPO (spec 101):
 /// criterion adoption (spec 88) is decided across runs, so it reads every run's LIFECYCLE
 /// events by type - one `Only(ADOPTION_TYPES)` read from 0 materializing exactly the runs'
-/// boundaries and unit starts - and every other read the step makes is a read of the run
-/// from the boundary, with the carried-over knowledge by type or without it (spec 190), over the
-/// 200,000-ledger-entry fixture; asserted through the counting store double.
+/// boundaries and unit starts. The writer it launches may be given an account of a part of the
+/// project that any run wrote, so it reads every run's decisions by type, once (spec 221). Every
+/// other read the step makes is a read of the run from the boundary, with the carried-over
+/// knowledge by type or without it (spec 190), over the 200,000-ledger-entry fixture; asserted
+/// through the counting store double.
 #[test]
 fn a_step_that_starts_a_criterion_unit_in_a_repo_reads_adoption_by_lifecycle_type() {
     use crate::test_support::{seed_one_shot_fixture, CountedRead, ReadCountingStore};
@@ -35463,24 +35470,25 @@ fn a_step_that_starts_a_criterion_unit_in_a_repo_reads_adoption_by_lifecycle_typ
     let rs = run_isolated(&cfg, &deps).expect("the step runs");
     assert_eq!(rs.units["s"].status, ledger::Status::Grounding);
 
-    let adoption = CountedRead::Typed {
+    let of_every_run = |types: &[&str], materialized| CountedRead::Typed {
         stream: STREAM.to_string(),
         from: 0,
         only: true,
-        types: crate::run::read::ADOPTION_TYPES
-            .iter()
-            .map(|t| t.to_string())
-            .collect(),
-        // The three runs' `RunStarted` and the two superseded runs' `UnitStarted`.
-        materialized: 5,
+        types: types.iter().map(|t| t.to_string()).collect(),
+        materialized,
     };
+    let across_runs = [
+        // The three runs' `RunStarted` and the two superseded runs' `UnitStarted`.
+        of_every_run(&crate::run::read::ADOPTION_TYPES, 5),
+        of_every_run(&[contextgraph::TYPE_DECISION_MADE], 2),
+    ];
     let reads = store.reads();
-    assert_eq!(
-        reads.iter().filter(|r| **r == adoption).count(),
-        1,
-        "one adoption read, by lifecycle type: {reads:?}"
-    );
-    let rest: Vec<CountedRead> = reads.iter().filter(|r| **r != adoption).cloned().collect();
+    for read in &across_runs {
+        let times = reads.iter().filter(|r| *r == read).count();
+        assert_eq!(times, 1, "one {read:?}: {reads:?}");
+    }
+    let rest = reads.iter().filter(|r| !across_runs.contains(r));
+    let rest: Vec<CountedRead> = rest.cloned().collect();
     assert!(!rest.is_empty(), "the step reads the run");
     assert!(
         fixture.reads_of_the_run(STREAM, &rest).is_some(),
@@ -52326,13 +52334,13 @@ fn handover_contract() -> String {
 /// What closes the task of the writer of the piece `unit`: the ask for its account, then the
 /// handover contract.
 fn writers_contract(unit: &str) -> String {
-    author_account(unit, true) + FILES_ASK + &handover_contract()
+    author_account(unit, true) + FILES_ASK + PARTS_ASK + &handover_contract()
 }
 
 /// What closes the task of the check-in of the run `run`: the ask for the closing account, then the
 /// handover contract.
 fn closers_contract(run: &str) -> String {
-    closing_account(run, true) + FILES_ASK + &handover_contract()
+    closing_account(run, true) + FILES_ASK + PARTS_ASK + &handover_contract()
 }
 
 /// The closing account of the run `run` that says `summary`, as [`closing_body`] tells it.
@@ -52344,21 +52352,24 @@ fn a_closing_account_of(run: &str, summary: &str) -> accounts::RunAccount {
         delivered: "All of it.".to_string(),
         changed: "Nothing.".to_string(),
         files: Vec::new(),
+        parts: Vec::new(),
     }
 }
 
-/// The words of the closing `account` of a run, without its answers about files.
+/// The words of the closing `account` of a run, without what it says of files and parts.
 fn closing_in_words(account: accounts::RunAccount) -> accounts::RunAccount {
     accounts::RunAccount {
         files: Vec::new(),
+        parts: Vec::new(),
         ..account
     }
 }
 
-/// The words of a piece's `account`, without its answers about files.
+/// The words of a piece's `account`, without what it says of files and parts.
 fn in_words(account: accounts::PieceAccount) -> accounts::PieceAccount {
     accounts::PieceAccount {
         files: Vec::new(),
+        parts: Vec::new(),
         ..account
     }
 }
@@ -52370,6 +52381,7 @@ fn an_account_of(unit: &str, summary: &str, not_done: &str) -> accounts::PieceAc
         summary: summary.to_string(),
         not_done: not_done.to_string(),
         files: Vec::new(),
+        parts: Vec::new(),
     }
 }
 
@@ -53284,8 +53296,8 @@ fn started_at(st: &Store, cfg: &Config, asked: &[String], repo: &str) -> String 
 /// A driven run under `cfg` of one piece, whose writer changes `slice.rs`, and its check-in, `judge`
 /// answering `verdicts` on it in attempt order and approving after them. The run's start records its
 /// base and its workflow. Each of the check-in's first two writers changes the file `changes` gives
-/// it, if any, and records a closing account of its own, `Try <attempt>.`. Returns the run's state,
-/// the driver and the run's records.
+/// it, if any, and records a closing account of its own, `Try <attempt>.`, with what the system is for.
+/// Returns the run's state, the driver and the run's records.
 fn run_checked_in(
     cfg: &Config,
     verdicts: &[&str],
@@ -53312,6 +53324,7 @@ fn run_checked_in(
     for (n, change) in (0..).zip(changes) {
         let changed: Vec<&str> = (changes[..=n as usize].iter().flatten().copied()).collect();
         let account = with_answers(closing_body(&run_id, &format!("Try {n}.")), &changed);
+        let account = with_the_system(account, WHAT_IT_IS_FOR);
         told.push((spawn_id("checkin", ROLE_IMPLEMENTER, n), account, change));
     }
     for (id, account, change) in told {
@@ -53331,8 +53344,8 @@ fn run_checked_in(
 }
 
 /// Each try of a check-in is given the run its closing account is of, and its reviewers read that
-/// account beside the same: the newest in a first round and a later one, whatever racing width its
-/// stage sets. The run's is that of the try that landed.
+/// account beside the same, with what it says the system is for: the newest in a first round and a later
+/// one, whatever racing width its stage sets. The run's is that of the try that landed.
 #[test]
 fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
     let unit = sweep_unit(1);
@@ -53386,7 +53399,9 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             let read: Vec<bool> = (prompts.iter().zip(&reviewed))
                 .map(|(prompt, n)| {
                     let own = closing_block(&a_closing_account_of(run_id, &words(*n)));
-                    prompt.contains(&(own + &plan)) && prompt.matches("Try ").count() == 1
+                    prompt.contains(&(own + &plan))
+                        && prompt.matches("Try ").count() == 1
+                        && prompt.contains(&system_given("checkin", WHAT_IT_IS_FOR))
                 })
                 .collect();
             assert_eq!(read, vec![true; prompts.len()], "{case}: {agent}");
@@ -53604,8 +53619,8 @@ fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() 
     }
 }
 
-/// A stage that only reviews reads the account of every piece that landed in what it reviews, beside
-/// no piece that did not.
+/// A stage that only reviews reads the account of every piece that landed in what it reviews, and what
+/// it says the system is for, beside no piece that did not.
 #[test]
 fn a_review_stage_reads_the_accounts_of_the_pieces_that_landed() {
     let mut cfg = reviewed_merge_cfg(false);
@@ -53627,13 +53642,29 @@ fn a_review_stage_reads_the_accounts_of_the_pieces_that_landed() {
         ..Default::default()
     };
     cfg.workflow.stages.insert("review".into(), review);
-    let driver = approving_panel_stub(&["lens"]);
-    let (_, events) = run_logged(&cfg, &driver);
-    assert_eq!(
-        accounts::pieces(&events).unwrap().len(),
-        3,
-        "premise: each told its own"
-    );
+    let mut driver = approving_panel_stub(&["lens"]);
+    let tell = ["a", "c"].map(|unit| (unit, spawn_id(unit, ROLE_IMPLEMENTER, 0)));
+    for (unit, writer) in tell.clone() {
+        let account = piece_account(unit, SAME_AS_BEFORE, "");
+        let account = with_the_system(account, &format!("What {unit} says."));
+        let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
+        driver.emits_by_spawn_id.insert(writer, emits);
+    }
+    let accounting = Accounting {
+        inner: &driver,
+        withheld: tell.map(|(_, writer)| writer).to_vec(),
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    cfg.workflow.defaults.workdir = scratch.path().to_str().unwrap().to_string();
+    let st = Store::open(":memory:").unwrap();
+    run(&cfg, &stub_deps(&st, &accounting, Vec::new())).unwrap();
+    let events = run_log(&st);
+    let told = accounts::pieces(&events).unwrap();
+    let of_parts: BTreeMap<&str, usize> = (told.iter())
+        .map(|told| (&*told.unit, told.parts.len()))
+        .collect();
+    let each = BTreeMap::from([("a", 1), ("b", 0), ("c", 1)]);
+    assert_eq!(of_parts, each, "premise: each told its own");
     let landed = ["a", "b"].map(|unit| an_account_of(unit, SAME_AS_BEFORE, ""));
     for agent in ["lens", "judge"] {
         let prompts = driver.prompts_for(agent);
@@ -53648,7 +53679,27 @@ fn a_review_stage_reads_the_accounts_of_the_pieces_that_landed() {
             "{agent}: {}",
             prompts[0]
         );
+        assert!(
+            prompts[0].contains(&system_given("a", "What a says.")),
+            "{agent}: {}",
+            prompts[0]
+        );
     }
+}
+
+/// `account` with an account of the system that says `words`.
+fn with_the_system(mut account: Value, words: &str) -> Value {
+    account["account"]["parts"] = json!([{"of": "system", "account": words}]);
+    account
+}
+
+/// What a reviewer is given where the writer of `unit` alone wrote an account of a part, one of the system
+/// that says `words`, up to what was on record before it.
+fn system_given(unit: &str, words: &str) -> String {
+    let (given, _) = REVIEW_PARTS.split_once("{parts}").unwrap();
+    let system = rigger_domain::prompt_surface::PART_SYSTEM;
+    let slots = [("unit", unit), ("part", system), ("words", words)];
+    fill(given, &[("written", &fill(REVIEW_PART, &slots))])
 }
 
 /// What a session emits that records its account of the piece `unit` with the answers `files`, each an entry
@@ -54256,7 +54307,8 @@ fn a_writer_is_given_the_account_and_the_dispute_of_each_file_it_starts_from_or_
             true => fill(FILES_KNOWN, &[("files", &on_record)]),
             false => String::new(),
         };
-        let contract = author_account("c", true) + FILES_ASK + &known + &handover_contract();
+        let contract =
+            author_account("c", true) + FILES_ASK + PARTS_ASK + &known + &handover_contract();
         let prompts = driver.prompts_for("editor");
         assert!(
             prompts[0].ends_with(&contract),
@@ -59318,6 +59370,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                 delivered: "the\n work ".into(),
                 changed: "no\n\nthing".into(),
                 files: Vec::new(),
+                parts: Vec::new(),
             }),
             fill(
                 &picks.rendered("conductor::closing_block", &["REVIEW_CLOSING_ACCOUNT"]),

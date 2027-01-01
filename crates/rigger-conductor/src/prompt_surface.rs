@@ -220,6 +220,26 @@ pub const FILES_ASK: &str = "\n\nThe account's `files` has one answer for each f
 /// account (spec 221), one [`FILE_ON_RECORD`] each in `{files}`; left out where none has.
 pub const FILES_KNOWN: &str = "\n\nWhat is on record of the files this work starts from:\n{files}";
 
+/// CONTRACT: what a writer may say of a group of the code, a concept or the system (spec 221), after
+/// [`FILES_ASK`]: when, its shape, and that no hand-back is refused for want of one.
+pub const PARTS_ASK: &str = "\n\nWhere your work changes what a whole part of the project is for, the \
+     account says that too, under `parts` beside `files`, one entry for each such part:\n\
+     \"parts\":[{\"of\":\"group\",\"member\":\"<one file, definition or document in it>\",\"account\":\"<what it is \
+     for>\"}]\nA part is a group of the code (`group`), a concept (`concept`) or the system as a whole \
+     (`system`, which names no member). `rigger graph --show <path>` names the group and the concepts a \
+     file is in, and `rigger graph --show .` reads what the system is for. The member is an id of the \
+     graph, never the number or the name of the part; of a file several concepts cite, name instead a \
+     document or a definition in the one you mean. Write one only where what the part is for has \
+     changed or nobody has said it and your work made it so. Work handed over without one is taken, and \
+     your reviewers look for one that is owed.";
+
+/// FRAMING: what a writer is given, after [`FILES_KNOWN`], of the groups and the concepts the files it was
+/// started on are in and of the system, where they have an account (spec 221), one [`FILE_ON_RECORD`] each
+/// in `{parts}`; left out where none has.
+pub const PARTS_KNOWN: &str =
+    "\n\nWhat is on record of the system, and of the groups and concepts the \
+     files this work starts from are in:\n{parts}";
+
 /// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`] and [`FILES_SILENT`]: its account,
 /// or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
 pub const FILE_ON_RECORD: &str = "- {path}\n{told}";
@@ -594,6 +614,25 @@ pub const REVIEW_ANSWER: &str = "- {path} ({key}){words}\n{account}";
 /// FRAMING: what stands for the account an answer of [`REVIEW_ANSWERS`] is of where nothing tells which.
 pub const REVIEW_ANSWER_UNTOLD: &str = "  which account that is could not be told\n";
 
+/// FRAMING: what a reviewer of work whose writer recorded an account is told of the parts of the project
+/// (spec 221), after [`REVIEW_ANSWERS`]: to look for an account that is owed, what the writer said of any,
+/// one [`REVIEW_PART`] each in `{written}`, and what is on record of the system and of the groups and the
+/// concepts the files it changed are in, one [`FILE_ON_RECORD`] each in `{parts}`; [`REVIEW_PARTS_NONE`] in
+/// place of none of either.
+pub const REVIEW_PARTS: &str = "\nWHAT THE PARTS OF THE PROJECT ARE FOR. Whoever changes what a group of \
+     the code, a concept or the system as a whole is for writes what it is for now. Nothing was refused \
+     here for want of one, so look for one that is owed: where the change makes an account below untrue, \
+     or gives one of these parts another purpose, and no account of that part was written with it, that \
+     is a finding like any other.\nWritten with the change:\n{written}On record of the system, and of \
+     the groups and concepts the files it changed are in:\n{parts}";
+
+/// FRAMING: one account of a part in [`REVIEW_PARTS`]: the piece that wrote it in `{unit}`, the part in
+/// `{part}` and its words in `{words}`.
+pub const REVIEW_PART: &str = "- by {unit}, of {part}: {words}\n";
+
+/// FRAMING: what stands in [`REVIEW_PARTS`] where no account of a part was written, or none is on record.
+pub const REVIEW_PARTS_NONE: &str = "- none\n";
+
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, or what a
 /// piece's builder changed of it in its meeting (spec 234), read from git as it is given.
 pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}; {head} is the \
@@ -963,6 +1002,12 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],
         "conductor::closing_block" => [REVIEW_CLOSING_ACCOUNT],
         "conductor::RunCtx::answers_block" => [REVIEW_ANSWERS, REVIEW_ANSWER, REVIEW_ANSWER_UNTOLD],
+        "conductor::RunCtx::parts_block" => [
+            REVIEW_PARTS,
+            REVIEW_PART,
+            REVIEW_PARTS_NONE,
+            FILE_ON_RECORD,
+        ],
         "conductor::run_plan_block" => [
             RUN_PLAN,
             PLAN_NO_CRITERIA,
@@ -997,7 +1042,13 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::doc_only_round" => [DOC_ONLY_ROUND],
         "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE, ACCOUNT_FILES, FILES_SHAPE],
         "conductor::closing_account" => [CLOSING_ACCOUNT, CLOSING_SHAPE, ACCOUNT_FILES, FILES_SHAPE],
-        "conductor::RunCtx::files_ask" => [FILES_ASK, FILES_KNOWN, FILE_ON_RECORD],
+        "conductor::RunCtx::files_ask" => [
+            FILES_ASK,
+            FILES_KNOWN,
+            FILE_ON_RECORD,
+            PARTS_ASK,
+            PARTS_KNOWN,
+        ],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
         "conductor::resume_missed" => [
             MISSED_HANDOVER,

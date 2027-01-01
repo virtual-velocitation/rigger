@@ -9,7 +9,7 @@
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, its refusals of an account of a piece or a run, what a file's account reads as, an open obligation's line with its overdue
+//! ledger, its refusals of an account of a piece or a run, what an account of a file or of a part of the project reads as, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
@@ -377,7 +377,33 @@ pub const ACCOUNT_REFUSED_FILES: &str = "refusing to emit DecisionMade \"{id}\":
 /// [`ACCOUNT_REFUSED_FILES`]: its place in the list in `{at}` and the parse's words in `{why}`.
 pub const ACCOUNT_REFUSED_FILE: &str = "`files[{at}]`: {why}";
 
-/// FRAMING: what a file that has no account reads as (spec 221).
+/// FRAMING: the emit guard's refusal of an account whose accounts of parts cannot be taken (spec 221), its
+/// slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const ACCOUNT_REFUSED_PARTS: &str = "refusing to emit DecisionMade \"{id}\": the `parts` of \
+     its `account` are not a list of accounts, one for each part of the project whose purpose the \
+     work changed: `of`, which is \"group\", \"concept\" or \"system\"; for the first two `member`, one \
+     file, definition or document in it, by its id in the graph; and `account`, what that part is \
+     for: {why}";
+
+/// FRAMING: what one account of `parts` lacks, which fills `{why}` of [`ACCOUNT_REFUSED_PARTS`], its slots
+/// as [`ACCOUNT_REFUSED_FILE`]'s.
+pub const ACCOUNT_REFUSED_PART: &str = "`parts[{at}]`: {why}";
+
+/// FRAMING: why an account of a part is refused whose `{member}` no part holds of the kind in `{of}`, which
+/// fills `{why}` of [`ACCOUNT_REFUSED_PART`].
+pub const ACCOUNT_REFUSED_IN_NONE: &str = "its member {member} is in no {of} of the graph: name a \
+     file, a definition or a document that is in the one it is of";
+
+/// FRAMING: why an account of a concept is refused whose `{member}` is a file that several cite, those in
+/// `{parts}`, as [`ACCOUNT_REFUSED_IN_NONE`].
+pub const ACCOUNT_REFUSED_IN_SEVERAL: &str =
+    "its member {member} is a file several concepts cite, \
+     {parts}: name a document or a definition that is in the one it is of";
+
+/// FRAMING: why the second account of one part is refused, as [`ACCOUNT_REFUSED_IN_NONE`].
+pub const ACCOUNT_REFUSED_TWICE: &str = "it is the second of one part";
+
+/// FRAMING: what a file or a part of the project that has no account reads as (spec 221).
 pub const PART_NOT_RECORDED: &str = "account: not recorded";
 
 /// FRAMING: how the account that stands is called, in `{account}` of [`PART_WHOLE`], [`PART_ONLY`] and
@@ -398,7 +424,8 @@ pub const PART_BESIDE: &str = "another account, which replaces none";
 /// [`PART_STANDS`] is.
 pub const PART_UNORDERED: &str = "account that may be the latest";
 
-/// FRAMING: what a file reads as whose accounts have no order that git or a landing shows (spec 221).
+/// FRAMING: what a file or a part reads as whose accounts have no order that git or a landing shows (spec
+/// 221).
 pub const PART_CANNOT_TELL: &str =
     "account: none stands, since neither git nor a landing on record \
      tells which of these is the latest on the main line";
@@ -409,7 +436,7 @@ pub const PART_UNTOLD: &str =
     "account: none is recorded under the path the file has now, and whether \
      one is under another could not be told, since git does not show what was renamed";
 
-/// FRAMING: an account of what a file is for (spec 221): what it is in `{account}`, one of
+/// FRAMING: an account of what a file or a part is for (spec 221): what it is in `{account}`, one of
 /// [`PART_STANDS`], [`PART_PENDING`], [`PART_REPLACED`] and [`PART_UNORDERED`], and its words in
 /// `{words}`.
 pub const PART_WHOLE: &str = "{account}: {words}";
@@ -469,6 +496,61 @@ pub const PART_CHANGES_UNTOLD: &str = "  changes to the file since it landed: ca
 
 /// FRAMING: what is said of an account whose file the main line deleted since (spec 221).
 pub const PART_GONE: &str = "  the file is gone from the main line";
+
+/// FRAMING: how a part of the project is named (spec 221): what it is in `{of}`, its id in `{id}` and its
+/// name in `{name}`.
+pub const PART_NAMED: &str = "the {of} {id} ({name})";
+
+/// FRAMING: what `show` of a file says of the group and of each concept it is in, each [`PART_NAMED`] in
+/// `{part}`.
+pub const PART_IN: &str = "in {part}";
+
+/// FRAMING: how the account of a group or a concept fits it by now (spec 221): how many members it was
+/// written for in `{written}`, how many of them the part still holds in `{here}` and how many others it
+/// does in `{others}`.
+pub const PART_MEMBERS: &str = "  written for {written} members: {here} of them are still in it, \
+     with {others} others";
+
+/// FRAMING: how many of the files in a group, a concept or the system changed since the account that stands
+/// landed (spec 221): those in `{changed}`, of the `{files}` it holds.
+pub const PART_FILES: &str = "  files in it that changed on the main line since it landed: \
+     {changed} of {files}";
+
+/// FRAMING: what is said in place of [`PART_FILES`] where git or the graph cannot tell (spec 221).
+pub const PART_FILES_UNTOLD: &str =
+    "  files in it that changed on the main line since it landed: cannot tell";
+
+/// FRAMING: how the system as a whole is named, as [`PART_NAMED`] names any other part.
+pub const PART_SYSTEM: &str = "the system";
+
+/// FRAMING: how a part is named by what its account says of it alone (spec 221): what it is in `{of}` and
+/// the member its writer named in `{member}`.
+pub const PART_WITH: &str = "the {of} with {member} in it";
+
+/// FRAMING: how an account of a part that is no more is called, in `{account}` of [`PART_BEFORE`] and
+/// [`PART_BEFORE_UNREAD`], where it is not [`PART_PENDING`].
+pub const PART_EARLIER: &str = "earlier account";
+
+/// FRAMING: an account of a part that no longer exists, listed for one that no account fits and that holds
+/// some of its members (spec 221): how it is called in `{account}`, that part, [`PART_WITH`], in `{part}`,
+/// how many of its `{written}` members are here in `{here}`, and the address that reads it in `{address}`.
+pub const PART_BEFORE: &str =
+    "{account}, of {part} as it was, {here} of whose {written} members are \
+     here: {address}";
+
+/// FRAMING: [`PART_BEFORE`] of an account whose writer's graph could not be read, listed for the part that
+/// holds the member it names.
+pub const PART_BEFORE_UNREAD: &str =
+    "{account}, of {part}, whose members could not be read when it \
+     was written: {address}";
+
+/// FRAMING: what an account read by its address was written for (spec 221), its slots as
+/// [`PART_BEFORE`]'s.
+pub const PART_WRITTEN_FOR: &str = "  written for {part}, of {written} members then";
+
+/// FRAMING: [`PART_WRITTEN_FOR`] of an account whose writer's graph could not be read.
+pub const PART_WRITTEN_FOR_UNREAD: &str =
+    "  written for {part}, whose members could not be read then";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
 /// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
@@ -1082,7 +1164,7 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
 /// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then its refusals of an account of a piece or a
-/// run and of its answers about files, then what a file's account reads as, then its three refusals of a landing with the runs one of those offers, then an open
+/// run, of its answers about files and of its accounts of parts, then what an account of either reads as, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
 /// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
@@ -1149,6 +1231,11 @@ pub fn prompt_groups() -> &'static [Group] {
             ACCOUNT_REFUSED_CLOSER,
             ACCOUNT_REFUSED_FILES,
             ACCOUNT_REFUSED_FILE,
+            ACCOUNT_REFUSED_PARTS,
+            ACCOUNT_REFUSED_PART,
+            ACCOUNT_REFUSED_IN_NONE,
+            ACCOUNT_REFUSED_IN_SEVERAL,
+            ACCOUNT_REFUSED_TWICE,
         ],
         "run::part_accounts::lines" => [
             PART_NOT_RECORDED,
@@ -1175,6 +1262,20 @@ pub fn prompt_groups() -> &'static [Group] {
             PART_CHANGES,
             PART_CHANGES_UNTOLD,
             PART_GONE,
+        ],
+        "run::part_accounts::parts::lines" => [
+            PART_NAMED,
+            PART_SYSTEM,
+            PART_WITH,
+            PART_IN,
+            PART_MEMBERS,
+            PART_FILES,
+            PART_FILES_UNTOLD,
+            PART_EARLIER,
+            PART_BEFORE,
+            PART_BEFORE_UNREAD,
+            PART_WRITTEN_FOR,
+            PART_WRITTEN_FOR_UNREAD,
         ],
         "run::landing::refuse_emit" => [
             LANDING_REFUSED_SHAPE,

@@ -401,10 +401,17 @@ mod tests {
         );
     }
 
-    /// What the emit guard says of `event` over `log`, no run's work being on the main line.
+    /// What the emit guard says of `event`, which needs no graph, over `log`, no run's work being on the
+    /// main line.
     fn judge(log: &dyn EventStore, event: &Event) -> Result<(), String> {
         let line = crate::test_support::LineSeen::default();
-        check_emit(log, "run", &mut event.clone(), &line)
+        check_emit(
+            log,
+            "run",
+            &mut event.clone(),
+            &line,
+            &crate::test_support::no_head,
+        )
     }
 
     /// A RECORD IS A JSON OBJECT: the emit guard refuses a payload that is any other value, an
@@ -574,7 +581,13 @@ mod tests {
         let emitted = |files: Value| {
             let counting = ReadCountingStore::new(&log);
             let mut event = of_run(account("b", files), "b-1", "/b");
-            let said = check_emit(&counting, "run", &mut event, &line);
+            let said = check_emit(
+                &counting,
+                "run",
+                &mut event,
+                &line,
+                &crate::test_support::no_head,
+            );
             let body: Value = event.decode().unwrap();
             (said, body["account"]["files"].clone(), asked(&counting))
         };
@@ -611,7 +624,14 @@ mod tests {
             ..LineSeen::default()
         };
         let mut event = of_run(account("b", answers([None, None])), "b-1", "/b");
-        check_emit(&log, "run", &mut event, &renamed).unwrap();
+        check_emit(
+            &log,
+            "run",
+            &mut event,
+            &renamed,
+            &crate::test_support::no_head,
+        )
+        .unwrap();
         let body: Value = event.decode().unwrap();
         let of_the_old = json!({"account": {"run": "a-1", "unit": "u"}});
         let recorded = answers([Some(of_the_old.clone()), Some(of_the_old)]);
@@ -621,6 +641,110 @@ mod tests {
         let (said, files, reads) = emitted(refused.clone());
         assert!(said.is_err(), "an answer that says nothing is refused");
         assert_eq!((files, reads), (refused, as_every_emit));
+    }
+
+    /// WHAT A PART HELD AND WHICH ACCOUNT OF IT EXISTED IS RECORDED BY THE EMIT THAT TELLS WHAT IT IS FOR (spec
+    /// 221): that emit opens the writer's graph once, where it tells of a group or a concept, and else not at
+    /// all; where the graph cannot be read, or does not describe the writer's tree, it is taken and says so;
+    /// and one that names a member of no such part is refused, and left as it was given.
+    #[test]
+    fn an_account_of_a_part_is_recorded_with_its_members_and_the_account_that_existed() {
+        use crate::test_support::{
+            matching_head, of_run, run_started, view_of_parts, HandBuiltLog, LineSeen,
+        };
+        use rigger_domain::code_view::Compared;
+        use rigger_domain::prompt_surface::{
+            fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_PART, ACCOUNT_REFUSED_PARTS,
+        };
+        use serde_json::{json, Value};
+        let account = |parts: &Value| {
+            let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": parts});
+            let body = json!({"id": "b", "summary": "s", "account": account}).to_string();
+            let event = Event::new(TYPE_DECISION_MADE, body.into_bytes());
+            event.with_meta(META_SPAWN, "u/implementer#0")
+        };
+        let head = || {
+            let groups: [&[&str]; 1] = [&["src/a.rs", "src/a.rs::f"]];
+            matching_head(view_of_parts(&groups, &[], &[], &["src/b.rs"]))
+        };
+        let withheld = || Head {
+            compared: Compared::Uncomparable,
+            ..head()
+        };
+        let group = |member: &str| json!({"of": "group", "member": member, "account": "x"});
+        let system = || json!({"of": "system", "account": "x"});
+        let with = |mut entry: Value, members: Value| {
+            entry["over"] = json!("none");
+            if !members.is_null() {
+                entry["members"] = members;
+            }
+            entry
+        };
+        let unread = || json!("could not be read");
+        let slots = [("member", "src/b.rs"), ("of", "group")];
+        let why = fill(ACCOUNT_REFUSED_IN_NONE, &slots);
+        let why = fill(ACCOUNT_REFUSED_PART, &[("at", "1"), ("why", &why)]);
+        let refusal = fill(ACCOUNT_REFUSED_PARTS, &[("id", "b"), ("why", &why)]);
+        // (what is told, what opening the graph answers, what is then recorded or why it is refused, how many
+        // times the graph was opened)
+        let cases = [
+            (
+                json!([system()]),
+                Ok(head()),
+                Ok(json!([with(system(), Value::Null)])),
+                0,
+            ),
+            (
+                json!([group("src/a.rs"), system()]),
+                Ok(head()),
+                Ok(json!([
+                    with(group("src/a.rs"), json!(["src/a.rs", "src/a.rs::f"])),
+                    with(system(), Value::Null),
+                ])),
+                1,
+            ),
+            (
+                json!([group("src/b.rs")]),
+                Err("no graph".to_string()),
+                Ok(json!([with(group("src/b.rs"), unread())])),
+                1,
+            ),
+            (
+                json!([group("src/b.rs")]),
+                Ok(withheld()),
+                Ok(json!([with(group("src/b.rs"), unread())])),
+                1,
+            ),
+            (
+                json!([system(), group("src/b.rs")]),
+                Ok(head()),
+                Err(refusal),
+                1,
+            ),
+        ];
+        let start = of_run(run_started("b-1", &[]), "b-1", "/b");
+        let log = HandBuiltLog::new("run", vec![start]);
+        let line = LineSeen::default();
+        for (parts, opened, expected, times) in cases {
+            let mut event = of_run(account(&parts), "b-1", "/b");
+            let (opened, asked) = (
+                std::cell::RefCell::new(Some(opened)),
+                std::cell::Cell::new(0),
+            );
+            let open = || {
+                asked.set(asked.get() + 1);
+                opened.take().expect("the graph is opened once")
+            };
+            let said = check_emit(&log, "run", &mut event, &line, &open);
+            let body: Value = event.decode().unwrap();
+            let held = body["account"]["parts"].clone();
+            let (recorded, said_of_it) = match expected {
+                Ok(recorded) => (recorded, Ok(())),
+                Err(why) => (parts.clone(), Err(why)),
+            };
+            assert_eq!((said, held), (said_of_it, recorded), "{parts}");
+            assert_eq!(asked.get(), times, "{parts}");
+        }
     }
 
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose

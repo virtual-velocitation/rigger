@@ -922,6 +922,7 @@ mod tests {
             summary: summary.to_string(),
             not_done: not_done.to_string(),
             files: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -1100,6 +1101,14 @@ mod tests {
     #[test]
     fn an_account_carries_its_answers() {
         let files = json!([{"path": "a", "holds": true, "over": "none"}]);
+        let parts = json!([{"of": "system", "account": "It bills.", "over": "none"}]);
+        let told = vec![a_part(
+            PartKind::System,
+            "",
+            "It bills.",
+            None,
+            Existed::None,
+        )];
         let answers = vec![Answer {
             path: "a".to_string(),
             says: Says::Holds,
@@ -1111,13 +1120,17 @@ mod tests {
         };
         let mut closing = of_the_run("r", "w");
         closing["files"] = files.clone();
+        closing["parts"] = parts.clone();
+        let mut of_the_piece: Value = answering(files).decode().unwrap();
+        of_the_piece["account"]["parts"] = parts;
         let events = [
             start.to_event().unwrap(),
-            answering(files),
+            carrying("u/implementer#0", "s", of_the_piece["account"].take()),
             carrying("checkin/implementer#0", "w", closing),
         ];
         let piece = PieceAccount {
             files: answers.clone(),
+            parts: told.clone(),
             ..said("u", "s", "")
         };
         let of_piece = [
@@ -1127,6 +1140,7 @@ mod tests {
         assert_eq!(of_piece, [Some(piece.clone()), Some(piece)]);
         let run = RunAccount {
             files: answers,
+            parts: told,
             ..closed("w")
         };
         let of_run = [
@@ -1328,6 +1342,196 @@ mod tests {
             say_what_existed(&mut event, existed);
             assert_eq!(event, same);
             assert_eq!(answers_of(&event), []);
+        }
+    }
+
+    /// What an account says a part of the project is for, its members as its writer's graph had them.
+    fn a_part(
+        of: PartKind,
+        member: &str,
+        words: &str,
+        members: Option<&[&str]>,
+        over: Existed,
+    ) -> PartAnswer {
+        PartAnswer {
+            of,
+            member: member.to_string(),
+            says: Says::Account(words.to_string()),
+            over,
+            members: members.map(|each| each.iter().map(|id| id.to_string()).collect()),
+        }
+    }
+
+    /// The account of the piece `u` that says what `parts` of the project are for.
+    fn telling(parts: Value) -> Event {
+        let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": parts});
+        carrying("u/implementer#0", "s", account)
+    }
+
+    /// WHAT AN ACCOUNT SAYS OF A PART names a group or a concept by one member, or the system, which has
+    /// none, and says in words what it is for; with the members and which account existed as rigger recorded
+    /// them. Anything else refuses the account that carries it, naming which entry and why, and two of one
+    /// part do.
+    #[test]
+    fn an_account_of_a_part_is_of_a_group_a_concept_or_the_system_and_any_other_is_refused() {
+        let group = |more: Value| {
+            let mut entry = json!({"of": "group", "member": "a", "account": "in words"});
+            let more = more.as_object().unwrap().clone();
+            entry.as_object_mut().unwrap().extend(more);
+            json!([entry])
+        };
+        let read = |members: Option<&[&str]>, over: Existed| {
+            vec![a_part(PartKind::Group, "a", "in words", members, over)]
+        };
+        let plain =
+            |of: PartKind, member: &str| a_part(of, member, "in words", None, Existed::Untold);
+        // (the case, the account's `parts`, what each says)
+        let taken = [
+            ("none", Value::Null, vec![]),
+            ("an empty list", json!([]), vec![]),
+            (
+                "one of each, and a second concept",
+                json!([
+                    {"of": "system", "account": "in words"},
+                    {"of": "group", "member": "a", "account": "in words"},
+                    {"of": "concept", "member": "a", "account": "in words"},
+                    {"of": "concept", "member": "b.md#c", "account": "in words", "later": 1},
+                ]),
+                vec![
+                    plain(PartKind::System, ""),
+                    plain(PartKind::Group, "a"),
+                    plain(PartKind::Concept, "a"),
+                    plain(PartKind::Concept, "b.md#c"),
+                ],
+            ),
+            (
+                "the system, with a member it does not take",
+                json!([{"of": "system", "member": "a", "account": "in words"}]),
+                vec![plain(PartKind::System, "")],
+            ),
+            (
+                "with its members, over none",
+                group(json!({"members": ["a", "a::b"], "over": "none"})),
+                read(Some(&["a", "a::b"]), Existed::None),
+            ),
+            (
+                "whose members could not be read",
+                group(json!({"members": "could not be read", "over": "could not be told"})),
+                read(None, Existed::Untold),
+            ),
+            (
+                "over one",
+                group(json!({"over": {"account": {"run": "r-1", "unit": "v"}}})),
+                read(
+                    None,
+                    Existed::Account(Whose {
+                        run: "r-1".to_string(),
+                        unit: "v".to_string(),
+                    }),
+                ),
+            ),
+        ];
+        for (case, parts, said) in taken {
+            let event = telling(parts);
+            assert_eq!(refuse_emit(&event, None), Ok(()), "{case}");
+            assert_eq!(parts_of(&event), said, "{case}");
+        }
+
+        let entry = |at: usize, why: &str| {
+            let slots = [("at", &*at.to_string()), ("why", why)];
+            fill(ACCOUNT_REFUSED_PART, &slots)
+        };
+        let twice =
+            |first: Value, second: Value| (json!([first, second]), entry(1, ACCOUNT_REFUSED_TWICE));
+        let system = || json!({"of": "system", "account": "in words"});
+        let no_member = "it names no `member`";
+        let refused = [
+            (system(), "it is no list".to_string()),
+            (
+                json!(["a"]),
+                entry(0, "invalid type: string \"a\", expected a map"),
+            ),
+            (
+                json!([{"member": "a", "account": "in words"}]),
+                entry(0, "missing field `of`"),
+            ),
+            (
+                json!([system(), {"of": "file", "member": "a", "account": "in words"}]),
+                entry(
+                    1,
+                    "`of`: unknown variant `file`, expected one of `group`, `concept`, `system`",
+                ),
+            ),
+            (
+                json!([{"of": "group", "account": "in words"}]),
+                entry(0, no_member),
+            ),
+            (
+                json!([{"of": "concept", "member": " ", "account": "in words"}]),
+                entry(0, no_member),
+            ),
+            (
+                json!([{"of": "system"}]),
+                entry(0, "missing field `account`"),
+            ),
+            (
+                json!([{"of": "system", "account": "\n"}]),
+                entry(0, "its `account` is empty"),
+            ),
+            twice(system(), system()),
+            twice(group(json!({}))[0].clone(), group(json!({}))[0].clone()),
+        ];
+        for (parts, why) in refused {
+            let event = telling(parts.clone());
+            let refusal = fill(ACCOUNT_REFUSED_PARTS, &[("id", "d"), ("why", &why)]);
+            assert_eq!(refuse_emit(&event, None), Err(refusal), "{parts}");
+            assert_eq!(parts_of(&event), [], "{parts}");
+            assert!(is_an_account(&event), "{parts}");
+        }
+    }
+
+    /// With each account of a part the members it had and which account existed are recorded, in place of what
+    /// its writer said of either, and nothing else of the record is changed; the system has no members to
+    /// record; a record that tells of no part is left as it was.
+    #[test]
+    fn the_members_of_a_part_and_which_account_existed_are_recorded_with_it() {
+        let mut event = telling(json!([
+            {"of": "group", "member": "a", "account": "x", "members": ["made up"], "over": "none"},
+            {"of": "concept", "member": "b", "account": "y", "more": [1]},
+            {"of": "system", "account": "z", "members": ["made up"]},
+        ]));
+        let over = json!({"account": {"run": "r-1", "unit": "c"}});
+        let expected = telling(json!([
+            {"of": "group", "member": "a", "account": "x", "members": ["a", "a::b"], "over": over},
+            {
+                "of": "concept", "member": "b", "account": "y", "more": [1],
+                "members": "could not be read", "over": "could not be told",
+            },
+            {"of": "system", "account": "z", "over": "none"},
+        ]));
+        let existed = Existed::Account(Whose {
+            run: "r-1".to_string(),
+            unit: "c".to_string(),
+        });
+        let members = ["a", "a::b"].map(str::to_string).to_vec();
+        let told = vec![
+            (Some(members), existed),
+            (None, Existed::Untold),
+            (None, Existed::None),
+        ];
+        say_of_parts(&mut event, &told);
+        let body = |event: &Event| event.decode::<Value>().unwrap();
+        assert_eq!(body(&event), body(&expected));
+        assert_eq!(event.meta, expected.meta);
+
+        for same in [
+            an_account("u/implementer#0", "u", "s", ""),
+            ev_value(TYPE_LESSON_LEARNED, json!({"id": "d"})),
+        ] {
+            let mut event = same.clone();
+            say_of_parts(&mut event, &told);
+            assert_eq!(event, same);
+            assert_eq!(parts_of(&event), []);
         }
     }
 
@@ -1575,6 +1779,7 @@ mod tests {
             delivered: format!("{words} delivered"),
             changed: format!("{words} changed"),
             files: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -2327,7 +2532,8 @@ mod tests {
         let tells = |spawn: &str| {
             let files = json!([{"path": spawn, "holds": true}]);
             let unit = unit_of(spawn).unwrap();
-            let account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+            let mut account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+            account["parts"] = json!([{"of": "group", "member": "a::b", "account": "It bills."}]);
             carrying(spawn, "s", account)
         };
         let closes = || {
@@ -2543,6 +2749,13 @@ mod tests {
                 says: Says::Holds,
                 over: Existed::Untold,
             }],
+            parts: vec![a_part(
+                PartKind::Group,
+                "a::b",
+                "It bills.",
+                None,
+                Existed::Untold,
+            )],
             review: Review::ToCome,
         };
         assert_eq!(handed_back(&run, false), [expected]);
