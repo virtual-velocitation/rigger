@@ -29,22 +29,25 @@ use common::cli::run_rigger;
 use common::cli::seed_run_events;
 use common::cli::temp_store_project;
 use common::cli::{
-    backdate_store_file_by, current_run_progress_events, held_line_parts, plant_marker,
-    run_rigger_ok, seed_a_run, seed_a_supervisor_beat, seed_on_the_run, seed_store, start_run,
+    a_run_ended_mid_unit, backdate_store_file_by, current_run_progress_events, driver_record,
+    held_line_parts, plant_marker, release_the_unit, run_rigger_envs, run_rigger_ok, seed_a_run,
+    seed_a_supervisor_beat, seed_on_the_run, seed_store, start_run, step_lock_free, write_scaffold,
+    ISOLATED_WORKER, POLLS_BESIDE_A_RUN,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, dated_ago, ended_unmerged, ev, git_ok_with_identity, git_out,
-    hold_naming, landed_run, on_piece, raising, requested_spawn, run_held_event,
-    temp_git_project_with_commit, write_file,
+    a_harm, a_question, add_origin_main, claiming, cleanup, dated_ago, ended_unmerged, ev,
+    git_ok_with_identity, git_out, hold_naming, landed_run, on_piece, raising, requested_spawn,
+    run_held_event, temp_git_project_with_commit, wait_until_for, write_file,
 };
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::eventstore::Event;
 use rigger::ledger::{self, AttentionEntry, HandOver, ATTENTION_HELD, ATTENTION_RELEASED};
 use rigger::liveness;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
 use rigger::operator_lines::{a_start_sets_it_going, NOT_YOURS_YET};
 use rigger::progress::TYPE_SUPERVISOR_BEAT;
 use rigger::run::{RunStarted, HOLD_BY_HOST};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The reason the operator holds a run with in this file.
 const REASON: &str = "a deploy is landing";
@@ -734,18 +737,13 @@ fn a_run_whose_piece_waits_for_a_question_from_before_it_is_not_nothing_moving()
     }
 }
 
-/// GIVEN a finished run whose work is not on its base, in a repository with no remote, WHEN the
-/// operator reads `rigger status`, THEN the matter says it is ready to merge, with the commands that
-/// land it and the caution, apart from what needs him until rigger's own long time has run out and
-/// under it from then on, the hand-over printed last each time; `--json` holds its values; AND once
-/// those commands are run neither is there.
-#[test]
-fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
-    const ITEM: &str = "rigger/item/x";
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
+/// The branch the work of [`seed_a_finished_run`]'s run is on.
+const ITEM: &str = "rigger/item/x";
+
+/// Record a finished run of the repository at `root`, its work one commit on [`ITEM`] past the `main`
+/// that is checked out, and its base named `base`.
+fn seed_a_finished_run(root: &Path, base: &str) {
     let git = |args: &[&str]| git_ok_with_identity(root, args);
-    git(&["branch", "-M", "main"]);
     seed_store(root);
     let start = git_out(root, &["rev-parse", "HEAD"]);
     git(&["checkout", "-q", "-b", ITEM]);
@@ -754,29 +752,49 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
     git(&["commit", "-q", "-m", "work"]);
     let work = git_out(root, &["rev-parse", "HEAD"]);
     git(&["checkout", "-q", "main"]);
-    for event in landed_run("main", &start, &work) {
+    for event in landed_run(base, &start, &work) {
         seed_on_the_run(root, event);
     }
+}
+
+/// The matter of the finished run of `events`, landed by `commands`, at rigger's own long time.
+fn ready_to_merge(events: &[Event], is_owners: bool, commands: Vec<String>) -> Matter {
+    let since = events.last().unwrap().recorded_at;
+    Matter {
+        kind: Kind::ReadyToMerge,
+        about: About::Run,
+        since,
+        who: Who::NobodyYet,
+        due: Due {
+            at: since + rigger::watch::DEAD_DRIVER_QUIET_BOUND,
+            length: Length::Long,
+            of_project: false,
+            is_owners,
+        },
+        commands,
+        caution: Some(MERGED_IN_ALTERED_FORM),
+    }
+}
+
+/// GIVEN a finished run whose work is not on its base, in a repository with no remote, WHEN the
+/// operator reads `rigger status`, THEN the matter says it is ready to merge, with the commands that
+/// land it and the caution, apart from what needs him until rigger's own long time has run out and
+/// under it from then on, the hand-over printed last each time; `--json` holds its values; AND once
+/// those commands are run neither is there.
+#[test]
+fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    git(&["branch", "-M", "main"]);
+    seed_a_finished_run(root, "main");
 
     let long = rigger::watch::DEAD_DRIVER_QUIET_BOUND;
     for (aged, is_owners) in [(Duration::ZERO, false), (long, true)] {
         backdate_store_file_by(root, "events.db", aged);
         let events = read_run_events(root);
-        let since = events.last().unwrap().recorded_at;
-        let matter = Matter {
-            kind: Kind::ReadyToMerge,
-            about: About::Run,
-            since,
-            who: Who::NobodyYet,
-            due: Due {
-                at: since + long,
-                length: Length::Long,
-                of_project: false,
-                is_owners,
-            },
-            commands: vec!["git switch main".to_string(), format!("git merge {ITEM}")],
-            caution: Some(MERGED_IN_ALTERED_FORM),
-        };
+        let commands = vec!["git switch main".to_string(), format!("git merge {ITEM}")];
+        let matter = ready_to_merge(&events, is_owners, commands);
         let release = ledger::project(&events)
             .unwrap()
             .release_ready(ITEM, "main", || Some(HandOver::Merge), || Some(vec![]))
@@ -796,4 +814,89 @@ fn a_finished_run_is_ready_to_merge_until_its_work_is_on_its_base() {
     let status = from_needs_you(root);
     assert!(!status.contains(&NOT_YOURS_YET.to_string()), "{status:?}");
     assert_eq!(beside_the_agents(root), [] as [Value; 0], "it is landed");
+}
+
+/// GIVEN a finished run handed over by a pull request, whose base was last fetched before it finished,
+/// WHEN the operator reads `rigger status`, THEN its hand-over is printed and it is no matter; AND once
+/// he fetches, though that finds nothing new, it is ready to merge by the commands of that hand-over;
+/// AND once that matter is his, `rigger status --line` still says what the record alone folds to.
+#[test]
+fn a_run_handed_over_by_a_pull_request_is_a_matter_once_its_base_is_fetched() {
+    const BASE: &str = "origin/main";
+    let dir = temp_git_project_with_commit();
+    let bare = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    add_origin_main(root, bare.path());
+    seed_a_finished_run(root, BASE);
+
+    let release = ledger::project(&read_run_events(root))
+        .unwrap()
+        .release_ready(ITEM, BASE, || Some(HandOver::PullRequest), || Some(vec![]))
+        .unwrap();
+    let matter = |is_owners| {
+        let commands = release.pr_command.lines().map(str::to_string).collect();
+        ready_to_merge(&read_run_events(root), is_owners, commands).json()
+    };
+
+    let told = from_needs_you(root);
+    assert_eq!(told[0], NOTHING_NEEDS_YOU);
+    assert!(!told.contains(&NOT_YOURS_YET.to_string()), "{told:?}");
+    assert!(told.ends_with(&release.lines()), "{told:?}");
+    assert_eq!(beside_the_agents(root), [] as [Value; 0], "not fetched");
+
+    git_ok_with_identity(root, &["fetch", "-q", "origin"]);
+    assert_eq!(beside_the_agents(root), [matter(false)], "fetched");
+
+    backdate_store_file_by(root, "events.db", rigger::watch::DEAD_DRIVER_QUIET_BOUND);
+    assert_eq!(beside_the_agents(root), [matter(true)], "his");
+    let folded = rigger::console::fold(&read_run_events(root), 3, root).unwrap();
+    let line = run_rigger_ok(root, &["status", "--line"]);
+    assert_eq!(line, format!("{}\n", folded.statusline));
+}
+
+/// GIVEN a run rigger drives, WHEN its agent is at work under its live driver, THEN it has no matter;
+/// AND once that driver is dead and its beats are old, the one matter names the agent and the command
+/// to run; AND once the operator runs that command, the run is driven to its end and that matter is
+/// over, the finished work ready to merge.
+#[test]
+fn the_command_a_dead_drivers_matter_names_sets_its_run_going() {
+    const WORKFLOW: &str =
+        "defaults:\n  grounder: nop\nstages:\n  solo:\n    agent: worker\n    on_pass: merge\n";
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_scaffold(root, &[("worker", ISOLATED_WORKER)], WORKFLOW);
+    let scratch = tempfile::tempdir().unwrap();
+    // Each matter's kind, what it is about and its commands; the dash's own entry has no kind.
+    let told = || -> Vec<Value> {
+        let entries = beside_the_agents(root).into_iter();
+        entries
+            .filter(|entry| entry.get("kind").is_some())
+            .map(|matter| json!([matter["kind"], matter["about"], matter["commands"]]))
+            .collect()
+    };
+    let ended = a_run_ended_mid_unit(root, scratch.path(), &[], |driver| {
+        assert_eq!(told(), [] as [Value; 0], "its driver is there");
+        cleanup(driver);
+    });
+    backdate_store_file_by(root, "progress.db", liveness::SUPERVISED_BEAT_GAP);
+    let silent = json!([
+        "no_sign_of_life",
+        {"agents": ["solo/implementer#0"]},
+        ["rigger status"]
+    ]);
+    assert_eq!(told(), [silent], "its driver is gone");
+
+    let envs = [
+        ("PATH", ended.path_env.as_str()),
+        (common::RELAUNCH_ENV, ""),
+    ];
+    let (out, err, ok) = run_rigger_envs(root, &["status"], &envs);
+    release_the_unit(ended.fake.path());
+    assert!(ok, "stdout: {out}\nstderr: {err}");
+    let is_done = || driver_record(root).is_empty() && step_lock_free(root);
+    let done = wait_until_for(POLLS_BESIDE_A_RUN, is_done);
+    assert!(done, "it is driven to its end; stderr: {err}");
+    let kinds: Vec<Value> = told().iter().map(|matter| matter[0].clone()).collect();
+    assert_eq!(kinds, ["ready_to_merge"], "stderr: {err}");
 }
