@@ -1916,10 +1916,13 @@ mod tests {
         let had: &[&str] = &["src/a.rs", "src/a.rs::f", "src/b.rs", "src/b.rs::g"];
         let more: &[&str] = &["src/new.rs", "src/new.rs::h"];
         let made: &[&str] = &["src/made.rs", "src/made.rs::m"];
-        let gone: &[&str] = &["src/gone.rs", "src/gone.rs::i"];
+        let gone: &[&str] = &["src/gone.rs", "src/gone.rs::i", "src/loose.rs"];
+        let concept: &[&str] = &["docs/a.md", "src/a.rs"];
         let grown = [had, more].concat();
         let (with_gone, cut) = ([&grown, gone].concat(), [&had[..2], more].concat());
-        let view = |groups: &[&[&str]]| view_of_parts(groups, &[], &[], &["src/loose.rs"]);
+        let cites = [("docs/a.md", "src/a.rs")];
+        let view =
+            |groups: &[&[&str]]| view_of_parts(groups, &[concept], &cites, &["src/loose.rs"]);
         let stamped = || view(&[had]);
         let events = [
             vec![began("r", "m0"), began("s", "m0"), began("t", "m0")],
@@ -1927,6 +1930,7 @@ mod tests {
             tells_of("group", "s/grew", &grown, Some("b")),
             tells_of("group", "s/made", made, Some("c")),
             tells_of("group", "t/had", &with_gone, Some("d")),
+            tells_of("concept", "t/doc", concept, Some("e")),
         ]
         .concat();
         let by_id = |words: &str, members| {
@@ -1980,16 +1984,16 @@ mod tests {
                 vec![by_id("s/grew", [6, 4, 0])],
             ),
             (
-                "its work deleted one neither has",
+                "its work deleted one neither has, which was in a group and not in the concept",
                 vec![&*grown],
                 "t",
                 vec!["src/gone.rs"],
-                vec![by_id("t/had", [8, 6, 0])],
+                vec![by_id("t/had", [9, 6, 0])],
             ),
             (
-                "files in no part and on no record",
+                "a file that is there and no more in the group, and one on no record",
                 vec![&*grown],
-                "s",
+                "t",
                 vec!["src/loose.rs", "src/never.rs"],
                 vec![],
             ),
@@ -2011,6 +2015,49 @@ mod tests {
             let given: Vec<_> = given.map(|(part, lines)| (part, brief(lines))).collect();
             assert_eq!(given, expected, "{case}");
         }
+    }
+
+    /// A group and a concept that one piece told of in the same words are each given, by how each fits the writer's
+    /// own tree.
+    #[test]
+    fn a_group_and_a_concept_of_the_same_words_are_each_given() {
+        let group: &[&str] = &["src/a.rs", "src/a.rs::f", "src/a.rs::g", "src/a.rs::h"];
+        let concept: &[&str] = &[
+            "docs/a.md",
+            "src/a.rs",
+            "src/a.rs:1",
+            "src/a.rs:2",
+            "src/a.rs:3",
+        ];
+        let cites = [("docs/a.md", "src/a.rs")];
+        let view = |more: [&[&str]; 2]| {
+            let [group, concept] = [[group, more[0]].concat(), [concept, more[1]].concat()];
+            view_of_parts(&[&group], &[&concept], &cites, &[])
+        };
+        let over = Over {
+            stamped: view([&[], &[]]),
+            now: view([&["src/a.rs::i"], &["src/a.rs:4"]]),
+        };
+        let tree = Tree {
+            view: &over,
+            own: Some(over.now.groupings().clone()),
+        };
+        let parts = json!([
+            entry("group", "both", group),
+            entry("concept", "both", concept)
+        ]);
+        let events = [
+            vec![began("r", "m0")],
+            telling("r/u", ("parts", parts), Some("a")),
+        ]
+        .concat();
+        let (log, line) = (log(events), line());
+        let accounts = PartAccounts::read(&log, STREAM, &line).unwrap().unwrap();
+        let given = accounts.known(Some(&tree), &writer("q", &[]), &["src/a.rs"]);
+        let given = given.into_iter().map(|(_, lines)| brief(lines));
+        let of_each = [[4, 4, 1], [5, 5, 1]];
+        let expected = of_each.map(|members| vec![account(PART_STANDS, "both"), fits(members)]);
+        assert_eq!(given.collect::<Vec<_>>(), expected);
     }
 
     /// THE PARTS OF A TREE are those its own code and documents make, whatever the graph it is read from holds;

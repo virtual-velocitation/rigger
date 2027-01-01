@@ -3116,11 +3116,12 @@ fn a_later_piece_of_a_run_has_the_account_an_earlier_one_wrote_of_a_part_it_grew
     );
 }
 
-/// GIVEN a group and the system with accounts on the main line, WHEN `rigger run` drives a piece that adds a
-/// file to the group and says anew what that is for, one that deletes a file the group had before the run and
-/// one that deletes the file the first added, no answer being owed about either, and then a review of all that
-/// landed, THEN the first's reviewers are given the account the group had and each later piece's, its writer and
-/// those of the whole the one the first piece wrote, with the system's.
+/// GIVEN two groups and the system with accounts on the main line, WHEN `rigger run` drives a piece that adds a
+/// file to one group and says anew what that is for, one that deletes a file the group had before the run, one
+/// that deletes the file the first added and the whole of the other group, neither answering about any file, and
+/// then a review of all that landed, THEN the first's reviewers are given the account the group had, and each
+/// later piece's, its writer and those of the whole the one the first piece wrote, with the system's and that
+/// of each other group a file they review was in.
 #[test]
 fn the_reviewers_of_a_deletion_are_given_what_the_parts_the_file_was_in_are_for() {
     let workflow = r#"defaults:
@@ -3164,10 +3165,11 @@ stages:
     git_ok_with_identity(root, &["branch", "-M", "main"]);
     init_event_log(root);
     holds(root, &rates_and_mail(), &[]);
-    let group = is_in(root, "src/rates.rs").0.unwrap();
+    let [group, mail] = ["src/rates.rs", "src/mail.rs"].map(|of| is_in(root, of).0.unwrap());
     let before = Run::of(root, "before");
     let parts = json!([
         part_is_for("group", "src/rates.rs", "It works out what we charge."),
+        part_is_for("group", "src/mail.rs", "It posts the bill."),
         {"of": "system", "account": "It bills people."},
     ]);
     let told = before.builds_parts("u", parts);
@@ -3184,16 +3186,22 @@ stages:
     let written: String = (rates_with_a_levy().iter())
         .map(|(file, text)| format!("cat > {file} <<'RS'\n{text}RS\n"))
         .collect();
+    let [deletes, drops] =
+        ["deletes", "drops"].map(|unit| piece_account(unit, "It does with less.", ""));
     let arms = format!(
         r#"  *"Do the unit."*)
+    own_account=1
     printf '%s\n' "$first" > "$here/${{RIGGER_SPAWN%%/*}}"
     case "$RIGGER_SPAWN" in
     adds/*)
-        own_account=1
 {written}
         "$RIGGER_TEST_BIN" emit DecisionMade '{adds}' >&2 || "$RIGGER_TEST_BIN" emit DecisionMade '{plain}' >&2 ;;
-    deletes/*) rm src/table.rs ;;
-    *) rm src/levy.rs ;;
+    deletes/*)
+        rm src/table.rs
+        "$RIGGER_TEST_BIN" emit DecisionMade '{deletes}' >&2 ;;
+    *)
+        rm src/levy.rs src/mail.rs
+        "$RIGGER_TEST_BIN" emit DecisionMade '{drops}' >&2 ;;
     esac
     ;;
   *"Review it."*)
@@ -3218,16 +3226,16 @@ stages:
         .find(|e| e.decode::<Value>().unwrap()["id"] == "account-adds")
         .unwrap();
     let task = |of: &str| recorded_task(&fake.path().join("bin").join(of));
-    let called = part_called("group", &group);
-    let on_record = |words: &str, record: &Event, members: [usize; 3]| {
-        [
-            given_of(PART_SYSTEM, "It bills people.", &told, None),
-            given_of(&called, words, record, Some(members)),
-        ]
-        .concat()
-    };
-    let had = on_record("It works out what we charge.", &told, [10, 10, 0]);
-    let has = |members| on_record("With a levy.", anew, members);
+    let [called, mail] = [&group, &mail].map(|of| part_called("group", of));
+    let system = given_of(PART_SYSTEM, "It bills people.", &told, None);
+    let words = "It works out what we charge.";
+    let had = system.clone() + &given_of(&called, words, &told, Some([10, 10, 0]));
+    let levied = |members| given_of(&called, "With a levy.", anew, Some(members));
+    let has = |members| system.clone() + &levied(members);
+    let posts = given_of(&mail, "It posts the bill.", &told, Some([4, 4, 0]));
+    let is_left = [&system, &posts, &levied([13, 5, 0])]
+        .map(String::as_str)
+        .concat();
     for (writer, parts) in [("adds", &had), ("deletes", &has([13, 13, 0]))] {
         let known = fill(PARTS_KNOWN, &[("parts", parts)]);
         let given = task(writer);
@@ -3243,8 +3251,8 @@ stages:
     let reviewed = [
         ("adds", &*written, had),
         ("deletes", REVIEW_PARTS_NONE, has([13, 8, 0])),
-        ("drops", REVIEW_PARTS_NONE, has([13, 5, 0])),
-        ("audits", &written, has([13, 5, 0])),
+        ("drops", REVIEW_PARTS_NONE, is_left.clone()),
+        ("audits", &written, is_left),
     ];
     for (of, written, parts) in reviewed {
         let reviewed = fill(REVIEW_PARTS, &[("written", written), ("parts", &parts)]);
