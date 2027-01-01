@@ -3,17 +3,17 @@
 //! agent the `show` of `rigger_graph`, THEN both are told the same: the account that stands on the main
 //! line with who wrote, reviewed, confirmed and disputes it, those pending and those replaced, or that
 //! none is recorded, whether or not the graph holds the file; and what an emit that carries such answers
-//! is refused for, and what it records with each of them.
+//! is refused for, and what it records with each of them. A real run's writer is held to what is so read.
 
 use crate::common;
 use common::cli::{
-    append_whole_events, handed, landed_as, project_of_agents, project_on_main, read_run_events,
-    rigger_command, run_on_arms, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash,
-    two_clones, work_on, NO_SPEC_ITEM,
+    append_whole_events, emit_answers, handed, init_event_log, landed_as, project_of_agents,
+    project_on_main, read_run_events, rigger_command, run_on_arms, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, squash, two_clones, work_on, writers_ask, NO_SPEC_ITEM,
 };
 use common::fixtures::{
-    ev_value, git_answer, git_ok_with_identity, git_out, linked_worktree, piece_account, stamped,
-    write_file,
+    ev_value, git_answer, git_ok_with_identity, git_out, lacked, linked_worktree, piece_account,
+    recorded_task, stamped, write_file,
 };
 use common::mcp::McpSession;
 
@@ -100,12 +100,29 @@ impl<'p> Run<'p> {
 
     /// The same, recorded in the tree or the clone at `tree`.
     fn tells_in(&self, tree: &Path, spawn: &str, files: Value) -> Event {
+        let account = Self::answering(spawn, files).to_string();
+        let envs = handed(self.whose(), spawn);
+        run_rigger_envs_ok(tree, &["emit", TYPE_DECISION_MADE, &account], &envs);
+        read_run_events(self.root).pop().unwrap()
+    }
+
+    /// The same, recorded by the `rigger_emit` of the session's own server.
+    fn tells_by_its_tool(&self, tree: &Path, spawn: &str, files: Value) -> Event {
+        let (envs, scratch) = (handed(self.whose(), spawn), tempfile::tempdir().unwrap());
+        let session = rigger_command(tree, &["mcp", "--spawn", spawn], &envs, scratch.path());
+        let mut session = McpSession::from_command(session);
+        let account = Self::answering(spawn, files);
+        let asked = json!({"type": TYPE_DECISION_MADE, "data": account});
+        session.tool_call("rigger_emit", asked);
+        session.finish_cleanly();
+        read_run_events(self.root).pop().unwrap()
+    }
+
+    /// The account of the piece `spawn` writes, with `files`.
+    fn answering(spawn: &str, files: Value) -> Value {
         let mut account = piece_account(unit_of(spawn).unwrap(), "It works now.", "");
         account["account"]["files"] = files;
-        let envs = handed(self.whose(), spawn);
-        let emit = ["emit", TYPE_DECISION_MADE, &account.to_string()];
-        run_rigger_envs_ok(tree, &emit, &envs);
-        read_run_events(self.root).pop().unwrap()
+        account
     }
 
     /// The hand-back of the writer `spawn` is taken.
@@ -656,18 +673,9 @@ fn a_writer_in_its_pieces_own_tree_answers_about_the_account_that_stands() {
     let held = run.tells_in(&tree, writer, holds.clone());
     assert_eq!(existed(&held), [that_of(["u", "one"])]);
 
-    let envs = handed(run.whose(), writer);
-    let session = rigger_command(&tree, &["mcp", "--spawn", writer], &envs, beside.path());
-    let mut session = McpSession::from_command(session);
-    let mut again = piece_account("u", "It works now.", "");
-    again["account"]["files"] = holds;
-    let asked = json!({"type": TYPE_DECISION_MADE, "data": again});
-    session.tool_call("rigger_emit", asked);
-    session.finish_cleanly();
-    let events = read_run_events(root);
-    let by_tool = events.last().unwrap();
+    let by_tool = run.tells_by_its_tool(&tree, writer, holds);
     assert!(by_tool.position > held.position, "the tool recorded it");
-    assert_eq!(existed(by_tool), [that_of(["u", "one"])]);
+    assert_eq!(existed(&by_tool), [that_of(["u", "one"])]);
 
     let more = [approved()];
     let stands = account(PART_STANDS, PART_WHOLE, "As one has it.", &told, &more);
@@ -675,6 +683,31 @@ fn a_writer_in_its_pieces_own_tree_answers_about_the_account_that_stands() {
     assert_eq!(read(&tree, FILE), stands);
     write_file(&tree.join("new.dat"), b"new");
     assert_eq!(read(&tree, "new.dat"), none_recorded(&[]));
+}
+
+/// GIVEN a file whose account stands on the main line and a writer's own tree in which it has another name,
+/// WHEN the writer says there that the account holds, through `rigger emit` or its session's `rigger_emit`,
+/// THEN the account of the file's old path is recorded as the one it answered about.
+#[test]
+fn a_renamed_files_answer_is_of_the_account_of_its_old_path() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let one = Run::of(root, "one");
+    one.builds("u", json!([{"path": "one-u", "account": "The rates."}]));
+    one.reaches_main();
+
+    let beside = tempfile::tempdir().unwrap();
+    let tree = linked_worktree(root, beside.path().join("piece"));
+    git_ok_with_identity(&tree, &["mv", "one-u", "renamed"]);
+    let run = Run::of(root, "r");
+    let writer = "u/implementer#0";
+    let holds = json!([{"path": "renamed", "holds": true}]);
+    let by_emit = run.tells_in(&tree, writer, holds.clone());
+    let by_tool = run.tells_by_its_tool(&tree, writer, holds);
+    assert!(by_tool.position > by_emit.position, "the tool recorded it");
+    for (surface, held) in [("rigger emit", by_emit), ("rigger_emit", by_tool)] {
+        assert_eq!(existed(&held), [that_of(["u", "one"])], "{surface}");
+    }
 }
 
 /// GIVEN two clones on one record, WHEN a run of the first has landed and its watch found that, THEN the
@@ -1178,4 +1211,56 @@ stages:
     git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
     let stands = account(PART_STANDS, PART_WHOLE, words, told, &[approved()]);
     assert_eq!(read(root, "work.rs"), stands);
+}
+
+/// GIVEN a file with two accounts that have no order, WHEN the writer of a real run changes it and says that
+/// the account holds, THEN its hand-back is refused and it is given both; and WHEN it writes the file's account
+/// anew, THEN the piece lands.
+#[test]
+fn a_writer_cannot_confirm_one_of_two_accounts_with_no_order_and_writes_its_own() {
+    let workflow =
+        "defaults:\n  grounder: nop\ngates:\n  ok: { run: \"true\", kind: core }\nstages:\n  \
+                    solo:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n";
+    let project = project_of_agents(&[("worker", "Do the unit.")], workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    write_file(&root.join("rates.dat"), b"one\n");
+    git_ok_with_identity(root, &["add", "rates.dat"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    init_event_log(root);
+    let start = git_out(root, &["rev-parse", "main"]);
+    let has = ["As one has it.", "As two has it."];
+    for (id, words) in ["one", "two"].into_iter().zip(has) {
+        let run = Run::of(root, id);
+        run.builds("u", json!([{"path": "rates.dat", "account": words}]));
+        run.is_landed_by_hand(&start);
+    }
+    let says = |answer: Value| emit_answers("solo", &json!([answer]));
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    echo more >> rates.dat
+    if [ -e "$here/worker-1" ]; then
+        printf '%s\n' "$first" > "$here/worker-2"
+        {written}
+    else
+        printf '%s\n' "$first" > "$here/worker-1"
+        {holds}
+    fi
+    ;;
+"#,
+        written = says(json!({"path": "rates.dat", "account": "As it is now."})),
+        holds = says(json!({"path": "rates.dat", "holds": true})),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the piece lands: {out}\n{err}");
+    let refused = json!({"line": false, "account": null, "files": ["rates.dat"]});
+    assert_eq!(lacked(&read_run_events(root), "infra-retry"), [refused]);
+    let again = recorded_task(&fake.path().join("bin").join("worker-2"));
+    let (silent, _) = again.split_once(&writers_ask("solo")).unwrap();
+    assert!(silent.contains(PART_CANNOT_TELL), "{silent}");
+    for words in has {
+        assert!(silent.contains(words), "{words} in {silent}");
+    }
 }

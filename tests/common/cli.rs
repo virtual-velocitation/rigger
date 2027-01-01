@@ -243,6 +243,14 @@ pub fn emit_unit_proposed(unit: &serde_json::Value) -> String {
     )
 }
 
+/// The shell an arm of [`install_fake_claude`] runs to record, as the running spawn, the account of the
+/// piece `unit` with the answers `files`, each an entry of the account's `files`.
+pub fn emit_answers(unit: &str, files: &serde_json::Value) -> String {
+    let mut account = super::fixtures::piece_account(unit, "The system behaves as before.", "");
+    account["account"]["files"] = files.clone();
+    format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{account}' >&2"#)
+}
+
 /// The path of every output `rigger docs` reports rendering in its `stdout`, in its order.
 pub fn rendered_outputs(stdout: &str) -> Vec<String> {
     stdout
@@ -1802,6 +1810,24 @@ pub fn seed_on_the_run(root: &Path, event: Event) {
             )
             .unwrap();
     });
+}
+
+/// Drive `rigger run` in `root` under `envs` while its log, which exists, refuses each event `refused`
+/// holds of, a condition over the row `NEW`: the refusal holds the run and ends its driver. The log then
+/// takes every event and an operator has released the run, so the next driver goes on from the record.
+pub fn run_until_refused(root: &Path, refused: &str, envs: &[(&str, &str)]) {
+    let log = rigger_db(root, "events.db");
+    log.execute_batch(&format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN {refused}
+         BEGIN SELECT RAISE(ABORT, 'the log refuses it'); END;"
+    ))
+    .unwrap();
+    let (out, err, ok) = run_rigger_envs(root, &["run"], envs);
+    assert!(!ok, "the refusal ends the driver: {out}\n{err}");
+    assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
+    log.execute_batch("DROP TRIGGER refuse").unwrap();
+    let released = super::fixtures::released_event(rigger::run::HOLD_BY_OPERATOR, 0);
+    seed_on_the_run(root, released);
 }
 
 /// Append a `RunHeld` to `root`'s run that no fold applies, so no read proves the run unheld.

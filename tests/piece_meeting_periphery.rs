@@ -13,15 +13,15 @@
 
 use crate::common;
 use common::cli::{
-    emit_decision, emit_unit_proposed, hold_the_run, init_event_log, install_fake_claude,
-    project_of_agents, read_run_events, rigger_file, run_payloads, run_rigger, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, temp_project, widget_unit, write_scaffold,
-    LiveCall, NO_SPEC_ITEM,
+    answer_given, emit_answers, emit_decision, emit_unit_proposed, hold_the_run, init_event_log,
+    install_fake_claude, project_of_agents, read_run_events, run_payloads, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_until_refused, seed_on_the_run,
+    temp_project, widget_unit, write_scaffold, LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
     a_harm, a_question, claiming, ev_value, git_answer, git_commit_all, git_ok, raising,
-    released_event, served_task, stand_in_launches, temp_git_project_with_commit, wait_until_for,
-    StandInLaunch, NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE, WIDGET_CRITERION,
+    served_task, stand_in_launches, temp_git_project_with_commit, wait_until_for, StandInLaunch,
+    NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE, WIDGET_CRITERION,
 };
 use common::is_running;
 use common::repo::{
@@ -34,9 +34,12 @@ use rigger::conductor::{is_settle_record, unit_branch, unit_of_gate_key, META_WO
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
-use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
+use rigger::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger_conductor::prompt_surface::REVIEW_ANSWER;
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
+use rigger_domain::prompt_surface::fill;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
@@ -110,6 +113,9 @@ struct Play<'a> {
     dies: &'a [(&'a str, &'a [usize])],
     /// Whether every session of a seat ends by itself after each turn.
     ends_each_turn: bool,
+    /// Whether a piece that landed before, `base`, wrote the account of `base.rs`, which `solo` changes too
+    /// and says still holds.
+    confirms: bool,
 }
 
 /// Run `solo` as `play` says.
@@ -134,6 +140,7 @@ fn set_up(play: Play) -> Met {
         is_raced,
         dies,
         ends_each_turn,
+        confirms,
     } = play;
     let lanes = if is_raced { 2 } else { 1 };
     let first_verdict = first_verdict.unwrap_or(verdict);
@@ -141,6 +148,19 @@ fn set_up(play: Play) -> Met {
     let bin = seats.path().join("bin");
     let (hold, held) = (bin.join("hold-mended"), bin.join("held-mended"));
     let (hold, held) = (hold.display(), held.display());
+    let (founds, needs, builds) = match confirms {
+        true => (
+            "  base:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n",
+            "base",
+            format!(
+                "own_account=1; echo more >> base.rs; {}",
+                emit_answers("solo", &answers_in_the_room())
+            ),
+        ),
+        false => ("", "", ":".to_string()),
+    };
+    let founded = json!([{"path": "base.rs", "account": "It keeps the counts."}]);
+    let founded = emit_answers("base", &founded);
     let workflow = format!(
         r#"defaults:
   grounder: nop
@@ -149,7 +169,8 @@ gates:
   ok: {{ run: "true", kind: core }}
   mended: {{ run: "if [ -e change.rs ] && [ -e '{hold}' ]; then echo $$ > '{held}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi; if grep -qs BROKEN change.rs; then echo '{IS_BROKEN}'; exit 1; fi", kind: core }}
 stages:
-  solo:
+{founds}  solo:
+    needs: [{needs}]
     agent: worker
     gates: [ok, mended]
     on_pass: merge
@@ -190,7 +211,8 @@ stages:
         exit 1 ;;
     esac
     case "$RIGGER_SPAWN" in
-{takes_its_turn}    solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs ;;
+{takes_its_turn}    base/implementer#*) own_account=1; echo base > base.rs; {founded} ;;
+    solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs; {builds} ;;
     'solo/adjudicator#0') echo '{first_verdict}' ;;
     solo/adjudicator#*) echo '{verdict}' ;;
     *) exit 1 ;;
@@ -214,18 +236,8 @@ stages:
     let (root, envs) = (met.project.path(), met.envs());
     if refused.is_some() || api_refuses.is_some() {
         let refused = refused.unwrap_or("none");
-        let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
-        log.execute_batch(&format!(
-            "CREATE TRIGGER refuse BEFORE INSERT ON events
-             WHEN NEW.type = '{refused}' OR instr(NEW.meta, '\"{refused}\"')
-             BEGIN SELECT RAISE(ABORT, 'the log refuses it'); END;"
-        ))
-        .unwrap();
-        let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
-        assert!(!ok, "the refusal ends the driver: {out}\n{err}");
-        assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
-        log.execute_batch("DROP TRIGGER refuse").unwrap();
-        seed_on_the_run(root, released_event(HOLD_BY_OPERATOR, 0));
+        let refused = format!("NEW.type = '{refused}' OR instr(NEW.meta, '\"{refused}\"')");
+        run_until_refused(root, &refused, &envs);
         if outage {
             let mark = serde_json::json!({"id": "solo", "status": OUTAGE, "attempt": 0});
             let mark = ev_value(TYPE_UNIT_STATUS, mark);
@@ -411,6 +423,14 @@ impl Met {
     }
 }
 
+/// What the builder of a piece that [`Play::confirms`] answers about the two files it changed.
+fn answers_in_the_room() -> Value {
+    json!([
+        {"path": "feature.rs", "account": "Where the loop ends."},
+        {"path": "base.rs", "holds": true},
+    ])
+}
+
 /// The id of the turn `turn` of `seat` at `attempt`.
 fn turn(seat: &str, attempt: u32, turn: u32) -> String {
     format!("solo/{seat}#{attempt}~turn{turn}")
@@ -549,6 +569,45 @@ fn a_piece_lands_once_its_meeting_settles_or_its_decider_approves_what_is_left()
             status.lines().any(|said| said == line),
             "{name}: {line}\nin:\n{status}"
         );
+    }
+}
+
+/// GIVEN a piece whose builder answered for the two files it changed, saying of one that the account an
+/// earlier piece wrote still holds, WHEN its meeting goes to the decider, THEN every reviewer as it is seated
+/// and the decider are given both answers, and beneath the one that confirms an account that account.
+#[test]
+fn every_seat_and_the_decider_are_given_each_answer_and_the_account_one_confirms() {
+    let met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[HELD])],
+        verdict: APPROVES,
+        confirms: true,
+        ..Play::default()
+    });
+    assert_eq!(
+        (met.landed(), met.charged()),
+        (true, vec![]),
+        "{}",
+        met.output
+    );
+    let holds = [
+        ("path", "base.rs"),
+        ("key", "holds"),
+        ("words", ""),
+        ("account", ""),
+    ];
+    let holds = fill(REVIEW_ANSWER, &holds);
+    let written = answer_given("feature.rs", "Where the loop ends.");
+    let seated = |seat| (seat, critique_stub_given(met.seats.path(), seat, 0));
+    let decides = (
+        "the decider",
+        served_task(&met.launches(), "solo/adjudicator#0"),
+    );
+    for (who, given) in REVIEWERS.map(seated).into_iter().chain([decides]) {
+        assert_eq!(given.matches(&written).count(), 1, "{who}: {given}");
+        let (_, account) = given.split_once(&holds).expect(&given);
+        let account = account.lines().next().unwrap();
+        assert!(account.contains("It keeps the counts."), "{who}: {account}");
     }
 }
 
