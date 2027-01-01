@@ -88,8 +88,8 @@ impl Filter {
 }
 
 /// Which event types a [`EventStore::read_stream_typed`] hands back (spec 101): `Only` the named
-/// types, or every type `Except` the named ones. The store answers either from its type index, so
-/// an event the selection refuses is never materialized.
+/// types, or every type `Except` the named ones. An event the selection refuses is never handed to
+/// the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeSelection<'a> {
     Only(&'a [&'a str]),
@@ -912,8 +912,8 @@ pub trait EventStore: Send + Sync {
     /// `from` [`read_stream`](EventStore::read_stream) takes, so a read from it starts AT that
     /// event: with `RunStarted` it is the newest run's boundary (spec 101).
     ///
-    /// A backend answers from its own index, or by a backward read that stops at the first
-    /// match - never by reading the stream forward, and never by materializing it.
+    /// A backend answers from its own index, which it may bring up to date on the way, or by a
+    /// backward read that stops at the first match - never by materializing the stream.
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error>;
 
     /// Read one stream forward from the event at per-stream revision `from` (**inclusive**),
@@ -921,9 +921,9 @@ pub trait EventStore: Send + Sync {
     /// read is anchored on that EVENT: it hands back the event and everything the log recorded
     /// on this stream after it, which on a well-formed stream is exactly the events at revision
     /// `from` and above; a `from` of 0 (or below) reads from the stream's start, and a `from`
-    /// past the stream's last revision reads nothing. A backend answers the selection from its
-    /// own type index or server-side filter, so a refused event is never materialized for the
-    /// caller.
+    /// past the stream's last revision reads nothing. A backend is free in how it finds the
+    /// admitted events, and never hands a refused one to the caller: whether it opens a refused
+    /// record on the way is the backend's own.
     fn read_stream_typed(
         &self,
         stream: &str,
