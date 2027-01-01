@@ -45,7 +45,7 @@ struct LocalRecord {
     project: String,
     /// Its file held ([`Store::hold_for_a_move`]) until it is marked, or until this is dropped.
     log: Store,
-    archive: Option<Store>,
+    archive: Option<Box<dyn EventStore>>,
     /// Held until the move ends, so no driver of this clone starts on the record meanwhile.
     _step_lock: Option<HeldLock>,
 }
@@ -64,9 +64,8 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
         return Ok(());
     };
     let there = open_server_store(conn).map_err(unchanged)?;
-    let archive = from.archive.as_ref().map(|store| store as &dyn EventStore);
     let moved = finish(
-        record_of(&from.project, &from.log, archive),
+        record_of(&from.project, &from.log, from.archive.as_deref()),
         record_of(&from.project, &there, None),
         |stream, expected, events| there.append_as_recorded(stream, expected, events),
     )
@@ -248,13 +247,12 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
     let archive = match archive_of(&loc.record()) {
         Some(beside) => {
             let path = beside.to_string_lossy();
-            // Judged before the open, which writes to the file.
             let judged = is_the_logs_archive(&loc.record(), &path);
             if let Ok(false) = judged {
                 return Err(archive_not_this_logs(&beside).into());
             }
             // One that cannot be opened says why here; one that opens and was not judged is not copied.
-            let store = open_sqlite_store(&path)?;
+            let store = open_archive(&path, None)?;
             judged.map_err(|(_, e)| e)?;
             Some(store)
         }

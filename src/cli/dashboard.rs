@@ -752,13 +752,14 @@ fn dash_read_runs(
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore| read_runs(store, conductor::STREAM);
     let live = with_project_store(events_db, identity, &sel, None, read)?.unwrap_or_default();
-    let (events, archive) = joined_with_archive(events_db, &sel, live, read);
+    let (events, archive) = joined_with_archive(events_db, &sel, live, None, read);
     Ok(dash::RunsView::of(&events, archive))
 }
 
 /// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
 /// `events_db` under `identity`, joined with those the episode archive beside it holds, as
-/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]).
+/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
+/// of a sealed archive are left unopened.
 fn dash_read_opened_run(
     events_db: &str,
     identity: &str,
@@ -774,7 +775,7 @@ fn dash_read_opened_run(
     })?;
     Ok(found.flatten().map(|(live, place)| {
         let (events, archive) =
-            joined_with_archive(events_db, &sel, live, |store| read(store, &place));
+            joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place));
         OpenedRun {
             events,
             archive,

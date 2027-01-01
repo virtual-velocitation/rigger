@@ -22,7 +22,7 @@ use rigger::driver::cli;
 use rigger::driver::replay::{reclaim_spawn_registered_scratch, ReplayDriver};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::{
-    sqlite::{is_the_logs_archive, PairFile, Store},
+    sqlite::{is_the_logs_archive, open_archive, PairFile, Store},
     Direction, Event, EventStore, ExpectedRevision, Filter, Position,
 };
 use rigger::gate::{
@@ -2862,7 +2862,7 @@ fn with_archived_episodes(
     if live.is_empty() {
         return Ok(live);
     }
-    let joined = joined_with_archive(db, selection, live, |store| {
+    let joined = joined_with_archive(db, selection, live, None, |store| {
         store.read_stream(conductor::STREAM, 0, Direction::Forward)
     });
     match joined {
@@ -2872,8 +2872,8 @@ fn with_archived_episodes(
 }
 
 /// The episode archive beside the log at `db` ([`archive_beside`]), or `None` where no archive file
-/// stands there: asked before any open, since [`open_sqlite_store`] creates a missing file. One that
-/// cannot be looked at is not absent: the open that follows fails and says why.
+/// stands there: asked before any open, which fails on a missing file. One that cannot be looked at is
+/// not absent: the open that follows fails and says why.
 fn archive_of(db: &str) -> Option<PathBuf> {
     let archive = PathBuf::from(archive_beside(db));
     let absent = match std::fs::metadata(&archive) {
@@ -2890,14 +2890,16 @@ fn archive_of(db: &str) -> Option<PathBuf> {
 /// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
 /// there ([`archive_of`]); and with [`Archive::Unreadable`], naming the file and how to read the log
 /// alone, where [`own_archive`] keeps it out or it cannot be read. The read creates no archive and
-/// appends to it nothing; opening an archive file that holds no events table (a move stopped before
-/// its schema committed leaves an empty one) writes that table and its indexes into it. `read` is
-/// handed no [`Namespaced`] view: the archive's rows carry the bare stream name, as the log's rows do
-/// once a namespaced read strips them.
+/// records nothing in one. Where `read` asks for the records of one run, `run` names it, and of a sealed
+/// archive (spec 237) the blocks that hold none of it are left unopened; the records handed over may
+/// still be others' ([`open_archive`]), so `read` picks the run's. `read` is handed no [`Namespaced`]
+/// view: the archive's records carry the bare stream name, as the log's rows do once a namespaced read
+/// strips them.
 fn joined_with_archive(
     db: &str,
     selection: &StoreSelection,
     live: Vec<Event>,
+    run: Option<&str>,
     read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
 ) -> (Vec<Event>, Archive) {
     if !selection.is_sqlite() {
@@ -2906,8 +2908,8 @@ fn joined_with_archive(
     let Some(archive) = archive_of(db) else {
         return (live, Archive::Absent);
     };
-    let archived = own_archive(db, &archive)
-        .and_then(|store| read(&store).map_err(|e| unreadable_archive(&archive, &e)));
+    let archived = own_archive(db, &archive, run)
+        .and_then(|store| read(&*store).map_err(|e| unreadable_archive(&archive, &e)));
     match archived {
         Ok(archived) => (
             runscope::read::merged_by_position(live, archived),
@@ -2917,14 +2919,14 @@ fn joined_with_archive(
     }
 }
 
-/// The episode archive file `archive`, opened, where it is that of the embedded log at `db`; the error is
-/// why rigger keeps it out of what it does (spec 315): the archive is not that log's
-/// ([`is_the_logs_archive`]), it cannot be looked at or opened, or the log is at fault and the two cannot
-/// be checked. The pair is judged before the open, which writes to the file.
-fn own_archive(db: &str, archive: &Path) -> Result<Store, String> {
+/// The episode archive file `archive`, opened to be read for `run` ([`open_archive`]), where it is that
+/// of the embedded log at `db`; the error is why rigger keeps it out of what it does (spec 315): the
+/// archive is not that log's ([`is_the_logs_archive`]), it cannot be looked at or opened, a newer rigger
+/// sealed it, or the log is at fault and the two cannot be checked. The pair is judged before the open.
+fn own_archive(db: &str, archive: &Path, run: Option<&str>) -> Result<Box<dyn EventStore>, String> {
     let path = archive.to_string_lossy();
     match is_the_logs_archive(db, &path) {
-        Ok(true) => open_sqlite_store(&path).map_err(|e| unreadable_archive(archive, &*e)),
+        Ok(true) => open_archive(&path, run).map_err(|e| unreadable_archive(archive, &e)),
         Ok(false) => Err(archive_not_this_logs(archive)),
         Err((PairFile::Archive, e)) => Err(unreadable_archive(archive, &e)),
         Err((PairFile::Log, e)) => Err(format!(
@@ -2949,7 +2951,7 @@ const ARCHIVE_ASIDE: &str = "move it aside with its -wal and -shm to read the lo
 /// ([`own_archive`]'s error). `None` where it is the log's and opens, and where no archive file stands
 /// ([`archive_of`]).
 fn archive_kept_out(db: &str) -> Option<String> {
-    own_archive(db, &archive_of(db)?).err()
+    own_archive(db, &archive_of(db)?, None).err()
 }
 
 /// What rigger says of an episode archive the log beside it did not write.

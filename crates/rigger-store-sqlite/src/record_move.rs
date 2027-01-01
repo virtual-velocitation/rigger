@@ -43,7 +43,8 @@ fn streams_of(project: &str) -> [String; 3] {
 /// once, in the order they were made, the log's copy where both hold a position, as
 /// [`merged_by_position`](run::read::merged_by_position) reads the two whole, each named by the stream
 /// it has in the log. No event of a derived type is among them: the tree derives those again,
-/// and no store takes one. A page of each log is held at a time, never the record.
+/// and no store takes one. A page of each is held at a time, and of a sealed archive (spec 237) the
+/// blocks whose places overlap, never the record.
 pub fn record_of<'a>(
     project: &str,
     log: &'a dyn EventStore,

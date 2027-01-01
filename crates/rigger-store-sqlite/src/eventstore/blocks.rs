@@ -5,27 +5,37 @@
 //!
 //! Every block but the newest of its kind has reached the limit it was sealed under, and is never
 //! written again. [`seal`] takes the newest in while it has not, so the number of blocks and their size
-//! are the same however often a person resets.
+//! are the same however often a person resets. What reads the records through the event interface reads
+//! a sealed file through [`Sealed`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Peekable;
+use std::sync::Mutex;
 use std::vec::IntoIter;
 
 use rigger_domain::eventstore::{
-    from_nanos, to_nanos, Error, Event, Position, Revision, TypeSelection,
+    from_nanos, record_id_of, to_nanos, Appended, Direction, Error, Event, EventBatchSink,
+    EventStore, ExpectedRevision, Filter, GroupHead, Position, Revision, Subscription,
+    TypeSelection, META_GROUP,
 };
+use rigger_domain::questions::question_records_by_type;
 use rigger_domain::run::live::said_run;
+use rigger_domain::run::stamp::Stamp;
 use rigger_domain::spawn::TYPE_SPAWN_REQUESTED;
 use rusqlite::{params, Connection, Row, Transaction};
 
 use super::frame::{framed_long, opened};
-use super::sqlite::be;
+use super::sqlite::{be, holds};
 
 /// The format of the blocks this rigger writes, and the one it reads: a zstd frame over each record's
 /// JSON line ([`encode`]) and, after the line, its data.
 const FORMAT: i64 = 1;
 
 /// The frame is the last column, so a read of the entries alone reads none of it.
+///
+/// A rigger from before the blocks reads the table `events` first, and takes a file without one for an
+/// archive with no record. So `events` is a view of a table that is not there, whose name is what that
+/// rigger's read then fails with. It is not made while the file still holds that table.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS blocks (
   id           INTEGER PRIMARY KEY,
@@ -43,7 +53,11 @@ CREATE TABLE IF NOT EXISTS sealed (
   position INTEGER PRIMARY KEY,
   id       TEXT NOT NULL
 );
+CREATE VIEW IF NOT EXISTS events AS SELECT * FROM \"a newer rigger sealed this file\";
 ";
+
+/// Every type there is.
+const ALL: TypeSelection = TypeSelection::Except(&[]);
 
 /// A block's index entry: what a read picks the block by, and what the block must hold to be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,8 +114,9 @@ fn named_run(record: &Event) -> &str {
     said_run(record).flatten().unwrap_or_default()
 }
 
-/// Whether a record that names the run `named` may be of `run`, any run where that is `None`: only its
-/// place in the log says whose a record that names none is.
+/// Whether a record that names the run `named` may be of `run`, any run where that is `None`. One that
+/// names none may be the project's own or of the run it stands in, which its place in the log says and
+/// no block does: who asked for a run tells them apart.
 fn may_be_of(named: &str, run: Option<&str>) -> bool {
     run.is_none_or(|run| named.is_empty() || named == run)
 }
@@ -259,9 +274,12 @@ impl<'a> Filling<'a> {
 }
 
 /// The entry of every block of the sealed file `archive`, in the order they were written, reading no
-/// block. One of a format this rigger does not know is refused: what its entry says cannot be trusted
-/// either.
+/// block; none where the file holds no table of them, as one does whose first sealing stopped. One of a
+/// format this rigger does not know is refused: what its entry says cannot be trusted either.
 pub fn blocks(archive: &Connection) -> Result<Vec<Block>, Error> {
+    if !holds(archive, "blocks")? {
+        return Ok(Vec::new());
+    }
     let sql = "SELECT id, format, runs, types, first, last, records, bytes_before, bytes_after
                FROM blocks ORDER BY id";
     let mut stmt = archive.prepare(sql).map_err(be)?;
@@ -316,9 +334,9 @@ pub fn records(archive: &Connection, block: &Block) -> Result<Vec<Event>, Error>
 
 /// The sealed records of `run`, and those that name none, or of every run where that is `None`, of
 /// `types`, in log order. It opens the blocks that may hold one ([`Block::may_hold`]) and no other, all
-/// as one state of the file, which `archive` holds.
+/// as one state of the file, which the transaction `archive` is in holds.
 pub fn read(
-    archive: &Transaction,
+    archive: &Connection,
     run: Option<&str>,
     types: TypeSelection,
 ) -> Result<Vec<Event>, Error> {
@@ -331,6 +349,261 @@ pub fn read(
     }
     read.sort_by_key(|record| record.position);
     Ok(read)
+}
+
+/// A sealed file as the event store its records were read from before: each read answers what a store
+/// with a row for each of them does. It takes no record, and every read is of the file as it stood when
+/// this was opened, whatever a reset writes there meanwhile.
+pub(super) struct Sealed {
+    /// In one read transaction, which is over when this is dropped.
+    archive: Mutex<Connection>,
+    /// The run whose records are wanted, with those that name none ([`read`]); `None` for every run.
+    run: Option<String>,
+    /// Where the last page ended, for the next to go on from.
+    paged: Mutex<Option<Walk>>,
+}
+
+impl Sealed {
+    /// The sealed file `archive` is open on, a block of an unknown format refused ([`blocks`]).
+    pub(super) fn of(archive: Connection, run: Option<&str>) -> Result<Self, Error> {
+        archive.execute_batch("BEGIN").map_err(be)?;
+        blocks(&archive)?;
+        Ok(Sealed {
+            archive: Mutex::new(archive),
+            run: run.map(String::from),
+            paged: Mutex::new(None),
+        })
+    }
+
+    /// The records of `types` whose stream `of` admits, in log order.
+    fn read(&self, types: TypeSelection, of: impl Fn(&str) -> bool) -> Result<Vec<Event>, Error> {
+        let mut records = read(&self.archive.lock().unwrap(), self.run.as_deref(), types)?;
+        records.retain(|record| of(&record.stream));
+        Ok(records)
+    }
+
+    fn of_stream(&self, stream: &str, types: TypeSelection) -> Result<Vec<Event>, Error> {
+        self.read(types, |named| named == stream)
+    }
+}
+
+/// Why a sealed file refuses an append, and a subscription, which delivers what is appended.
+fn takes_no_more<T>() -> Result<T, Error> {
+    Err(be("a sealed archive takes no more records"))
+}
+
+/// Whether `filter` admits the stream `stream`.
+fn in_filter(filter: &Filter, stream: &str) -> bool {
+    (filter.stream_prefix.as_ref()).is_none_or(|prefix| stream.starts_with(prefix))
+}
+
+/// `events`, which are in their forward order, in the order `dir` reads them.
+fn directed(mut events: Vec<Event>, dir: Direction) -> Vec<Event> {
+    if matches!(dir, Direction::Backward) {
+        events.reverse();
+    }
+    events
+}
+
+impl EventStore for Sealed {
+    fn append(&self, _: &str, _: ExpectedRevision, _: &[Event]) -> Result<Appended, Error> {
+        takes_no_more()
+    }
+
+    fn read_stream(
+        &self,
+        stream: &str,
+        from: Revision,
+        dir: Direction,
+    ) -> Result<Vec<Event>, Error> {
+        let mut events = self.of_stream(stream, ALL)?;
+        events.retain(|event| event.revision >= from);
+        events.sort_by_key(|event| event.revision);
+        Ok(directed(events, dir))
+    }
+
+    fn read_all(
+        &self,
+        from: Position,
+        dir: Direction,
+        filter: &Filter,
+    ) -> Result<Vec<Event>, Error> {
+        let mut events = self.read(ALL, |stream| in_filter(filter, stream))?;
+        events.retain(|event| event.position > from);
+        Ok(directed(events, dir))
+    }
+
+    /// A page asked from where the last one ended goes on in the blocks that one had open, so a file
+    /// read whole by pages is opened a block at a time and each block once.
+    fn read_all_page(
+        &self,
+        from: Position,
+        filter: &Filter,
+        max: usize,
+    ) -> Result<Vec<Event>, Error> {
+        let archive = self.archive.lock().unwrap();
+        let run = self.run.as_deref();
+        let mut paged = self.paged.lock().unwrap();
+        let mut walk = match paged.take_if(|walk| walk.past == from) {
+            Some(walk) => walk,
+            None => Walk::from(&archive, from, run)?,
+        };
+        let mut page = Vec::new();
+        while page.len() < max {
+            let Some(event) = walk.next(&archive)? else {
+                break;
+            };
+            if may_be_of(named_run(&event), run) && in_filter(filter, &event.stream) {
+                page.push(event);
+            }
+        }
+        *paged = Some(walk);
+        Ok(page)
+    }
+
+    fn log_head(&self) -> Result<Option<Position>, Error> {
+        let blocks = blocks(&self.archive.lock().unwrap())?;
+        Ok(blocks.iter().map(|block| block.last).max())
+    }
+
+    fn subscribe_all(&self, _: Position, _: &Filter) -> Result<Subscription, Error> {
+        takes_no_more()
+    }
+
+    fn subscribe_stream(&self, _: &str, _: Revision) -> Result<Subscription, Error> {
+        takes_no_more()
+    }
+
+    fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
+        let events = self.of_stream(stream, TypeSelection::Only(&[event_type]))?;
+        Ok(events.last().map(|event| event.revision))
+    }
+
+    fn read_stream_typed(
+        &self,
+        stream: &str,
+        from: Revision,
+        selection: TypeSelection,
+    ) -> Result<Vec<Event>, Error> {
+        if from <= 0 {
+            return self.of_stream(stream, selection);
+        }
+        // The event the read starts at may be of a type it does not hand back.
+        let Some(start) = (self.read_stream(stream, from, Direction::Forward)?.first())
+            .map(|event| event.position)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut events = self.of_stream(stream, selection)?;
+        events.retain(|event| event.position >= start);
+        Ok(events)
+    }
+
+    fn read_stream_positions(
+        &self,
+        stream: &str,
+        batch: usize,
+        sink: &mut dyn FnMut(&[Position]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let events = self.of_stream(stream, ALL)?;
+        super::in_batches(events.iter().map(|event| Ok(event.position)), batch, sink)
+    }
+
+    fn read_stream_batched(
+        &self,
+        stream: &str,
+        from: Revision,
+        batch: usize,
+        sink: &mut EventBatchSink,
+    ) -> Result<(), Error> {
+        let Some(head) = (self.of_stream(stream, ALL)?.last()).map(|event| event.position) else {
+            return Ok(());
+        };
+        let events = self.read_stream(stream, from, Direction::Forward)?;
+        super::in_batches(events.into_iter().map(Ok), batch, &mut |events| {
+            sink(events, head)
+        })
+    }
+
+    fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
+        let newest = self.read_group(stream, group, 0)?.pop();
+        Ok(newest.map(|event| GroupHead {
+            position: event.position,
+            type_: event.type_,
+            meta: event.meta,
+        }))
+    }
+
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        let mut events = self.of_stream(stream, ALL)?;
+        events.retain(|event| {
+            event.position > after && event.meta.get(META_GROUP).is_some_and(|of| of == group)
+        });
+        Ok(events)
+    }
+
+    fn read_by_record_id(
+        &self,
+        stream: &str,
+        types: &[&str],
+        id: &str,
+    ) -> Result<Vec<Event>, Error> {
+        let mut events = self.of_stream(stream, TypeSelection::Only(types))?;
+        events.retain(|event| record_id_of(&event.data).as_deref() == Some(id));
+        Ok(events)
+    }
+
+    fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
+        question_records_by_type(self, stream)
+    }
+
+    fn whose(&self) -> Option<&Stamp> {
+        None
+    }
+}
+
+/// A read of a sealed file a record at a time, in log order. It opens a block when it comes to the
+/// block's first record and lets each record go as it hands it over, so it holds no more than the
+/// blocks whose places overlap.
+struct Walk {
+    /// The blocks it has not come to, the next one last.
+    ahead: Vec<Block>,
+    /// What is still to hand over of the blocks it has come to.
+    held: BTreeMap<Position, Event>,
+    /// The place of the last record it handed over, or the one it began past.
+    past: Position,
+}
+
+impl Walk {
+    /// One over every record past `past` in the blocks that may hold one of `run`, where one is given.
+    fn from(archive: &Connection, past: Position, run: Option<&str>) -> Result<Self, Error> {
+        let mut ahead = blocks(archive)?;
+        ahead.retain(|block| block.last > past && block.may_hold(run, ALL));
+        ahead.sort_by_key(|block| std::cmp::Reverse(block.first));
+        Ok(Walk {
+            ahead,
+            held: BTreeMap::new(),
+            past,
+        })
+    }
+
+    fn next(&mut self, archive: &Connection) -> Result<Option<Event>, Error> {
+        let (held, past) = (&mut self.held, self.past);
+        let comes_to = |held: &BTreeMap<Position, Event>, block: &Block| {
+            held.keys().next().is_none_or(|next| block.first < *next)
+        };
+        while let Some(block) = self.ahead.pop_if(|block| comes_to(held, block)) {
+            let to_come = records(archive, &block)?.into_iter();
+            held.extend(
+                to_come
+                    .filter(|event| event.position > past)
+                    .map(|event| (event.position, event)),
+            );
+        }
+        let next = held.pop_first().map(|(_, event)| event);
+        self.past = next.as_ref().map_or(past, |event| event.position);
+        Ok(next)
+    }
 }
 
 /// What a record's line says of it: its position, revision, stream, type, id, valid and recorded time

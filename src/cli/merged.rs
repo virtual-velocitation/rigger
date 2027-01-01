@@ -214,9 +214,10 @@ impl Landings {
         if awaited.is_empty() {
             return Ok(());
         }
-        let (events, archive) = joined_with_archive(&loc.record(), selection, events, |store| {
-            store.read_stream_typed(conductor::STREAM, 0, done)
-        });
+        let (events, archive) =
+            joined_with_archive(&loc.record(), selection, events, None, |store| {
+                store.read_stream_typed(conductor::STREAM, 0, done)
+            });
         if let Archive::Unreadable { reason } = archive {
             return Err(reason.into());
         }

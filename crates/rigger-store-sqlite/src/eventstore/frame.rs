@@ -6,7 +6,7 @@ use std::io::Result;
 use zstd::bulk::Compressor;
 
 /// The largest window a zstd reader takes without being told to, as a power of two: 128 MB.
-const WINDOW_LOG: u32 = 27;
+pub(super) const WINDOW_LOG: u32 = 27;
 
 fn compressor() -> Result<Compressor<'static>> {
     let mut compressor = Compressor::new(3)?;

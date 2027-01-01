@@ -644,15 +644,18 @@ def folded(wanted):
     for event in slice_events(con, stream, lo, hi):
         fold.add(*event)
     con.close()
-    # `rigger reset --runs` moves earlier runs' episodic rows to episodes.db beside the log, under
-    # the bare stream name, so a bounded slice holding one there would be measured short. An open
-    # slice starts at the log's cut, which no move reaches.
+    # `rigger reset --runs` seals earlier runs' episodic rows, all of the run stream, in episodes.db
+    # beside the log, each at its position in the table `sealed` (spec 237); a rigger from before that
+    # left a row for each, under the bare stream name. So a bounded slice holding one there would be
+    # measured short; a file with no table, which a first move stopped early leaves, holds none. An
+    # open slice starts at the log's cut, which no move reaches.
     archive = Path(os.environ["EVALUATE_DB"]).with_name("episodes.db")
     if archive.is_file() and hi is not None:
         moved = open_read_only(archive)
-        found = moved.execute(
-            "SELECT 1 FROM events WHERE stream = 'run' AND position >= ? AND position < ? LIMIT 1",
-            (lo, hi)).fetchone()
+        tables = {name for name, in moved.execute("SELECT name FROM sqlite_master")}
+        records = "sealed WHERE" if "sealed" in tables else "events WHERE stream = 'run' AND"
+        found = tables and moved.execute(
+            f"SELECT 1 FROM {records} position >= ? AND position < ? LIMIT 1", (lo, hi)).fetchone()
         moved.close()
         if found:
             refuse(f"run {run} is archived in {archive}; if another log wrote it, move it aside "

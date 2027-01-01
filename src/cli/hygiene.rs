@@ -1213,8 +1213,9 @@ fn episode_move_refusal(
 }
 
 /// Move the episodic rows of the run stream at the positions `ended`, the ended runs' rows
-/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file, beside it wherever the clone's record is
-/// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
+/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file, beside it wherever the clone's record is,
+/// which seals them, and with them the rows of an archive from before it was sealed, whether or not one
+/// of the log is due ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
 /// reclaim the space the log's file holds free against its size on disk before the move, and
 /// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
 /// reset, naming what it left and that a rerun completes it.
@@ -1483,9 +1484,10 @@ fn reap_project_items(
     let clone = clone_stamp(loc);
     let done = rigger::eventstore::TypeSelection::Only(&runscope::landing::DONE_TYPES);
     let live = the_run_log(store)?;
-    let (mut events, archive) = joined_with_archive(&loc.record(), selection, live, |store| {
-        store.read_stream_typed(conductor::STREAM, 0, done)
-    });
+    let (mut events, archive) =
+        joined_with_archive(&loc.record(), selection, live, None, |store| {
+            store.read_stream_typed(conductor::STREAM, 0, done)
+        });
     if let Archive::Unreadable { reason } = archive {
         refuse(format!("judged no item, since {reason}"));
         return Ok(());
