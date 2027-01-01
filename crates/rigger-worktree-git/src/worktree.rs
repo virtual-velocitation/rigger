@@ -5670,8 +5670,7 @@ pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<
 
 /// The commits of `base`'s first-parent line since commit `met` that took alone what a piece changed
 /// between the commits `from` and `tip`: as it left it, and as each of the `later` pieces left it that
-/// does not hold it so, which is that piece's own change merged onto it. One git cannot merge onto it is
-/// passed over.
+/// rewrote some of it, which is that piece's own change and what it left standing of the earlier ones.
 fn taken_alone(
     dir: &str,
     from: &str,
@@ -5680,22 +5679,51 @@ fn taken_alone(
     met: &str,
     base: &str,
 ) -> Result<Vec<String>, Error> {
-    let change = Work::between(dir, from, tip, Some(from))?;
-    let mut taken = Vec::from_iter(taken_by(dir, &[change], met, base)?);
-    let mut left = tip.to_string();
-    for PieceWork { from: before, tip } in later {
-        let change = Work::between(dir, from, &left, Some(from))?;
-        if before.is_none() || lacking(dir, tip, &[change])?.is_none() {
-            continue;
+    let alone = |changes: &[Change]| -> Result<Option<String>, Error> {
+        let works = (changes.iter()).map(|(from, to)| Work::between(dir, from, to, Some(from)));
+        taken_by(dir, &works.collect::<Result<Vec<_>, _>>()?, met, base)
+    };
+    // The changes that make up the piece's work as it stands.
+    let mut changes = vec![(from.to_string(), tip.to_string())];
+    let mut taken = Vec::from_iter(alone(&changes)?);
+    for PieceWork { from, tip } in later {
+        let Some(from) = from else { continue };
+        let (mut rewritten, mut standing) = (false, Vec::new());
+        for change in changes {
+            let before = left_of(dir, &change, from)?;
+            let rewrote = match &before {
+                Some((from, to)) => {
+                    merged_over(dir, Some(from), to, tip, Conflicts::Kept)?.is_some()
+                }
+                None => false,
+            };
+            if rewrote {
+                standing.extend(left_of(dir, &change, tip)?);
+            } else {
+                standing.push(change);
+            }
+            rewritten |= rewrote;
         }
-        let rewritten = merged_over(dir, before.as_deref(), tip, &left, Conflicts::Kept)?;
-        if let Some(rewritten) = rewritten.filter(|merge| merge.clean) {
-            left = commit_of(dir, &rewritten.tree)?;
-            let change = Work::between(dir, from, &left, Some(from))?;
-            taken.extend(taken_by(dir, &[change], met, base)?);
+        changes = standing;
+        if rewritten {
+            // First, as [`taken_by`] asks no commit made before what the first was made on.
+            changes.insert(0, (from.clone(), tip.clone()));
+            taken.extend(alone(&changes)?);
         }
     }
     Ok(taken)
+}
+
+/// What the second of two commits changed since the first.
+type Change = (String, String);
+
+/// What stands of a change at commit `at`, or `None` where nothing does: what git takes out of `at` as it
+/// undoes the change there, `at`'s side kept where another rewrote it.
+fn left_of(dir: &str, (from, to): &Change, at: &str) -> Result<Option<Change>, Error> {
+    let Some(undone) = merged_over(dir, Some(to), from, at, Conflicts::ToTheBase)? else {
+        return Ok(None);
+    };
+    Ok(Some((commit_of(dir, &undone.tree)?, at.to_string())))
 }
 
 /// The first commit of `base`'s first-parent line that is commit `tip` or holds it in its history, or
