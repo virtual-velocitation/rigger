@@ -15,11 +15,12 @@
 //!      Every other failure (a startup timeout, a pull the runtime refused, a port binding, a
 //!      daemon error, a broken pull on the last attempt) fails the test, and so does every
 //!      failure once DOCKER_HOST names a runtime, since the test gate's container snippet
-//!      exports it exactly when it found one. Both regressions are
-//!      SILENT: a skip turned into a panic reds only on the boxes that lack a runtime, and a
-//!      failure turned into a skip stays green everywhere with the suites unrun, because the
-//!      test runner hides a passing test's stderr. These guards fail at `cargo test` time
-//!      instead.
+//!      exports it exactly when it found one. Both regressions of
+//!      that decision are SILENT: a skip turned into a failure reds only on the boxes that lack a
+//!      runtime, and a failure turned into a skip stays green everywhere with the suites unrun,
+//!      because the test runner hides a passing test's stderr. The tests here drive
+//!      `start_failure` itself, so either one fails at `cargo test` time instead. What the
+//!      fixture then does with a skip is not driven here.
 //!
 //!   2. ONE START AT A TIME ON THE MACHINE. Each start of a container runs in the machine's one turn
 //!      (`in_turn` on the lock file `START_TURN`), whichever clone, gate or test binary asks, and a
