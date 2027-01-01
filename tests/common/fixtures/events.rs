@@ -1853,6 +1853,9 @@ pub fn seed_one_shot_progress(store: &dyn EventStore, current: usize) {
     report("run-c", current);
 }
 
+/// The path each of some files had, and the one it has.
+type Paths = Vec<(&'static str, &'static str)>;
+
 /// What git shows of every run's work on the main line, as a test says it.
 #[derive(Default)]
 pub struct LineSeen {
@@ -1860,6 +1863,8 @@ pub struct LineSeen {
     pub brought: Vec<(&'static str, &'static str)>,
     /// The commits of this repository, each after every one it holds in its history.
     pub history: Vec<&'static str>,
+    /// Those of them that are a run's branch's alone, and none of the main line's own.
+    pub beside: Vec<&'static str>,
     /// The runs whose base git fails on.
     pub fails_on: Vec<&'static str>,
     /// What each step to the writer's tree renamed, the latest first: the piece that landed by it, empty
@@ -1869,10 +1874,10 @@ pub struct LineSeen {
     pub renamed: Vec<Vec<(&'static str, Option<&'static str>)>>,
     /// What commits of the main line changed: each file's path before, empty where it was not renamed, and
     /// after.
-    pub touched: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+    pub touched: Vec<(&'static str, Paths)>,
     /// What was renamed between two commits, each file's path in the one and in the other; git cannot tell of
     /// any other two.
-    pub moved: Vec<([&'static str; 2], Vec<(&'static str, &'static str)>)>,
+    pub moved: Vec<([&'static str; 2], Paths)>,
     /// The commits that changed the file asked about, and whether the main line deleted it.
     pub changed: Vec<&'static str>,
     pub is_gone: bool,
@@ -1933,21 +1938,28 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
 
     fn touched(
         &self,
-        _base: &str,
+        base: &str,
         since: &str,
     ) -> Option<Vec<rigger_domain::run::part_accounts::Touched>> {
         let at = self.history.iter().position(|commit| *commit == since)?;
-        let after = &self.history[at + 1..];
-        let steps = self.touched.iter().filter(|(by, _)| after.contains(by));
+        // A commit of the repository, as a run's branch ends at, or else the main line.
+        let end = self.history.iter().position(|commit| *commit == base);
+        let after = self
+            .history
+            .get(at + 1..end.map_or(self.history.len(), |end| end + 1))?;
+        let its = (after.iter()).filter(|by| end.is_some() || !self.beside.contains(*by));
         let file = |(was, path): &(&str, &str)| {
             let was = Some(was.to_string()).filter(|was| !was.is_empty());
             (was, path.to_string())
         };
-        let step = |(by, files): &(&str, Vec<_>)| rigger_domain::run::part_accounts::Touched {
-            by: by.to_string(),
-            files: files.iter().map(file).collect(),
+        let step = |by: &&str| {
+            let files = self.touched.iter().filter(|(commit, _)| commit == by);
+            rigger_domain::run::part_accounts::Touched {
+                by: by.to_string(),
+                files: files.flat_map(|(_, files)| files).map(file).collect(),
+            }
         };
-        Some(steps.map(step).collect())
+        Some(its.map(step).collect())
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
