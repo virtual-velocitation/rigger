@@ -3,8 +3,9 @@
 //! shapes it leaves where a corner needs one; the built binary's dash is asked for them; and the served
 //! page's own script is run under node, over the stand-in browser of `console_page`, for what a person
 //! reads of a meeting, what the address opens and what stands in its place with none; for the decisions
-//! beside it, each leading to its message and that to the words it was made over; and for the
-//! orchestrators' messages about the spec, sent by the built `rigger say`.
+//! beside it, each leading to its message and that to the words it was made over; for the
+//! orchestrators' messages about the spec, sent by the built `rigger say`; and for what an open room shows
+//! of what is recorded meanwhile, of a read that fails and of an earlier moment.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
@@ -24,6 +25,7 @@ use common::fixtures::{
     ASKS_THE_AUTHOR, NOTHING, REMARK,
 };
 use common::repo::{end_critique_stub_after_each_turn, hold_critique_turns, StubEnds};
+use common::served::{body_of, http_probe};
 use common::workflow_probe::write_workflow;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore, Filter};
@@ -386,7 +388,7 @@ fn two_specs_met_at_once_in_two_clones_are_two_meetings_and_one_met_in_both_is_o
     let (first, second) = (one.path(), two.path());
     let record = rigger_file(first, "events.db");
     write_store_conn(second, &format!("sqlite:{}", record.display()));
-    const OTHER: &str = "specs/10-other.md";
+    const OTHER: &str = ANOTHER;
     std::fs::write(
         second.join(OTHER),
         "# 10 - Another\n\n## Done when\n\n- [ ] it is another\n",
@@ -519,6 +521,27 @@ fn with_no_log_and_with_no_meeting_the_room_says_so_and_makes_no_file() {
         "##
     ));
     drive_page("#/room", "UTC", true, &drive, "a room with no meeting");
+}
+
+/// A LOG THAT IS GONE takes its meetings with it: a dash that has read one tells of none once its file is
+/// removed, and then of what a new one holds and nothing of the old.
+#[test]
+fn a_log_that_is_gone_leaves_nothing_of_it_in_the_room() {
+    let dir = a_meeting_under_way();
+    let root = dir.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let list = || listed(&json_at(&served, ROOM));
+    assert_eq!(list(), pairs(&[(SPEC_REL, "open")]));
+    for file in ["events.db", "events.db-wal", "events.db-shm"] {
+        let path = rigger_file(root, file);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(list(), pairs(&[]), "its file is removed");
+    seed_turn(root, on_another(0), NOTHING);
+    assert_eq!(list(), pairs(&[(ANOTHER, "settled")]), "a new log");
 }
 
 /// A SPEC IS ASKED FOR BY ITS PATH, whatever that path holds, and the page asks as the dash reads: the
@@ -1080,7 +1103,7 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
 /// THE ADDRESS OPENS THE MEETING AND THE MESSAGE. With none named, the meeting the dash answers with is
 /// drawn and takes the address's place, so the room does not leave it; the list leads to each; a message
 /// leads to its own address, which marks it; and a meeting or a message that is not on record is said
-/// not to be. The moment the slider is at stays in each address, and the room says it does not move it.
+/// not to be. The moment the slider is at stays in each address, and each is asked for at it.
 #[test]
 fn a_meeting_and_a_message_each_have_an_address() {
     let message = |at: u64| {
@@ -1099,45 +1122,418 @@ fn a_meeting_and_a_message_each_have_an_address() {
         const last = async function(url, answer){{ await settle(); const asked = askedRoom[askedRoom.length - 1];
           same(asked.url, url, "what is asked"); asked(true, answer); await settle(); }};
         const JAN = "Jan 1, 2026, ";
-        same(askedRoom[1].url, "/api/console/room", "none is named");
-        same(saidBy(["roomToday"]), ["As of today: the time slider does not move the room."], "back in time");
+        same(askedRoom.map(function(asked){{ return asked.url; }}), ["{ROOM}?at=1", "{ROOM}?at=1"], "none is named");
         askedRoom[1](true, ROOM); await settle();
         same([location.hash, replaced], ["#/room/meeting/specs/1-a.md?at=1", ["#/room/meeting/specs/1-a.md?at=1"]], "it is named");
         same(saidBy(["roomSpec", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
         same(meetings(), [["specs/2 b?.md", "Open", "last word " + JAN + "11:29 PM"],
           [">", "specs/1-a.md", "Closed by its author", "last word " + JAN + "11:30 PM"],
           ["specs/3-c.md", "Settled", "last word Dec 31, 2025, 11:30 PM"]], "the list");
-        await last("/api/console/room?spec=specs%2F1-a.md", ROOM);
+        await last("{ROOM}?spec=specs%2F1-a.md&at=1", ROOM);
         same(replaced.length, 1, "a named one stays");
 
         list("roomList")[0].kids[0].click();
-        await last("/api/console/room?spec=specs%2F2%20b%3F.md", OTHER);
+        await last("{ROOM}?spec=specs%2F2%20b%3F.md&at=1", OTHER);
         same([location.hash, drawn()], ["#/room/meeting/specs/2 b%3F.md?at=1", [["lens", "remark", JAN + "11:30 PM", "words 5"]]], "the list leads there");
         const link = function(e){{ return e.tagName === "A" ? e : e.kids.map(link).find(Boolean); }};
         link(list("roomTranscript")[0]).click();
-        await last("/api/console/room?spec=specs%2F2%20b%3F.md", OTHER);
+        await last("{ROOM}?spec=specs%2F2%20b%3F.md&at=1", OTHER);
         same([location.hash, marked()], ["#/room/message/5/specs/2 b%3F.md?at=1", ["true"]], "a message leads to itself");
 
-        location.hash = "#/room/message/4/specs/1-a.md";
-        await last("/api/console/room?spec=specs%2F1-a.md", ROOM);
-        same([marked(), saidBy(["roomSaid", "roomToday"])], [[null, null],
-          ["This meeting holds no message at the address given.", null]], "one it does not hold");
+        location.hash = "#/room/message/4/specs/1-a.md?at=1";
+        await last("{ROOM}?spec=specs%2F1-a.md&at=1", ROOM);
+        same([marked(), saidBy(["roomSaid"])], [[null, null],
+          ["This meeting holds no message at the address given."]], "one it does not hold");
+        location.hash = "#/room/meeting/specs/none.md?at=1";
+        await last("{ROOM}?spec=specs%2Fnone.md&at=1", ABSENT);
+        same(saidBy(["roomSaid"]), ["No meeting on specs/none.md had begun by this moment."], "one not met on by then");
         location.hash = "#/room/meeting/specs/none.md";
-        await last("/api/console/room?spec=specs%2Fnone.md", ABSENT);
+        await last("{ROOM}?spec=specs%2Fnone.md", ABSENT);
         same([saidBy(["roomSpec", "roomStands", "roomSaid"]), drawn()],
           [[null, null, "No meeting on specs/none.md is on record."], []], "a spec never met on");
         same(meetings().length, 3, "the list stands");
         location.hash = "#/room/elsewhere";
-        await last("/api/console/room", ROOM);
+        await last("{ROOM}", ROOM);
         same([location.hash, saidBy(["roomSaid", "roomSpec"])], ["#/room/elsewhere",
           ["This address names no meeting and no message.", null]], "an address of neither");
-        askedRoom.length = 0; tab("room"); await settle();
-        askedRoom[askedRoom.length - 1](false, "the store is <down>"); await settle();
-        same(saidBy(["roomNone", "roomWhole"]), ["The meetings could not be read: the store is <down>", null], "a failure");
         "##
     ));
     let claim = "a meeting and a message each have an address";
     drive_page("#/room?at=1", "UTC", true, &drive, claim);
+}
+
+/// The spec a second meeting is held on.
+const ANOTHER: &str = "specs/10-other.md";
+
+/// The critic's turn `attempt` in a meeting on [`ANOTHER`], which it holds alone.
+fn on_another(attempt: u32) -> SeatTurn<'static> {
+    SeatTurn {
+        spec: ANOTHER,
+        hash: "fedcba9876543210",
+        seats: &["critic"],
+        seat: "critic",
+        attempt,
+    }
+}
+
+/// A project on whose record [`SPEC_REL`] was met on by [`PAIR`], its critic having said [`REMARK`].
+fn a_meeting_under_way() -> tempfile::TempDir {
+    let dir = temp_project();
+    scaffold(dir.path(), PAIR_WORKFLOW);
+    init_event_log(dir.path());
+    seed_turn(dir.path(), of_the_pair("critic", 0), REMARK);
+    dir
+}
+
+/// `drive` over the room opened at the meeting on [`SPEC_REL`], with `URL`, what the page asks of it,
+/// `FIRST`, the answer it has drawn, `last`, which answers the last request with a room, `again`, which lets
+/// the pause after an answer pass and answers what is then asked, and `more`, what the room says of messages
+/// further down.
+fn over_the_meeting(first: &Value, drive: &str) -> String {
+    over_the_room(&format!(
+        r##"
+        const URL = "{ROOM}?spec=" + encodeURIComponent("{SPEC_REL}"), FIRST = {first};
+        const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        const again = async function(answer, what){{ const before = askedRoom.length;
+          same(elapse(), [3000], "how long after an answer, " + what); await settle();
+          same(askedRoom.slice(before).map(function(asked){{ return asked.url; }}), [URL], "what is asked, " + what);
+          await last(answer); }};
+        const more = function(){{ return saidBy(["roomMore"])[0]; }};
+        await last(FIRST);
+        {drive}"##
+    ))
+}
+
+/// WITH THE PAGE OPEN, what other processes record appears with no reload: given the room shown, when a turn,
+/// a decision, a new meeting and last an orchestrator's message about the spec are recorded, each is in the
+/// next answer of the dash that was up before them, which the page asks for by itself. The meeting shown
+/// stays the one shown and what stood keeps its elements. A reader at the last message is kept at the last;
+/// one further up is not moved and is told that there is more, until they reach it.
+#[test]
+fn what_others_record_appears_in_the_open_room_and_moves_no_reader_further_up() {
+    let dir = a_meeting_under_way();
+    let root = dir.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = format!("{ROOM}?spec={}", escaped(SPEC_REL));
+    let read = || json_at(&served, &asked);
+
+    let first = read();
+    seed_turn(root, of_the_pair("builder", 0), ASKS_THE_AUTHOR);
+    let turned = read();
+    emit_decision(root, &deciding("d-1", "it renders once"));
+    let decided = read();
+    seed_turn(root, on_another(0), REMARK);
+    let begun = read();
+    let docs = [(ORCHESTRATOR, "docs")];
+    let sent = say_with(root, &docs, &[], &["spec:9"], "it is read here too");
+    let told_of = read();
+
+    let author = clone_at(root).1;
+    let whole = [
+        turn("critic", "remark", REMARK),
+        turn("builder", "for_the_author", ASKS_THE_AUTHOR),
+        json!({"by": author, "kind": "decision", "id": "d-1", "summary": "it renders once",
+            "request": null, "answers": null, "closes": false,
+            "open": [["critic", REMARK], ["builder", ASKS_THE_AUTHOR]]}),
+        json!({"by": "docs", "kind": "message", "id": sent, "text": "it is read here too",
+            "answers": null}),
+    ];
+    for (room, holds) in [
+        (&first, 1),
+        (&turned, 2),
+        (&decided, 3),
+        (&begun, 3),
+        (&told_of, 4),
+    ] {
+        assert_eq!(told(root, room), whole[..holds]);
+    }
+    let alone = pairs(&[(SPEC_REL, "open")]);
+    let both = pairs(&[(ANOTHER, "open"), (SPEC_REL, "open")]);
+    assert_eq!([listed(&decided), listed(&begun)], [alone, both]);
+
+    let drive = over_the_meeting(
+        &first,
+        &format!(
+            r##"
+            const MORE = "More was said below";
+            const room = document.getElementById("room"), transcript = function(){{ return list("roomTranscript"); }};
+            const end = function(){{ return transcript()[transcript().length - 1]; }};
+            const opening = transcript()[0];
+            const words = function(){{ return drawn().map(function(texts){{ return texts[3]; }}); }};
+            broughtIntoView = null;
+            await again(FIRST, "nothing recorded");
+            same([words(), broughtIntoView, more()], [[{REMARK:?}], null, null], "nothing recorded");
+
+            await again({turned}, "a turn");
+            same(words(), [{REMARK:?}, {ASKS_THE_AUTHOR:?}], "a turn appears");
+            same([broughtIntoView === end(), more()], [true, null], "a reader at the last is kept at the last");
+
+            room.bottom = 500; end().bottom = 501.5; broughtIntoView = null;
+            await again({decided}, "a decision");
+            same(words(), [{REMARK:?}, {ASKS_THE_AUTHOR:?}, "it renders once"], "a decision appears");
+            same(list("roomDecisions").length, 1, "and stands in the list");
+            same([broughtIntoView, more()], [null, MORE], "a reader further up is not moved and is told");
+
+            end().bottom = 900;
+            await again({begun}, "a new meeting");
+            same(meetings().map(function(one){{ return one.slice(0, 2); }}),
+              [["{ANOTHER}", "Open"], [">", "{SPEC_REL}"]], "a new meeting appears and the one shown stays");
+            same([location.hash, words().length, broughtIntoView, more()], ["#/room/meeting/{SPEC_REL}", 3, null, MORE], "where the page is");
+
+            end().bottom = 501; room.fire("scroll");
+            same(more(), null, "the reader has reached the last");
+            end().bottom = 900;
+            await again({told_of}, "a message");
+            same(words()[3], "The seats were not given this.", "a message appears");
+            same([broughtIntoView, more()], [null, MORE], "and the reader is told of it");
+            same(transcript()[0] === opening, true, "what stood is not drawn anew");
+            document.getElementById("roomMore").click();
+            same(broughtIntoView === end(), true, "a click goes to the last");
+
+            end().bottom = 900; list("roomList")[1].kids[0].click(); await settle();
+            same(askedRoom[askedRoom.length - 1].url, "{ROOM}?spec=specs%2F10-other.md", "another meeting is opened");
+            const other = {told_of}; other.meeting.spec = "{ANOTHER}"; other.meeting.entries[3].at += 9;
+            await last(other);
+            same([more(), transcript()[0] === opening], [null, false], "and is drawn from its start, with nothing missed");
+            "##,
+        ),
+    );
+    let claim = "what others record appears in the open room";
+    drive_page(
+        &format!("#/room/meeting/{SPEC_REL}"),
+        "UTC",
+        true,
+        &drive,
+        claim,
+    );
+}
+
+/// A READ THAT FAILS leaves what was drawn and says since when and why: given a turn recorded and then a
+/// record that cannot be read, the dash says why, and its next read that succeeds holds the turn. The page
+/// keeps the transcript, names the first of the reads that failed, and with the next answer says nothing of
+/// them and shows the turn. With nothing drawn yet it says the same of the meetings alone.
+#[test]
+fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_recorded() {
+    let dir = a_meeting_under_way();
+    let root = dir.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let first = json_at(&served, ROOM);
+    seed_turn(root, of_the_pair("builder", 0), NOTHING);
+    write_store_conn(root, "no such store");
+    let failed = http_probe(&served, ROOM).expect("the dash answers");
+    assert!(
+        failed.starts_with("HTTP/1.1 500 "),
+        "the record cannot be read: {failed}"
+    );
+    std::fs::remove_file(rigger_file(root, "store.conn")).unwrap();
+    let next = json_at(&served, ROOM);
+    assert_eq!(
+        told(root, &next),
+        [turn("critic", "remark", REMARK), nothing("builder")]
+    );
+
+    let hash = format!("#/room/meeting/{SPEC_REL}");
+    let drive = over_the_meeting(
+        &first,
+        &format!(
+            r##"
+            const WHY = {why};
+            const fails = async function(at){{ Date.now = function(){{ return at * 1000; }};
+              same(elapse(), [3000], "asked again"); await settle();
+              askedRoom[askedRoom.length - 1](false, WHY); await settle(); }};
+            const stood = drawn();
+            for (const at of [{WHEN}, {WHEN} + 3600]) {{
+              await fails(at);
+              same([drawn(), saidBy(["roomNone", "roomFailed"])], [stood, [null, "The meetings could not be read since " +
+                "Jan 1, 2026, 11:30 PM: " + WHY + ". What is shown was read before."]], "what was drawn stands");
+              same(document.getElementById("roomWhole").hidden, false, "in sight");
+            }}
+            await again({next}, "a read that succeeds");
+            same([drawn().length, saidBy(["roomFailed"])], [2, [null]], "the turn shows and nothing is said");
+            await fails({WHEN} + 7200);
+            same(saidBy(["roomFailed"])[0].slice(0, 59), "The meetings could not be read since Jan 2, 2026, 1:30 AM: ", "a later failure is a new one");
+            "##,
+            why = json!(body_of(&failed)),
+        ),
+    );
+    drive_page(&hash, "UTC", true, &drive, "a read that fails is said");
+
+    let drive = over_the_room(&format!(
+        r##"
+        Date.now = function(){{ return {WHEN} * 1000; }};
+        askedRoom[1](false, "the store is <down>"); await settle();
+        same([saidBy(["roomNone", "roomFailed"]), document.getElementById("roomWhole").hidden], [[null,
+          "The meetings could not be read since Jan 1, 2026, 11:30 PM: the store is <down>."], true], "nothing was drawn");
+        "##
+    ));
+    drive_page("#/room", "UTC", true, &drive, "a first read that fails");
+}
+
+/// AT A MOMENT the dash tells what was recorded by then and nothing later. Given a meeting settled by its
+/// second turn and another begun after it, then at the first turn the room holds that turn and not the
+/// second, the meeting as open, and not the other; at the place before it that turn is still awaited; at the
+/// second the meeting is settled; and before the first request there is none. What is recorded after
+/// changes no answer. A moment that is no number is refused.
+#[test]
+fn at_a_moment_the_room_holds_what_was_recorded_by_then() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    seed_turn(root, of_the_pair("critic", 0), NOTHING);
+    seed_turn(root, of_the_pair("builder", 0), NOTHING);
+    seed_turn(root, on_another(0), REMARK);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let named =
+        |spec: &str, at: u64| json_at(&served, &format!("{ROOM}?spec={}&at={at}", escaped(spec)));
+    let live = json_at(&served, &format!("{ROOM}?spec={}", escaped(SPEC_REL)));
+    let place = |entry: usize| live["meeting"]["entries"][entry]["at"].as_u64().unwrap();
+    let (first, second) = (place(0), place(1));
+
+    let asked = json!({"by": "critic", "kind": "asked"});
+    let by_then = [
+        (first - 1, "open", vec![asked]),
+        (first, "open", vec![nothing("critic")]),
+        (
+            second,
+            "settled",
+            vec![nothing("critic"), nothing("builder"), settled()],
+        ),
+    ];
+    for (at, stands, entries) in &by_then {
+        let room = named(SPEC_REL, *at);
+        assert_eq!(listed(&room), pairs(&[(SPEC_REL, stands)]), "at {at}");
+        assert_eq!(room["meeting"]["stands"], *stands, "at {at}");
+        assert_eq!(told(root, &room), *entries, "at {at}");
+    }
+    let last_by_then = json_at(&served, &format!("{ROOM}?at={second}"));
+    assert_eq!(
+        last_by_then,
+        named(SPEC_REL, second),
+        "the last spoken in by then"
+    );
+    assert_eq!(named(ANOTHER, second)["meeting"], Value::Null, "not begun");
+    let none = json!({"meetings": [], "meeting": null});
+    assert_eq!(named(SPEC_REL, first - 2), none, "before the first request");
+
+    let before = by_then.iter().map(|(at, ..)| named(SPEC_REL, *at));
+    let before: Vec<Value> = before.collect();
+    seed_turn(root, on_another(1), NOTHING);
+    emit_decision(root, &deciding("d-1", "decided later"));
+    for ((at, ..), before) in by_then.iter().zip(before) {
+        assert_eq!(named(SPEC_REL, *at), before, "at {at}, after a later turn");
+    }
+    let refused = http_probe(&served, &format!("{ROOM}?at=noon")).unwrap();
+    assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+}
+
+/// STEPPING BACK WITH THE SLIDER asks for the room at that moment, once, since nothing recorded later
+/// changes it: what lands then asks for nothing and changes nothing shown, and an answer of the present
+/// that comes late is not drawn. While one answer is awaited each further move is one request after it.
+/// Where no meeting had begun the room says so, and back at the last moment it is live again.
+#[test]
+fn the_slider_moves_the_room_and_a_turn_that_lands_then_changes_nothing_shown() {
+    let message = |at: u64| {
+        json!({"at": at, "when": WHEN, "by": "lens", "kind": "turn", "says": "remark",
+            "words": format!("words {at}"), "earlier_text": null, "after_the_end": false})
+    };
+    let room = |entries: Value| {
+        let mut room = a_room(entries);
+        room["meeting"]["spec"] = json!(SPEC_REL);
+        room
+    };
+    let [then, now, later] =
+        [&[1][..], &[1, 4], &[1, 4, 5]].map(|at| room(at.iter().map(|at| message(*at)).collect()));
+    let drive = over_the_meeting(
+        &now,
+        &format!(
+            r##"
+            const THEN = {then}, NONE = {{ meetings: [], meeting: null }};
+            const words = function(){{ return drawn().map(function(texts){{ return texts[3]; }}); }};
+            const urls = function(from){{ return askedRoom.slice(from).map(function(asked){{ return asked.url; }}); }};
+            push("DecisionMade"); await settle();
+            same(urls(2), [], "a record while live asks for nothing at once");
+            same(elapse(), [3000], "live"); await settle();
+            slide(1); await settle();
+            same(urls(2), [URL], "the answer of the present is awaited");
+            await last(FIRST);
+            same([urls(3), words()], [[URL + "&at=1"], ["words 1", "words 4"]], "then the moment is asked for");
+            broughtIntoView = null;
+            await last(THEN);
+            same(words(), ["words 1"], "what was said by then");
+
+            same(elapse(), [3000], "the pause after an answer"); await settle();
+            push("DecisionMade"); await settle();
+            same([urls(4), elapse(), words()], [[], [], ["words 1"]], "nothing is asked and nothing changes");
+
+            slide(2); await settle(); slide(3); slide(4); await settle();
+            same(urls(4), [URL + "&at=2"], "one is under way");
+            await last(THEN);
+            same(urls(5), [URL + "&at=4"], "then one for the last move");
+            slide(0); await settle();
+            askedRoom[5](true, FIRST); await settle();
+            same(words(), ["words 1"], "an answer of a later moment is not drawn");
+            await last(NONE);
+            same([saidBy(["roomNone"]), document.getElementById("roomWhole").hidden],
+              [["No meeting had begun by this moment."], true], "before any meeting");
+            askedRoom.length = 0; key("End"); await settle();
+            same(urls(0), [URL], "live again"); await last(FIRST);
+            same([words(), elapse()], [["words 1", "words 4"], [3000]], "and asked again by itself");
+
+            await settle(); document.getElementById("room").bottom = 500;
+            const further = function(){{ list("roomTranscript").forEach(function(li){{ li.bottom = 900; }}); }};
+            further(); await last({later}); same([more(), words().length], ["More was said below", 3], "a reader further up is told");
+            further(); slide(4); await settle(); await last(FIRST);
+            same([more(), words().length], [null, 2], "and no more once back before it");
+            "##
+        ),
+    );
+    let claim = "the slider moves the room";
+    drive_page(
+        &format!("#/room/meeting/{SPEC_REL}"),
+        "UTC",
+        true,
+        &drive,
+        claim,
+    );
+}
+
+/// AN ADDRESSED MESSAGE is gone to when its address is opened, by load, or by going back to the room, and not
+/// as the room is read again, by itself or once a closed stream is open again, so a reader who has scrolled
+/// away stays there. It stays marked, and keeps its element where a seat asked before it has answered since.
+#[test]
+fn an_addressed_message_is_gone_to_once_and_not_as_the_room_is_read_again() {
+    let message = |at: u64| {
+        json!({"at": at, "when": WHEN, "by": "lens", "kind": "turn", "says": "remark",
+            "words": format!("words {at}"), "earlier_text": null, "after_the_end": false})
+    };
+    let asked = json!({"at": 2, "when": WHEN, "by": "critic", "kind": "asked"});
+    let one = a_room(json!([asked, message(3), message(9)]));
+    let two = a_room(json!([message(3), message(9), message(12)]));
+    let drive = over_the_room(&format!(
+        r##"
+        const ONE = {one}, TWO = {two};
+        const room = document.getElementById("room"); room.bottom = 500;
+        const last = async function(answer){{ await settle(); askedRoom[askedRoom.length - 1](true, answer); await settle();
+          list("roomTranscript").forEach(function(li){{ li.bottom = 900; }}); }};
+        const marked = function(){{ return list("roomTranscript").filter(function(li){{ return li.getAttribute("aria-current"); }}); }};
+        const went = function(want, when){{ same(broughtIntoView && texts(broughtIntoView)[3], want, "gone to, " + when);
+          broughtIntoView = null; same(marked().map(texts).map(function(texts){{ return texts[3]; }}), ["words 3"], "marked, " + when); }};
+        await last(ONE); went("words 3", "at the load"); const li = marked()[0];
+        same(elapse(), [3000], "asked again"); await last(TWO); went(null, "read again");
+        same([marked()[0] === li, drawn().length], [true, 3], "what stood keeps its element");
+        source.readyState = EventSource.CLOSED; const before = askedRoom.length; source.onerror(); await settle();
+        same(askedRoom.length, before + 1, "asked once the stream is open again");
+        await last(ONE); went(null, "the stream open again");
+        tab("plan"); await settle(); location.hash = "#/room/message/3/specs/1-a.md";
+        await last(ONE); went("words 3", "back from another view");
+        "##
+    ));
+    let claim = "an addressed message is gone to once";
+    drive_page("#/room/message/3/specs/1-a.md", "UTC", true, &drive, claim);
 }
 
 /// AN ANSWER NAMES ITS MEETING IN THE ADDRESS THAT NAMED NONE, and nowhere else: one that comes before

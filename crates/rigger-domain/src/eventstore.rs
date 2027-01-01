@@ -1451,7 +1451,7 @@ impl Watch {
 #[cfg(test)]
 mod watch_tests {
     use super::*;
-    use crate::event_fixtures::{ev_value, HandBuiltLog};
+    use crate::event_fixtures::{ev_value, CountedRead, HandBuiltLog, ReadCountingStore};
 
     /// A LOOK SAYS WHETHER ITS TYPE HAS GROWN on the stream since the last: a first look at a stream that
     /// holds one says so, one at a stream that holds none does not, and an event of another type moves
@@ -1479,5 +1479,55 @@ mod watch_tests {
         }
         let first = Watch::default().moved(&log(&["Mine"]), "run", "Mine");
         assert!(first.unwrap(), "a first look at a stream that holds one");
+    }
+
+    /// WHAT WAS READ IS KEPT, and each asking reads what follows it and no more: none where no event of its
+    /// types was recorded since. One that fails, at a look or at the read, keeps what was there, and the next
+    /// reads what it missed.
+    #[test]
+    fn each_asking_reads_what_was_recorded_since_and_a_failed_one_loses_nothing() {
+        let log = |types: &[&str]| {
+            let events = types
+                .iter()
+                .map(|type_| ev_value(type_, serde_json::json!({})));
+            HandBuiltLog::new("run", events.collect())
+        };
+        let mut kept = Kept::new("run", &["A", "B"]);
+        // (the log, the calls answered before one fails, the places kept, what was read: from, how many)
+        type Row<'a> = (
+            &'a [&'a str],
+            usize,
+            &'a [Position],
+            Option<(Revision, usize)>,
+        );
+        let askings: [Row; 8] = [
+            (&[], 3, &[], None),
+            (&["C"], 3, &[], None),
+            (&["C", "A", "B"], 3, &[2, 3], Some((0, 2))),
+            (&["C", "A", "B"], 3, &[2, 3], None),
+            (&["C", "A", "B", "C"], 3, &[2, 3], None),
+            (&["C", "A", "B", "C", "A"], 1, &[2, 3], None),
+            (&["C", "A", "B", "C", "A"], 2, &[2, 3], Some((3, 0))),
+            (
+                &["C", "A", "B", "C", "A", "B"],
+                3,
+                &[2, 3, 5, 6],
+                Some((3, 2)),
+            ),
+        ];
+        for (n, (types, answered, places, read)) in askings.into_iter().enumerate() {
+            let log = log(types);
+            let store = ReadCountingStore::new(&log).capped(answered);
+            assert_eq!(kept.read(&store).is_ok(), answered == 3, "asking {n}");
+            let held: Vec<Position> = kept.events().iter().map(|e| e.position).collect();
+            assert_eq!(held, places, "asking {n}");
+            let reads = store.reads().into_iter().find_map(|read| match read {
+                CountedRead::Typed {
+                    from, materialized, ..
+                } => Some((from, materialized)),
+                _ => None,
+            });
+            assert_eq!(reads, read, "asking {n}");
+        }
     }
 }

@@ -1718,7 +1718,9 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
-    use crate::event_fixtures::{at, ev_at, ev_value, HandBuiltLog};
+    use crate::event_fixtures::{
+        at, ev_at, ev_value, CountedRead, HandBuiltLog, ReadCountingStore,
+    };
     use crate::messages::{tests::said_by, Act, Agent, Passed};
     use crate::run::live::Piece;
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
@@ -4408,11 +4410,13 @@ mod tests {
         for (case, log, shown) in rows {
             let log = HandBuiltLog::new(crate::run::STREAM, log.concat());
             let alone = MeetingRecord::read(&log, &log, SPEC, root).unwrap();
-            let each = MeetingRecord::read_each(&log, &log, root).unwrap();
-            for record in [&alone, &each[0]] {
-                let entries = record.transcript().into_iter();
-                let messages = entries.filter(|e| matches!(e.of, EntryOf::Message { .. }));
-                let lines: Vec<String> = messages.map(|entry| as_a_line(&entry)).collect();
+            let mut each = Meetings::default();
+            let each = each.read(&log, &log, root).unwrap();
+            for entries in [alone.transcript(), each[0].entries.clone()] {
+                let messages = entries
+                    .iter()
+                    .filter(|e| matches!(e.of, EntryOf::Message { .. }));
+                let lines: Vec<String> = messages.map(as_a_line).collect();
                 assert_eq!(lines, shown, "{case}");
             }
         }
@@ -4485,20 +4489,217 @@ mod tests {
             .concat(),
         );
         let root = Path::new("/work/repo");
-        let each = MeetingRecord::read_each(&log, &log, root).unwrap();
-        let read: Vec<_> = each.iter().map(|meeting| meeting.spec()).collect();
+        let mut each = Meetings::default();
+        let each = each.read(&log, &log, root).unwrap();
+        let read: Vec<_> = each.iter().map(MeetingShown::spec).collect();
         assert_eq!(read, [SPEC, Y]);
-        for meeting in &each {
-            let alone = MeetingRecord::read(&log, &log, meeting.spec(), root).unwrap();
+        for meeting in each {
             let of = meeting.spec();
-            assert_eq!(meeting.transcript(), alone.transcript(), "{of}");
-            assert_eq!(meeting.standing(), alone.standing(), "{of}");
-            let next = |of: &MeetingRecord| of.next_attempt(HASH, "critic").unwrap();
-            assert_eq!(next(meeting), 2, "{of}");
-            assert_eq!(next(&alone), 2, "{of}");
+            let alone = MeetingRecord::read(&log, &log, of, root).unwrap();
+            assert_eq!(meeting.entries, alone.transcript(), "{of}");
+            assert_eq!(Some(&meeting.stands), alone.standing().as_ref(), "{of}");
         }
-        let ids = |of: &MeetingRecord| of.transcript().iter().map(as_a_line).collect::<Vec<_>>();
-        assert_eq!(ids(&each[1])[0], "3 ? decision d-y: s");
-        assert_eq!(ids(&each[1]).last().unwrap(), "12 settled");
+        let lines: Vec<String> = each[1].entries.iter().map(as_a_line).collect();
+        assert_eq!(lines[0], "3 ? decision d-y: s");
+        assert_eq!(lines.last().unwrap(), "12 settled");
+    }
+
+    /// What `meetings` show, each as its spec, whether its text is still open and its entries as lines.
+    fn shown(meetings: &[MeetingShown]) -> Vec<(String, bool, Vec<String>)> {
+        let one = |meeting: &MeetingShown| {
+            let lines = meeting.entries.iter().map(as_a_line).collect();
+            (meeting.spec().to_string(), meeting.stands.is_owing(), lines)
+        };
+        meetings.iter().map(one).collect()
+    }
+
+    /// What is recorded in turn of two meetings, and of much that neither shows, each with whether the
+    /// meetings are read again for it: whether it is a turn of a seat, or a record an open meeting shows or
+    /// one that changes what it shows.
+    fn recorded_in_turn() -> Vec<(&'static str, Event, bool)> {
+        const Y: &str = "specs/7-y.md";
+        let turn = |hash, seat, n| turn_spawn_id(hash, seat, n);
+        let (x0, x1) = (turn(HASH, "critic", 0), turn(OTHER_TEXT, "critic", 0));
+        let y0 = turn("00000000000000aa", "critic", 0);
+        let said = |act, about: &[&str], text| said_by(None, act, None, about, text);
+        let ask = said(Act::Asks, &["spec:7"], "ask");
+        let asked = messages::message(&ask).unwrap().id;
+        let agents = || by_a_spawn(ruled(asking_about("q-2", SPEC)));
+        vec![
+            (
+                "a decision before any meeting",
+                ruling("d-0", SPEC, &[]),
+                false,
+            ),
+            ("a request", starting(&x0, SPEC, &["critic"]), true),
+            ("a turn", saying(&x0, REMARK), true),
+            (
+                "one about something else",
+                ruling("d-1", "specs/z.md", &[]),
+                false,
+            ),
+            (
+                "an agent's that governs the spec",
+                by_a_spawn(ruling("d-2", SPEC, &[])),
+                false,
+            ),
+            ("a decision", ruling("d-3", "./specs/x.md", &[]), true),
+            (
+                "a question about it",
+                ruled(asking_about("q-1", SPEC)),
+                true,
+            ),
+            ("an agent's question about it", agents(), true),
+            ("its answer", ruled(answering("a-1", "q-1", "go on")), true),
+            (
+                "a question about another",
+                ruled(asking_about("q-3", Y)),
+                false,
+            ),
+            (
+                "its answer, met on by nobody",
+                ruled(answering("a-3", "q-3", "go on")),
+                false,
+            ),
+            (
+                "a question restated about another",
+                ruled(asking_about("q-2", Y)),
+                true,
+            ),
+            (
+                "a message about a spec not met on",
+                said(Act::Tells, &["spec:7"], "early"),
+                false,
+            ),
+            ("another meeting", starting(&y0, Y, &["critic"]), true),
+            (
+                "a message with no label",
+                said(Act::Tells, &[], "nothing"),
+                false,
+            ),
+            ("a message about it", ask, true),
+            (
+                "an answer to that",
+                said(Act::Answers(asked), &[], "yes"),
+                true,
+            ),
+            (
+                "a close",
+                ruling("close", SPEC, &[&critique_unit(HASH)]),
+                true,
+            ),
+            ("a decision after the end", ruling("d-4", SPEC, &[]), false),
+            (
+                "a question after the end",
+                ruled(asking_about("q-4", SPEC)),
+                false,
+            ),
+            (
+                "its answer after the end",
+                ruled(answering("a-4", "q-4", "go on")),
+                false,
+            ),
+            (
+                "a turn that opens it again",
+                starting(&x1, SPEC, &["critic"]),
+                true,
+            ),
+            ("a turn that settles it", saying(&x1, NOTHING), true),
+            ("the other's", saying(&y0, NOTHING), true),
+            (
+                "a message after that end",
+                said(Act::Tells, &["spec:7"], "late"),
+                false,
+            ),
+        ]
+    }
+
+    /// ASKED AGAIN AND AGAIN, the meetings held show after each record what a first reading of the whole
+    /// record shows, and are read again only for what an open one shows. An asking looks up the newest of
+    /// each type and reads the one record that is new, and nothing where there is none: no turn is read for a
+    /// decision. At each place by then they show what a reading of the record as it stood there did.
+    #[test]
+    fn each_asking_reads_what_is_new_and_shows_what_a_first_reading_would() {
+        let root = Path::new("/work/repo");
+        let (cases, events): (Vec<_>, Vec<Event>) = (recorded_in_turn().into_iter())
+            .map(|(case, event, is_read)| ((case, is_read), event))
+            .unzip();
+        let mut meetings = Meetings::default();
+        let mut stood: Vec<Vec<(String, bool, Vec<String>)>> = vec![Vec::new()];
+        for (n, (case, is_read)) in (1..).zip(cases) {
+            let log = HandBuiltLog::new(crate::run::STREAM, events[..n].to_vec());
+            let before = meetings.shown.as_ptr();
+            let store = ReadCountingStore::new(&log);
+            meetings.read(&store, &store, root).unwrap();
+            let is_anew = !std::ptr::eq(before, meetings.shown.as_ptr());
+            assert_eq!(
+                is_anew, is_read,
+                "{case}: whether the meetings are read again"
+            );
+            let is_spawn = events[n - 1].type_ != TYPE_DECISION_MADE;
+            let read: Vec<_> = (store.reads().into_iter())
+                .filter_map(|read| match read {
+                    CountedRead::Typed {
+                        types,
+                        materialized,
+                        ..
+                    } => Some((
+                        types.contains(&TYPE_DECISION_MADE.to_string()),
+                        materialized,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(read, [(!is_spawn, 1)], "{case}: what is read");
+
+            let store = ReadCountingStore::new(&log);
+            let again = shown(meetings.read(&store, &store, root).unwrap());
+            let looked = |read: &CountedRead| matches!(read, CountedRead::LastPosition { .. });
+            assert_eq!(store.reads().len(), 3, "{case}: nothing is new");
+            assert!(store.reads().iter().all(looked), "{case}: nothing is new");
+            let mut first = Meetings::default();
+            let first = shown(first.read(&log, &log, root).unwrap());
+            assert_eq!(again, first, "{case}");
+            stood.push(first);
+
+            for (at, then) in (0..).zip(&stood) {
+                assert_eq!(
+                    &shown(&meetings.at(at)),
+                    then,
+                    "{case}: as it stood at {at}"
+                );
+            }
+        }
+    }
+
+    /// A READ THAT FAILS, at whichever of its calls, loses nothing: what was shown is kept, and the next asking
+    /// shows the turn and the decision recorded before it failed.
+    #[test]
+    fn a_read_that_fails_keeps_what_was_shown_and_the_next_shows_all() {
+        let root = Path::new("/work/repo");
+        let id = turn_spawn_id(HASH, "critic", 0);
+        let events = [
+            starting(&id, SPEC, &["critic"]),
+            saying(&id, REMARK),
+            ruling("d-1", SPEC, &[]),
+        ];
+        let log = |n: usize| HandBuiltLog::new(crate::run::STREAM, events[..n].to_vec());
+        let (one, all) = (log(1), log(3));
+        let asked = ["1 critic asked, no answer yet"];
+        let whole = ["2 critic Remark: ", "3 ? decision d-1: s"];
+        let lines = |meetings: &[MeetingShown]| shown(meetings).remove(0).2;
+        for calls in 0..5 {
+            let mut meetings = Meetings::default();
+            assert_eq!(lines(meetings.read(&one, &one, root).unwrap()), asked);
+            let store = ReadCountingStore::new(&all).capped(calls);
+            assert!(meetings.read(&store, &store, root).is_err(), "call {calls}");
+            assert_eq!(lines(&meetings.shown), asked, "after call {calls} failed");
+            let read = lines(meetings.read(&all, &all, root).unwrap());
+            assert_eq!(
+                read,
+                [&format!("{}{REMARK}", whole[0]), whole[1]],
+                "{calls}"
+            );
+        }
     }
 }

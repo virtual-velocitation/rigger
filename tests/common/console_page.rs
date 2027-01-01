@@ -222,7 +222,8 @@ fn page_elements(page: &str) -> Value {
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
-/// sets to null to stand for a reader who has scrolled away.
+/// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
+/// its lower edge stands on the screen, 0 until then.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
@@ -246,14 +247,20 @@ El.prototype = {
   open: false,
   showModal: function(){ if (this.open) throw new Error("the dialog is open"); this.open = true; },
   close: function(){ this.open = false; },
-  appendChild: function(c){ this.kids.push(c); return c; },
+  appendChild: function(c){ this.kids.push(c); c.parent = this; return c; },
   prepend: function(c){ c.remove(); this.kids.unshift(c); c.parent = this; },
   remove: function(){ const self = this, from = this.parent; this.parent = null;
     if (from) from.kids = from.kids.filter(function(k){ return k !== self; }); },
+  insertBefore: function(c, at){ c.remove(); const n = at ? this.kids.indexOf(at) : this.kids.length;
+    this.kids.splice(n, 0, c); c.parent = this; return c; },
+  get isConnected(){ return this.parent ? this.parent.isConnected : __ALL.includes(this); },
+  get children(){ return this.kids; },
   replaceChildren: function(){ this.kids = Array.from(arguments); this.said = ""; },
   querySelectorAll: function(){ return []; },
   focus: function(){},
   scrollIntoView: function(){ broughtIntoView = this; },
+  getBoundingClientRect: function(){ return { bottom: this.bottom || 0 }; },
+  get lastElementChild(){ return this.kids[this.kids.length - 1] || null; },
   get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
   set textContent(v){ this.said = String(v); this.kids = []; },
   set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
