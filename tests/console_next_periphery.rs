@@ -297,6 +297,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let brief = json!({
         "latest": true,
         "archive": {"state": "absent"},
+        "plan": "recorded",
         "no_clones_current": false,
         "run": short_run_id(&id),
         "name": "views",

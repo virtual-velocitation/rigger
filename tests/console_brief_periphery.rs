@@ -22,6 +22,7 @@ use rigger::ledger::{
     TYPE_DAG_RECORDED, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };
+use rigger::retention::EPISODIC_TYPES;
 use rigger::run::landing::{entry, Landed};
 use rigger::run::list::Archive;
 use rigger::run::opened::{find_run, OpenedRun};
@@ -30,6 +31,7 @@ use rigger::run::{
     carrying_workflow, RunHeld, RunReleased, RunStarted, META_DEFINITION, TYPE_RUN_RELEASED,
 };
 use rigger::spawn::{SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger_domain::agent::TYPE_UNIT_PROPOSED;
 use serde_json::{json, Value};
 
 /// The route the page asks for the brief of a run, the run named by `id`.
@@ -207,6 +209,7 @@ fn told(but: Value) -> Value {
     let mut told = json!({
         "latest": true,
         "archive": {"state": "read"},
+        "plan": "recorded",
         "no_clones_current": false,
         "run": SHORT,
         "name": "9-views",
@@ -644,6 +647,120 @@ fn the_brief_says_of_an_unfinished_run_that_it_is_no_clones_current_one() {
             answer["archive"] = said;
             assert_eq!(brief_of(records.clone(), gone, archive), answer, "{case}");
         }
+    }
+}
+
+/// WITH NO PLAN TO READ A RUN IS NOT CALLED DONE: given a run whose every started unit landed, when its
+/// plan does not decode, went with the records `rigger reset --runs` moved to an archive that is not
+/// there or cannot be read, or was never recorded, then its brief says what stands of the plan, as its
+/// account does, and neither that it is done nor how many pieces landed of how many, and an earlier run
+/// is still no clone's current one. The same records with the archive read say how it was left. Where a
+/// run recorded its proposals alone they are its plan, and it is done once they all landed.
+#[test]
+fn the_brief_calls_no_run_done_whose_plan_cannot_be_read() {
+    let left = || planned(vec![(40, landed("a")), (50, held())]);
+    let swept = || {
+        let mut log = left();
+        log.retain(|(_, event)| !EPISODIC_TYPES.contains(&event.type_.as_str()));
+        log
+    };
+    let replaced = |log: Records| {
+        let later = start("run-later", OURS, "specs/10-more.md", "");
+        [log, vec![(60, later)]].concat()
+    };
+    let mut garbled = planned(vec![(40, landed("a"))]);
+    garbled[1].1.data = b"{".to_vec();
+    let no_plan = |units: &[&str], landings: &[&str]| {
+        let proposed = |unit: &&str| (10, of_unit(TYPE_UNIT_PROPOSED, unit));
+        let landed = |unit: &&str| (40, landed(unit));
+        let proposals = units.iter().map(proposed);
+        let start = vec![(0, our_start())];
+        [
+            start,
+            proposals.chain(landings.iter().map(landed)).collect(),
+        ]
+        .concat()
+    };
+    let unreadable = || Archive::Unreadable {
+        reason: "no such file".to_string(),
+    };
+    // What is told of a run of which `a` landed and nothing more is known.
+    let of_a = |but: Value| {
+        let mut told = told(json!({
+            "at": FROM + 40, "elapsed_s": 40, "tally": null,
+            "pieces": [integrated("a")], "next": only(json!([])),
+        }));
+        for (key, value) in but.as_object().unwrap() {
+            told[key] = value.clone();
+        }
+        told
+    };
+    // (the case, the log, what stands of the archive, what the dash answers)
+    let rows = [
+        (
+            "its plan does not decode",
+            garbled,
+            Archive::Read,
+            of_a(json!({"plan": "unreadable", "unread": 1})),
+        ),
+        (
+            "an earlier run, all its records read",
+            replaced(left()),
+            Archive::Read,
+            of_a(json!({
+                "latest": false, "no_clones_current": true,
+                "at": FROM + 50, "elapsed_s": 50, "tally": {"landed": 1, "planned": 3},
+                "pieces": [integrated("a"), not_started("b"), not_started("c")],
+                "next": only(json!([{"state": "held", "by": "operator"}])),
+            })),
+        ),
+        (
+            "an earlier run, its plan in an archive that cannot be read",
+            replaced(swept()),
+            unreadable(),
+            of_a(json!({
+                "latest": false, "no_clones_current": true, "plan": "unreadable",
+                "archive": {"state": "unreadable", "reason": "no such file"},
+            })),
+        ),
+        (
+            "an earlier run, its plan in an archive that is gone",
+            replaced(swept()),
+            Archive::Absent,
+            of_a(json!({
+                "latest": false, "no_clones_current": true, "plan": "not-recorded",
+                "archive": {"state": "absent"},
+            })),
+        ),
+        (
+            "no plan and no proposal recorded",
+            no_plan(&[], &["a"]),
+            Archive::Read,
+            of_a(json!({"plan": "not-recorded"})),
+        ),
+        (
+            "proposals alone, one of them landed",
+            no_plan(&["a", "b"], &["a"]),
+            Archive::Read,
+            of_a(json!({
+                "tally": {"landed": 1, "planned": 2},
+                "pieces": [integrated("a"), not_started("b")],
+                "next": next(json!([ready("b")]), Some(0)),
+            })),
+        ),
+        (
+            "proposals alone, all of them landed",
+            no_plan(&["a", "b"], &["a", "b"]),
+            Archive::Read,
+            of_a(json!({
+                "tally": {"landed": 2, "planned": 2},
+                "pieces": [integrated("a"), integrated("b")],
+                "next": only(json!([{"state": "done"}])),
+            })),
+        ),
+    ];
+    for (case, records, archive, answer) in rows {
+        assert_eq!(brief_of(records, "", archive), answer, "{case}");
     }
 }
 
