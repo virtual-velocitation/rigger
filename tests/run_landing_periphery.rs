@@ -11,11 +11,11 @@
 
 use crate::common;
 use common::cli::{
-    clone_at, current_run_id_of, fake_claude_env, install_fake_claude, landed_as, lines_of,
-    path_without, pin_identity, project_on_main as project, read_run_events, rigger_command,
+    clone_at, clone_beside, current_run_id_of, fake_claude_env, install_fake_claude, landed_as,
+    lines_of, path_without, project_on_main as project, read_run_events, rigger_command,
     rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity, served_state,
-    spawn_streaming_watch, squash, stamps, this_host, with_run_store, work_on, write_spec_project,
-    write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    spawn_streaming_watch, squash, stamps, this_host, two_clones, with_run_store, work_on,
+    write_spec_project, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
@@ -644,27 +644,6 @@ fn pieces_that_ran_side_by_side_are_each_named_after_a_reset() {
         let at = git_out(root, &["rev-parse", "trunk"]);
         assert_eq!(brought(root), (at, named), "{case}");
     }
-}
-
-/// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
-fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
-    let (dir, start) = project();
-    pin_identity(dir.path(), "one-project");
-    let beside = clone_beside(dir.path());
-    (dir, start, beside)
-}
-
-/// A directory holding a clone, `ran`, of the project at `root`, on the same record.
-fn clone_beside(root: &Path) -> tempfile::TempDir {
-    let beside = tempfile::tempdir().unwrap();
-    let from = root.to_str().unwrap();
-    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
-    let ran = beside.path().join("ran");
-    std::fs::create_dir_all(ran.join(".rigger")).unwrap();
-    pin_identity(&ran, &run_stream_identity(root));
-    let record = rigger_file(root, "events.db");
-    write_store_conn(&ran, &format!("sqlite:{}", record.display()));
-    beside
 }
 
 /// `run`, each record stamped as made by the run, clone, host and person `whose` names.

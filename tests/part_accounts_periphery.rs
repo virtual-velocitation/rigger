@@ -8,10 +8,12 @@
 use crate::common;
 use common::cli::{
     append_whole_events, handed, landed_as, project_of_agents, project_on_main, read_run_events,
-    run_on_arms, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash, work_on, NO_SPEC_ITEM,
+    rigger_command, run_on_arms, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash,
+    two_clones, work_on, NO_SPEC_ITEM,
 };
 use common::fixtures::{
-    ev_value, git_answer, git_ok_with_identity, git_out, piece_account, stamped,
+    ev_value, git_answer, git_ok_with_identity, git_out, linked_worktree, piece_account, stamped,
+    write_file,
 };
 use common::mcp::McpSession;
 
@@ -91,11 +93,16 @@ impl<'p> Run<'p> {
 
     /// The writer `spawn` records its piece's account with `files`, and the record that is.
     fn tells(&self, spawn: &str, files: Value) -> Event {
+        self.tells_in(self.root, spawn, files)
+    }
+
+    /// The same, recorded in the tree or the clone at `tree`.
+    fn tells_in(&self, tree: &Path, spawn: &str, files: Value) -> Event {
         let mut account = piece_account(unit_of(spawn).unwrap(), "It works now.", "");
         account["account"]["files"] = files;
         let envs = handed(self.whose(), spawn);
         let emit = ["emit", TYPE_DECISION_MADE, &account.to_string()];
-        run_rigger_envs_ok(self.root, &emit, &envs);
+        run_rigger_envs_ok(tree, &emit, &envs);
         read_run_events(self.root).pop().unwrap()
     }
 
@@ -488,6 +495,170 @@ fn of_two_runs_the_later_on_the_main_line_stands_whichever_started_first() {
     }
 }
 
+/// GIVEN a file with an account on the main line and a run two of whose pieces each wrote it and its
+/// account anew, the second over the first's very line, WHEN the run reaches the main line by a squash, by
+/// one for each piece, by a merge commit or by a fast-forward, which then rewrites the file, and no watch
+/// looks, THEN the second's account stands, the others read as replaced, and the first's of another file
+/// stands too.
+#[test]
+fn an_account_stands_however_its_work_reached_the_main_line() {
+    const REWRITTEN: &str = "rates.dat";
+    const KEPT: &str = "data/u.dat";
+    for way in ["a squash", "a squash a piece", "a merge", "a fast-forward"] {
+        let (dir, _) = project_on_main();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            git_ok_with_identity(root, args);
+        };
+        let writes = |text: &str| {
+            write_file(&root.join(REWRITTEN), text.as_bytes());
+            git(&["add", REWRITTEN]);
+            git(&["commit", "-q", "-m", text]);
+            git_out(root, &["rev-parse", "HEAD"])
+        };
+        let of_it = |words: &str| json!({"path": REWRITTEN, "account": words});
+        let before = Run::of(root, "before");
+        let first = before.builds("u", json!([of_it("As it was.")]));
+        before.reaches_main();
+
+        let run = Run::of(root, "r");
+        git(&["branch", &run.item()]);
+        let lands = |unit: &str, files: Value| {
+            let writer = format!("{unit}/implementer#0");
+            let told = run.tells(&writer, files);
+            run.hands_back(&writer);
+            run.is_approved(&writer);
+            let made_on = git_out(root, &["rev-parse", &run.item()]);
+            git(&["checkout", "-q", &run.item()]);
+            let commit = writes(&format!("as {unit} has it\n"));
+            git(&["checkout", "-q", "main"]);
+            run.records(landed_as(unit, &commit, &made_on));
+            (told, commit)
+        };
+        let kept = json!({"path": KEPT, "account": "Of u alone."});
+        let (by_u, commit_u) = lands("u", json!([of_it("As u has it."), kept]));
+        let (by_v, commit_v) = lands("v", json!([of_it("As v has it.")]));
+        match way {
+            "a squash" => drop(run.reaches_main()),
+            "a squash a piece" => {
+                for commit in [&commit_u, &commit_v] {
+                    git(&["cherry-pick", "--no-commit", commit]);
+                    git(&["commit", "-q", "-m", "land"]);
+                }
+            }
+            "a merge" => git(&["merge", "-q", "--no-ff", "-m", "land", &run.item()]),
+            _ => git(&["merge", "-q", "--ff-only", &run.item()]),
+        }
+        writes("as the base has it\n");
+
+        let of = |called: &str, words: &str, record: &Event| {
+            account(called, PART_WHOLE, words, record, &[approved()])
+        };
+        let expected = [
+            of(PART_STANDS, "As v has it.", &by_v),
+            of(PART_REPLACED, "As u has it.", &by_u),
+            of(PART_REPLACED, "As it was.", &first),
+        ]
+        .concat();
+        assert_eq!(read(root, REWRITTEN), expected, "{way}");
+        let stands = of(PART_STANDS, "Of u alone.", &by_u);
+        assert_eq!(read(root, KEPT), stands, "{way}");
+    }
+}
+
+/// GIVEN an account on the main line and a writer at work in its piece's own tree, WHEN it answers there
+/// through `rigger emit` or its session's `rigger_emit`, THEN the account that stands is recorded as the
+/// one it answered about; and WHEN a file is asked for there, THEN what is told is what the main checkout
+/// tells, and a file that tree alone holds reads "not recorded".
+#[test]
+fn a_writer_in_its_pieces_own_tree_answers_about_the_account_that_stands() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let one = Run::of(root, "one");
+    let told = one.builds("u", is_for("As one has it."));
+    one.reaches_main();
+
+    let beside = tempfile::tempdir().unwrap();
+    let tree = linked_worktree(root, beside.path().join("piece"));
+    let run = Run::of(root, "r");
+    let writer = "u/implementer#0";
+    let holds = json!([{"path": FILE, "holds": true}]);
+    let held = run.tells_in(&tree, writer, holds.clone());
+    assert_eq!(existed(&held), [that_of(["u", "one"])]);
+
+    let envs = handed(run.whose(), writer);
+    let session = rigger_command(&tree, &["mcp", "--spawn", writer], &envs, beside.path());
+    let mut session = McpSession::from_command(session);
+    let mut again = piece_account("u", "It works now.", "");
+    again["account"]["files"] = holds;
+    let asked = json!({"type": TYPE_DECISION_MADE, "data": again});
+    session.tool_call("rigger_emit", asked);
+    session.finish_cleanly();
+    let events = read_run_events(root);
+    let by_tool = events.last().unwrap();
+    assert!(by_tool.position > held.position, "the tool recorded it");
+    assert_eq!(existed(by_tool), [that_of(["u", "one"])]);
+
+    let more = [approved()];
+    let stands = account(PART_STANDS, PART_WHOLE, "As one has it.", &told, &more);
+    assert_eq!(read(root, FILE), stands);
+    assert_eq!(read(&tree, FILE), stands);
+    write_file(&tree.join("new.dat"), b"new");
+    assert_eq!(read(&tree, "new.dat"), none_recorded(&[]));
+}
+
+/// GIVEN two clones on one record, WHEN a run of the first has landed and its watch found that, THEN the
+/// second, which holds none of that run's commits, reads its account as the one that stands, beside one
+/// pending of a run whose work it has not got either, and its writer's answer is about that account; WHEN
+/// another run lands, THEN the second cannot tell their order until it fetches the main line, and then
+/// reads the later as standing.
+#[test]
+fn a_clone_reads_the_accounts_of_runs_whose_commits_it_has_not_got() {
+    let (dir, _, beside) = two_clones();
+    let root = dir.path();
+    let other = beside.path().join("ran");
+    let lands = |run: &Run| {
+        run.reaches_main();
+        run_rigger_ok(root, &["watch", "--once"]);
+    };
+    let [one, two] = ["one", "two"].map(|id| Run::of(root, id));
+    let first = one.builds("u", is_for("As one has it."));
+    lands(&one);
+    let second = two.builds("u", is_for("As two has it."));
+    let of = |called: &str, words: &str, record: &Event| {
+        account(called, PART_WHOLE, words, record, &[approved()])
+    };
+    let expected = [
+        of(PART_STANDS, "As one has it.", &first),
+        of(PART_PENDING, "As two has it.", &second),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), expected, "where they ran");
+    assert_eq!(read(&other, FILE), expected, "in the other clone");
+
+    let theirs = Run::of(root, "theirs");
+    let holds = json!([{"path": FILE, "holds": true}]);
+    let held = theirs.tells_in(&other, "u/implementer#0", holds);
+    assert_eq!(existed(&held), [that_of(["u", "one"])]);
+
+    lands(&two);
+    let later = [
+        of(PART_STANDS, "As two has it.", &second),
+        of(PART_REPLACED, "As one has it.", &first),
+    ]
+    .concat();
+    let unordered = [
+        vec![PART_CANNOT_TELL.to_string()],
+        of(PART_UNORDERED, "As two has it.", &second),
+        of(PART_UNORDERED, "As one has it.", &first),
+    ]
+    .concat();
+    assert_eq!(read(root, FILE), later, "where they ran");
+    assert_eq!(read(&other, FILE), unordered, "before the fetch");
+    git_ok_with_identity(&other, &["fetch", "-q", "origin", "main"]);
+    assert_eq!(read(&other, FILE), later, "after the fetch");
+}
+
 /// GIVEN two runs whose landings a person recorded by hand, each with work git does not show, WHEN the
 /// file both wrote of is asked for, THEN both accounts are given and neither stands; an answer emitted
 /// then, as one emitted while git cannot read the other's base, is taken and recorded as one of which it
@@ -861,7 +1032,7 @@ fn malformed_answers_are_refused_on_every_surface_and_rigger_alone_says_what_exi
         json!([{"path": "/etc/passwd", "holds": true}]),
         json!([{"path": FILE, "holds": true}, {"path": FILE, "account": "The rates."}]),
     ];
-    let mut session = common::cli::rigger_command(root, &["mcp", "--spawn", writer], &envs, root);
+    let mut session = rigger_command(root, &["mcp", "--spawn", writer], &envs, root);
     session.env("RIGGER_NO_DASH", "1");
     let mut session = McpSession::from_command(session);
     let before = recorded(root);

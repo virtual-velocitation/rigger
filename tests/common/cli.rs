@@ -1499,6 +1499,27 @@ pub fn project_on_main() -> (tempfile::TempDir, String) {
     (dir, start)
 }
 
+/// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
+pub fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
+    let (dir, start) = project_on_main();
+    pin_identity(dir.path(), "one-project");
+    let beside = clone_beside(dir.path());
+    (dir, start, beside)
+}
+
+/// A directory holding a clone, `ran`, of the project at `root`, on the same record.
+pub fn clone_beside(root: &Path) -> tempfile::TempDir {
+    let beside = tempfile::tempdir().unwrap();
+    let from = root.to_str().unwrap();
+    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
+    let ran = beside.path().join("ran");
+    std::fs::create_dir_all(ran.join(".rigger")).unwrap();
+    pin_identity(&ran, &run_stream_identity(root));
+    let record = rigger_file(root, "events.db");
+    write_store_conn(&ran, &format!("sqlite:{}", record.display()));
+    beside
+}
+
 /// Commit the file `name` to the branch `on` of `root`, made from `main` where there is none, and
 /// answer that commit, `main` checked out again.
 pub fn work_on(root: &Path, on: &str, name: &str) -> String {
