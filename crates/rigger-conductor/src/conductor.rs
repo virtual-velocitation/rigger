@@ -11182,6 +11182,52 @@ pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
         .filter(|commit| !commit.is_empty())
 }
 
+/// The pieces of the run whose events are `events` whose work stands on its run branch: each unit by the
+/// last commit it put there ([`IntegratedProbe::branch_commit`]), made on where that branch stood before
+/// the first merge of the attempt that landed it ([`STATUS_INTEGRATE_LANDED`]), where a record says so.
+/// They stand in the order they came onto the branch: by that commit's merge, which another's may follow
+/// before the piece is recorded as landed, or by that record where none says. One a compensation took
+/// back since ([`META_COMPENSATED`]) is none of them.
+pub fn landed_pieces(events: &[Event]) -> Vec<(String, worktree::PieceWork)> {
+    // Each piece with the place of the record it is ordered by.
+    let mut pieces: Vec<(usize, String, worktree::PieceWork)> = Vec::new();
+    // Each recorded merge: its place, its `(unit, attempt)`, its commit and the one before it.
+    let mut merges: Vec<(usize, String, String, String)> = Vec::new();
+    for (at, e) in events.iter().enumerate() {
+        if e.type_ == ledger::TYPE_UNIT_INTEGRATED {
+            let Some(landed) = e.decode::<IntegratedProbe>() else {
+                continue;
+            };
+            let unit = landed.id.clone();
+            let tip = landed.branch_commit();
+            if tip.is_empty() {
+                continue;
+            }
+            let merge = merges.iter().rfind(|(_, _, sha, _)| *sha == tip);
+            let first = merge.and_then(|(_, of, ..)| merges.iter().find(|(_, its, ..)| its == of));
+            let from = first.map(|(.., before)| before.clone());
+            let at = merge.map_or(at, |(at, ..)| *at);
+            pieces.retain(|(_, of, _)| *of != unit);
+            pieces.push((at, unit, worktree::PieceWork { from, tip }));
+        } else if e.type_ == ledger::TYPE_UNIT_FAILED
+            && e.meta.get(META_COMPENSATED).is_some_and(|c| !c.is_empty())
+        {
+            if let Some(back) = e.decode::<StartedCriterionProbe>() {
+                pieces.retain(|(_, of, _)| *of != back.id);
+            }
+        } else if let Some((of, status, _, row)) = integrate_row(e) {
+            if status == STATUS_INTEGRATE_LANDED {
+                let merge = evidence_pair(&row, "sha", "pre_merge");
+                merges.extend(merge.map(|(sha, before)| (at, of, sha, before)));
+            }
+        }
+    }
+    pieces.sort_by_key(|(at, ..)| *at);
+    (pieces.into_iter())
+        .map(|(_, unit, work)| (unit, work))
+        .collect()
+}
+
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,
 /// [`current_run_spec`]'s shape): a single forward fold over `events` in LOG order, each with the
 /// run it belongs to and that run's spec ([`with_their_runs`]).

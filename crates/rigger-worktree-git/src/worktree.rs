@@ -5454,7 +5454,6 @@ pub enum Landing {
 /// One landing may read as not there: that of several runs squashed as one, once `base` by a change
 /// of its own came to hold what the last began with.
 pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Landing, Error> {
-    use std::collections::HashSet;
     let there = |yes| match yes {
         true => Landing::There,
         false => Landing::NotThere,
@@ -5488,42 +5487,10 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
             earlier = Work::between(dir, &begun, start, None)?;
         }
     }
-    let paths: HashSet<&String> = judged.iter().flat_map(|work| &work.paths).collect();
-    let paths: Vec<String> = paths.into_iter().map(|path| top_pathspec(path)).collect();
-    let since = format!("{fork}..{base}");
-    let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
-    args.extend([&since, "--"]);
-    args.extend(paths.iter().map(String::as_str));
-    let touching = git(dir, &args)?;
-    let commits: Vec<(Option<u64>, &str)> = touching.lines().map(dated).collect();
-    let lacks = |commit: &str, works: &[Work]| {
-        for work in works {
-            if let Some(merge) = merged_over(dir, work.over, work.to, commit, Conflicts::Kept)? {
-                return Ok(Some(merge.paths));
-            }
-        }
-        Ok::<_, Error>(None)
-    };
-    // Which of `commits` first held all of `works`, and which were asked before it.
-    let first = |commits: &[(Option<u64>, &str)], works: &[Work]| {
-        let (mut seen, mut lacking) = (works[0].from.to_string(), works[0].paths.clone());
-        let mut asked = Vec::new();
-        for (at, (_, commit)) in commits.iter().enumerate() {
-            if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
-                match lacks(commit, works)? {
-                    None => return Ok((Some(at), asked)),
-                    Some(found) => (seen, lacking) = (commit.to_string(), found),
-                }
-                asked.push(at);
-            }
-        }
-        Ok::<_, Error>((None, asked))
-    };
+    let commits = touching(dir, &fork, base, &judged)?;
     // Where `base` first held what the work was made on, and where it was first as late as the run.
-    let (held, _) = first(&commits, std::slice::from_ref(&earlier))?;
-    let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
-    let made = commits.iter().position(|at| at.0 >= dated(&started).0);
-    let made = made.unwrap_or(commits.len());
+    let (held, _) = first_holding(dir, &commits, std::slice::from_ref(&earlier))?;
+    let made = first_as_late_as(dir, &commits, start)?;
     if held.is_none() && as_the_fork {
         // The item is as the fork is, and so on every base: `base` can have taken the run's undoing
         // only where it may have held what that undid.
@@ -5537,8 +5504,8 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         return Ok(Landing::NotThere);
     }
     let after = &commits[made.max(held.unwrap_or(0))..];
-    let (landed, asked) = first(after, &judged)?;
-    if landed.is_some() || lacks(base, &judged)?.is_none() {
+    let (landed, asked) = first_holding(dir, after, &judged)?;
+    if landed.is_some() || lacking(dir, base, &judged)?.is_none() {
         return Ok(Landing::There);
     }
     let works = if held.is_some() {
@@ -5547,7 +5514,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         &judged[..]
     };
     let now = (!after.is_empty()).then_some(base);
-    for commit in asked.into_iter().map(|at| after[at].1).chain(now) {
+    for commit in (asked.into_iter().map(|at| after[at].1.as_str())).chain(now) {
         let mut altered = true;
         for work in works {
             altered = altered && work.altered_in(dir, commit)?;
@@ -5557,6 +5524,195 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         }
     }
     Ok(Landing::NotThere)
+}
+
+/// The first-parent commits of `base` since `fork` that change a path one of `works` changes, or all of
+/// them where there are none, oldest first, each with the time it was made.
+fn touching(
+    dir: &str,
+    fork: &str,
+    base: &str,
+    works: &[Work],
+) -> Result<Vec<(Option<u64>, String)>, Error> {
+    let paths: std::collections::HashSet<&String> =
+        works.iter().flat_map(|work| &work.paths).collect();
+    let paths: Vec<String> = paths.into_iter().map(|path| top_pathspec(path)).collect();
+    let since = format!("{fork}..{base}");
+    let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
+    args.extend([&since, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let commits = git(dir, &args)?;
+    let commits = commits.lines().map(dated);
+    Ok(commits.map(|(at, id)| (at, id.to_string())).collect())
+}
+
+/// The paths at which git's merge of the first of `works` that `commit` lacks would change it, or none
+/// where `commit` holds them all.
+fn lacking(
+    dir: &str,
+    commit: &str,
+    works: &[Work],
+) -> Result<Option<std::collections::HashSet<String>>, Error> {
+    for work in works {
+        if let Some(merge) = merged_over(dir, work.over, work.to, commit, Conflicts::Kept)? {
+            return Ok(Some(merge.paths));
+        }
+    }
+    Ok(None)
+}
+
+/// Which of `commits` ([`touching`]) first held all of `works`, and which were asked before it.
+fn first_holding(
+    dir: &str,
+    commits: &[(Option<u64>, String)],
+    works: &[Work],
+) -> Result<(Option<usize>, Vec<usize>), Error> {
+    let (mut seen, mut left) = (works[0].from, works[0].paths.clone());
+    let mut asked = Vec::new();
+    for (at, (_, commit)) in commits.iter().enumerate() {
+        if left.is_subset(&changed_between(dir, seen, commit)?) {
+            match lacking(dir, commit, works)? {
+                None => return Ok((Some(at), asked)),
+                Some(found) => (seen, left) = (commit, found),
+            }
+            asked.push(at);
+        }
+    }
+    Ok((None, asked))
+}
+
+/// The first of `commits` ([`touching`]) made as late as commit `start`, their number where none was.
+fn first_as_late_as(
+    dir: &str,
+    commits: &[(Option<u64>, String)],
+    start: &str,
+) -> Result<usize, Error> {
+    let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
+    let made = commits.iter().position(|at| at.0 >= dated(&started).0);
+    Ok(made.unwrap_or(commits.len()))
+}
+
+/// The work of one piece of a run, as it landed on the run's branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PieceWork {
+    /// The commit that branch was at before it, where that is known.
+    pub from: Option<String>,
+    /// The commit it landed as.
+    pub tip: String,
+}
+
+/// For each of `pieces`, those of one run, the commit of `base`'s own first-parent line that brought its
+/// work, in the repository at `dir` (spec 221), whatever `base` did to that since, or none where git
+/// shows no such commit. Any read git cannot answer is an error in git's words.
+///
+/// It is the first of these on that line:
+///
+/// - the one that took the item in as the piece left it: a squash, at which git's merges of the piece and
+///   of the whole item change nothing ([`taken_by`]), or the first whose history holds the piece's
+///   commit - a merge commit, that very commit where a fast-forward put it on the line, or the landing
+///   of another piece, which merged it;
+/// - the one that took the item in so as another piece left it, whose history holds this one: git does
+///   not show a piece whose lines a later one rewrote, and what became of them came with the later;
+/// - the one that took the piece's own change alone, and not what it was made on, asked only where that
+///   is known.
+pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<String>>, Error> {
+    // For each piece, the commit that took the item in as it left it, and the one that took it alone.
+    let mut brought = Vec::new();
+    for PieceWork { from, tip } in pieces {
+        let merged = first_descendant(dir, tip, base)?;
+        if merged.as_ref() == Some(tip) {
+            brought.push((merged, None));
+            continue;
+        }
+        // A base that merged the piece may have squashed it before.
+        let before = merged.as_ref().map(|merged| format!("{merged}^"));
+        let before = before.as_deref().unwrap_or(base);
+        let met = |commit: &str| -> Result<Option<String>, Error> {
+            Ok(merge_bases(dir, commit, before)?.into_iter().next())
+        };
+        let made_on = from.clone().unwrap_or_else(|| format!("{tip}^"));
+        let own = || Work::between(dir, &made_on, tip, Some(&made_on));
+        let (mut whole, mut alone) = (None, None);
+        if let Some(fork) = met(tip)? {
+            let item = Work::between(dir, &fork, tip, None)?;
+            let works = [own()?, item];
+            whole = match taken_by(dir, &works, &fork, before)? {
+                None => taken_unseen(dir, &works, &fork, before)?,
+                taken => taken,
+            };
+        }
+        if let (Some(_), Some(met)) = (from, met(&made_on)?) {
+            alone = taken_by(dir, &[own()?], &met, before)?;
+        }
+        brought.push((whole.or(merged), alone));
+    }
+    let mut places = Vec::new();
+    for (at, PieceWork { tip, .. }) in pieces.iter().enumerate() {
+        let (own, alone) = &brought[at];
+        let mut first = own.as_ref();
+        let mut others: Vec<&String> = alone.iter().collect();
+        for (other, (place, _)) in pieces.iter().zip(&brought) {
+            if let Some(place) = place.as_ref().filter(|place| Some(*place) != first) {
+                if in_history(dir, tip, &other.tip)? {
+                    others.push(place);
+                }
+            }
+        }
+        for other in others {
+            first = match first {
+                Some(first) if in_history(dir, first, other)? => Some(first),
+                _ => Some(other),
+            };
+        }
+        places.push(first.cloned());
+    }
+    Ok(places)
+}
+
+/// The first commit of `base`'s first-parent line that is commit `tip` or holds it in its history, or
+/// none where `base`'s does not.
+fn first_descendant(dir: &str, tip: &str, base: &str) -> Result<Option<String>, Error> {
+    if !in_history(dir, tip, base)? {
+        return Ok(None);
+    }
+    let older = format!("{tip}^@");
+    let args = [
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        base,
+        "--not",
+        &older,
+    ];
+    let line = git(dir, &args)?;
+    let line: Vec<&str> = line.lines().collect();
+    Ok(first_with(dir, tip, &line)?.map(|at| line[at].to_string()))
+}
+
+/// The commit of `base`'s first-parent line since commit `met` that brought all of `works`, the first of
+/// which was made on the commit it is from: the first made as late as that which holds them, or none where
+/// `base` held them before, as it does a change that only undoes what it never took.
+fn taken_by(dir: &str, works: &[Work], met: &str, base: &str) -> Result<Option<String>, Error> {
+    let commits = touching(dir, met, base, works)?;
+    let made = first_as_late_as(dir, &commits, works[0].from)?;
+    let before = made.checked_sub(1).map_or(met, |at| &commits[at].1);
+    if lacking(dir, before, works)?.is_none() {
+        return Ok(None);
+    }
+    let (taken, _) = first_holding(dir, &commits[made..], works)?;
+    Ok(taken.map(|at| commits[made + at].1.clone()))
+}
+
+/// [`taken_by`] of `works` that `base` holds as it stands, where none of the commits that asks is the one:
+/// it was dated before the work, by a clock that runs behind, or changed none of the work's paths, the
+/// base having renamed them before.
+fn taken_unseen(dir: &str, works: &[Work], met: &str, base: &str) -> Result<Option<String>, Error> {
+    if lacking(dir, base, works)?.is_some() || lacking(dir, met, works)?.is_none() {
+        return Ok(None);
+    }
+    let commits = touching(dir, met, base, &[])?;
+    let (taken, _) = first_holding(dir, &commits, works)?;
+    Ok(taken.map(|at| commits[at].1.clone()))
 }
 
 /// What git shows of an item on its base ([`item_on_base`]).
@@ -5750,12 +5906,7 @@ fn met_along(
         let states = merge_bases(dir, tip, parents[last])?;
         let mut took = 0;
         for state in &states {
-            let since = format!("{state}..{}", parents[last]);
-            let holding = git(dir, &["rev-list", "--ancestry-path", &since])?;
-            let holding: std::collections::HashSet<&str> = holding.lines().collect();
-            let first = parents
-                .iter()
-                .position(|at| at == state || holding.contains(at));
+            let first = first_with(dir, state, &parents[..left])?;
             took = took.max(first.unwrap_or_default());
         }
         for state in &states {
@@ -5765,6 +5916,18 @@ fn met_along(
         left = took;
     }
     Ok((met, lost))
+}
+
+/// Where on `line`, a first-parent line oldest first, the first commit stands that is `commit` or holds it
+/// in its history.
+fn first_with(dir: &str, commit: &str, line: &[&str]) -> Result<Option<usize>, Error> {
+    let Some(last) = line.last() else {
+        return Ok(None);
+    };
+    let since = format!("{commit}..{last}");
+    let holding = git(dir, &["rev-list", "--ancestry-path", &since])?;
+    let holding: std::collections::HashSet<&str> = holding.lines().collect();
+    Ok((line.iter()).position(|at| *at == commit || holding.contains(at)))
 }
 
 /// What a file or a directory a base renamed is among, over however many commits: the files it added by

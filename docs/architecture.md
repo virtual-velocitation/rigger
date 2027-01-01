@@ -460,7 +460,13 @@ work is there records it: a `DecisionMade` whose `landed` names the run, the bas
 then, stamped as that run's and as rigger's own, whose recorded time is when it was found. A run's work is
 what its pieces landed, never its item branch's tip, and it is there only where git's history or git's own
 merge shows all of it (`landed_since`). Of two clones that find it at once one records it
-(`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
+(`run_store::record_landing`), and work once found stays found. The landing also names, for each piece
+whose work stands on the run's branch (`landed_pieces`), in the order they landed, the commit of the base
+that brought it (`places`), which is where the piece stands on the main line: the squash of the run or of
+the piece, the merge commit, or, for a fast-forward, the first commit of the base's own line that holds the
+piece. Where a later piece rewrote its lines before the base had them, it is the commit that brought the
+later one. A piece git shows no such commit of is not named, as in a landing recorded by hand or by an
+older rigger, and git is to be asked of it. Where git cannot show a run's work, as after a fix
 made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
 (`run::landing::refuse_emit`). One recorded by hand speaks for the run's whole item as its branch stood
 then: `rigger reset --runs`, and a run's start before it deletes an earlier run's branch, count that item

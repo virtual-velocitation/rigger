@@ -1,11 +1,11 @@
 //! Where a run's work landed (spec 218): the first time rigger finds the whole of a done run's work on
-//! its base it records so, as a `DecisionMade` whose `landed` names the run, the base and the base's
-//! commit then ([`entry`]); the record's own time is when it was found, and no event type is added. An
-//! orchestrator may record one by hand, where git cannot show it, and a run's agents may not: this
-//! module declares the record's shape and the emit guard's step that refuses any other
-//! ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the one read of a
-//! run's landing ([`of`]), which the terminal and the console both use. What git shows of a run's work
-//! is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
+//! its base it records so, as a `DecisionMade` whose `landed` names the run, the base, the base's
+//! commit then and the commit that brought each piece ([`entry`]); the record's own time is when it was
+//! found, and no event type is added. An orchestrator may record one by hand, where git cannot show it,
+//! and a run's agents may not: this module declares the record's shape and the emit guard's step that
+//! refuses any other ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the
+//! one read of a run's landing ([`of`]), which the terminal and the console both use. What git shows of a
+//! run's work is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -48,12 +48,24 @@ pub const DONE_TYPES: [&str; 10] = [
     TYPE_DAG_RECORDED,
 ];
 
-/// The `landed` a `DecisionMade` carries: the run whose whole work was found, the base it was found on
-/// and that base's commit then. Unknown keys are admitted and ignored.
+/// The `landed` a `DecisionMade` carries: the run whose whole work was found, the base it was found on,
+/// that base's commit then, and the commit that brought each of the run's pieces (spec 221). Unknown keys
+/// are admitted and ignored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Landed {
     pub run: String,
     pub base: String,
+    pub commit: String,
+    /// In the order the pieces landed in their run. A piece it does not name is one git is to be asked
+    /// of: a landing recorded by hand or by an older rigger may name none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Brought>,
+}
+
+/// The commit of the base that brought the work of one piece of a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    pub unit: String,
     pub commit: String,
 }
 
@@ -104,13 +116,17 @@ fn read(event: &Event) -> Result<Option<Landed>, String> {
     }
     let refused = |why: String| fill(LANDING_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
     let landed: Landed = object_of(landed.clone()).map_err(refused)?;
-    let parts = [
-        ("run", &landed.run),
-        ("base", &landed.base),
-        ("commit", &landed.commit),
+    let mut parts = vec![
+        ("its run", &landed.run),
+        ("its base", &landed.base),
+        ("its commit", &landed.commit),
     ];
+    for Brought { unit, commit } in &landed.pieces {
+        parts.push(("the unit of one of its pieces", unit));
+        parts.push(("the commit of one of its pieces", commit));
+    }
     match parts.iter().find(|(_, said)| said.trim().is_empty()) {
-        Some((part, _)) => Err(refused(format!("its {part} is blank"))),
+        Some((part, _)) => Err(refused(format!("{part} is blank"))),
         None => Ok(Some(landed)),
     }
 }
@@ -162,7 +178,9 @@ fn is_a_start_from_before(start: &Event) -> bool {
 
 /// Rigger's record that it found `landed`, of the run `start` starts and so stamped as that run's.
 pub fn entry(start: &Event, landed: &Landed) -> Event {
-    let Landed { run, base, commit } = landed;
+    let Landed {
+        run, base, commit, ..
+    } = landed;
     let data = json!({
         "id": format!("landing-{run}"),
         "summary": format!("the whole work of run {run} was found on {base}, at its commit {commit}"),
