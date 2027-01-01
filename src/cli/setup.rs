@@ -3929,12 +3929,7 @@ mod tests {
                 &repo_sets(),
                 Some("Cargo.toml"),
                 "rust-engineer",
-                serde_yaml::from_str::<serde_yaml::Value>(include_str!(
-                    "../../scaffold/rust/set.yml"
-                ))
-                .expect("the Rust set.yml parses")["implementer"]
-                    .as_str()
-                    .expect("the Rust set.yml carries an implementer"),
+                &crate::test_support::rust_set_implementer(),
             );
         /// With no set matched, the language-neutral `implementer`: the base seed's text with
         /// its language cut.
