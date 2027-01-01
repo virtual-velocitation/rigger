@@ -762,29 +762,34 @@ impl RunCtx<'_> {
         };
         // A PANEL THAT IS A MEETING RUNS NO STEP (spec 234): its reviewers talk with the unit's builder
         // ([`Self::confer`]), and the adjudicator is called, given the conversation, only for what they
-        // could not settle. The rule on what lies outside a later round's delta binds no meeting: a
-        // reject of it keeps every item, and each seat is told what the round before required.
+        // could not settle. The verdict it gives is the attempt's: a review entered again with one on record
+        // acts on that ([`Self::verdict_given`]) and asks nobody. The rule on what lies outside a later
+        // round's delta binds no meeting: a reject of it keeps every item, and each seat is told what the
+        // round before required.
         let mut settled = String::new();
         let round = if panel.meeting {
-            let packet = packet.clone() + &round.map(|round| round.reviews()).unwrap_or_default();
-            let (roles, agents): (Vec<String>, Vec<String>) =
-                reviewers_of(&steps).into_iter().unzip();
-            let met = self.confer(st, dir, attempt, ordinal, wt, (&roles, &agents), &packet);
-            match met.map_err(guarded)? {
-                None => settled = agents.join(", "),
-                Some(conversation) => {
-                    guard()?;
-                    // `rigger validate` refuses a meeting with no adjudicator; an unknown one fails.
-                    let id = step_adjudicator(&steps).unwrap_or_default();
-                    let packet = packet + &conversation;
-                    let judged = self
-                        .run_adjudicator(
+            // `rigger validate` refuses a meeting with no adjudicator; an unknown one fails.
+            let id = step_adjudicator(&steps).unwrap_or_default();
+            let mut judged = self.verdict_given(&st.name, attempt).map_err(guarded)?;
+            if judged.is_none() {
+                let packet =
+                    packet.clone() + &round.map(|round| round.reviews()).unwrap_or_default();
+                let (roles, agents): (Vec<String>, Vec<String>) =
+                    reviewers_of(&steps).into_iter().unzip();
+                let met = self.confer(st, dir, attempt, wt, (&roles, &agents), &packet);
+                match met.map_err(guarded)? {
+                    None => settled = agents.join(", "),
+                    Some(conversation) => {
+                        guard()?;
+                        let packet = packet + &conversation;
+                        let asked = self.run_adjudicator(
                             st, id, dir, attempt, ordinal, wt, &roles, None, &packet, told,
-                        )
-                        .map_err(guarded)?;
-                    verdict = Some((id, judged));
+                        );
+                        judged = Some(asked.map_err(guarded)?);
+                    }
                 }
             }
+            verdict = judged.map(|judged| (id, judged));
             None
         } else {
             round
@@ -958,9 +963,10 @@ impl RunCtx<'_> {
     /// builder talk in open sessions in its tree at `dir` ([`room::hold`]), each first given `packet`, what
     /// the round judges, with the requests its run's spec answers. Returns the conversation where the
     /// adjudicator is called on it: a reviewer holds a point for it or has no asks left and has not let its
-    /// point go, a claim made in the meeting waits for a verdict, or the round of infra `ordinal` has asked
-    /// for it already, whose verdict on record is then read back; `None` where the meeting settled. Each
-    /// session is recorded as it ended, so a later attempt continues it.
+    /// point go, or a claim made in the meeting waits for a verdict; `None` where the meeting settled. So it
+    /// is asked only while the adjudicator has given no verdict in the attempt ([`Self::verdict_given`]),
+    /// which would have decided that claim: one that stands is acted on, never read here as a meeting that
+    /// settled. Each session is recorded as it ended, so a later attempt continues it.
     // Each argument is a distinct review input `review_unit` already holds, the shape its other
     // spawns' helpers carry this allow for.
     #[allow(clippy::too_many_arguments)]
@@ -969,7 +975,6 @@ impl RunCtx<'_> {
         st: &Stage,
         dir: &str,
         attempt: u32,
-        ordinal: u32,
         wt: Option<&Worktree>,
         (roles, agents): (&[String], &[String]),
         packet: &str,
@@ -1002,15 +1007,41 @@ impl RunCtx<'_> {
             }
         }
         let met = met?;
-        // An adjudicator this round has asked for says that its meeting did not settle, whatever the claims
-        // say by now: its verdict has decided the one that called it, and is read back on a re-entry.
-        let window = review_retry_window(ordinal);
-        let adjudicator = spawn_retry_id(&st.name, ROLE_ADJUDICATOR, attempt, *window.start());
-        let was_called = spawn::is_recorded(&self.read_current_run()?, &adjudicator);
         let asked = questions::asked(&read_log()?);
-        let is_claimed = !questions::to_decide(&asked, &st.name).is_empty();
-        let is_settled = met.is_settled() && !was_called && !is_claimed;
+        let is_settled = met.is_settled() && questions::to_decide(&asked, &st.name).is_empty();
         Ok((!is_settled).then(|| met.conversation()))
+    }
+
+    /// THE VERDICT A MEETING'S ADJUDICATOR HAS GIVEN on `unit` at `attempt` (spec 234), as
+    /// [`Self::run_adjudicator`] returns one, `None` while it has given none. It is called once in an
+    /// attempt, so what it ruled stands at whichever infra round or retry it ruled, and is read from the
+    /// run's record: a host asked to answer for it could lose that answer to an outage, and the
+    /// adjudicator asked anew would find the claim that called it decided and nothing open. A verdict that
+    /// blames infrastructure ruled on nothing ([`spawn::rejects_for_infra`]), and a spawn that failed or
+    /// ended with no verdict line gave none ([`spawn::SpawnResult::gives_a_verdict`]), so after either it
+    /// is asked anew.
+    fn verdict_given(
+        &self,
+        unit: &str,
+        attempt: u32,
+    ) -> Result<Option<(bool, String, String)>, Error> {
+        let run = self.read_current_run()?;
+        let results = spawn::latest_results_lenient(&run).into_values();
+        let mut results = results.filter_map(Event::decode::<spawn::SpawnResult>);
+        let given = results.find(|result| {
+            spawn::unit_of(&result.id) == Some(unit)
+                && spawn::attempt_of(&result.id) == attempt
+                && result.gives_a_verdict()
+                && !spawn::rejects_for_infra(&result.output)
+        });
+        Ok(given.map(|given| {
+            let resolved_model = given.meta_str(spawn::META_RESOLVED_MODEL);
+            (
+                verdict_approves(&given.output),
+                given.output,
+                resolved_model,
+            )
+        }))
     }
 
     /// Split a review round's reject (`reason`, the adjudicator's output) into what still holds

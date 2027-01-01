@@ -6203,7 +6203,8 @@ impl RunCtx<'_> {
                             // verdict (op-105-sdet-seam-joins-the-infra-retry). The stage reruns
                             // uncharged under the F3 retry below while the committed
                             // implementation stands, the rerun's reviewers fresh spawns under the
-                            // next infra ordinal's [`review_retry_window`].
+                            // next infra ordinal's [`review_retry_window`]; a review that is a
+                            // meeting goes on from its record (spec 234).
                             Err(crash) => {
                                 tier_crash = Some(crash);
                                 cause = CAUSE_INFRA_SPAWN.to_string();

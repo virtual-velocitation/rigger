@@ -71,10 +71,9 @@ use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
-    attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
-    latest_results_lenient, recorded_lenient, recorded_request_lenient, rejects_for_infra,
-    resolves_conflict, respawns, spawn_role, unit_of, SpawnEvent, SpawnResult, META_SPAWN,
-    TYPE_SPAWN_RESULT,
+    attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
+    recorded_lenient, recorded_request_lenient, rejects_for_infra, resolves_conflict, respawns,
+    spawn_role, unit_of, SpawnEvent, SpawnResult, META_SPAWN, TYPE_SPAWN_RESULT,
 };
 use crate::spec_path::is_one_spec;
 
@@ -576,8 +575,7 @@ impl<'a> CurrentRun<'a> {
             }
             let Some(result) = SpawnResult::from_event(event).ok().filter(|result| {
                 (latest.get(&result.id)).is_some_and(|last| std::ptr::eq(*last, event))
-                    && !result.is_error()
-                    && has_verdict_line(&result.output)
+                    && result.gives_a_verdict()
                     && decides_review(&result.id, spawn)
             }) else {
                 continue;
