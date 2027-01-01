@@ -60092,6 +60092,12 @@ enum Dies {
     Before(String),
 }
 
+/// What the host says of a session that died in the turn `id`, its class marked as it marks one.
+fn died(id: &str) -> Error {
+    let class = rigger_domain::agent::AgentFailure::MaxOutputTokens;
+    rigger_domain::agent::no_result_error(class, format!("{id} died"))
+}
+
 /// The file a gate at work leaves in the tree where its driver dies ([`Dies::At`]).
 const GATES_LEAVING: &str = "half-built.txt";
 
@@ -60152,7 +60158,7 @@ impl gate::Runner for Death {
 /// headless host does: each turn's result recorded as its own, and between two of them the session waits.
 /// Every session names itself, or the one it continues, on the result of each of its turns, as that host's
 /// does. Where it `ends_each_turn` it keeps none open, and a session is over with its first turn. A reviewer's first turn at an attempt ends only
-/// once all [`IN_THE_ROOM`] are at work, and no reviewer may be at work while the builder is.
+/// once all [`IN_THE_ROOM`] are at work, as does the one its driver dies in, and no reviewer may be at work while the builder is.
 struct Conference<'a> {
     spawns: RecordsTurns<'a>,
     says: &'a Says,
@@ -60231,13 +60237,13 @@ impl Conference<'_> {
         );
     }
 
-    /// Wait until every reviewer has begun its first turn at `attempt`.
-    fn all_at_work(&self, attempt: u32) {
+    /// Wait until every reviewer has begun its turn numbered `turn` at `attempt`.
+    fn all_at_work(&self, attempt: u32, turn: u32) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let began = || {
             let attended = self.attended.lock().unwrap();
             let of_it = attended.turns.iter().filter(|(id, _)| {
-                spawn::turn_of(id) == Some(1)
+                spawn::turn_of(id) == Some(turn)
                     && spawn::attempt_of(id) == attempt
                     && spawn::spawn_role(id) != ROLE_IMPLEMENTER
             });
@@ -60246,7 +60252,7 @@ impl Conference<'_> {
         while began() < IN_THE_ROOM {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the reviewers of attempt {attempt} were never at work together"
+                "the reviewers of attempt {attempt} were never at work together on turn {turn}"
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -60334,8 +60340,10 @@ impl AgentDriver for Conference<'_> {
         let (mut id, mut given) = (opts.id.clone(), given.to_string());
         loop {
             self.begins(&id, &given);
-            if spawn::turn_of(&id) == Some(1) && spawn::spawn_role(&id) != ROLE_IMPLEMENTER {
-                self.all_at_work(opts.attempt);
+            let turn = spawn::turn_of(&id).expect("a turn of a meeting");
+            let is_last = self.death.is_at(&Dies::In(id.clone()));
+            if (turn == 1 || is_last) && spawn::spawn_role(&id) != ROLE_IMPLEMENTER {
+                self.all_at_work(opts.attempt, turn);
             }
             for (type_, said) in self.records.get(&id).into_iter().flatten() {
                 let said = Event::new(type_, serde_json::to_vec(said).unwrap());
@@ -60364,7 +60372,7 @@ impl AgentDriver for Conference<'_> {
             }
             self.outlasts_the_refused(opts.attempt, room)?;
             if dies {
-                return Err(Error(format!("{id} died")));
+                return Err(died(&id));
             }
             let said = spawn::SpawnResult::ok(&id, &output)
                 .with_meta(json!({ spawn::META_SESSION_ID: session }));
@@ -61369,8 +61377,19 @@ fn a_seat_lost_in_a_meeting_is_asked_anew_and_never_charged() {
         for id in lost.iter().map(|n| arch(*n)) {
             let ended = spawn::ended_by(&met.events, &id).unwrap();
             let why = ended.map(|ended| ended.error);
-            assert_eq!(why, Some(format!("{id} died")), "lost {lost:?}: its record");
+            assert_eq!(why, Some(died(&id).0), "lost {lost:?}: its record");
         }
+        let outages = crate::test_support::status_markers(&met.events, STATUS_INFRA_RETRY);
+        let outages = outages.map(|mark| mark.decode::<Value>().unwrap()["evidence"].clone());
+        let last = arch(lost[lost.len() - 1]);
+        let why =
+            format!("{CAUSE_INFRA_SPAWN}: {last}: no turn of lens:arch was recorded - {last} died");
+        let outage = (lost.len() == 2).then(|| json!({ STATUS_INFRA_RETRY: why }));
+        assert_eq!(
+            outages.collect::<Vec<_>>(),
+            outage.into_iter().collect::<Vec<_>>(),
+            "lost {lost:?}: what the outage is said to be"
+        );
     }
 }
 
