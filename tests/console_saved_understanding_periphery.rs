@@ -862,7 +862,7 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
         same(rows("owed"), [[["due", "o-1"], ["lead"], ["r"], ["c"], ["1 hour 1 minute"]]], "what is owed");
         same(["owedBound", "owedNone", "runsToday", "runsArchive", "runsNone"].map(note), ["As of " + T + ": the bound", null, null, null, null], "around them");
 
-        const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", plan: "Plan" }};
+        const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", room: "Conference room", messages: "Messages", plan: "Plan" }};
         for (const view in NAMES) same(failures(view), ["The " + NAMES[view] + " view needs the dashboard."], "in " + view);
         const over = "A saved copy of the understanding of {PROJECT}, saved " + told({saved}) + ". It holds the account of the system, the map of the code, every record of the memory, the list of runs and what is owed. Nobody has checked this for secrets.";
         for (const view of Object.keys(NAMES).concat(["map", "brief"])) {{
@@ -1202,13 +1202,13 @@ fn what_needs_the_dashboard_says_so_in_place_of_its_control() {
 }
 
 /// NO COMMAND OF THE COPY ACTS OR LEADS TO A MOMENT: over the core the file holds, its palette offers the
-/// seven views, each of which opens, and beside them saving alone, and the page's own keys for the slider
+/// eight views, each of which opens, and beside them saving alone, and the page's own keys for the slider
 /// move nothing.
 #[test]
 fn the_palette_of_a_saved_understanding_offers_its_views_and_nothing_that_acts() {
     let drive = over_its_own_core(&over_the_palette(
         r##"
-        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["room", "Conference room"],
+        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["room", "Conference room"], ["messages", "Messages"],
           ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
         open();
         const offered = items().map(function(li){ return li.kids.map(function(k){ return k.textContent; }); });

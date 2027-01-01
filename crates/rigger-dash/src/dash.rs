@@ -6284,7 +6284,7 @@ mod tests {
     }
 
     /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the console page
-    /// carries every named region (header, tab bar, health strip, the seven views, dock,
+    /// carries every named region (header, tab bar, health strip, the eight views, dock,
     /// scrubber, statusline) with the mock's own class names, plus the light-theme tokens
     /// on bare `:root` and the dark-theme tokens verbatim under BOTH the system media
     /// query and an explicit `[data-theme="dark"]` override (so a person's own choice
@@ -6309,7 +6309,9 @@ mod tests {
                 "missing shell region {region:?}: {body}"
             );
         }
-        for view in ["fleet", "theater", "agents", "room", "map", "plan", "brief"] {
+        for view in [
+            "fleet", "theater", "agents", "room", "messages", "map", "plan", "brief",
+        ] {
             assert!(
                 body.contains(&format!("data-view=\"{view}\"")),
                 "missing the {view:?} view region: {body}"

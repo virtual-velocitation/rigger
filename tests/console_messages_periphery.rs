@@ -2,10 +2,12 @@
 //! built binary's dash answers it. The record is made by the built `rigger say` in two clones on one
 //! record, and by `messages::sent` where a corner needs what the command line cannot make alone, or more
 //! messages than a test should start processes for. Each row of an answer is held to the record's own
-//! message at the place it names.
+//! message at the place it names. And the served page's own script is run under node, over the stand-in
+//! browser of `console_page`, for what the Messages view draws of the dash's answers: a row is found by its
+//! message's id, which its address ends with, and held to the values the record gives.
 
 use crate::common;
-use crate::console_page::{dash_over, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, over_the_palette, over_the_served_core};
 
 use common::cli::{
     clone_at, copy_record, emit_decision, handed, init_event_log, pin_identity, read_run_events,
@@ -83,9 +85,33 @@ fn sent(root: &Path, act: Act, agent: Option<&Agent>, about: &[&str], text: &str
     stamped(event, [run, &clone, &host, "docs"])
 }
 
+/// What rigger itself says in `root`'s project about `about`, in the words `text`.
+fn riggers_own(root: &Path, about: &[&str], text: &str) -> Event {
+    let piece = |unit: &str| Piece {
+        run: "r-1".to_string(),
+        unit: unit.to_string(),
+        orchestrator: "docs".to_string(),
+    };
+    let meets = Act::Meets([piece("u1"), piece("u2")]);
+    sent(root, meets, None, about, text)
+}
+
 /// The decision `id`, no message, that supersedes `closes`.
 fn closing(id: &str, closes: &str) -> Value {
     json!({"id": id, "summary": "decided", "supersedes": closes})
+}
+
+/// Two clones on one record, which the first of them holds.
+fn two_clones() -> [tempfile::TempDir; 2] {
+    let clones = [temp_rigger_project(), temp_rigger_project()];
+    let [first, second] = [0, 1].map(|n| clones[n].path());
+    init_event_log(first);
+    let record = rigger_file(first, "events.db");
+    write_store_conn(second, &format!("sqlite:{}", record.display()));
+    for clone in [first, second] {
+        pin_identity(clone, "one-project");
+    }
+    clones
 }
 
 /// AN ASK IS OPEN UNTIL THE FIRST RECORD THAT CLOSES IT: of five asks made in one of two clones, when the
@@ -97,14 +123,8 @@ fn closing(id: &str, closes: &str) -> Value {
 /// and by the moment of the last ask each still reads as open.
 #[test]
 fn an_ask_reads_as_the_first_record_that_closed_it_left_it_and_as_rigger_owed_lists_it() {
-    let (one, two) = (temp_rigger_project(), temp_rigger_project());
+    let [one, two] = two_clones();
     let (first, second) = (one.path(), two.path());
-    init_event_log(first);
-    let record = rigger_file(first, "events.db");
-    write_store_conn(second, &format!("sqlite:{}", record.display()));
-    for clone in [first, second] {
-        pin_identity(clone, "one-project");
-    }
     let docs =
         |flags: &[&str], text: &str| say_with(first, &[(ORCHESTRATOR, "docs")], flags, &[], text);
     let engine = |flags: &[&str], text: &str| {
@@ -169,14 +189,14 @@ fn an_ask_reads_as_the_first_record_that_closed_it_left_it_and_as_rigger_owed_li
     }
 }
 
-/// WHO EACH IS FROM AND WHICH MEETINGS IT STANDS IN: with meetings on two specs under way, a message about
-/// both names both, one about one names it, and its answer too; an agent's by the built `rigger say`,
-/// rigger's own and the owner's word say whose they are and stand in none, the owner's with who passed it on
-/// and when he typed it, as does one sent once its meeting has ended.
-#[test]
-fn a_message_says_whose_it_is_and_each_meeting_it_stands_in() {
-    let dir = temp_rigger_project();
-    let root = dir.path();
+/// The specs met on in [`said_by_each`].
+const NINE: &str = "specs/9-a.md";
+const TEN: &str = "specs/10-b.md";
+
+/// Put on `root`'s record, with meetings on [`NINE`] and [`TEN`] under way, what each who can send a message
+/// says, of both, of one and of none, and one sent before either meeting and one once the first has ended: the
+/// id of the answer to the one ask among them.
+fn said_by_each(root: &Path) -> String {
     init_event_log(root);
     let (clone, host) = (clone_at(root).0, this_host());
     let whose = ["r-1", &*clone, &*host, "docs"];
@@ -188,34 +208,40 @@ fn a_message_says_whose_it_is_and_each_meeting_it_stands_in() {
         seat: "critic",
         attempt,
     };
-    let (nine, ten) = ("specs/9-a.md", "specs/10-b.md");
     let say = |flags: &[&str], labels: &[&str], text: &str| {
         say_with(root, &[(ORCHESTRATOR, "docs")], flags, labels, text)
     };
     say(&[], &["spec:9"], "before");
-    seed_turn(root, turn(nine, "00000000000000aa", 0), REMARK);
-    seed_turn(root, turn(ten, "00000000000000bb", 0), REMARK);
+    seed_turn(root, turn(NINE, "00000000000000aa", 0), REMARK);
+    seed_turn(root, turn(TEN, "00000000000000bb", 0), REMARK);
     let ask = say(&["--ask"], &["spec:9", "spec:10"], "on both?");
     let answer = say(&["--answers", &ask], &["spec:9"], "no");
     say(&[], &["file:specs/10-b.md"], "on ten");
     say(&[], &[], "on none");
     let agent = handed(whose, "u1/implementer#0");
     say_with(root, &agent, &[], &["spec:9"], "an agent's");
-    let piece = |unit: &str| Piece {
-        run: "r-1".to_string(),
-        unit: unit.to_string(),
-        orchestrator: "docs".to_string(),
-    };
     let passed = Passed {
         line: "row-1".to_string(),
         at: UNIX_EPOCH + Duration::from_secs(60),
     };
-    let meets = Act::Meets([piece("u1"), piece("u2")]);
-    seed_on_the_run(root, sent(root, meets, None, &["spec:9"], "rigger's own"));
+    seed_on_the_run(root, riggers_own(root, &["spec:9"], "rigger's own"));
     let passes = Act::Passes(passed);
     seed_on_the_run(root, sent(root, passes, None, &["spec:9"], "the owner's"));
-    seed_turn(root, turn(nine, "00000000000000aa", 1), NOTHING);
+    seed_turn(root, turn(NINE, "00000000000000aa", 1), NOTHING);
     say(&[], &["spec:9", "spec:10"], "after nine");
+    answer
+}
+
+/// WHO EACH IS FROM AND WHICH MEETINGS IT STANDS IN: with meetings on two specs under way, a message about
+/// both names both, one about one names it, and its answer too; an agent's by the built `rigger say`,
+/// rigger's own and the owner's word say whose they are and stand in none, the owner's with who passed it on
+/// and when he typed it, as does one sent once its meeting has ended.
+#[test]
+fn a_message_says_whose_it_is_and_each_meeting_it_stands_in() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    let answer = said_by_each(root);
+    let (nine, ten) = (NINE, TEN);
 
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
@@ -603,4 +629,411 @@ fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() 
             assert_eq!(held, both(&fresh), "{case}, {more:?}: a fresh dash");
         }
     }
+}
+
+/// What the dash at `served` answers each of `queries` with, under the address the page asks it at.
+fn answers_at(served: &str, queries: &[&str]) -> Value {
+    let asked = queries.iter().map(|query| format!("{MESSAGES}{query}"));
+    let answered = asked.map(|url| (url.clone(), json_at(served, &url)));
+    Value::Object(answered.collect())
+}
+
+/// `drive` over the Messages view, which the dash's `answers` ([`answers_at`]) are for: `answered`, which
+/// answers each request that waits with the dash's own and gives back their addresses, `rows`, each message
+/// drawn, those folded among them, `items`, what stands in the list, a fold as one, `folded`, the fold an item
+/// is, `idOf` and `rowOf`, between a row and its message's id, `own`, the link to a row's own address, `leads`,
+/// where its other links go, `marked`, the ids of the rows the address names, `reached`, which fails unless the
+/// reader was just led to a message and that alone is marked, `numbers`, those an element says, `counted`,
+/// those said of how many are shown, or null while that is not said, and `when`, a record's time as the page
+/// tells it.
+fn over_the_messages(answers: &Value, drive: &str) -> String {
+    format!(
+        r##"
+        const ANSWERS = {answers}, URL = "{MESSAGES}";
+        const by = function(id){{ return document.getElementById(id); }};
+        const items = function(){{ return by("messagesList").kids; }};
+        const folded = function(li){{ return li.kids[0].tagName === "DETAILS" ? li.kids[0] : null; }};
+        const rows = function(){{ return items().flatMap(function(li){{ return folded(li) ? folded(li).kids[1].kids : [li]; }}); }};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const own = function(li){{ return links(li)[0]; }};
+        const idOf = function(li){{ return own(li).getAttribute("href").slice("#/messages/".length); }};
+        const rowOf = function(id){{ return rows().find(function(li){{ return idOf(li) === id; }}); }};
+        const leads = function(li){{ return links(li).slice(1).map(function(a){{ return a.getAttribute("href"); }}); }};
+        const marked = function(){{ return rows().filter(function(li){{ return li.getAttribute("aria-current") === "true"; }}).map(idOf); }};
+        const reached = function(id, what){{ same([marked(), broughtIntoView === rowOf(id)], [[id], true], what); broughtIntoView = null; }};
+        const numbers = function(id){{ return (by(id).textContent.match(/\d+/g) || []).map(Number); }};
+        const counted = function(){{ return by("messagesCount").hidden ? null : numbers("messagesCount"); }};
+        const when = function(at){{ return new Date(at).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const answered = async function(){{ await settle(); const asks = askedMessages.splice(0);
+          asks.forEach(function(ask){{ if (!(ask.url in ANSWERS)) throw new Error("no such answer: " + ask.url); ask(true, ANSWERS[ask.url]); }});
+          await settle(); return asks.map(function(ask){{ return ask.url; }}); }};
+        {drive}"##
+    )
+}
+
+/// ONE ROW A MESSAGE, in the record's order: who sent it, its labels and when, over its words whole and as
+/// text. An agent's says its role, its run and its piece, or that it works on none, the owner's who passed it
+/// on and when he typed it, and each kind of sender reads as no other does, also where an orchestrator goes by
+/// the name rigger's own are under. Each that stands in a meeting leads to its place there, one that stands in
+/// two to each, and no other leads to any.
+#[test]
+fn each_message_is_one_row_that_says_whose_it_is_and_leads_to_its_meetings() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    said_by_each(root);
+    let on_a_piece = Agent {
+        run: "r-1".to_string(),
+        spawn: "u1/implementer#0".to_string(),
+        piece: Some("u1".to_string()),
+    };
+    let words = "Is <b>this</b> drawn?\n\nWhole & as text.";
+    let about = ["tag:x", "topic:console/messages"];
+    seed_on_the_run(
+        root,
+        sent(root, Act::Tells, Some(&on_a_piece), &about, words),
+    );
+    let named = [(ORCHESTRATOR, "rigger itself")];
+    say_with(root, &named, &[], &[], "a peer's");
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_the_messages(
+        &answers_at(&served, &[""]),
+        r##"
+        same(await answered(), [URL], "it is asked for once");
+        const TOLD = ANSWERS[URL].messages;
+        same([items().length, rows().map(idOf)], [TOLD.length, TOLD.map(function(told){ return told.id; })], "a row each, in the record's order");
+        const heads = rows().map(function(li){ return li.kids[0].kids.map(function(k){ return k.textContent; }); });
+        rows().forEach(function(li, n){
+          const told = TOLD[n], head = heads[n];
+          same([head.slice(2), li.kids[1].textContent], [told.about.concat(when(told.at)), told.text], "its labels, its time and its words");
+          const whose = { orchestrator: [told.orchestrator], rigger: [told.orchestrator], owner: [told.orchestrator, when(told.typed)],
+            agent: told.agent && [told.agent.role, told.agent.run].concat(told.agent.piece || []) }[told.from];
+          same(whose.filter(function(says){ return !head.slice(0, 2).join(" ").includes(says); }), [], "what is not said of who sent " + told.text);
+        });
+        const kinds = TOLD.map(function(told){ return told.from + (told.agent ? told.agent.piece : ""); });
+        const read = heads.map(function(head){ return head[1]; });
+        same([new Set(kinds).size, new Set(read).size], [5, 5], "each kind of sender reads as itself alone");
+        same(rows().map(function(li){ return li.className; }), TOLD.map(function(told){ return told.from; }), "and is drawn so");
+
+        const inMeetings = function(hrefs){ return hrefs.filter(function(href){ return href.startsWith("#/room/"); }); };
+        same(rows().map(function(li){ return inMeetings(leads(li)); }), TOLD.map(function(told){
+          return told.meetings.map(function(spec){ return "#/room/message/" + told.place + "/" + spec; }); }), "its places in the meetings");
+        same(TOLD.map(function(told){ return told.meetings.length; }).sort().slice(-3), [1, 2, 2], "premise: one and two");
+        const two = rows()[1], second = inMeetings(leads(two))[1];
+        links(two).find(function(a){ return a.getAttribute("href") === second; }).click(); await settle();
+        same([shownViews(), location.hash], [["room"], second], "where a click leads");
+        "##,
+    );
+    let claim = "each message is one row";
+    drive_page("#/messages", "Asia/Tokyo", true, &drive, claim);
+}
+
+/// AN ASK AND WHAT CLOSED IT LEAD TO EACH OTHER: of four asks, one answered by the other clone, one withdrawn
+/// by its asker, one closed by a decision and one open, each reads as no other does; the first two lead to the
+/// message that closed them and that back, the third names the decision, and the open one leads nowhere. A
+/// click goes to the row it leads to, as does a second once the reader has scrolled away, though the address
+/// stands as it was, and nothing is asked for that is drawn.
+#[test]
+fn an_ask_leads_to_what_closed_it_and_an_open_one_says_it_has_no_answer() {
+    let [one, two] = two_clones();
+    let docs = |flags: &[&str], text: &str| {
+        say_with(one.path(), &[(ORCHESTRATOR, "docs")], flags, &[], text)
+    };
+    let [answered, withdrawn, decided, open] =
+        ["answered?", "withdrawn?", "decided?", "open?"].map(|text| docs(&["--ask"], text));
+    let engine = [(ORCHESTRATOR, "engine")];
+    let answer = say_with(two.path(), &engine, &["--answers", &answered], &[], "yes");
+    let withdrawal = docs(&["--answers", &withdrawn], "never mind");
+    emit_decision(two.path(), &closing("d-1", &decided));
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(one.path(), state.path());
+    let ids = json!([answered, withdrawn, decided, open, answer, withdrawal]);
+    let drive = format!(
+        r##"
+        await answered();
+        const [ANSWERED, WITHDRAWN, DECIDED, OPEN, ANSWER, WITHDRAWAL] = {ids};
+        for (const [ask, closer] of [[ANSWERED, ANSWER], [WITHDRAWN, WITHDRAWAL]]) {{
+          same([leads(rowOf(ask)), leads(rowOf(closer))], [["#/messages/" + closer], ["#/messages/" + ask]], "each leads to the other");
+          for (const [from, to] of [[ask, closer], [closer, ask]]) {{
+            links(rowOf(from))[1].click(); await settle(); reached(to, "a click");
+            links(rowOf(from))[1].click(); await settle(); reached(to, "and a second");
+          }}
+        }}
+        same([leads(rowOf(DECIDED)), leads(rowOf(OPEN))], [[], []], "a decision is no message, and an open ask has no answer");
+        const states = [ANSWERED, WITHDRAWN, DECIDED, OPEN].map(function(id){{ return rowOf(id).kids[2].textContent
+          .replace(ANSWER, "").replace(WITHDRAWAL, ""); }});
+        same([states.every(Boolean), new Set(states).size], [true, 4], "each state reads as no other");
+        same(rowOf(DECIDED).kids[2].textContent.includes("d-1"), true, "the decision is named");
+        same(askedMessages.length, 0, "nothing more is asked");
+        "##
+    );
+    let drive = over_the_messages(&answers_at(&served, &[""]), &drive);
+    let claim = "an ask and its answer lead to each other";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// RIGGER'S OWN, ONE AFTER ANOTHER, ARE ONE ROW: of one alone and then three in a row, the first is a row as
+/// any is, and the three are one that says three, closed, and opens to each in order with its words. The
+/// address of one of them opens it with the reader there; and once the newer ones after it are drawn too, they
+/// stand in that one row, still open.
+#[test]
+fn consecutive_messages_of_riggers_own_are_one_row_that_opens_to_each() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let mut ids = Vec::new();
+    for (text, is_riggers) in [
+        ("alone", true),
+        ("between", false),
+        ("first", true),
+        ("second", true),
+        ("third", true),
+        ("after", false),
+    ] {
+        let event = match is_riggers {
+            true => riggers_own(root, &[], text),
+            false => sent(root, Act::Tells, None, &[], text),
+        };
+        ids.push(event.decode::<Value>().unwrap()["id"].clone());
+        seed_on_the_run(root, event);
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let second = ids[3].as_str().unwrap();
+    let at_second = format!("?id={second}");
+    let after_second = format!("?after={}", place_of(root, "second"));
+    let answers = answers_at(&served, &["", &at_second, &after_second]);
+    let whole = r##"
+        await answered();
+        const folds = items().map(folded);
+        same(folds.map(Boolean), [false, false, true, false], "one alone, one between, the three, one after");
+        same([folds[2].open, folds[2].kids[0].tagName, folds[2].kids[0].textContent.match(/\d+/g)], [false, "SUMMARY", ["3"]], "it says how many");
+        same(rows().map(idOf), IDS, "each is there, in order");
+        same(folds[2].kids[1].kids.map(function(li){ return li.kids[1].textContent; }), ["first", "second", "third"], "with its words");
+        "##;
+    let at_one = r##"
+        same(await answered(), [URL + "?id=" + IDS[3]], "its page is asked for");
+        reached(IDS[3], "the reader is on it");
+        const fold = function(){ return folded(items()[2]); };
+        same([fold().open, fold().kids[1].kids.map(idOf)], [true, IDS.slice(2, 4)], "where it stands is open");
+        by("messagesNewer").click(); await answered();
+        same([fold().open, fold().kids[1].kids.map(idOf), rows().length], [true, IDS.slice(2, 5), 6], "those after it join it");
+        same(marked(), [IDS[3]], "which the address still names");
+        "##;
+    for (address, drive) in [
+        ("#/messages".to_string(), whole),
+        (format!("#/messages/{second}"), at_one),
+    ] {
+        let drive = format!("const IDS = {}; {drive}", json!(ids));
+        let drive = over_the_messages(&answers, &drive);
+        let claim = format!("rigger's own are one row at {address}");
+        drive_page(&address, "UTC", true, &drive, &claim);
+    }
+}
+
+/// A PAGE AT A TIME, of 450 messages. The view opens with the reader at the newest of 200 and says how many of
+/// how many it shows, how many are older and how many newer; the older are reached from there, each page above
+/// the last with the reader where they were, until all are shown and nothing is said of more. At an address the
+/// reader is on its message, with both sides to reach. A link to a message that is not drawn draws the page
+/// that ends with it; and the tab goes back to the newest.
+#[test]
+fn the_rest_of_the_messages_are_reached_a_page_at_a_time_from_either_side() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let id_in = |event: &Event| event.decode::<Value>().unwrap()["id"].clone();
+    let mut many = vec![sent(root, Act::Asks, None, &[], "message 1")];
+    let ask = id_in(&many[0]).as_str().unwrap().to_string();
+    many.extend((2..450).map(|n| sent(root, Act::Tells, None, &[], &format!("message {n}"))));
+    many.push(sent(root, Act::Answers(ask), None, &[], "message 450"));
+    let ids: Vec<Value> = many.iter().map(id_in).collect();
+    with_run_store(root, |store| {
+        store.append(STREAM, ExpectedRevision::Any, &many).unwrap();
+    });
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let place = |n: usize| place_of(root, &format!("message {n}"));
+    let id = |n: usize| ids[n - 1].as_str().unwrap();
+    let before = |n: usize| format!("?before={}", place(n));
+    let after = |n: usize| format!("?after={}", place(n));
+    let ending = |n: usize| format!("?id={}", id(n));
+
+    // (the address, what is asked there, what the driver does)
+    let cases = [
+        (
+            "#/messages".to_string(),
+            vec![String::new(), before(251), before(51)],
+            r##"
+            await answered();
+            same([from(), counted()], [[251, 450], [200, 450, 250, 0]], "the newest page");
+            same([broughtIntoView === rowOf(IDS[449]), sides()], [true, [[250], null]], "the reader is at the newest");
+            by("messagesOlder").click(); by("messagesOlder").click();
+            same(await answered(), [ASKS[1]], "the page before it, asked for once");
+            same([from(), counted(), sides()], [[51, 450], [400, 450, 50, 0], [[50], null]], "stands above it");
+            same(broughtIntoView === rowOf(IDS[250]), true, "and the reader is where they were");
+            by("messagesOlder").click(); await answered();
+            same([from(), counted(), sides()], [[1, 450], null, [null, null]], "all of them");
+            "##,
+        ),
+        (
+            format!("#/messages/{}", id(300)),
+            vec![ending(300), after(300), before(101)],
+            r##"
+            await answered(); reached(IDS[299], "the reader is on the one the address names");
+            same([from(), counted(), sides()], [[101, 300], [200, 450, 100, 150], [[100], [150]]], "with both sides to reach");
+            by("messagesNewer").click(); await answered();
+            same([from(), counted(), sides()], [[101, 450], [350, 450, 100, 0], [[100], null]], "the newer stand below");
+            same([broughtIntoView, marked()], [null, [IDS[299]]], "and the reader is not moved");
+            by("messagesOlder").click(); await answered();
+            same([from(), counted(), marked()], [[1, 450], null, [IDS[299]]], "all of them");
+            "##,
+        ),
+        (
+            "#/messages".to_string(),
+            vec![String::new(), ending(1), after(1), ending(450)],
+            r##"
+            await answered();
+            links(rowOf(IDS[449]))[1].click(); same(await answered(), [ASKS[1]], "an ask that is not drawn is asked for");
+            reached(IDS[0], "and reached");
+            same([from(), counted(), sides()], [[1, 1], [1, 450, 0, 449], [null, [449]]], "with all the others newer");
+            by("messagesNewer").click(); await answered();
+            same([from(), counted()], [[1, 201], [201, 450, 0, 249]], "a page of them at a time");
+            links(rowOf(IDS[0]))[1].click(); same(await answered(), [ASKS[3]], "what closed it is asked for too");
+            reached(IDS[449], "and reached"); same(from(), [251, 450], "in its own page");
+            tab("messages"); const asked = await answered();
+            same([asked[asked.length - 1], location.hash, marked(), broughtIntoView === rowOf(IDS[449])],
+              [URL, "#/messages", [], true], "the tab goes to the newest");
+            "##,
+        ),
+    ];
+    for (address, queries, drive) in cases {
+        let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
+        let asks: Vec<String> = queries.iter().map(|q| format!("{MESSAGES}{q}")).collect();
+        let drive = format!(
+            r##"
+            const IDS = {ids}, ASKS = {asks};
+            // The first and the last drawn of the 450, which fails unless all between them are.
+            const from = function(){{ const drawn = rows().map(idOf), first = IDS.indexOf(drawn[0]);
+              same(drawn, IDS.slice(first, first + drawn.length), "no message is missing"); return [first + 1, first + drawn.length]; }};
+            const sides = function(){{ return ["messagesOlder", "messagesNewer"].map(function(id){{ return by(id).hidden ? null : numbers(id); }}); }};
+            {drive}"##,
+            ids = json!(ids),
+            asks = json!(asks),
+        );
+        let drive = over_the_messages(&answers_at(&served, &queries), &drive);
+        let claim = format!("the messages at {address} are reached a page at a time");
+        drive_page(&address, "UTC", true, &drive, &claim);
+    }
+}
+
+/// WHAT IS DRAWN AGREES WITH WHAT IS DRAWN AFTER IT: given the page of an ask nobody has answered, when it is
+/// closed and the reader goes on to the newer messages, the one that closed it among them, then the ask leads
+/// to that.
+#[test]
+fn an_ask_closed_since_it_was_drawn_leads_to_what_closed_it_once_that_is_drawn() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let docs = [(ORCHESTRATOR, "docs")];
+    let ask = say_with(root, &docs, &["--ask"], &[], "may I?");
+    say_with(root, &docs, &[], &[], "between");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let ending = format!("?id={ask}");
+    let after = format!("?after={}", place_of(root, "may I?"));
+    let mut answers = answers_at(&served, &[&ending]);
+    let withdrawal = say_with(root, &docs, &["--answers", &ask], &[], "never mind");
+    answers[format!("{MESSAGES}{after}")] = json_at(&served, &format!("{MESSAGES}{after}"));
+    let drive = format!(
+        r##"
+        await answered();
+        same([leads(rowOf("{ask}")), counted()], [[], [1, 2, 0, 1]], "it has no answer");
+        by("messagesNewer").click(); await answered();
+        same([rows().length, leads(rowOf("{ask}")), counted()], [3, ["#/messages/{withdrawal}"], null], "it has one");
+        "##
+    );
+    let address = format!("#/messages/{ask}");
+    let claim = "an ask agrees with what closed it";
+    let drive = over_the_messages(&answers, &drive);
+    drive_page(&address, "UTC", true, &drive, claim);
+}
+
+/// WHAT STANDS WHERE NO MESSAGE DOES: with no log and with no message on it the view says so; at an address
+/// whose message is not on record it names the id, and from there leads to the newest where there is any; and
+/// where the record could not be read it says why, until an answer comes. Each says what no other does.
+#[test]
+fn with_no_message_to_show_the_view_says_why() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = ["", "?id=message-none"];
+    let no_log = answers_at(&served, &asked);
+    init_event_log(root);
+    let no_message = answers_at(&served, &asked);
+    say_with(root, &[(ORCHESTRATOR, "docs")], &[], &[], "one");
+    let one = answers_at(&served, &asked);
+
+    let empty = r##"
+        same(says().map(Boolean), [true, false, false], "it says that it is reading");
+        const reading = says()[0];
+        await answered();
+        same(says().map(Boolean), [true, false, false], "it says so");
+        same([items().length, counted(), says()[0] === reading], [0, null, false], "and shows none");
+        location.hash = "#/messages/message-none"; await answered();
+        same([says()[1].includes("message-none"), links(by("messagesMissing")).length], [true, 0], "one it does not hold, with none to lead to");
+        "##;
+    let absent = r##"
+        same(await answered(), [URL + "?id=message-none"], "it is asked for");
+        same([says().map(Boolean), says()[1].includes("message-none")], [[false, true, false], true], "its id is named");
+        same([items().length, counted()], [0, null], "and nothing is drawn in its place");
+        links(by("messagesMissing"))[0].click(); same(await answered(), [URL], "the newest are a click away");
+        same([says(), items().length, location.hash], [[null, null, null], 1, "#/messages"], "and are drawn");
+        "##;
+    let unread = r##"
+        await settle(); askedMessages.splice(0)[0](false, "no such store"); await settle();
+        same([says().map(Boolean), says()[2].includes("no such store")], [[false, false, true], true], "why it was not read");
+        tab("messages"); await answered();
+        same([says(), items().length], [[null, null, null], 1], "and then it was");
+        "##;
+    for (what, answers, address, drive) in [
+        ("no log", &no_log, "#/messages", empty),
+        ("no message", &no_message, "#/messages", empty),
+        ("an id of none", &one, "#/messages/message-none", absent),
+        ("a failed read", &one, "#/messages", unread),
+    ] {
+        let drive = format!(
+            r##"
+            // Whether it has nothing to show, lacks the one named, or failed to read.
+            const says = function(){{ return saidBy(["messagesNone", "messagesMissing", "messagesFailed"]); }};
+            {drive}"##
+        );
+        let drive = over_the_messages(answers, &drive);
+        let claim = format!("with {what} the view says why it shows nothing");
+        drive_page(address, "UTC", true, &drive, &claim);
+    }
+}
+
+/// THE PALETTE AND THE DIGIT 4 OPEN THE VIEW, by the core the dash serves: the palette offers it, and either
+/// way it shows and asks for the newest messages, which it did not while another view was shown.
+#[test]
+fn the_palette_and_the_digit_4_open_the_messages() {
+    let state = tempfile::tempdir().unwrap();
+    let drive = over_the_palette(&format!(
+        r##"
+        const opened = function(how){{ same([shownViews(), location.hash, askedMessages.splice(0).map(function(ask){{ return ask.url; }})],
+          [["messages"], "#/messages", ["{MESSAGES}"]], how); }};
+        same(askedMessages.length, 0, "a view that is not shown asks nothing");
+        open(); type("messages"); same(shown()[0], picked(["Messages", "view"]), "the palette offers it");
+        press("Enter"); await settle(); opened("by the palette");
+        key("3"); await settle(); same(shownViews(), ["room"], "the digit before it is the room's");
+        key("4"); await settle(); opened("by its digit");
+        key("7"); await settle(); same(shownViews(), ["brief"], "the last digit is the Briefing's");
+        "##
+    ));
+    let drive = over_the_served_core(state.path(), &drive);
+    let claim = "the palette and a digit open the messages";
+    drive_page("#/fleet", "UTC", true, &drive, claim);
 }
