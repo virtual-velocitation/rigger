@@ -2504,7 +2504,7 @@ mod tests {
         std::iter::once(asked).chain(later).collect()
     }
 
-    /// WHICH ANSWER STANDS: the latest that says something settles its question, whether its words
+    /// WHICH ANSWER STANDS where none is the owner's: the latest that says something settles its question, whether its words
     /// are a choice or the answerer's own, and settles no other; an "I don't know" is kept with
     /// who said it and when, settles nothing and replaces nothing; and a record that reached the
     /// log stamped by a run's spawn, that is no whole answer, or that answers before its question
