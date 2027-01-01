@@ -45,7 +45,9 @@
 //! in `rigger-type-pages/<stream>`, also say how many links each type has up to there ([`Page`]), so a
 //! read from a later revision asks each type for the links it hands back and no other. No append writes
 //! any of them. A read that passes over [`LINKED_AFTER`] records or more past the mark links them
-//! ([`ByType`]), so a record an older rigger wrote is read, and then linked, like any other.
+//! ([`ByType`]), so a record an older rigger wrote is read, and then linked, like any other. The lookup of
+//! a type's newest record ([`EventStore::last_position`]) is answered from the same two places, and links
+//! as a read does.
 //!
 //! ## Boundary normalization
 //!
@@ -105,8 +107,8 @@ enum RecordedAt {
     AsItWas,
 }
 
-/// How many records a read of named types passes over after the mark before it links them, so that no
-/// read after it passes over them again.
+/// How many records a read of named types, or a lookup of a type's newest, passes over after the mark
+/// before it links them, so that none after it passes over them again.
 const LINKED_AFTER: usize = 100;
 
 /// How many records are linked at most before the mark moves past them, so that a linking ended halfway
@@ -657,8 +659,8 @@ impl Page {
     }
 }
 
-/// The calls a read of named types and its linking ([`ByType`]) make of a server, so that both hold
-/// without one.
+/// The calls a read of named types, a lookup of a type's newest record and their linking ([`ByType`])
+/// make of a server, so that each holds without one.
 trait Streams {
     /// A record as the server holds it.
     type Stored;
@@ -694,17 +696,18 @@ trait Streams {
     ) -> Result<(), Error>;
 }
 
-/// A STREAM'S RECORDS BY TYPE (spec 243): the read of named types and the linking it does on the way.
+/// A STREAM'S RECORDS BY TYPE (spec 243): the read of named types, the lookup of a type's newest record, and
+/// the linking either does on the way.
 ///
 /// The links of a type stand in the order of the log, and its newest one says that every earlier record
 /// of the type has one; so do the links of the pages. Two rules keep that so, whoever links and wherever
-/// a linking ends: a linking starts right after the mark, whatever revision its read was asked from, and
+/// a linking ends: a linking starts right after the mark, wherever its read or lookup began, and
 /// it appends to a stream of links only those past the newest one there, on the condition that it still
 /// is the newest. The mark moves once every link up to it has landed, so it says no more than is true.
 struct ByType<'a, S> {
     server: &'a S,
     stream: &'a str,
-    /// How many records a read passes over after the mark before it links them.
+    /// How many records a read or a lookup passes over after the mark before it links them.
     links_after: usize,
 }
 
@@ -827,7 +830,53 @@ where
         Ok(events)
     }
 
-    /// Link every record past `mark`, the stream's mark: a pass of its own, for a read that began later.
+    /// The revision of the newest record of type `type_`: the last one past the mark, or else the one that
+    /// the type's last link at the mark names. Where the type is none of the newest records, one fewer than
+    /// it links after, and more stand past the mark, it links them all before it looks at the rest, so a
+    /// lookup that is stopped has moved the mark, and one whose linking failed has its answer all the same.
+    /// No record is opened.
+    fn newest(&self, type_: &str) -> Result<Option<Revision>, kurrentdb::Error> {
+        let mut mark = self.mark()?;
+        let Some(last) = self.server.one(self.stream, StreamPosition::End)? else {
+            return Ok(None);
+        };
+        let last = Into::<Record>::into(&last).revision as Revision;
+        let near = mark.end.max(last - (self.links_after as Revision - 1));
+        let mut newest = self.newest_past(near, type_)?;
+        if newest.is_none() && near > mark.end {
+            self.link_after(mark);
+            mark = self.mark()?;
+            newest = self.newest_past(mark.end, type_)?;
+        }
+        let links = mark.links_before(type_, mark.end + 1);
+        if newest.is_some() || links == 0 {
+            return Ok(newest);
+        }
+        let at = StreamPosition::Position(links as u64 - 1);
+        let link = self.server.one(&type_stream(self.stream, type_), at)?;
+        Ok(link.and_then(|link| linked_revision((&link).into())))
+    }
+
+    /// The revision of the newest record of type `type_` past the revision `after`. They are read forward,
+    /// since a server reads a newest-first read in batches, and so past the last record asked for.
+    fn newest_past(
+        &self,
+        after: Revision,
+        type_: &str,
+    ) -> Result<Option<Revision>, kurrentdb::Error> {
+        let mut newest = None;
+        for stored in self.server.forward(self.stream, after + 1) {
+            let stored = stored?;
+            let record: Record = (&stored).into();
+            if record.event_type == type_ {
+                newest = Some(record.revision as Revision);
+            }
+        }
+        Ok(newest)
+    }
+
+    /// Link every record past `mark`, the stream's mark: a pass of its own, for a read that began later and
+    /// for a lookup.
     fn link_after(&self, mark: Page) {
         let after = mark.end + 1;
         let mut linking = Linking::from(mark);
@@ -971,9 +1020,9 @@ impl Store {
         })
     }
 
-    /// THE NEWEST-FIRST READ: `stream` read backward from its end with links resolved (a stream
-    /// holding none reads as it is), through the one puller ([`Store::pull`]), so a scan that
-    /// stops at its first match reads nothing past it.
+    /// THE NEWEST-FIRST READ of a stream of links: `stream` read backward from its end with each link
+    /// resolved, through the one puller ([`Store::pull`]), so a scan that stops at its first match pulls
+    /// nothing past it.
     fn newest_first(
         &self,
         stream: &str,
@@ -1009,6 +1058,15 @@ impl Store {
                     ))
                 })
             })
+    }
+
+    /// `stream`'s records by type, as this store reads and links them.
+    fn by_type<'a>(&'a self, stream: &'a str) -> ByType<'a, Self> {
+        ByType {
+            server: self,
+            stream,
+            links_after: self.links_after,
+        }
     }
 
     /// The revision of `stream`'s last event ([`newest_revision`] over [`Store::last_record`]), or
@@ -1545,16 +1603,11 @@ impl EventStore for Store {
         Ok(Subscription::new(rx, err, stop, handle))
     }
 
-    /// The newest-first read ([`Store::newest_first`]) scanned for the first event of
-    /// `event_type` ([`newest_of_type`]): the server has no index over event types, so the bound
-    /// is that first match, and only the events after it are ever read.
+    /// The newest record of the type past the stream's mark, or else the one its last link there names
+    /// ([`ByType::newest`]).
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
-        let records = self.newest_first(stream).filter_map(|pulled| {
-            pulled
-                .map(|ev| original(&ev).map(|rec| (rec.event_type.clone(), rec.revision)))
-                .transpose()
-        });
-        newest_of_type(records, event_type)
+        let newest = self.by_type(stream).newest(event_type);
+        newest.map_err(|e| failed("last position", e))
     }
 
     /// Every type except some is read off the stream itself from revision `from`
@@ -1568,12 +1621,7 @@ impl EventStore for Store {
         selection: TypeSelection,
     ) -> Result<Vec<Event>, Error> {
         let read = if let TypeSelection::Only(types) = selection {
-            let by_type = ByType {
-                server: self,
-                stream,
-                links_after: self.links_after,
-            };
-            by_type.read(from, types)
+            self.by_type(stream).read(from, types)
         } else {
             let admitted = |ev: ResolvedEvent| match original(&ev) {
                 Some(rec) if selection.admits(&rec.event_type) => event_of(&ev, &Filter::default()),
@@ -1653,18 +1701,6 @@ impl EventStore for Store {
     fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
         group_past(self.group_links(stream, group), after)
     }
-}
-
-/// The boundary scan over a newest-first read's `(event type, revision)` records: the revision
-/// of the FIRST record of `event_type`, pulling nothing past it. A stream the server does not
-/// know - at the open or mid-read - has no boundary; any other server failure is an error.
-fn newest_of_type<I>(records: I, event_type: &str) -> Result<Option<Revision>, Error>
-where
-    I: IntoIterator<Item = Result<(String, u64), kurrentdb::Error>>,
-{
-    first_match(records, "last position", |(t, revision)| {
-        (t == event_type).then_some(revision as Revision)
-    })
 }
 
 fn current_thread_rt(err: &Arc<Mutex<Option<String>>>) -> Option<tokio::runtime::Runtime> {
@@ -2359,72 +2395,6 @@ mod tests {
                 assert!(passed <= most, "{type_}: {passed} records, {most} at most");
             }
         });
-    }
-
-    /// The records a backward read hands back, newest first, as `(event type, revision)`.
-    fn newest_first<'a>(
-        records: &'a [(&'a str, u64)],
-    ) -> impl Iterator<Item = Result<(String, u64), kurrentdb::Error>> + 'a {
-        records.iter().map(|(t, r)| Ok((t.to_string(), *r)))
-    }
-
-    /// Spec 101 criterion 1, the KurrentDB half: the boundary scan answers the FIRST match of the
-    /// newest-first read and pulls nothing past it - a record after the match panics - so the
-    /// server read it drives stops there instead of walking the stream.
-    #[test]
-    fn the_boundary_scan_answers_the_first_match_and_pulls_nothing_past_it() {
-        let read = newest_first(&[("Work", 7), ("Work", 6), ("RunStarted", 5)]).chain(
-            std::iter::from_fn(|| -> Option<Result<(String, u64), kurrentdb::Error>> {
-                panic!("the scan pulled a record past the first match")
-            }),
-        );
-        assert_eq!(newest_of_type(read, "RunStarted").unwrap(), Some(5));
-        assert_eq!(
-            newest_of_type(newest_first(&[("RunStarted", 9)]), "RunStarted").unwrap(),
-            Some(9),
-            "the newest record itself is a match"
-        );
-        assert_eq!(
-            newest_of_type(
-                newest_first(&[("Work", 4), ("RunStarted", 3), ("RunStarted", 0)]),
-                "Work"
-            )
-            .unwrap(),
-            Some(4),
-            "any type answers its own newest revision"
-        );
-    }
-
-    /// A stream that never recorded the type, an empty stream, and a stream the server does not
-    /// know (at the open or mid-read) all have no boundary; any other server failure is an error
-    /// naming the lookup, never a fabricated boundary.
-    #[test]
-    fn the_boundary_scan_answers_none_for_an_absent_type_or_stream_and_errors_on_a_failure() {
-        assert_eq!(
-            newest_of_type(newest_first(&[("Work", 1), ("Work", 0)]), "RunStarted").unwrap(),
-            None
-        );
-        assert_eq!(
-            newest_of_type(newest_first(&[]), "RunStarted").unwrap(),
-            None
-        );
-        assert_eq!(
-            newest_of_type([Err(kurrentdb::Error::ResourceNotFound)], "RunStarted").unwrap(),
-            None
-        );
-        let mid_read_gone = newest_first(&[("Work", 3)])
-            .chain([Err(kurrentdb::Error::ResourceNotFound)])
-            .chain(newest_first(&[("RunStarted", 1)]));
-        assert_eq!(newest_of_type(mid_read_gone, "RunStarted").unwrap(), None);
-        let failed = newest_first(&[("Work", 3)])
-            .chain([Err(kurrentdb::Error::AccessDenied)])
-            .chain(newest_first(&[("RunStarted", 1)]));
-        match newest_of_type(failed, "RunStarted") {
-            Err(Error::Backend(msg)) => {
-                assert_eq!(msg, "kurrentdb: last position: Access denied error")
-            }
-            other => panic!("a server failure must be a backend error, got {other:?}"),
-        }
     }
 
     /// The records a forward `$all` read hands back, oldest first, as `(commit, the type of the
@@ -3536,9 +3506,9 @@ mod group_links {
     }
 }
 
-/// The steps of a read of named types and of the linking ([`ByType`]) are pinned WITHOUT a server (spec
-/// 243): what a read hands back whatever part of the log is linked, when and from where it links, and
-/// that no order of two readers' calls, and no end a linking comes to, leaves a link twice, out of order
+/// The steps of a read of named types, of a lookup of a type's newest record and of the linking ([`ByType`])
+/// are pinned WITHOUT a server (spec 243): what each answers whatever part of the log is linked, when and
+/// from where it links, and that no order of two readers' calls, and no end a linking comes to, leaves a link twice, out of order
 /// or missing below the mark.
 #[cfg(test)]
 mod type_links {

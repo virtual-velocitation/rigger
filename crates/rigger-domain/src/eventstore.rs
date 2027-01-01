@@ -912,8 +912,8 @@ pub trait EventStore: Send + Sync {
     /// `from` [`read_stream`](EventStore::read_stream) takes, so a read from it starts AT that
     /// event: with `RunStarted` it is the newest run's boundary (spec 101).
     ///
-    /// A backend answers from its own index, or by a backward read that stops at the first
-    /// match - never by reading the stream forward, and never by materializing it.
+    /// A backend answers from its own index, which it may bring up to date on the way, or by a
+    /// backward read that stops at the first match - never by materializing the stream.
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error>;
 
     /// Read one stream forward from the event at per-stream revision `from` (**inclusive**),
