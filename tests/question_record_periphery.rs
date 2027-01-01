@@ -910,6 +910,40 @@ fn the_owners_answer_replaces_the_orchestrators_and_anothers_since_is_refused() 
     }
 }
 
+/// ANOTHER'S ANSWER IS REFUSED WHICHEVER RUN THE OWNER'S WAS GIVEN IN (spec 241): given a question the owner
+/// answered, by a line of his passed on or under his name, with no run started or in an earlier one than the
+/// newest, whose records `rigger reset --runs` has since dropped from the graph, WHEN the orchestrator answers
+/// it, THEN the refusal names his and nothing lands; and an "I don't know" of his own since is taken and leaves
+/// his answer standing.
+#[test]
+fn anothers_answer_is_refused_whichever_run_the_owner_answered_in() {
+    for (typed, answered_in) in [(None, None), (None, Some("r1")), (Some(2), Some("r1"))] {
+        let case = format!("{typed:?} in {answered_in:?}");
+        let dir = temp_store_project();
+        let (root, host) = (dir.path(), HostsRecord::new());
+        let asks = raising("q-1", "wait?", &a_question());
+        seed_aged_decision(root, &asks, Duration::from_secs(4 * 3600));
+        if let Some(run) = answered_in {
+            start_run(root, run, SPEC);
+        }
+        let (id, his) = the_owner_answers(root, &host, typed, "go on");
+        start_run(root, "r2", SPEC);
+        run_rigger_ok(root, &["reset", "--runs"]);
+
+        let log = logged_decisions(root);
+        let anothers = named(answering("a-2", "q-1", "stop"), "lead");
+        let slots = [("id", "a-2"), ("question", "q-1"), ("answer", &*id)];
+        let text = fill(ANSWER_REFUSED_HIS, &slots);
+        let argv = ["emit", "DecisionMade", &anothers.to_string()];
+        assert_eq!(run_rigger_envs(root, &argv, &[]), refused(&text), "{case}");
+        assert_eq!(logged_decisions(root), log, "{case}: nothing landed");
+
+        emit_decision(root, &named(not_knowing("a-3", "q-1"), "Owner"));
+        let said = his + &unsure_text(root, "a-3", "the owner");
+        assert_eq!(said_of(root, "q-1"), said, "{case}: his answer stands");
+    }
+}
+
 /// WHICH OF THE OWNER'S ANSWERS STANDS (spec 241): given a question and two answers of his, WHEN they are
 /// recorded in either order, THEN the one he typed last stands and the other reads as replaced, one given by
 /// `rigger emit` typed when it was recorded.
