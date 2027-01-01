@@ -1065,13 +1065,13 @@ fn with_no_activity_the_stream_emits_only_prompt_heartbeats_never_a_liveness_fra
 
 /// WHAT THE STREAM SAYS OF THE RUN'S MATTERS (spec 322), over a dash whose liveness period is 200 ms and
 /// whose reads each answer the next of `answers` and then its last again: what a page that connects is
-/// sent of them, `count` frames, and when each was read.
+/// sent of them, `count` frames, and how long after it set out to connect each was read.
 /// A read is handed what the stream's own read of the run answered.
 fn matters_streamed(
     query: &str,
     answers: Vec<Result<Vec<Matter>, String>>,
     count: usize,
-) -> (Vec<Frame>, Vec<Instant>) {
+) -> (Vec<Frame>, Vec<Duration>) {
     let _poll = EnvGuard::set("RIGGER_DASH_STREAM_POLL_MS", "5");
     let _liveness = EnvGuard::set("RIGGER_DASH_STREAM_LIVENESS_MS", "200");
     let _heartbeat = EnvGuard::set("RIGGER_DASH_STREAM_HEARTBEAT_MS", "100");
@@ -1101,6 +1101,7 @@ fn matters_streamed(
             None,
         ))
     };
+    let set_out = Instant::now();
     let matters = move |events: &[Event], beats: &[Event], waiting: &BTreeMap<String, Waiting>| {
         let handed = [
             &events[0].type_,
@@ -1109,7 +1110,7 @@ fn matters_streamed(
         ];
         assert_eq!(handed, ["UnitStarted", "SupervisorBeat", "u1"]);
         let mut reads = reads.lock().unwrap();
-        reads.push(Instant::now());
+        reads.push(set_out.elapsed());
         answers[(reads.len() - 1).min(answers.len() - 1)].clone()
     };
     let addr = serve_dash_with_matters(provider, matters);
@@ -1164,9 +1165,9 @@ fn the_runs_matters_are_sent_on_connect_and_again_only_when_they_differ() {
             json!({"matters": []}),
         ]
     );
-    for pair in read.windows(2) {
-        let between = pair[1] - pair[0];
-        assert!(between >= Duration::from_millis(200), "{between:?}");
+    // By the time since the page set out, since a read comes a little later than the stream asks for it.
+    for (nth, &after) in (0..).zip(&read) {
+        assert!(after >= Duration::from_millis(200) * nth, "{read:?}");
     }
 
     // The first answer that can be told is the one a page is sent, when none could be as it connected.
