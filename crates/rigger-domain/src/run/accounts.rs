@@ -66,17 +66,19 @@ const ACCOUNT_KEY: &str = "account";
 const FILES_KEY: &str = "files";
 const OVER_KEY: &str = "over";
 
-/// A piece's account: the piece, what its change does and why, and what was asked and not done,
-/// empty where all of it was.
+/// A piece's account: the piece, what its change does and why, what was asked and not done, empty
+/// where all of it was, and its answers about the files it left changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceAccount {
     pub unit: String,
     pub summary: String,
     pub not_done: String,
+    pub files: Vec<Answer>,
 }
 
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
-/// of it is done and what was changed or dropped, each in words.
+/// of it is done and what was changed or dropped, each in words, and its check-in's answers about the
+/// files that left changed itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunAccount {
     pub run: String,
@@ -84,6 +86,7 @@ pub struct RunAccount {
     pub planned: String,
     pub delivered: String,
     pub changed: String,
+    pub files: Vec<Answer>,
 }
 
 /// What the writer of a change says of one file it left changed (spec 221).
@@ -112,6 +115,20 @@ pub enum Says {
     NotRecorded,
     /// Nobody writes the file, in its own words.
     Generated(String),
+}
+
+impl Says {
+    /// The key its entry of `files` gives it under, and its words, empty where it has none.
+    pub fn told(&self) -> (&'static str, &str) {
+        match self {
+            Says::Account(words) => ("account", words),
+            Says::Holds => ("holds", ""),
+            Says::NoLonger(part) => ("no_longer", part),
+            Says::Only(words) => ("only", words),
+            Says::NotRecorded => ("not_recorded", ""),
+            Says::Generated(words) => ("generated", words),
+        }
+    }
 }
 
 /// Whose an account is: the run, and the piece of it, or its check-in, whose writer recorded it.
@@ -203,6 +220,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
         false => Ok(()),
     };
     let writes = stamp(event).filter(|by| is_writer(by)).and_then(unit_of);
+    let files = || answers(account).unwrap_or_default();
     match of {
         Of::Piece => {
             let OfPiece { unit, not_done } =
@@ -216,6 +234,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 unit,
                 summary,
                 not_done,
+                files: files(),
             })))
         }
         Of::Run => {
@@ -240,6 +259,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 planned: of.planned,
                 delivered: of.delivered,
                 changed: of.changed,
+                files: files(),
             })))
         }
     }
@@ -480,6 +500,19 @@ pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
 pub fn closing_of(events: &[Event], spawn: &str) -> Option<RunAccount> {
     let closers = Closers::of(events, stages_of(events).as_ref());
     newest_of(events, spawn, |event| closers.told(event)).map(|of| of.account)
+}
+
+/// The files the writers of an earlier attempt of the piece the session `spawn` writes answered about,
+/// by path: none of those answers counts for this one.
+pub fn answered_before(events: &[Event], spawn: &str) -> BTreeSet<String> {
+    let is_earlier = |by: &&str| {
+        is_writer(by) && unit_of(by) == unit_of(spawn) && attempt_of(by) < attempt_of(spawn)
+    };
+    let earlier = events
+        .iter()
+        .filter(|e| stamp(e).filter(is_earlier).is_some());
+    let answers = earlier.flat_map(answers_of);
+    answers.map(|answer| answer.path).collect()
 }
 
 /// The newest account each unit's writers told, of those `told` reads, in the order those were told.

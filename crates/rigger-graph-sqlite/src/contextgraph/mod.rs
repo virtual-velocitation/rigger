@@ -201,8 +201,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 ///
 /// Of an account it refuses nothing of that answers about files, it records with each answer which account of
 /// that file existed for its writer ([`run::accounts::say_what_existed`]), as `line` shows what of every
-/// run's work is on the main line; that one emit reads what every run told of those files besides
-/// ([`run::part_accounts::Accounts::read`]).
+/// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
+/// told of those files besides ([`run::part_accounts::existing`]).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(
     store: &dyn EventStore,
@@ -239,19 +239,20 @@ pub fn check_emit(
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
     // An account is a run's spawn's, so what it answers is of the run read.
     let answers = run::accounts::answers_of(event);
-    let own = run.and_then(run::current_run_id).unwrap_or_default();
+    let writer = (!answers.is_empty())
+        .then(|| run::part_accounts::Writer::of(line, run.unwrap_or_default()));
     if let Some((emitter, events)) = read {
         refuse_another_authors_id(&emitter, event, events, starts)?;
     }
-    if answers.is_empty() {
+    let Some(writer) = writer else {
         return Ok(());
-    }
+    };
     let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
-    let told = run::part_accounts::Accounts::read(store, stream, line, &paths);
-    let told = told.map_err(|e| e.to_string())?;
-    run::accounts::say_what_existed(event, |path| match &told {
-        Some(told) => told.existed_for(&own, path),
-        None => run::accounts::Existed::None,
+    let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
+    let exists = exists.map_err(|e| e.to_string())?;
+    run::accounts::say_what_existed(event, |path| {
+        let at = paths.iter().position(|of| *of == path);
+        at.map_or_else(Default::default, |at| exists[at].existed())
     });
     Ok(())
 }

@@ -3,8 +3,10 @@
 //! there, but that what a writer knew of the file alone never stands over a whole account; with who
 //! reviewed it, who confirmed it since and the disputes standing on it; those that are pending, not being
 //! on the main line; and those it replaced or that landed beside it ([`Accounts::of`]). By the same rules it
-//! answers which account existed for a writer ([`Accounts::existed_for`]), which the emit guard records
-//! with each answer, so that no reader works it out from times. Where a piece's work came to be is read
+//! answers which account of a file exists for a writer ([`existing`]), which the emit guard records
+//! with each answer, so that no reader works it out from times, which the writer is given and by which a
+//! file it left changed is told to have no answer that fits ([`Changed::is_silent`]), and which account an
+//! answer is of ([`answered`]), which its reviewers are given. Where a piece's work came to be is read
 //! off its run's records and the landing on record, and, where that does not name it, off git, which is
 //! the caller's to ask ([`MainLine`]). What `rigger reset --runs` moves off the log changes no answer. It
 //! is pure and compiles in the `core` lane, so the terminal and an agent are told the same words
@@ -13,12 +15,13 @@
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::iter;
 use std::time::SystemTime;
 
 use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
 use super::landing::{self, landed_pieces, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
-use super::{read_decisions, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::{current_run_id, read_decisions, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::eventstore::{utc, Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
     TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
@@ -42,6 +45,12 @@ pub trait MainLine {
     fn brought(&self, run: &[Event]) -> Option<Vec<Brought>>;
     /// Whether `commit` is, or has in its history, `earlier`.
     fn holds(&self, commit: &str, earlier: &str) -> Option<bool>;
+    /// Each file renamed in the tree of a writer of the run whose records are `run`, its path now and the one
+    /// it had where the writer's branch began or, before that, where the run did, the nearest first. None
+    /// where no writer's tree is shown, or git cannot tell.
+    fn renamed(&self, _run: &[Event]) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// The types of a run's records this reads beside its decisions.
@@ -132,6 +141,121 @@ pub struct Told {
     pub whose: Whose,
     pub by: String,
     pub at: SystemTime,
+}
+
+/// A writer, as what exists for it depends on it: its run, and the files renamed in its tree
+/// ([`MainLine::renamed`]).
+pub struct Writer {
+    run: String,
+    renamed: Vec<(String, String)>,
+}
+
+impl Writer {
+    /// A writer of the run whose records are `run`, whose tree `line` shows.
+    pub fn of(line: &dyn MainLine, run: &[Event]) -> Self {
+        Writer {
+            run: current_run_id(run).unwrap_or_default(),
+            renamed: line.renamed(run),
+        }
+    }
+
+    /// Every path the file at `path` has had in its tree, `path` first.
+    fn names<'p>(&'p self, path: &'p str) -> Vec<&'p str> {
+        let had = self.renamed.iter().filter(|(now, _)| now == path);
+        iter::once(path).chain(had.map(|(_, was)| &**was)).collect()
+    }
+}
+
+/// WHICH ACCOUNT OF EACH FILE OF `paths` EXISTS FOR `writer`, by what the runs on `stream` of `store` say,
+/// `line` answering what git shows: that of the last piece of its own run to have landed one on the run's
+/// branch, a whole one where any did, else the one that stands on the main line, under any path the file
+/// had; with the disputes on it that are on the main line or that its own run landed.
+pub fn existing(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    writer: &Writer,
+    paths: &[&str],
+) -> Result<Vec<Standing>, Error> {
+    let names: Vec<Vec<&str>> = paths.iter().map(|path| writer.names(path)).collect();
+    let told = Accounts::read(store, stream, line, &names.concat())?;
+    let exists = |names: &Vec<&str>| {
+        let told = told.as_ref().map(|told| told.for_writer(writer, names));
+        told.unwrap_or_default()
+    };
+    Ok(names.iter().map(exists).collect())
+}
+
+/// THE ACCOUNT EACH OF `answers`, given by `writer`, IS OF, read as [`existing`] is, for those that say that
+/// it holds or holds no longer: the one recorded with the answer, or the one that exists now where which
+/// could not be told, if one does.
+pub fn answered(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    writer: &Writer,
+    answers: &[Answer],
+) -> Result<Vec<Option<Stands>>, Error> {
+    let is_of_one = |answer: &&Answer| matches!(answer.says, Says::Holds | Says::NoLonger(_));
+    let names = (answers.iter().filter(is_of_one)).flat_map(|answer| writer.names(&answer.path));
+    let names: Vec<&str> = names.collect();
+    let told = match names.is_empty() {
+        true => None,
+        false => Accounts::read(store, stream, line, &names)?,
+    };
+    let of = |answer: &Answer| {
+        let told = told.as_ref().filter(|_| is_of_one(&answer))?;
+        let names = writer.names(&answer.path);
+        let said = told.said_of(&names);
+        let recorded = |one: &&Said| match &answer.over {
+            Existed::Account(whose) => one.whose() == *whose,
+            _ => false,
+        };
+        let given = said.iter().filter(recorded).find_map(Said::account);
+        let given = given.map(|account| told.given(writer, account, Sight::Clear, &said));
+        given.or_else(|| match told.for_writer(writer, &names) {
+            Standing::Stands(stands) => Some(stands),
+            _ => None,
+        })
+    };
+    Ok(answers.iter().map(of).collect())
+}
+
+/// A file a piece of work left changed, one it deleted apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// From the top of the repository, a renamed one's path now.
+    pub path: String,
+    /// Whether it was there before the work, under this path or another.
+    pub was_there: bool,
+}
+
+impl Changed {
+    /// WHETHER ITS WRITER IS SILENT ON IT: none of `answers` is about it and fits, where `exists` is what now
+    /// exists of it for that writer, and it does not read `generated`, which wants none. That the account
+    /// that exists holds, or holds no longer, fits where one existed; what is known of the file, or that it
+    /// is left without an account, where none did and the file was there before; any other answer fits. Which
+    /// existed is what was recorded with the answer, and what exists now only where that could not be told:
+    /// of two with no order none is there to confirm and none is wanting, and one that only may be there is
+    /// held against no answer.
+    pub fn is_silent(&self, answers: &[Answer], exists: &Standing) -> bool {
+        if matches!(exists, Standing::Stands(stands) if stands.account.form == Form::Generated) {
+            return false;
+        }
+        let Some(answer) = answers.iter().find(|answer| answer.path == self.path) else {
+            return true;
+        };
+        let (had_one, had_none) = match (&answer.over, exists) {
+            (Existed::Account(_), _) | (Existed::Untold, Standing::Stands(_)) => (true, false),
+            (Existed::None, _) | (Existed::Untold, Standing::NotRecorded) => (false, true),
+            (Existed::Untold, Standing::CannotTell(each)) => (each.len() < 2, each.len() < 2),
+        };
+        !match answer.says {
+            Says::Account(_) | Says::Generated(_) => true,
+            Says::Holds | Says::NoLonger(_) => had_one,
+            Says::Only(_) | Says::NotRecorded => had_none && self.was_there,
+        }
+    }
 }
 
 /// What every run on the log that told something of some files says of them.
@@ -264,6 +388,13 @@ impl Said<'_> {
         matches!(self.answer.says, Says::Only(_))
     }
 
+    /// The place of its piece in the order its run landed its pieces in, where that is the run `run` and it
+    /// landed there.
+    fn landed_in(&self, run: &str) -> Option<usize> {
+        let is_its = self.run.id == run;
+        is_its.then(|| self.run.landed(&self.handed_back.unit))?
+    }
+
     /// Whether its piece is known to be on the main line.
     fn is_there(&self) -> bool {
         (self.on_line.as_ref()).is_some_and(|on| !matches!(on.place, Place::Untold))
@@ -333,7 +464,7 @@ impl<'l> Accounts<'l> {
         let (replaced, beside): (Vec<_>, Vec<_>) = others.partition(is_replaced);
         let standing = match (&latest[..], newest_first(&latest).pop()) {
             ([one], Some(account)) if one.is_there() => {
-                let (confirmed, disputed) = answers_to(one, &said);
+                let (confirmed, disputed) = answers_to(&one.whose(), &said, |one| one.is_there());
                 Standing::Stands(Stands {
                     account,
                     sight: sight_of(one, &self.latest(&replaced)),
@@ -352,22 +483,42 @@ impl<'l> Accounts<'l> {
         }
     }
 
-    /// WHICH ACCOUNT OF THE FILE `path`, one of those read, EXISTS FOR A WRITER of the run `run`: that of the
-    /// last piece of its own run to have landed one on the run's branch, a whole one where any did, else the
-    /// one that stands on the main line.
-    pub fn existed_for(&self, run: &str, path: &str) -> Existed {
-        let said = self.said(path);
-        let own = said.iter().filter(|one| one.run.id == run);
-        let own = own.filter(|one| one.account().is_some());
-        let landed = own.filter_map(|one| Some((one.run.landed(&one.handed_back.unit)?, one)));
-        if let Some((_, last)) = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at)) {
-            return Existed::Account(last.whose());
+    /// What exists for `writer` ([`existing`]) of the file that has had the paths `names`, each one of those
+    /// read.
+    fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
+        let said = self.said_of(names);
+        let told = said.iter().filter(|one| one.account().is_some());
+        let landed = told.filter_map(|one| Some((one.landed_in(&writer.run)?, one)));
+        let last = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at));
+        if let Some(account) = last.and_then(|(_, last)| last.account()) {
+            return Standing::Stands(self.given(writer, account, Sight::Clear, &said));
         }
-        match self.of(path).standing {
-            Standing::NotRecorded => Existed::None,
-            Standing::CannotTell(_) => Existed::Untold,
-            Standing::Stands(stands) => Existed::Account(stands.account.told.whose),
+        let standing = names.iter().map(|name| self.of(name).standing);
+        match standing.into_iter().find(|of| *of != Standing::NotRecorded) {
+            Some(Standing::Stands(Stands { account, sight, .. })) => {
+                Standing::Stands(self.given(writer, account, sight, &said))
+            }
+            standing => standing.unwrap_or_default(),
         }
+    }
+
+    /// `account`, whose writer had `sight` of the one before, as `writer` is given it: with who among `said`
+    /// confirmed or disputed it on the main line or in the writer's own run.
+    fn given(&self, writer: &Writer, account: Account, sight: Sight, said: &[Said]) -> Stands {
+        let counts = |one: &Said| one.is_there() || one.landed_in(&writer.run).is_some();
+        let (confirmed, disputed) = answers_to(&account.told.whose, said, counts);
+        Stands {
+            account,
+            sight,
+            confirmed,
+            disputed,
+        }
+    }
+
+    /// What the last hand-back of each piece of every run answers about the file that has had the paths
+    /// `names`.
+    fn said_of(&self, names: &[&str]) -> Vec<Said<'_>> {
+        names.iter().flat_map(|name| self.said(name)).collect()
     }
 
     /// What the last hand-back of each piece of every run answers about the file `path`.
@@ -429,14 +580,18 @@ fn sight_of(one: &Said, before: &[&Said]) -> Sight {
     }
 }
 
-/// Who among `said` confirmed the account of `one`, and who disputed it: each answered about that very
-/// account, and its piece is on the main line.
-fn answers_to(one: &Said, said: &[Said]) -> (Vec<Told>, Vec<(Told, String)>) {
-    let over = Existed::Account(one.whose());
+/// Who among `said` confirmed the account of the piece `whose`, and who disputed it: each answered about
+/// that very account, and its piece is one that `counts`.
+fn answers_to(
+    whose: &Whose,
+    said: &[Said],
+    counts: impl Fn(&Said) -> bool,
+) -> (Vec<Told>, Vec<(Told, String)>) {
+    let over = Existed::Account(whose.clone());
     let (mut confirmed, mut disputed) = (Vec::new(), Vec::new());
     for answer in said {
         match &answer.answer.says {
-            _ if !answer.is_there() || answer.answer.over != over => {}
+            _ if !counts(answer) || answer.answer.over != over => {}
             Says::Holds => confirmed.push(answer.told()),
             Says::NoLonger(part) => disputed.push((answer.told(), part.clone())),
             _ => {}
@@ -459,14 +614,7 @@ impl FileAccount {
     /// that none does, then those pending, those beside it and those replaced, each with who wrote and
     /// reviewed it.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = match &self.standing {
-            Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
-            Standing::CannotTell(each) => {
-                let none = vec![PART_CANNOT_TELL.to_string()];
-                [none, lines_of(PART_UNORDERED, each)].concat()
-            }
-            Standing::Stands(stands) => stands.lines(),
-        };
+        let mut lines = self.standing.lines();
         lines.extend(lines_of(PART_PENDING, &self.pending));
         lines.extend(lines_of(PART_BESIDE, &self.beside));
         lines.extend(lines_of(PART_REPLACED, &self.replaced));
@@ -479,8 +627,33 @@ fn lines_of(called: &str, accounts: &[Account]) -> Vec<String> {
     accounts.iter().flat_map(|of| of.lines(called)).collect()
 }
 
+impl Standing {
+    /// Which account existed, as it is recorded with an answer of a writer for whom this is what exists.
+    pub fn existed(&self) -> Existed {
+        match self {
+            Standing::NotRecorded => Existed::None,
+            Standing::CannotTell(_) => Existed::Untold,
+            Standing::Stands(stands) => Existed::Account(stands.account.told.whose.clone()),
+        }
+    }
+
+    /// What a reader is told of it, line by line: the account, or that there is none, or none that is
+    /// known to be the latest, and each that may be.
+    pub fn lines(&self) -> Vec<String> {
+        match self {
+            Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
+            Standing::CannotTell(each) => {
+                let none = vec![PART_CANNOT_TELL.to_string()];
+                [none, lines_of(PART_UNORDERED, each)].concat()
+            }
+            Standing::Stands(stands) => stands.lines(),
+        }
+    }
+}
+
 impl Stands {
-    fn lines(&self) -> Vec<String> {
+    /// The account, who wrote and reviewed it, and who confirmed and disputed it since, line by line.
+    pub fn lines(&self) -> Vec<String> {
         let mut lines = self.account.lines(PART_STANDS);
         match &self.sight {
             Sight::Clear => {}

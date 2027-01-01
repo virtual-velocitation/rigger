@@ -11,9 +11,9 @@ pub use rigger_domain::worktree::{Error, StepError};
 
 use rigger_domain::ledger::{names_an_item, REVIEW_BRANCHES};
 use rigger_domain::reply::{escaped_list, normalize_ws};
-use rigger_domain::run::current_run_base;
-use rigger_domain::run::landing::{landed_pieces, Brought, PieceWork};
-use rigger_domain::run::part_accounts::MainLine;
+use rigger_domain::run::landing::{landed_pieces, last_landed_commit, Brought, PieceWork};
+use rigger_domain::run::part_accounts::{Changed, MainLine};
+use rigger_domain::run::{current_run_base, current_run_base_tip};
 
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1023,6 +1023,20 @@ impl Worktree {
         Ok(git(&self.dir, &["merge-base", &base, to])?
             .trim()
             .to_string())
+    }
+
+    /// Every file this unit leaves changed from where its branch began ([`Self::fork_point`]), sorted by
+    /// path: what its commits changed and what no commit records, an untracked file included. A renamed
+    /// file is given by its path now, as one that was there; a deleted one, and one changed back, not at all.
+    pub fn left_changed(&self) -> Result<Vec<Changed>, Error> {
+        let changes = changed_since(&self.dir, &self.fork_point("HEAD")?)?.into_iter();
+        let left = changes.filter(|(status, _, _)| *status != 'D');
+        Ok(left
+            .map(|(status, _, path)| Changed {
+                path,
+                was_there: status != 'A',
+            })
+            .collect())
     }
 
     /// Every path the direct diff `from..to` changed, sorted by path, each with its status,
@@ -4861,8 +4875,19 @@ fn step_failed(step: impl std::fmt::Display, answer: impl std::fmt::Display) -> 
     ))
 }
 
+/// What the tree rooted at `dir` holds changed since `commit`, committed or not, untracked files
+/// included, as [`name_status_entries`] reads it, renames found. It is read through an index of its own,
+/// so the tree's stays as it is.
+fn changed_since(dir: &str, commit: &str) -> Result<Vec<(char, Option<String>, String)>, Error> {
+    let scratch = tempfile::tempdir().map_err(|e| step_failed("making a private index", e))?;
+    let tree = staged_tree(dir, &scratch.path().join("index"))?;
+    let args = ["diff", "-M", "--name-status", "-z", commit, &tree, "--"];
+    name_status_entries(&git(dir, &args)?)
+        .ok_or_else(|| git_failed(&args, "its answer ends inside an entry"))
+}
+
 /// The tree `git add -A` stages over HEAD in the tree rooted at `dir`, written through the index
-/// at `index` rather than the tree's own ([`Worktree::keep_tree_aside`]).
+/// at `index` rather than the tree's own.
 fn staged_tree(dir: &str, index: &std::path::Path) -> Result<String, Error> {
     let with_index = |args: &[&str]| -> Result<String, Error> {
         let mut command = crate::subprocess::git_in(dir).map_err(|e| git_failed(args, e))?;
@@ -5701,6 +5726,43 @@ impl MainLine for InRepo<'_> {
         let InRepo(repo) = self;
         let is_held = || in_history(repo, earlier, commit).ok();
         (!repo.is_empty()).then(is_held)?
+    }
+}
+
+/// [`InRepo`] as a writer's emit asks it: with the files renamed in the writer's tree, the worktree at
+/// `tree`, which is none where that is empty.
+pub struct InTree<'r> {
+    pub repo: &'r str,
+    pub tree: &'r str,
+}
+
+impl MainLine for InTree<'_> {
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
+        InRepo(self.repo).brought(run)
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        InRepo(self.repo).holds(commit, earlier)
+    }
+
+    /// The writer's branch began where its tree last held the run's branch, whose commit is that the run's
+    /// last piece landed as; and the run at the commit its start recorded.
+    fn renamed(&self, run: &[Event]) -> Vec<(String, String)> {
+        let mut renamed = Vec::new();
+        for of_the_run in [last_landed_commit(run), current_run_base_tip(run)] {
+            let Some(commit) = of_the_run.filter(|_| !self.tree.is_empty()) else {
+                continue;
+            };
+            let began = git(self.tree, &["merge-base", &commit, "HEAD"]);
+            let changes = began.and_then(|began| changed_since(self.tree, began.trim()));
+            let moved = |(_, was, now): (char, Option<String>, String)| Some((now, was?));
+            for pair in changes.into_iter().flatten().filter_map(moved) {
+                if !renamed.contains(&pair) {
+                    renamed.push(pair);
+                }
+            }
+        }
+        renamed
     }
 }
 

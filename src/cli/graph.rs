@@ -972,6 +972,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // the real work below, so the instance stays discoverable even if this emit is the only
     // traffic in the run for a while. Best-effort/warn-only; never fails the emit.
     refresh_registry_entry(&loc, &selection);
+    let tree = Site::here().tree()?;
     over_the_run_store_at(&loc, &selection, |store| {
         // Same args shape the MCP tool receives, so the append - the shared core both surfaces
         // call - behaves identically here and over MCP. A non-empty spawn id (the flag's, else the
@@ -994,7 +995,10 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         let emitted = mcpserver::emit_event(
             store,
             conductor::STREAM,
-            &rigger::worktree::InRepo(&loc.repo_root()),
+            &rigger::worktree::InTree {
+                repo: &loc.repo_root(),
+                tree: &tree.to_string_lossy(),
+            },
             || loc.graph(&selection),
             &tool_args,
         )?;
