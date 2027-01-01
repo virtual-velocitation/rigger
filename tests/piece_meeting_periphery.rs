@@ -6,19 +6,21 @@
 //! landed, the decider is called only for what the room could not settle, `rigger status` names who
 //! checked the piece, and `rigger stats` says what the meetings did. So it ends too where a seat's session
 //! dies, where the driver does, where an operator holds the run, and where no session outlives its turn.
+//! A project `rigger setup` has just set up holds such meetings, with nothing in it declared by hand.
 //! `rigger validate` refuses a meeting with no builder; the panels no meeting can be held on are among
 //! those `review_steps_periphery` validates.
 
 use crate::common;
 use common::cli::{
-    emit_decision, hold_the_run, init_event_log, install_fake_claude, project_of_agents,
-    read_run_events, rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_ok,
-    seed_on_the_run, temp_project, write_scaffold, LiveCall, NO_SPEC_ITEM,
+    emit_decision, emit_unit_proposed, hold_the_run, init_event_log, install_fake_claude,
+    project_of_agents, read_run_events, rigger_file, run_payloads, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, temp_project, widget_unit, write_scaffold,
+    LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, ev_value, git_answer, git_ok, raising, released_event,
-    served_task, stand_in_launches, wait_until_for, StandInLaunch, NOTHING, QUESTION_ID,
-    RECORD_EACH_LAUNCH, REJECT_FEATURE,
+    a_harm, a_question, claiming, ev_value, git_answer, git_commit_all, git_ok, raising,
+    released_event, served_task, stand_in_launches, temp_git_project_with_commit, wait_until_for,
+    StandInLaunch, NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE, WIDGET_CRITERION,
 };
 use common::is_running;
 use common::repo::{
@@ -33,7 +35,7 @@ use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
 const REVIEWERS: [&str; 3] = ["lens:arch", "lens:sdet", "adversary"];
@@ -177,8 +179,6 @@ stages:
     } else {
         ":".to_string()
     };
-    // A turn of a meeting is taken by the seats' stand-in, which reads the messages that follow the first
-    // and prints its own frames, so the arm ends as it, by an `exec`: the session ends when and as it does.
     let arms = format!(
         r#"  *"Take your part."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
@@ -188,21 +188,14 @@ stages:
         exit 1 ;;
     esac
     case "$RIGGER_SPAWN" in
-    *'~turn'*)
-        seat=${{RIGGER_SPAWN#solo/}}
-        mkfifo "$here/messages.$$"
-        exec 4<&0
-        {{ printf '%s\n' "$first"; cat; }} <&4 >"$here/messages.$$" 2>/dev/null 3>&- 4<&- &
-        export RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0"
-        exec '{seats}' "$@" <"$here/messages.$$" >&3 3>&- 4<&- ;;
-    solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs ;;
+{takes_its_turn}    solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs ;;
     'solo/adjudicator#0') echo '{first_verdict}' ;;
     solo/adjudicator#*) echo '{verdict}' ;;
     *) exit 1 ;;
     esac
     ;;
 "#,
-        seats = bin.join("claude").display(),
+        takes_its_turn = taken_by_the_seats(seats.path()),
         api_refuses = api_refuses.unwrap_or("none"),
     );
     let (fake, path) = install_fake_claude(&arms);
@@ -239,6 +232,23 @@ stages:
         }
     }
     met
+}
+
+/// The `case` over the running spawn by which an arm of [`install_fake_claude`] leaves each turn of `solo`'s
+/// meeting to the seats' stand-in under `seats`. That one reads the messages that follow the first and
+/// prints its own frames, so the arm ends as it, by an `exec`: the session ends when and as it does.
+fn taken_by_the_seats(seats: &Path) -> String {
+    format!(
+        r#"    *'~turn'*)
+        seat=${{RIGGER_SPAWN#solo/}}
+        mkfifo "$here/messages.$$"
+        exec 4<&0
+        {{ printf '%s\n' "$first"; cat; }} <&4 >"$here/messages.$$" 2>/dev/null 3>&- 4<&- &
+        export RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0"
+        exec '{seats}' "$@" <"$here/messages.$$" >&3 3>&- 4<&- ;;
+"#,
+        seats = seats.join("bin/claude").display()
+    )
 }
 
 impl Met {
@@ -1317,6 +1327,83 @@ fn a_held_run_asks_no_seat_of_its_meeting_until_its_release() {
     .concat();
     assert_eq!(record[held..][..expected.len()], expected, "{output}");
     assert_eq!(met.sessions(), sessions_with(&[]), "{output}");
+}
+
+/// GIVEN a new project, as `rigger setup` leaves it, and a spec of one criterion whose own meeting has settled,
+/// WHEN the operator runs the spec, THEN the piece's reviewers are seated together and the point one of them
+/// raises is put to the piece's builder, whose answer every reviewer is given in its next turn, and the
+/// piece lands with its decider never called.
+#[test]
+fn a_new_projects_piece_is_reviewed_in_a_meeting_and_lands_with_no_decider_called() {
+    const SPEC: &str = "spec.md";
+    let reviewers = ["lens:architecture-reviewer", "lens:sdet", "adversary"];
+    let project = temp_git_project_with_commit();
+    let root = project.path();
+    run_rigger_ok(root, &["setup"]);
+    let spec = format!("# Widgets\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+    std::fs::write(root.join(SPEC), spec).unwrap();
+    git_commit_all(root, "set up");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let critics = tempfile::tempdir().unwrap();
+    let critique = write_critique_stub(critics.path(), &[NOTHING]);
+    let envs = common::cli::fake_claude_env(&critique, scratch.path());
+    run_rigger_envs_ok(root, &["critique", SPEC], &envs);
+
+    let seats = tempfile::tempdir().unwrap();
+    write_critique_stub(seats.path(), &[NOTHING]);
+    critique_stub_seat(seats.path(), reviewers[0], &[POINT, NOTHING]);
+    critique_stub_seat(seats.path(), BUILDER, &[ANSWER]);
+    let mut unit = widget_unit("implementer");
+    unit["id"] = "solo".into();
+    let arms = format!(
+        r#"  *)
+{RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
+{takes_its_turn}    plan/*)
+{proposes}    ;;
+    solo/implementer#*) echo "the widget renderer" > widget.txt ;;
+    */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
+    *) echo done ;;
+    esac
+    ;;
+"#,
+        takes_its_turn = taken_by_the_seats(seats.path()),
+        proposes = emit_unit_proposed(&unit),
+    );
+    let (fake, path) = install_fake_claude(&arms);
+    let mut met = Met {
+        project,
+        out: String::new(),
+        output: String::new(),
+        fake,
+        seats,
+        path,
+        scratch,
+    };
+    let (out, err, _) = run_rigger_envs(met.project.path(), &["run", SPEC], &met.envs());
+    met.ended(out, &err);
+
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+    let mut asked = met.asked();
+    asked.retain(|id| id.starts_with("solo/"));
+    let mut expected = ["implementer", "sdet-author"]
+        .map(|role| format!("solo/{role}#0"))
+        .to_vec();
+    expected.extend(reviewers.map(|seat| turn(seat, 0, 1)));
+    expected.push(turn(BUILDER, 0, 1));
+    expected.extend(reviewers.map(|seat| turn(seat, 0, 2)));
+    assert_eq!(asked, expected, "{output}");
+    let answered = critique_stub_given(met.seats.path(), BUILDER, 0);
+    assert_eq!(words_in(&answered, &[POINT, ANSWER]), [POINT], "{answered}");
+    for (seat, words) in
+        reviewers
+            .into_iter()
+            .zip([&[ANSWER][..], &[POINT, ANSWER], &[POINT, ANSWER]])
+    {
+        let given = critique_stub_given(met.seats.path(), seat, 1);
+        assert_eq!(words_in(&given, &[POINT, ANSWER]), words, "{seat}: {given}");
+    }
 }
 
 /// GIVEN a stage whose review is a meeting, WHEN the operator validates it, THEN it is refused where no
