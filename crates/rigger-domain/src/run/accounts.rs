@@ -769,8 +769,9 @@ mod tests {
         }
     }
 
-    /// A hand-back carries the newest account its own session recorded, and no other session's: not
-    /// an earlier attempt's, not an earlier try's of the same attempt, not another piece's.
+    /// A hand-back carries the newest account its own session recorded, a turn that session's seat took
+    /// in the piece's meeting (spec 234) among them, and no other session's: not an earlier attempt's, not
+    /// an earlier try's of the same attempt, not another piece's.
     #[test]
     fn a_hand_back_carries_the_newest_account_of_its_own_session_alone() {
         let events = [
@@ -778,6 +779,9 @@ mod tests {
             an_account("u/implementer#0", "u", "again", "the docs"),
             an_account("u/implementer#1~retry4", "u", "a rerun", ""),
             an_account("u-2/implementer#1", "u-2", "another piece", ""),
+            an_account("u/implementer#2", "u", "as built", ""),
+            an_account("u/implementer#2~turn3", "u", "as mended", ""),
+            an_account("u/implementer#3~turn1", "u", "of a later attempt", ""),
             carrying("u/implementer#0", "a decision", Value::Null),
         ];
         // (the session, the account it handed back with)
@@ -786,6 +790,8 @@ mod tests {
             ("u/implementer#1", None),
             ("u/implementer#1~retry4", Some(said("u", "a rerun", ""))),
             ("u/implementer#1~retry8", None),
+            ("u/implementer#2", Some(said("u", "as mended", ""))),
+            ("u/implementer#2~turn2", None),
         ];
         for (spawn, account) in cases {
             assert_eq!(account_of(&events, spawn), account, "{spawn}");
