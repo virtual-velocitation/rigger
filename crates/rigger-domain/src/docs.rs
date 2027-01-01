@@ -476,7 +476,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
     let _ = writeln!(s, "## Auto-integration on approve\n");
     let _ = writeln!(
         s,
-        "An approved unit integrates itself onto the run branch. A human reviews the whole \
+        "An approved unit integrates itself onto the run branch: one its adjudicator approved, \
+         or one whose review is a meeting that settled, every reviewer having nothing to add. A human reviews the whole \
          run by opening a pull request FROM the run branch, or by reading that branch before \
          merging it where the repository has no remote, never by cherry-picking approved \
          units by hand - cherry-picking drops the run's accumulated context and its ordering. \
@@ -494,7 +495,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          back). The integration gate reads that result line, not events recorded through any \
          side channel, so an agent that records its verdict only out-of-band returns no \
          verdict the gate can see and stalls the run. Anyone authoring or porting a gating \
-         persona must keep this line.\n",
+         persona must keep this line. In a review that is a meeting the adjudicator alone is a \
+         gating agent, called only for what the meeting cannot settle, and the reviewers write \
+         no verdict line.\n",
         verdict = ctx.verdict_approve
     );
 
@@ -524,9 +527,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
     );
     let _ = writeln!(
         s,
-        "- Fail-closed review: only an explicit approve verdict integrates a unit; a \
-         missing, unparseable, or rejecting verdict routes the unit back to remediation rather \
-         than passing it silently."
+        "- Fail-closed review: only an explicit approve verdict integrates a unit, or a meeting \
+         in which every reviewer said it has nothing to add; a missing, unparseable, or rejecting \
+         verdict routes the unit back to remediation rather than passing it silently."
     );
 
     s
@@ -621,7 +624,7 @@ two criteria as a bundled criterion and blocks it.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
-criterion that might be impossible; anything the gates cannot see flagged for the adjudicator to
+criterion that might be impossible; anything the gates cannot see flagged for the reviewers to
 demand evidence on.
 
 "#;
