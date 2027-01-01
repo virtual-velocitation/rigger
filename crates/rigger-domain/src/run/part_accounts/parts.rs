@@ -5,10 +5,11 @@
 //! in it, and they are at least four fifths of its own ([`are_mostly`]). Nothing is kept in the graph for
 //! that: each read compares the members recorded with the account, by the names the main line has given their
 //! files since, with those the graph holds now ([`Parts`]). A part of no account lists those that had a
-//! member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it answers what is recorded with an
-//! account of a part as it is emitted ([`recorded`]) and what the writer of a piece and its reviewers are
-//! given ([`PartAccounts::known`]). Git is the caller's to ask ([`MainLine`]), and the graph the caller's to
-//! open.
+//! member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it
+//! answers what is recorded with an account of a part as it is emitted ([`recorded`]) and what the writer of a
+//! piece and its reviewers are given ([`PartAccounts::known`]), both by the groups and the concepts of that
+//! writer's own tree, what its work added and deleted included ([`Tree`]), since the graph's are of the commit
+//! it was last brought to. Git is the caller's to ask ([`MainLine`]), and the graph the caller's to open.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -20,12 +21,13 @@ use super::count::FileLine;
 use super::{is_a_main_line, lines_of, Accounts, MainLine, OnLine, Place, Run, Said, Standing};
 use super::{Touched, Writer};
 use crate::code_facts::Half;
-use crate::code_view::{Cluster, CodeView, Head};
-use crate::contextgraph::query::{entity_id, referenced_id, sans_anchor, split_id};
+use crate::code_view::{Cluster, CodeView, Group, Groupings, Head};
+use crate::contextgraph::query::{entity_id, file_named, referenced_id, sans_anchor, split_id};
 use crate::eventstore::{Error, Event, EventStore};
+use crate::groupings::ProductionGroupings;
 use crate::prompt_surface::{
     fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_IN_SEVERAL, ACCOUNT_REFUSED_PART,
-    ACCOUNT_REFUSED_TWICE, PART_BEFORE, PART_BEFORE_UNREAD, PART_EARLIER, PART_FILES,
+    ACCOUNT_REFUSED_TWICE, PART_BEFORE, PART_BEFORE_UNREAD, PART_CALLED, PART_EARLIER, PART_FILES,
     PART_FILES_UNTOLD, PART_MEMBERS, PART_NAMED, PART_PENDING, PART_REPLACED, PART_STANDS,
     PART_SYSTEM, PART_UNORDERED, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
 };
@@ -40,9 +42,40 @@ const THE_SYSTEM: &str = ".";
 /// that piece told of, the first being 1, follow, a slash between each two.
 const ADDRESS: &str = "account:";
 
-/// The groups and the concepts of one tree, as its graph has them.
+/// What the parts are that a tree has many of, in the order they are told in.
+const NUMBERED: [PartKind; 2] = [PartKind::Group, PartKind::Concept];
+
+/// The tree of a writer or a reviewer, as the head it reads describes it.
+pub struct Tree<'h> {
+    view: &'h dyn CodeView,
+    /// Its groups and concepts, where it differs from the commit whose own the head holds.
+    own: Option<Groupings>,
+}
+
+impl<'h> Tree<'h> {
+    /// The tree a reader of `head` is in; none where the head does not describe it.
+    pub fn of(head: &'h Head) -> Option<Self> {
+        (!head.compared.withholds_code()).then(|| Tree::of_view(&*head.view))
+    }
+
+    fn of_view(view: &'h dyn CodeView) -> Self {
+        let own = view.stamped().map(|_| ProductionGroupings.group(view));
+        Tree { view, own }
+    }
+
+    /// THE PARTS OF THE TREE ITSELF, what its work added, changed and deleted included.
+    pub fn parts(&self) -> Parts<'_> {
+        match &self.own {
+            Some(own) => Parts::grouped(self.view, own),
+            None => Parts::of(self.view),
+        }
+    }
+}
+
+/// The groups and the concepts of one tree, and what that tree holds.
 pub struct Parts<'v> {
     view: &'v dyn CodeView,
+    groupings: &'v Groupings,
     files: HashSet<&'v str>,
     /// Each node that is in a group, and each that is in a concept, with that.
     grouped: HashMap<&'v str, &'v Cluster>,
@@ -65,7 +98,7 @@ impl Part<'_> {
         cluster: None,
     };
 
-    /// How it is called to a reader.
+    /// How it is called to a reader, who can ask for it by the id the graph gives it.
     pub fn named(&self) -> String {
         let Some(Cluster { id, label, .. }) = self.cluster else {
             return PART_SYSTEM.to_string();
@@ -73,48 +106,56 @@ impl Part<'_> {
         let slots = [("of", self.of.word()), ("id", id), ("name", label)];
         fill(PART_NAMED, &slots)
     }
+
+    /// How it is called where it is of a tree the graph is not of, which has no id for it.
+    fn called(&self) -> String {
+        let name = self.cluster.map_or("", |cluster| &cluster.label);
+        fill(PART_CALLED, &[("of", self.of.word()), ("name", name)])
+    }
 }
 
 impl<'v> Parts<'v> {
+    /// Those the graph of `view` has, each by the id a reader can ask for it by, and what the commit they are
+    /// of holds, whatever a worktree changes.
     pub fn of(view: &'v dyn CodeView) -> Self {
+        let view = view.stamped().unwrap_or(view);
+        Parts::grouped(view, view.groupings())
+    }
+
+    /// Those of the tree `view` shows, which are `groupings`.
+    fn grouped(view: &'v dyn CodeView, groupings: &'v Groupings) -> Self {
         let of_each = |clusters: &'v [Cluster]| {
             let members = |of: &'v Cluster| of.members.iter().map(move |id| (&**id, of));
             clusters.iter().flat_map(members).collect()
         };
         Parts {
             view,
+            groupings,
             files: view.files().map(|file| file.path).collect(),
-            grouped: of_each(&view.groupings().communities),
-            conceived: of_each(&view.groupings().concepts),
+            grouped: of_each(&groupings.communities),
+            conceived: of_each(&groupings.concepts),
             cited: OnceCell::new(),
         }
     }
 
-    /// Those of the tree a reader of `head` is in; none where the head does not describe it.
-    pub fn of_head(head: &'v Head) -> Option<Self> {
-        (!head.compared.withholds_code()).then(|| Parts::of(&*head.view))
-    }
-
-    /// The groups, or the concepts, in the order the graph numbers them; the system is neither.
+    /// The groups, or the concepts, in the order they are numbered; the system is neither.
     fn each(&self, of: PartKind) -> &'v [Cluster] {
         match of {
-            PartKind::Group => &self.view.groupings().communities,
-            PartKind::Concept => &self.view.groupings().concepts,
+            PartKind::Group => &self.groupings.communities,
+            PartKind::Concept => &self.groupings.concepts,
             PartKind::System => &[],
         }
     }
 
     /// The group or the concept whose id is `id`.
     fn part(&self, id: &str) -> Option<Part<'v>> {
-        [PartKind::Group, PartKind::Concept]
-            .into_iter()
-            .find_map(|of| {
-                let cluster = self.each(of).iter().find(|cluster| cluster.id == id)?;
-                Some(Part {
-                    of,
-                    cluster: Some(cluster),
-                })
+        NUMBERED.into_iter().find_map(|of| {
+            let cluster = self.each(of).iter().find(|cluster| cluster.id == id)?;
+            Some(Part {
+                of,
+                cluster: Some(cluster),
             })
+        })
     }
 
     /// The group, or the concept, that holds the node `id`, with that node's id.
@@ -129,11 +170,11 @@ impl<'v> Parts<'v> {
 
     /// THE PARTS `ids` ARE IN, each once, the groups before the concepts ([`Parts::with`]).
     pub fn around(&self, ids: &[&str]) -> Vec<Part<'v>> {
-        let kinds = [PartKind::Group, PartKind::Concept].into_iter();
-        kinds.flat_map(|of| self.with(of, ids)).collect()
+        let parts = |of| self.with(of, ids);
+        NUMBERED.into_iter().flat_map(parts).collect()
     }
 
-    /// The parts that are `of` in which one of `ids` is, in the order the graph numbers them: the one that
+    /// The parts that are `of` in which one of `ids` is, in the order they are numbered: the one that
     /// holds it, or, of a file of code, every concept that cites it or a line of it.
     fn with(&self, of: PartKind, ids: &[&str]) -> Vec<Part<'v>> {
         let is_code = |id: &str| {
@@ -178,17 +219,9 @@ impl<'v> Parts<'v> {
         cited
     }
 
-    /// The part `told`, an account `writer` gives, is of: the one its member is in, by the name that has or,
-    /// where a step to the writer's tree renamed its file, the last one before that which is in any; or why
-    /// it is of none.
-    fn named(&self, writer: &Writer, told: &PartAnswer) -> Result<Part<'v>, String> {
-        let back = |(was, now)| (now, was);
-        let steps = writer.steps().iter();
-        let steps = steps.map(|step| pairs(&step.files).map(back).collect());
-        let names = names_by(&told.member, &steps.collect::<Vec<Step>>());
-        let found = names.iter().map(|name| self.with(told.of, &[name]));
-        let found = { found }.find(|found| !found.is_empty());
-        match found.as_deref().unwrap_or_default() {
+    /// The part the account `told` is of: the one its member is in; or why it is of none.
+    fn named(&self, told: &PartAnswer) -> Result<Part<'v>, String> {
+        match &self.with(told.of, &[&told.member])[..] {
             [part] => Ok(*part),
             [] => {
                 let slots = [("member", &*told.member), ("of", told.of.word())];
@@ -196,7 +229,7 @@ impl<'v> Parts<'v> {
             }
             several => {
                 let several = several.iter().filter_map(|part| part.cluster);
-                let several: Vec<&str> = several.map(|cluster| &*cluster.id).collect();
+                let several: Vec<&str> = several.map(|cluster| &*cluster.label).collect();
                 let slots = [("member", &*told.member), ("parts", &several.join(", "))];
                 Err(fill(ACCOUNT_REFUSED_IN_SEVERAL, &slots))
             }
@@ -208,6 +241,31 @@ impl<'v> Parts<'v> {
         let whole = referenced_id(split_id(id).0);
         let named = [whole, sans_anchor(whole)].into_iter();
         { named }.find_map(|file| self.files.get(file).copied())
+    }
+
+    /// THE PARTS THE FILES `paths` OF `writer`'s TREE ARE IN ([`Parts::with`]), each once, the groups before the
+    /// concepts, by any name they had in that tree; and, of a file this one does not hold, those that hold
+    /// what else one of `accounts` was written for with it.
+    fn of_files(&self, accounts: &Accounts, writer: &Writer, paths: &[&str]) -> Vec<Part<'v>> {
+        let (mut ids, mut gone) = (Vec::new(), HashSet::new());
+        for path in paths {
+            let names = writer.names(path);
+            if !names.iter().any(|name| self.file_of(name).is_some()) {
+                gone.extend(names.iter().filter_map(|name| file_in(name)));
+            }
+            ids.extend(names);
+        }
+        let handed_back = accounts.runs.iter().flat_map(|run| &run.handed_back);
+        let told: Vec<&PartAnswer> = handed_back.flat_map(|of| &of.parts).collect();
+        let parts = |of: PartKind| {
+            let told = told.iter().filter(|told| told.of == of);
+            let members = told.filter_map(|told| told.members.as_deref());
+            let is_gone = |id: &String| file_in(id).is_some_and(|file| gone.contains(file));
+            let with = members.filter(|members| members.iter().any(is_gone));
+            let with = with.flatten().map(String::as_str);
+            self.with(of, &ids.iter().copied().chain(with).collect::<Vec<_>>())
+        };
+        NUMBERED.into_iter().flat_map(parts).collect()
     }
 
     /// The files in `part`.
@@ -246,6 +304,11 @@ impl<'v> Parts<'v> {
         });
         iter::once(file.to_string()).chain(inside).collect()
     }
+}
+
+/// The file the node `id` is, or is in, whether any tree holds that or not.
+fn file_in(id: &str) -> Option<&str> {
+    file_named(referenced_id(id))
 }
 
 /// What one step renamed: each file's path before it, and after.
@@ -390,26 +453,26 @@ pub fn show(
 pub type Recorded = (Option<Vec<String>>, Existed);
 
 /// WHAT RIGGER RECORDS WITH EACH OF `told`, what `writer` says parts of the project are for: the members the
-/// part has in `graph`, that of its tree, none of the system, and which account of it exists for that writer,
-/// by the rules of what does of a file ([`super::existing`]). Where the graph cannot be read, `graph` being
-/// none, the members of a group or a concept are none, and which account exists can be told only where no
-/// account of any part of that kind is on record. One that names no one part, or the part of another before
-/// it, is refused, in the words answered.
+/// part has among `parts`, those of its tree as that stands ([`Tree::parts`]), what its work added included,
+/// none of the system, and which account of it exists for that writer, by the rules of what does of a file
+/// ([`super::existing`]). Where the graph cannot be read, `parts` being none, the members of a group or a
+/// concept are none, and which account exists can be told only where no account of any part of that kind is on
+/// record. One that names no one part, or the part of another before it, is refused, in the words answered.
 pub fn recorded(
     store: &dyn EventStore,
     stream: &str,
     line: &dyn MainLine,
     writer: &Writer,
-    graph: Option<&Parts>,
+    parts: Option<&Parts>,
     told: &[PartAnswer],
 ) -> Result<Result<Vec<Recorded>, String>, Error> {
     let accounts = PartAccounts::read(store, stream, line)?;
     let mut named: Vec<&str> = Vec::new();
     let mut each = Vec::new();
     for (at, one) in told.iter().enumerate() {
-        let part = match graph {
+        let part = match parts {
             _ if one.of == PartKind::System => Ok(Some(Part::SYSTEM)),
-            Some(graph) => graph.named(writer, one).map(Some),
+            Some(parts) => parts.named(one).map(Some),
             None => Ok(None),
         };
         let part = match part {
@@ -426,7 +489,7 @@ pub fn recorded(
         }
         let existed = match (&accounts, part) {
             (None, _) => Existed::None,
-            (Some(accounts), Some(part)) => accounts.exists(graph, part, writer).0.existed(),
+            (Some(accounts), Some(part)) => accounts.exists(parts, part, writer).0.existed(),
             (Some(accounts), None) if accounts.entries(one.of).is_empty() => Existed::None,
             (Some(_), None) => Existed::Untold,
         };
@@ -572,30 +635,48 @@ impl<'l> PartAccounts<'l> {
     }
 
     /// WHAT IS GIVEN TO `writer`, whose files are `paths`, and to its reviewers: of the system, and of each
-    /// group and concept of `graph` those files are in ([`Parts::around`]), by any name they had in its tree,
-    /// the account that exists for it, by the name of the part and line by line; those of which none does
-    /// left out, and every group and concept where the graph cannot be read, `graph` being none.
+    /// group and concept those files are in ([`Parts::of_files`]), the account that exists for it, by the name
+    /// of the part and line by line; those of which none does left out. A part is one the graph has, which
+    /// they can ask for by its id, or one of `tree`, where that differs from what the graph is of, as a file
+    /// the work added is in none of the graph's and one it deleted in none of the tree's. An account that is
+    /// of a part of each is given once, by the graph's name and how it fits the tree's. Of a tree the graph
+    /// does not describe, `tree` being none, every group and concept is left out.
     pub fn known(
         &self,
-        graph: Option<&Parts>,
+        tree: Option<&Tree>,
         writer: &Writer,
         paths: &[&str],
     ) -> Vec<(String, Vec<String>)> {
-        let names: Vec<&str> = (paths.iter()).flat_map(|path| writer.names(path)).collect();
-        let around = graph.map(|graph| graph.around(&names));
-        let parts = iter::once(Part::SYSTEM).chain(around.into_iter().flatten());
-        let given = |part: Part| {
-            let (standing, share) = self.exists(graph, part, writer);
-            let has_one = match &standing {
-                Standing::Stands(_) => true,
-                Standing::CannotTell(each) => !each.is_empty(),
-                Standing::NotRecorded => false,
-            };
-            let mut lines = standing.lines();
-            lines.extend(share.map(Share::line));
-            has_one.then(|| (part.named(), lines))
+        let exists = |parts: Option<&Parts>, part: Part, called: String| {
+            let (standing, share) = self.exists(parts, part, writer);
+            (part.of, called, standing, share)
         };
-        parts.filter_map(given).collect()
+        let mut known = vec![exists(None, Part::SYSTEM, Part::SYSTEM.named())];
+        if let Some(tree) = tree {
+            let graph = Parts::of(tree.view);
+            let parts = graph.of_files(&self.accounts, writer, paths).into_iter();
+            known.extend(parts.map(|part| exists(Some(&graph), part, part.named())));
+        }
+        if let Some(tree) = tree.filter(|tree| tree.own.is_some()) {
+            let own = tree.parts();
+            for part in own.of_files(&self.accounts, writer, paths) {
+                let one = exists(Some(&own), part, part.called());
+                let is_it = |(of, _, standing, _): &&mut (PartKind, _, Standing, _)| {
+                    *of == one.0 && standing.accounts() == one.2.accounts()
+                };
+                match known.iter_mut().find(is_it) {
+                    Some((.., share)) => *share = one.3,
+                    None => known.push(one),
+                }
+            }
+        }
+        let known = known.into_iter();
+        let known = known.filter(|(_, _, standing, _)| !standing.accounts().is_empty());
+        let told = known.map(|(_, called, standing, share)| {
+            let lines = standing.lines().into_iter();
+            (called, lines.chain(share.map(Share::line)).collect())
+        });
+        told.collect()
     }
 
     /// Which account of `part` of `graph` exists for `writer`, as [`Accounts::exists`] has it of a file's,

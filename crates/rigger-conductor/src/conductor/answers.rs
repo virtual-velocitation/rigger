@@ -9,7 +9,7 @@
 
 use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
-use rigger_domain::run::part_accounts::parts::{PartAccounts, Parts};
+use rigger_domain::run::part_accounts::parts::{PartAccounts, Tree};
 use rigger_domain::run::part_accounts::{self, Standing, Stands, Writer};
 
 use super::*;
@@ -59,8 +59,8 @@ impl RunCtx<'_> {
         part_accounts::existing(self.deps.store, STREAM, &line, &writer, paths).map_err(infra_fault)
     }
 
-    /// What is on record of the system, and of each group and concept that one of `paths` is in, for the
-    /// writer at `dir`, a writer of the run whose records are `run`, those with an account alone
+    /// What is on record of the system, and of each group and concept that one of `paths` is in or, deleted,
+    /// was, for the writer at `dir`, a writer of the run whose records are `run`, those with an account alone
     /// ([`PartAccounts::known`]). The graph is opened only where some record tells of a part, and where it
     /// cannot be read the system's account is all there is.
     fn parts_on_record(&self, run: &[Event], dir: &str, paths: &[&str]) -> Result<String, Error> {
@@ -70,8 +70,8 @@ impl RunCtx<'_> {
             return Ok(String::new());
         };
         let head = self.head_in(dir).ok();
-        let graph = head.as_ref().and_then(Parts::of_head);
-        let known = accounts.known(graph.as_ref(), &Writer::of(&line, run), paths);
+        let tree = head.as_ref().and_then(Tree::of);
+        let known = accounts.known(tree.as_ref(), &Writer::of(&line, run), paths);
         let known = known.iter().map(|(part, told)| on_record(part, told));
         Ok(known.collect())
     }
@@ -206,13 +206,14 @@ impl RunCtx<'_> {
 
     /// What a reviewer of work in the tree at `dir` is given of the parts of the project: to look for an
     /// account of one that is owed, each of those `told`, by the piece that wrote it, and what is on record
-    /// of the parts that `files`, which the work changed, are in ([`Self::parts_on_record`]).
+    /// of the parts that `files`, every path at which the work changed the tree, are in or, deleted, were
+    /// ([`Self::parts_on_record`]).
     pub(super) fn parts_block(
         &self,
         run: &[Event],
         dir: &str,
         told: &[(&str, &[accounts::PartAnswer])],
-        files: &[&str],
+        files: &HashSet<String>,
     ) -> Result<String, Error> {
         let of_piece = |(unit, parts): &(&str, &[accounts::PartAnswer])| -> String {
             let one = |part: &accounts::PartAnswer| {
@@ -227,7 +228,8 @@ impl RunCtx<'_> {
             parts.iter().map(one).collect()
         };
         let written: String = told.iter().map(of_piece).collect();
-        let parts = self.parts_on_record(run, dir, files)?;
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let parts = self.parts_on_record(run, dir, &files)?;
         let or_none = |told: String| match told.is_empty() {
             true => REVIEW_PARTS_NONE.to_string(),
             false => told,

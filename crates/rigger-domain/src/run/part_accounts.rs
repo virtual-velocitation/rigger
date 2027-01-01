@@ -20,6 +20,7 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::iter;
+use std::slice;
 use std::time::SystemTime;
 
 use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
@@ -135,6 +136,17 @@ pub enum Standing {
     /// which it may have one.
     CannotTell(Vec<Account>),
     Stands(Stands),
+}
+
+impl Standing {
+    /// The account that stands, or each of those one of which does; none where there is none.
+    fn accounts(&self) -> &[Account] {
+        match self {
+            Standing::Stands(stands) => slice::from_ref(&stands.account),
+            Standing::CannotTell(each) => each,
+            Standing::NotRecorded => &[],
+        }
+    }
 }
 
 /// The account that stands.

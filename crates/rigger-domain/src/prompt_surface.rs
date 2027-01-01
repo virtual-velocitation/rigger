@@ -391,11 +391,11 @@ pub const ACCOUNT_REFUSED_PART: &str = "`parts[{at}]`: {why}";
 
 /// FRAMING: why an account of a part is refused whose `{member}` no part holds of the kind in `{of}`, which
 /// fills `{why}` of [`ACCOUNT_REFUSED_PART`].
-pub const ACCOUNT_REFUSED_IN_NONE: &str = "its member {member} is in no {of} of the graph: name a \
+pub const ACCOUNT_REFUSED_IN_NONE: &str = "its member {member} is in no {of} of your tree: name a \
      file, a definition or a document that is in the one it is of";
 
-/// FRAMING: why an account of a concept is refused whose `{member}` is a file that several cite, those in
-/// `{parts}`, as [`ACCOUNT_REFUSED_IN_NONE`].
+/// FRAMING: why an account of a concept is refused whose `{member}` is a file that several cite, those whose
+/// names are in `{parts}`, as [`ACCOUNT_REFUSED_IN_NONE`].
 pub const ACCOUNT_REFUSED_IN_SEVERAL: &str =
     "its member {member} is a file several concepts cite, \
      {parts}: name a document or a definition that is in the one it is of";
@@ -500,6 +500,10 @@ pub const PART_GONE: &str = "  the file is gone from the main line";
 /// FRAMING: how a part of the project is named (spec 221): what it is in `{of}`, its id in `{id}` and its
 /// name in `{name}`.
 pub const PART_NAMED: &str = "the {of} {id} ({name})";
+
+/// FRAMING: how a group or a concept is named that a writer's tree has and the graph does not yet (spec 221):
+/// what it is in `{of}` and its name in `{name}`.
+pub const PART_CALLED: &str = "the {of} called {name}";
 
 /// FRAMING: what `show` of a file says of the group and of each concept it is in, each [`PART_NAMED`] in
 /// `{part}`.
@@ -1265,6 +1269,7 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "run::part_accounts::parts::lines" => [
             PART_NAMED,
+            PART_CALLED,
             PART_SYSTEM,
             PART_WITH,
             PART_IN,

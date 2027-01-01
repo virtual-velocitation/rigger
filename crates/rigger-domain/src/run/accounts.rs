@@ -121,7 +121,7 @@ pub struct PartAnswer {
     pub says: Says,
     /// Which account of the part existed for the writer, as rigger recorded it ([`say_of_parts`]).
     pub over: Existed,
-    /// Its members in the graph of its writer, as rigger recorded them; none for the system, and where the
+    /// Its members in its writer's tree, as rigger recorded them; none for the system, and where the
     /// graph could not give them.
     pub members: Option<Vec<String>>,
 }

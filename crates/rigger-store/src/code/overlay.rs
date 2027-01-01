@@ -315,6 +315,9 @@ impl CodeView for Overlay {
             })
             .collect()
     }
+    fn stamped(&self) -> Option<&dyn CodeView> {
+        Some(&*self.view.base)
+    }
 }
 
 impl Settled for Overlay {

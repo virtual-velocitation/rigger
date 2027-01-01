@@ -209,8 +209,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
 /// told of those files besides ([`run::part_accounts::existing`]). So of one that tells what parts of the
 /// project are for, with the members each group and concept has ([`run::accounts::say_of_parts`]) in the
-/// graph of the writer's tree, which `head` opens for that emit alone; where it cannot be read the emit is
-/// taken and says so.
+/// writer's tree, what its work added included ([`run::part_accounts::parts::Tree`]), by the graph, which
+/// `head` opens for that emit alone; where it cannot be read the emit is taken and says so.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(
     store: &dyn EventStore,
@@ -262,8 +262,9 @@ pub fn check_emit(
     if !told.is_empty() {
         let has_members = told.iter().any(|one| one.of != PartKind::System);
         let head = has_members.then(head).and_then(Result::ok);
-        let graph = head.as_ref().and_then(parts::Parts::of_head);
-        let recorded = parts::recorded(store, stream, line, &writer, graph.as_ref(), &told);
+        let tree = head.as_ref().and_then(parts::Tree::of);
+        let parts = tree.as_ref().map(parts::Tree::parts);
+        let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
         let recorded = recorded.map_err(|e| e.to_string())?;
         let recorded = recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?;
         run::accounts::say_of_parts(event, &recorded);
