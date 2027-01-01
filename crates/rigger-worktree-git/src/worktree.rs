@@ -12635,6 +12635,11 @@ mod tests {
                 Landed,
             ),
             (
+                "a second squash onto a file the base's merge of the item took under another name",
+                "base o=1; item f=a.b.c.d.e; merge f- g=a.b.c.d.e; item f=a.b.C.d.e; squash",
+                Landed,
+            ),
+            (
                 "a squash onto a renamed file whose name git quotes",
                 "base é\"=a.b.c.d.e; item é\"=a.b.C.d.e; base é\"- ü\\=a.b.c.d.e; squash",
                 Landed,
