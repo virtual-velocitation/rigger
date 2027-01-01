@@ -3583,7 +3583,7 @@ mod type_links {
         streams: BTreeMap<String, Vec<Stored>>,
         /// How many records it holds, each at the commit this was when it came.
         held: u64,
-        /// How many records the forward and the newest-first reads of a project's stream passed over.
+        /// How many records the forward reads of a project's stream passed over.
         passed: usize,
         /// How many appends it was asked for.
         appends: usize,
@@ -3780,28 +3780,6 @@ mod type_links {
                 };
                 record.cloned()
             }))
-        }
-
-        fn backward(
-            &self,
-            stream: &str,
-            at: StreamPosition<u64>,
-            count: usize,
-        ) -> impl Iterator<Item = Result<Stored, kurrentdb::Error>> {
-            let records = self.call(|log| {
-                let records = log.records(stream);
-                let upto = match at {
-                    StreamPosition::Start => 1,
-                    StreamPosition::Position(at) => at as usize + 1,
-                    StreamPosition::End => records.len(),
-                };
-                let newest = records.iter().take(upto).rev().take(count);
-                newest.cloned().collect::<Vec<_>>()
-            });
-            records.into_iter().map(|stored| {
-                self.server.log.lock().unwrap().passed += 1;
-                Ok(stored)
-            })
         }
 
         fn forward(
@@ -4101,11 +4079,11 @@ mod type_links {
         }
     }
 
-    /// WHEN A LOOKUP LINKS: where it would pass over a hundredth record after the mark, and then whole from
-    /// the mark, so a lookup after it passes over none; else it appends nothing and passes over no record
-    /// past the one it answers or the mark. Each row is how many records stand after the mark, which of
-    /// them, counted from the newest, is the newest of the type, if any is, how many the lookup passes over
-    /// and whether it links; over a log with no mark, and over one whose mark stands past two pages and
+    /// WHEN A LOOKUP LINKS: where the type is none of the 99 newest records and more stand after the mark,
+    /// and then whole from the mark, so a lookup after it passes over none; else it appends nothing and
+    /// passes over those alone. Each row is how many records stand after the mark, which of them, counted
+    /// from the newest, is the newest of the type, if any is, how many the lookup passes over and whether
+    /// it links; over a log with no mark, and over one whose mark stands past two pages and
     /// that holds the type at its start.
     #[test]
     fn a_lookup_links_the_stretch_after_the_mark_where_it_would_pass_over_a_hundred_records() {
@@ -4115,11 +4093,11 @@ mod type_links {
             (1, Some(1), 1, false),
             (99, None, 99, false),
             (99, Some(99), 99, false),
-            (100, Some(1), 1, false),
+            (100, Some(1), 99, false),
             (100, Some(99), 99, false),
             (100, Some(100), 99 + 100, true),
             (100, None, 99 + 100, true),
-            (1_250, Some(50), 50, false),
+            (1_250, Some(50), 99, false),
             (1_250, Some(700), 99 + 1_250, true),
             (1_250, None, 99 + 1_250, true),
         ] {
