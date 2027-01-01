@@ -91,10 +91,10 @@ fn the_served_console_page_resolves_every_palette_entry_kind_to_a_real_action() 
 }
 
 rigger::test_cases! {
-    /// The digits 0-6 switch views (Design §6.9, the same "THE PALETTE AND KEYS" paragraph
+    /// The digits 0-7 switch views (Design §6.9, the same "THE PALETTE AND KEYS" paragraph
     /// as Ctrl-K/Cmd-K), in the tab bar's own left-to-right order.
-    the_served_console_page_switches_views_on_digits_0_to_6:
-        assert_served_console_carries("/^[0-6]$/", "the digit keys 0-6 must switch views");
+    the_served_console_page_switches_views_on_digits_0_to_7:
+        assert_served_console_carries("/^[0-7]$/", "the digit keys 0-7 must switch views");
 }
 
 // ---------------------------------------------------------------------------------

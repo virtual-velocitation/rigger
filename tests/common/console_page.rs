@@ -215,7 +215,8 @@ fn page_elements(page: &str) -> Value {
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
 /// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
-/// for the specs' meetings in `askedRoom` with its `url` and each
+/// for the specs' meetings in `askedRoom` with its `url`, each for the project's messages in
+/// `askedMessages` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
 /// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
@@ -223,7 +224,9 @@ fn page_elements(page: &str) -> Value {
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
-/// its lower edge stands on the screen, 0 until then.
+/// its lower edge stands on the screen, 0 until then, and the `top` its upper one, below everything until
+/// then. `document.fonts` is told by a driver that fonts have come, and
+/// an element whose size the page watches, by its `resized`, that it has another.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
@@ -259,7 +262,7 @@ El.prototype = {
   querySelectorAll: function(){ return []; },
   focus: function(){},
   scrollIntoView: function(){ broughtIntoView = this; },
-  getBoundingClientRect: function(){ return { bottom: this.bottom || 0 }; },
+  getBoundingClientRect: function(){ return { bottom: this.bottom || 0, top: "top" in this ? this.top : Infinity }; },
   get lastElementChild(){ return this.kids[this.kids.length - 1] || null; },
   get textContent(){ return this.said + this.kids.map(function(k){ return k.textContent; }).join(""); },
   set textContent(v){ this.said = String(v); this.kids = []; },
@@ -278,7 +281,7 @@ const __ALL = __PAGE__.map(function(e){
 const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
 const __KEYS = new El("document");
 const document = {
-  documentElement: new El("html"), activeElement: null,
+  documentElement: new El("html"), activeElement: null, fonts: new El("fonts"),
   createElement: function(tag){ return new El(tag); },
   getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
   querySelector: function(sel){
@@ -300,6 +303,7 @@ const location = { at: "__HASH__", get hash(){ return this.at; },
   replace: function(hash){ replaced.push(hash); this.hash = hash; } };
 const replaced = [];
 const history = { replaceState: function(a, b, hash){ location.at = hash; } };
+class ResizeObserver { constructor(told){ this.told = told; } observe(e){ e.resized = this.told; } }
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
@@ -326,7 +330,7 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -351,6 +355,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (/^\/api\/console\/memory(\?|$)/.test(url)) askedMemory.push(answer);
   else if (url.startsWith("/api/console/memory/record?")) askedRecord.push(answer);
   else if (/^\/api\/console\/room(\?|$)/.test(url)) askedRoom.push(answer);
+  else if (/^\/api\/console\/messages(\?|$)/.test(url)) askedMessages.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);

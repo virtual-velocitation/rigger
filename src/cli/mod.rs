@@ -497,7 +497,8 @@ pub(crate) fn stderr_line(line: &str) {
 /// Open the embedded sqlite event log at `path`. This is the ONE sqlite event-log constructor
 /// (§48, the single authority): [`resolve_store`] boxes it as the interface for every command, and
 /// the local identity migration - which needs the concrete [`Store`] for its stream-rename
-/// maintenance - constructs through here too, so the sqlite backend is built at exactly one
+/// maintenance - and the dash, which asks the log whether it still holds what was read of it
+/// ([`dashboard`]), construct through here too, so the sqlite backend is built at exactly one
 /// call site. The structural test in `tests/store_resolution.rs` pins that.
 fn open_sqlite_store(path: &str) -> Result<Store, Box<dyn std::error::Error>> {
     Ok(Store::open(path)?)
@@ -946,8 +947,9 @@ fn store_selection_in(
 /// Construct the selected event-log backend as a boxed interface (§48, "one resolution authority").
 /// This is the ONLY place a concrete event-log backend is handed to a command: every command
 /// routes its backend through here (the isolated replay store and the local identity migration
-/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, and the move of a record
-/// onto a server opens the server it is given), so store selection
+/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, the move of a record
+/// onto a server opens the server it is given, and the dash opens the local log it holds messages and
+/// meetings of under the selection made here), so store selection
 /// is uniform. `sqlite_path` is where the embedded sqlite log lives when sqlite is selected; it
 /// is ignored for the server backend, whose entire address is its connection string.
 fn resolve_store(

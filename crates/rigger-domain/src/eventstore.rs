@@ -1478,6 +1478,9 @@ mod alias_history_tests {
     }
 }
 
+/// Where an event stands on a record: its position there, and its id.
+pub type Place = (Position, String);
+
 /// What a caller that reads a log again only once it has grown has seen: the newest event of one type
 /// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
 #[derive(Clone, Default)]
@@ -1512,6 +1515,8 @@ pub struct Kept {
     events: Vec<Event>,
     /// The revision the next read begins at: the one after the last event read, kept or not.
     next: Revision,
+    /// Where that event stands.
+    last: Option<Place>,
 }
 
 impl Kept {
@@ -1528,7 +1533,14 @@ impl Kept {
             keeps,
             events: Vec::new(),
             next: 0,
+            last: None,
         }
+    }
+
+    /// Where the last event read stands, kept or not, `None` before the first. A record that no longer holds
+    /// it there is not the one it was read from, or was put back to an earlier copy.
+    pub fn last(&self) -> Option<&Place> {
+        self.last.as_ref()
     }
 
     /// Every event kept so far, in log order.
@@ -1547,7 +1559,10 @@ impl Kept {
         if has_moved {
             let types = TypeSelection::Only(self.types);
             let since = store.read_stream_typed(self.stream, self.next, types)?;
-            self.next = since.last().map_or(self.next, |last| last.revision + 1);
+            if let Some(last) = since.last() {
+                self.next = last.revision + 1;
+                self.last = Some((last.position, last.id.clone()));
+            }
             self.events.extend(since.into_iter().filter(self.keeps));
         }
         self.watches = watches;
@@ -1636,5 +1651,23 @@ mod watch_tests {
             });
             assert_eq!(reads, read, "asking {n}");
         }
+    }
+
+    /// THE LAST EVENT READ is named by its place and its id whether it is kept or not, and none is before one
+    /// is read.
+    #[test]
+    fn the_last_event_read_is_named_kept_or_not() {
+        let mut kept = Kept::new("run", &["A"], |event| event.position != 3);
+        let all: Vec<Event> = ["C", "A", "A", "C"]
+            .iter()
+            .map(|type_| ev_value(type_, serde_json::json!({})))
+            .collect();
+        for (n, last) in [(1, None), (2, Some(2)), (3, Some(3)), (4, Some(3))] {
+            kept.read(&HandBuiltLog::new("run", all[..n].to_vec()))
+                .unwrap();
+            let last = last.map(|at: usize| (at as Position, all[at - 1].id.clone()));
+            assert_eq!(kept.last(), last.as_ref(), "of {n}");
+        }
+        assert_eq!(kept.events().len(), 1, "the last is not kept");
     }
 }

@@ -21,7 +21,7 @@ use super::{
     blocks::{self, Sealed},
     frame::WINDOW_LOG,
     from_nanos, to_nanos, AliasHistory, Appended, ContentIdentity, Direction, Error, Event,
-    EventBatchSink, EventStore, ExpectedRevision, FactIdentity, Filter, GroupHead, Position,
+    EventBatchSink, EventStore, ExpectedRevision, FactIdentity, Filter, GroupHead, Place, Position,
     Revision, Subscription, TypeSelection, META_GROUP, NO_STREAM,
 };
 
@@ -413,6 +413,17 @@ impl Store {
     pub fn index_questions(&self) -> Result<(), Error> {
         (self.conn.lock().unwrap())
             .execute_batch(&question_index_sql())
+            .map_err(be)
+    }
+
+    /// Whether the log holds the event of this id at this position, in whichever stream: one seek of the
+    /// position, which hands back no event. Since an id is one event's own and a log only grows, a reader
+    /// whose last event is held so reads on in the log it was reading, and one whose is not has another
+    /// before it, or an earlier copy put back.
+    pub fn holds_event(&self, (position, id): &Place) -> Result<bool, Error> {
+        let held = "SELECT EXISTS(SELECT 1 FROM events WHERE position = ?1 AND id = ?2)";
+        (self.conn.lock().unwrap())
+            .query_row(held, params![*position as i64, id], |r| r.get(0))
             .map_err(be)
     }
 
@@ -2385,6 +2396,33 @@ mod tests {
         // The `_` is a LITERAL, not a single-char wildcard: a different name must NOT match.
         assert!(!s.has_stream_prefix("proj-myXrepo-").unwrap());
         assert!(!s.has_stream_prefix("proj-absent-").unwrap());
+    }
+
+    /// AN EVENT IS HELD where its own id stands at its own position, in whichever stream: not at the position
+    /// of another, not by an id the log does not hold there, and not past the log's end.
+    #[test]
+    fn an_event_is_held_by_its_id_at_its_position_alone() {
+        let s = Store::open(":memory:").unwrap();
+        for stream in ["one", "two"] {
+            let event = Event::new("A", b"{}".to_vec());
+            s.append(stream, ExpectedRevision::Any, &[event]).unwrap();
+        }
+        let all = s.read_all(0, Direction::Forward, &Filter::default());
+        let [first, second] = &all.unwrap()[..] else {
+            panic!("two events");
+        };
+        let another = Event::new("A", b"{}".to_vec()).id;
+        for (position, id, held) in [
+            (1, &first.id, true),
+            (2, &second.id, true),
+            (1, &second.id, false),
+            (2, &first.id, false),
+            (2, &another, false),
+            (3, &second.id, false),
+        ] {
+            let is_held = s.holds_event(&(position, id.clone())).unwrap();
+            assert_eq!(is_held, held, "{id} at {position}");
+        }
     }
 
     #[test]

@@ -507,22 +507,23 @@ pub struct PaletteCommand {
     pub label: String,
 }
 
-/// The seven views the tab bar renders, left to right (Design §1's own row; §6.9: "the
-/// digits 0-6 switch views") - the SAME `data-view` slugs `crates/rigger-dash/src/console.html`'s tab
+/// The eight views the tab bar renders, left to right (Design §1's own row; §6.9: "the
+/// digits 0-7 switch views") - the SAME `data-view` slugs `crates/rigger-dash/src/console.html`'s tab
 /// markup already carries, so a palette pick needs no second slug table kept in step by
 /// hand.
-pub const VIEWS: [(&str, &str); 7] = [
+pub const VIEWS: [(&str, &str); 8] = [
     ("fleet", "Fleet"),
     ("theater", "Theater"),
     ("agents", "Agents"),
     ("room", "Conference room"),
+    ("messages", "Messages"),
     ("map", "Knowledge"),
     ("plan", "Plan"),
     ("brief", "Briefing"),
 ];
 
 /// The command palette's whole entry list for a recorded stream (spec 94 c4:
-/// `palette_commands`): the seven views,
+/// `palette_commands`): the eight views,
 /// every agent (one per distinct, well-formed spawn id a [`spawn::TYPE_SPAWN_REQUESTED`]
 /// event names), jump to live, and replay from the start (both left for the page to
 /// execute with its OWN cursor/replay functions - this module invents no second copy of
@@ -1464,11 +1465,11 @@ mod tests {
         e
     }
 
-    /// PALETTE_COMMANDS, views: the seven views, in the tab bar's own left-to-right
+    /// PALETTE_COMMANDS, views: the eight views, in the tab bar's own left-to-right
     /// order, for even a completely empty session - a palette must still let a person
     /// jump to a view (or live/replay) when no run has been folded yet.
     #[test]
-    fn palette_commands_lists_the_seven_views_in_tab_order() {
+    fn palette_commands_lists_the_eight_views_in_tab_order() {
         let commands = palette_commands(&[]);
         let views: Vec<(&str, &str)> = commands
             .iter()

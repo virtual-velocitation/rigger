@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 use rigger::contextgraph::part::{Found, Standing};
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
-    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RoomView, RunsView,
-    WorkflowView,
+    self, route, DashInputs, GraphRead, InstanceView, MessagesView, OwedView, Response, RoomView,
+    RunsView, WorkflowView,
 };
 use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision, Position};
 use rigger::ledger::HandOver;
 use rigger::lookup::Parts;
+use rigger::messages::Sought;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
@@ -94,6 +95,11 @@ pub fn memory_unread() -> Result<Sidecar, String> {
 /// A provider of the specs' meetings that no request but the room's may consult.
 pub fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
     panic!("only the room's request reads the meetings")
+}
+
+/// A provider of the project's messages that no request but the messages' may consult.
+pub fn messages_unread(_: &Sought, _: Option<Position>) -> Result<MessagesView, String> {
+    panic!("only the messages' request reads the messages")
 }
 
 /// A provider of where places stand in the code that no request but a record's may consult.
@@ -421,6 +427,7 @@ fn serving(
             memory,
             places,
             room_unread,
+            messages_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -511,6 +518,7 @@ where
             memory_unread,
             places_unread,
             room_unread,
+            messages_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),

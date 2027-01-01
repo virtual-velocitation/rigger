@@ -4,11 +4,12 @@
 //! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), the
 //! emit guard's obligation step ([`refuse_emit`]), holding the shape check and the writer rule
 //! that only the operator writes the ledger, whose refusals are the domain registry's
-//! `obligations::refuse_emit` texts, the one fold of what is open ([`open`], answering each
-//! [`Obligation`] with its age), the age bound a workflow declares ([`bound`]), the one judgment
-//! of an obligation past it ([`overdue`]), and the one renderer of an open obligation ([`line`]),
-//! whose texts are the domain registry's `obligations::line` group. It is pure, reads no clock,
-//! and compiles in the `core` lane.
+//! `obligations::refuse_emit` texts, the one fold of what is owed ([`Ledger`], which says what
+//! closed each obligation), what it leaves open ([`open`], answering each [`Obligation`] with its
+//! age), the age bound a workflow declares ([`bound`]), the one judgment of an obligation past it
+//! ([`overdue`]), and the one renderer of an open obligation ([`line`]), whose texts are the domain
+//! registry's `obligations::line` group. It is pure, reads no clock, and compiles in the `core`
+//! lane.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Defaults;
 use crate::contextgraph::{object_of, superseded, TYPE_DECISION_MADE};
-use crate::eventstore::{age_at, Event};
+use crate::eventstore::{age_at, Event, Position};
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
     OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
@@ -57,43 +58,114 @@ pub struct Obligation {
     pub age: Duration,
 }
 
-/// THE OPEN FOLD, the one fold of what is owed: the obligations `events` leave open at `now`,
-/// oldest first by each id's first record carrying `owed`. `events` is any read holding every
-/// `DecisionMade` in log order, such as [`crate::run::read::read_run`]'s, so a `RunStarted` a
-/// later run or a `--fresh` start appends closes nothing. Each `DecisionMade` that parses as a
+/// THE LEDGER, the one fold of what is owed: each obligation the decisions read into it ([`Self::read`])
+/// opened, and what closed it when. Each `DecisionMade` that parses as a
 /// [`Decision`] first closes the open id a non-empty `supersedes` names, then opens its own id, or
 /// restates it with the newest fields, when it carries `owed`, and closes it when it does not.
 /// One that does not parse opens, restates and closes nothing, and every other event is passed
-/// over. An age counts from the `recorded_at` of the id's first record carrying `owed`, across
-/// any close and reopen, and is zero for one recorded later than `now`.
-pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
-    let mut first_owed: Vec<(String, SystemTime)> = Vec::new();
-    let mut open: BTreeMap<String, (String, Owed)> = BTreeMap::new();
-    for (event, decision) in events.iter().filter_map(|e| Some((e, decision(e)?))) {
-        if let Some(closed) = superseded(&decision.supersedes) {
-            open.remove(closed);
-        }
-        let Some(owed) = decision.owed else {
-            open.remove(&decision.id);
-            continue;
-        };
-        if !first_owed.iter().any(|(id, _)| *id == decision.id) {
-            first_owed.push((decision.id.clone(), event.recorded_at));
-        }
-        open.insert(decision.id, (decision.summary, owed));
+/// over.
+#[derive(Default)]
+pub struct Ledger {
+    /// Each obligation, in the order of each id's first record carrying `owed`.
+    obligations: Vec<Entry>,
+    /// Where each id stands among them.
+    by_id: BTreeMap<String, usize>,
+}
+
+/// One obligation of a [`Ledger`].
+struct Entry {
+    id: String,
+    /// The newest summary and `owed` its id was stated with.
+    summary: String,
+    owed: Owed,
+    /// When its id's first record carrying `owed` was recorded.
+    since: SystemTime,
+    /// Each time it was closed, by the record there, or opened again, `None`, in log order.
+    turns: Vec<(Position, Option<Closing>)>,
+}
+
+/// The record that closed an obligation: its place on the log and its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closing {
+    pub at: Position,
+    pub id: String,
+}
+
+impl Entry {
+    /// What had closed it once what was recorded at `at` was, `None` while it is open.
+    fn closing(&self, at: Position) -> Option<&Closing> {
+        let last = self.turns.iter().rfind(|(turned, _)| *turned <= at);
+        last.and_then(|(_, closing)| closing.as_ref())
     }
-    first_owed
-        .into_iter()
-        .filter_map(|(id, since)| {
-            let (summary, owed) = open.remove(&id)?;
-            Some(Obligation {
-                id,
-                summary,
-                owed,
-                age: age_at(since, now),
-            })
-        })
-        .collect()
+
+    fn is_open(&self) -> bool {
+        self.closing(Position::MAX).is_none()
+    }
+}
+
+impl Ledger {
+    /// Read `event`, the next of the log.
+    pub fn read(&mut self, event: &Event) {
+        let Some(decision) = decision(event) else {
+            return;
+        };
+        let at = event.position;
+        let Decision { id, owed, .. } = decision;
+        let its_own = owed.is_none().then_some(&*id);
+        for closed in superseded(&decision.supersedes).into_iter().chain(its_own) {
+            if let Some(entry) = self.of(closed).filter(|entry| entry.is_open()) {
+                entry.turns.push((at, Some(Closing { at, id: id.clone() })));
+            }
+        }
+        let Some(owed) = owed else {
+            return;
+        };
+        if let Some(entry) = self.of(&id) {
+            if !entry.is_open() {
+                entry.turns.push((at, None));
+            }
+            (entry.summary, entry.owed) = (decision.summary, owed);
+            return;
+        }
+        self.by_id.insert(id.clone(), self.obligations.len());
+        self.obligations.push(Entry {
+            id,
+            summary: decision.summary,
+            owed,
+            since: event.recorded_at,
+            turns: Vec::new(),
+        });
+    }
+
+    fn of(&mut self, id: &str) -> Option<&mut Entry> {
+        let at = self.by_id.get(id)?;
+        self.obligations.get_mut(*at)
+    }
+
+    /// The first record that closed the obligation `id` since it was last opened, as the log stood once what was
+    /// recorded at `at` was; `None` where it was open then, and where no obligation has that id.
+    pub fn closing(&self, id: &str, at: Position) -> Option<&Closing> {
+        self.obligations[*self.by_id.get(id)?].closing(at)
+    }
+}
+
+/// What is open: the obligations `events` leave open at `now` as the [`Ledger`] folds them,
+/// oldest first by each id's first record carrying `owed`. `events` is any read holding every
+/// `DecisionMade` in log order, such as [`crate::run::read::read_run`]'s, so a `RunStarted` a
+/// later run or a `--fresh` start appends closes nothing. An age counts from the `recorded_at` of the
+/// id's first record carrying `owed`, across any close and reopen, and is zero for one recorded later than
+/// `now`.
+pub fn open(events: &[Event], now: SystemTime) -> Vec<Obligation> {
+    let mut ledger = Ledger::default();
+    events.iter().for_each(|event| ledger.read(event));
+    let open = ledger.obligations.into_iter().filter(Entry::is_open);
+    open.map(|entry| Obligation {
+        id: entry.id,
+        summary: entry.summary,
+        owed: entry.owed,
+        age: age_at(entry.since, now),
+    })
+    .collect()
 }
 
 /// THE AGE BOUND a workflow declares, `defaults.obligation_age_bound` in seconds: `None` when it
@@ -587,6 +659,56 @@ mod tests {
         for (case, events, expected) in cases {
             assert_eq!(open(&events, at(NOW)), expected, "{case}");
         }
+    }
+
+    /// WHAT CLOSED EACH, AND WHEN: the first record that closes an open obligation is the one named, by its
+    /// place and its id, until the obligation is opened again; a later one changes nothing. Asked of any
+    /// place, the ledger of the whole log says what one of the log up to that place says, and names a closer
+    /// of exactly those obligations [`open`] no longer holds.
+    #[test]
+    fn the_ledger_names_the_first_record_that_closed_an_obligation_as_of_any_place() {
+        let mut log = vec![
+            opened("o1", "s", "operator", 100),
+            opened("o2", "s", "operator", 100),
+            closer("c1", "o1", 200),
+            closer("c2", "o1", 200),
+            decision(json!({"id": "o2", "summary": "done"}), 200),
+            closer("c3", "o2", 200),
+            opened("o1", "again", "operator", 300),
+            opened("o1", "and again", "operator", 300),
+            closer("c4", "o1", 400),
+            decision(
+                json!({"id": "o1", "supersedes": "o1", "owed": owed_by("lead")}),
+                500,
+            ),
+        ];
+        for (place, event) in (1..).zip(&mut log) {
+            event.position = place;
+        }
+        let mut ledger = Ledger::default();
+        log.iter().for_each(|event| ledger.read(event));
+        let o1 = ["", "", "3 c1", "3 c1", "3 c1", "3 c1", "", "", "9 c4", ""];
+        let o2 = [
+            "", "", "", "", "5 o2", "5 o2", "5 o2", "5 o2", "5 o2", "5 o2",
+        ];
+        for (place, closed) in (1..).zip(o1.into_iter().zip(o2)) {
+            let by_then = &log[..place];
+            let named = ["o1", "o2"].map(|id| {
+                let closing = ledger.closing(id, place as Position);
+                closing.map_or(String::new(), |c| format!("{} {}", c.at, c.id))
+            });
+            assert_eq!(named, [closed.0, closed.1], "at {place}");
+            let held = open(by_then, at(NOW)).into_iter().map(|o| o.id);
+            let unclosed = ["o1", "o2"].into_iter().zip(&named);
+            let unclosed = unclosed.filter(|(_, closing)| closing.is_empty());
+            let unclosed: Vec<&str> = unclosed.map(|(id, _)| id).take(place).collect();
+            assert_eq!(
+                held.collect::<Vec<_>>(),
+                unclosed,
+                "as `open` holds them at {place}"
+            );
+        }
+        assert_eq!(ledger.closing("o9", Position::MAX), None, "no obligation");
     }
 
     /// The fold over [`crate::run::read::read_run`] keeps an obligation opened before the
