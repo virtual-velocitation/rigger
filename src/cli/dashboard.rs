@@ -1434,7 +1434,14 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::kept_over_stand_ins;
     use super::*;
+    use crate::test_support::{
+        a_shared_log, asking_about, ev, ev_value, insert_aged_rows, of_run, run_started,
+        CountedRead, PreLedgerStore, ReadCountingStore,
+    };
+    use rigger::eventstore::ExpectedRevision;
+    use rigger::retention::TYPE_GENERATION_INGESTED;
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
     /// projection directly, not the records around `graph_seeds(events)`. So on an
@@ -1762,5 +1769,283 @@ mod tests {
             !Path::new(graph_db).exists(),
             "the composed provider must NOT create the db either (read-only provider)"
         );
+    }
+
+    /// The stamp of the clone at `/work/<name>` on this suite's one machine, which has started a run or none.
+    fn clone_named(name: &str) -> Stamp {
+        Stamp::of_clone(&format!("/work/{name}"), "host", None)
+    }
+
+    /// `event` as the clone `/work/<name>` records it, `name` the first letter of the run `run`.
+    fn of(run: &str, event: Event) -> Event {
+        of_run(event, run, &format!("/work/{}", &run[..1]))
+    }
+
+    /// [`a_shared_log`] of the clones `a` and `b`, as [`clone_named`] names them.
+    fn of_a_and_b(grouped: bool) -> Vec<Event> {
+        a_shared_log(["/work/a", "/work/b"], "host", grouped)
+    }
+
+    /// Record `events` on the run stream of the project `p` in the log at `db`, one of perception as a store
+    /// took it before it refused them.
+    fn record(db: &Path, events: &[Event]) {
+        let backend = Store::open(db.to_str().unwrap()).unwrap();
+        let inner = PreLedgerStore {
+            db,
+            inner: &backend,
+        };
+        Namespaced::new(&inner, "p")
+            .append(conductor::STREAM, ExpectedRevision::Any, events)
+            .unwrap();
+    }
+
+    /// What a dash started now reads of the run of `clone` from `backend`.
+    fn a_first_read(backend: &dyn EventStore, clone: &Stamp) -> Vec<Event> {
+        let store = Namespaced::new(backend, "p").stamped(Some(clone.clone()));
+        runscope::read::read_run_with_questions(&store, conductor::STREAM).unwrap()
+    }
+
+    /// AT EVERY RECORD WHAT IS HELD IS WHAT A FIRST READ GIVES: given [`of_a_and_b`]'s log as it grows a record
+    /// at a time, and for each of its two clones, and one that starts no run, a dash first asked at each of
+    /// its lengths, when each is asked again at every later one, a request failing at each call it makes
+    /// before one succeeds, then each answers what a dash started then reads.
+    #[test]
+    fn at_every_record_what_is_held_is_what_a_first_read_gives() {
+        for grouped in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let backend = Store::open(db.to_str().unwrap()).unwrap();
+            let events = of_a_and_b(grouped);
+            let mut dashes: Vec<(usize, Stamp, HeldRun)> = Vec::new();
+            for length in 0..=events.len() {
+                record(&db, &events[length.saturating_sub(1)..length]);
+                let begun = ["a", "b", "c"].map(clone_named);
+                dashes.extend(begun.map(|clone| (length, clone, HeldRun::default())));
+                for (first_asked, clone, held) in &mut dashes {
+                    let store = Namespaced::new(&backend, "p").stamped(Some(clone.clone()));
+                    let answered = (0..20).find_map(|calls| {
+                        let failing = ReadCountingStore::new(&store).capped(calls);
+                        let answer = held.read(&failing, conductor::STREAM);
+                        answer.ok().map(<[Event]>::to_vec)
+                    });
+                    assert_eq!(
+                        answered,
+                        Some(a_first_read(&backend, clone)),
+                        "{clone:?}, first asked at {first_asked} of {length}, grouped: {grouped}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// PUT BACK TO AN EARLIER COPY OF ITSELF, whichever, the log is answered as a dash started then reads it,
+    /// and so is it once it grows again by other records; while it is gone it holds nothing, and no file is
+    /// made.
+    #[test]
+    fn a_log_put_back_to_an_earlier_copy_is_answered_as_it_stands() {
+        let (log, dir) = (of_a_and_b(true), tempfile::tempdir().unwrap());
+        let at = |name: &str| dir.path().join(name);
+        let (db, whole) = (at("events.db"), at("whole"));
+        let path = db.to_str().unwrap();
+        for length in 0..=log.len() {
+            record(&whole, &log[length.saturating_sub(1)..length]);
+            std::fs::copy(&whole, at(&length.to_string())).unwrap();
+        }
+        for length in 0..=log.len() {
+            for clone in ["a", "b", "c"].map(clone_named) {
+                let mut held = HeldRead::default();
+                let mut ask = || {
+                    held.read(&StoreSelection::Sqlite, path, "p", &clone)
+                        .unwrap()
+                };
+                let now = || a_first_read(&Store::open(path).unwrap(), &clone);
+                std::fs::copy(&whole, &db).unwrap();
+                assert_eq!(ask(), now(), "{clone:?}");
+                std::fs::remove_file(&db).unwrap();
+                assert_eq!(ask(), [], "{clone:?}, no log");
+                assert!(!db.exists(), "the read makes no log");
+                std::fs::copy(at(&length.to_string()), &db).unwrap();
+                assert_eq!(ask(), now(), "{clone:?}, put back to {length}");
+                record(&db, &of_a_and_b(false)[2..5]);
+                assert_eq!(ask(), now(), "{clone:?}, grown again from {length}");
+            }
+        }
+    }
+
+    /// A REQUEST HANDS BACK THE LAST RECORD READ AND WHAT FOLLOWS IT, and no other read is made for it,
+    /// however many records of the run and decisions of other runs stand before them: none of another run's,
+    /// which a page does not keep, is handed back twice, nor one of perception.
+    #[test]
+    fn a_request_after_the_first_hands_back_only_what_is_new() {
+        for before in [3, 300] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("events.db");
+            let backend = Store::open(db.to_str().unwrap()).unwrap();
+            let theirs = || of("b-1", ev("DecisionMade", r#"{"id":"d-b"}"#));
+            let note = || of("a-1", ev("RunNote", "{}"));
+            let perceived = || ev(TYPE_GENERATION_INGESTED, "{}");
+            let mut log = vec![theirs(); before];
+            log.push(of("a-1", run_started("a-1", &[])));
+            log.extend(vec![note(); before]);
+            let mut last_read = log.len() - 1;
+            log.extend([perceived(), perceived()]);
+            for event in &mut log {
+                event.id = Event::new("", Vec::new()).id;
+            }
+            record(&db, &log);
+
+            let store = Namespaced::new(&backend, "p").stamped(Some(clone_named("a")));
+            let counting = ReadCountingStore::new(&store);
+            let mut held = HeldRun::default();
+            held.read(&counting, conductor::STREAM).unwrap();
+            // (what lands, how many records the next request hands back in each batch)
+            let requests = [
+                (vec![], vec![3]),
+                (vec![], vec![1]),
+                (vec![], vec![1]),
+                (vec![note(), note(), note()], vec![4]),
+                (vec![], vec![1]),
+                (vec![theirs()], vec![2]),
+                (vec![], vec![1]),
+                (vec![perceived(), note(), perceived()], vec![4]),
+                (vec![], vec![1]),
+                ((0..600).map(|_| note()).collect(), vec![500, 101]),
+                (vec![], vec![1]),
+            ];
+            for (request, (lands, batches)) in requests.into_iter().enumerate() {
+                record(&db, &lands);
+                let asked = counting.reads().len();
+                held.read(&counting, conductor::STREAM).unwrap();
+                let read = CountedRead::StreamBatched {
+                    stream: conductor::STREAM.to_string(),
+                    from: last_read as i64,
+                    batches: batches.clone(),
+                };
+                assert_eq!(
+                    counting.reads()[asked..],
+                    [read],
+                    "request {request}, {before} before"
+                );
+                last_read += batches.iter().sum::<usize>() - 1;
+            }
+            let answer = held.read(&counting, conductor::STREAM).unwrap();
+            assert_eq!(answer, a_first_read(&backend, &clone_named("a")));
+        }
+    }
+
+    /// WHAT LANDS WHILE A FIRST READ IS MADE IS IN THE NEXT ANSWER: given a clone with no run, when a
+    /// question and then a start, another clone's or its own first, land behind each call of its first read,
+    /// then the next answer is what a first read gives then, the question in it, whether or not the first
+    /// answer had it; and where the log is put back to the copy from before they landed, neither is.
+    #[test]
+    fn what_lands_between_the_calls_of_a_first_read_is_in_the_next_answer() {
+        let (reader, dir) = (clone_named("c"), tempfile::tempdir().unwrap());
+        let [db, copy] = ["events.db", "copy"].map(|name| dir.path().join(name));
+        let of_b = [run_started("b-1", &[]), ev("RunNote", "{}")].map(|event| of("b-1", event));
+        record(&copy, &of_b);
+        for (starts, is_put_back) in [("b-2", false), ("c-1", false), ("b-2", true), ("c-1", true)]
+        {
+            let missed = (0..5).filter(|call| {
+                std::fs::copy(&copy, &db).unwrap();
+                let open = || Store::open(db.to_str().unwrap()).unwrap();
+                let asked = ev_value("DecisionMade", asking_about("q-b", "specs/x.md"));
+                let asked = of_run(asked, "", "/work/b");
+                let id = asked.id.clone();
+                let has_it = |answer: &[Event]| answer.iter().any(|event| event.id == id);
+                let mut held = HeldRun::default();
+                let mut ask = |backend: &dyn EventStore| {
+                    let store = Namespaced::new(backend, "p").stamped(Some(reader.clone()));
+                    held.read(&store, conductor::STREAM).unwrap().to_vec()
+                };
+
+                let first = {
+                    let backend = open();
+                    let lands = vec![asked, of(starts, run_started(starts, &[]))];
+                    let stream = Namespaced::scoped_name("p", conductor::STREAM);
+                    let busy = ReadCountingStore::new(&backend).interleaving(*call, &stream, lands);
+                    has_it(&ask(&busy))
+                };
+                if is_put_back {
+                    std::fs::copy(&copy, &db).unwrap();
+                }
+                let case = format!("{starts}, behind call {call}, put back: {is_put_back}");
+                let next = ask(&open());
+                assert_eq!(next, a_first_read(&open(), &reader), "{case}");
+                assert_eq!(has_it(&next), !is_put_back, "{case}");
+                !first
+            });
+            assert_eq!(missed.collect::<Vec<_>>(), [2, 3, 4], "{starts}");
+        }
+    }
+
+    /// A RECORD A READ BY REVISION DOES NOT REACH is answered all the same: one a stale writer recorded last,
+    /// at a revision below the last one read.
+    #[test]
+    fn a_record_standing_last_at_a_lower_revision_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("events.db");
+        let backend = Store::open(db.to_str().unwrap()).unwrap();
+        let row = |revision| [(revision, "RunNote", "{}".to_string(), 0)];
+        let stream = Namespaced::scoped_name("p", conductor::STREAM);
+        let store = Namespaced::new(&backend, "p").stamped(Some(clone_named("a")));
+        let mut held = HeldRun::default();
+        // (the revision recorded next, the revisions answered, in the order recorded)
+        for (revision, answered) in [(5, &[5][..]), (2, &[5, 2]), (3, &[5, 2, 3])] {
+            insert_aged_rows(&db, &stream, &row(revision));
+            for asking in ["as it lands", "once more"] {
+                let answer = held.read(&store, conductor::STREAM).unwrap();
+                let revisions: Vec<_> = answer.iter().map(|event| event.revision).collect();
+                assert_eq!(revisions, answered, "{asking}");
+            }
+        }
+    }
+
+    /// THE DASH KEEPS ONE CONNECTION: a hundred requests open a server's record once, the one after a failed
+    /// request opens it once more, and another record is opened, and read, in its place.
+    #[test]
+    fn a_servers_record_is_opened_once_and_again_only_after_a_failed_request() {
+        let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
+        let clone = clone_named("a");
+        // A server with no record answers a first read by three calls, and each later one by one.
+        let (store, opened) = kept_over_stand_ins(3 + 99);
+        let mut held = HeldRead {
+            store,
+            run: HeldRun::default(),
+        };
+        for request in 0..=101 {
+            let answer = held.read(&server("a"), "events.db", "p", &clone);
+            let answer = answer.map_err(|e| e.to_string());
+            assert_eq!(
+                answer.is_ok(),
+                request != 100,
+                "request {request}: {answer:?}"
+            );
+            let opens = if request > 100 { 2 } else { 1 };
+            assert_eq!(*opened.lock().unwrap(), opens, "request {request}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let [theirs, ours] = [true, false].map(of_a_and_b);
+        let records = [("a", &theirs[..]), ("b", &ours[..12])];
+        for (host, log) in records {
+            record(&dir.path().join(host), log);
+        }
+        let at = dir.path().to_path_buf();
+        let record_of = move |host: &str| Store::open(at.join(host).to_str().unwrap()).unwrap();
+        let opens = record_of.clone();
+        let mut held = HeldRead {
+            store: KeptStore {
+                open: Box::new(move |selection, _| match selection {
+                    StoreSelection::Server(conn) => Ok(Box::new(opens(&conn[12..13]))),
+                    StoreSelection::Sqlite => Err("no local record is read".into()),
+                }),
+                kept: None,
+            },
+            run: HeldRun::default(),
+        };
+        for host in ["a", "b", "b", "a"] {
+            let answer = held.read(&server(host), "events.db", "p", &clone).unwrap();
+            assert_eq!(answer, a_first_read(&record_of(host), &clone), "{host}");
+        }
     }
 }

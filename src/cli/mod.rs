@@ -6743,9 +6743,11 @@ mod tests {
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
 
-    /// A store kept by a watch's loop over stand-ins that each answer `calls` calls and fail every later
-    /// one, with what it opened so far.
-    fn kept_over_stand_ins(calls: usize) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
+    /// A store kept open over stand-ins that each answer `calls` calls and fail every later one, with how
+    /// many of them it opened so far.
+    pub(super) fn kept_over_stand_ins(
+        calls: usize,
+    ) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
         let count = opened.clone();
         let kept = KeptStore {
