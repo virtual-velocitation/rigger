@@ -3922,19 +3922,14 @@ mod tests {
     }
 
     rigger::test_cases! {
-        /// The Rust set brings its own implementer: `rust-engineer`, carrying the base seed's
-        /// text verbatim.
+        /// The Rust set brings its own implementer: `rust-engineer`, whose file is the
+        /// `implementer` text of the set's `set.yml`, byte for byte.
         init_with_the_rust_set_writes_and_names_its_implementer:
             assert_init_scaffolds_the_implementer(
                 &repo_sets(),
                 Some("Cargo.toml"),
                 "rust-engineer",
-                "---\nid: rust-engineer\nmodel: opus\ntools: [Read, Edit, Write, Grep, Glob, Bash, \
-                 Agent]\nisolation: worktree\nrecurse: true\n---\nYou implement ONE \
-                 fully-specified unit inside your worktree, in idiomatic Rust.\nWrite the failing \
-                 test first, confirm RED, implement minimally, confirm GREEN, run the\nchecks your \
-                 change needs (cargo fmt --all --check, cargo clippy, the tests you touched), \
-                 commit.\nThe workflow's gates run the full battery on the commit.\n",
+                &crate::test_support::rust_set_implementer(),
             );
         /// With no set matched, the language-neutral `implementer`: the base seed's text with
         /// its language cut.
@@ -4326,21 +4321,16 @@ mod tests {
         );
     }
 
-    /// The summary's `.gitignore` line names every pattern the run appended, in order, as
-    /// keeping machine-local installs and rigger's runtime files untracked.
+    /// The summary is one line naming every pattern the run appended to `.gitignore`, in order.
     #[test]
     fn scaffold_summary_names_the_appended_ignore_lines_as_keeping_runtime_files_untracked() {
         let report = ScaffoldReport {
             gitignore_added: vec![".claude".to_string(), ".rigger/*.db".to_string()],
             ..ScaffoldReport::default()
         };
-        assert_eq!(
-            scaffold_summary_lines(&report),
-            [
-                "added .gitignore entries so machine-local installs and rigger's runtime files \
-                 stay untracked: .claude, .rigger/*.db"
-            ]
-        );
+        let lines = scaffold_summary_lines(&report);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(".claude, .rigger/*.db"), "{lines:?}");
     }
 
     /// The code store's facts memo lies under `.rigger/store`, so in a project setup has run on

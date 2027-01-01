@@ -46,6 +46,7 @@ mod questions;
 mod readers_source;
 mod resolver_tree;
 mod rust_definition_sources;
+mod rust_set;
 mod scratch;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod shown;
@@ -85,6 +86,7 @@ pub use questions::*;
 pub use readers_source::*;
 pub use resolver_tree::*;
 pub use rust_definition_sources::*;
+pub use rust_set::*;
 pub use scratch::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use shown::*;
