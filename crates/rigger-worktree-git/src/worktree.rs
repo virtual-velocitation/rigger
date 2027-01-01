@@ -5613,15 +5613,15 @@ pub struct PieceWork {
 ///   of another piece, which merged it;
 /// - the one that took the item in so as another piece left it, whose history holds this one: git does
 ///   not show a piece whose lines a later one rewrote, and what became of them came with the later;
-/// - the one that took the piece's own change alone, and not what it was made on, asked only where that
-///   is known.
+/// - the one that took the piece's own change alone, and not what it was made on, as the piece left it or
+///   as later ones rewrote it ([`taken_alone`]), asked only where what it was made on is known.
 pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<String>>, Error> {
-    // For each piece, the commit that took the item in as it left it, and the one that took it alone.
+    // For each piece, the commit that took the item in as it left it, and those that took it alone.
     let mut brought = Vec::new();
-    for PieceWork { from, tip } in pieces {
+    for (at, PieceWork { from, tip }) in pieces.iter().enumerate() {
         let merged = first_descendant(dir, tip, base)?;
         if merged.as_ref() == Some(tip) {
-            brought.push((merged, None));
+            brought.push((merged, Vec::new()));
             continue;
         }
         // A base that merged the piece may have squashed it before.
@@ -5631,18 +5631,17 @@ pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<
             Ok(merge_bases(dir, commit, before)?.into_iter().next())
         };
         let made_on = from.clone().unwrap_or_else(|| format!("{tip}^"));
-        let own = || Work::between(dir, &made_on, tip, Some(&made_on));
-        let (mut whole, mut alone) = (None, None);
+        let (mut whole, mut alone) = (None, Vec::new());
         if let Some(fork) = met(tip)? {
             let item = Work::between(dir, &fork, tip, None)?;
-            let works = [own()?, item];
+            let works = [Work::between(dir, &made_on, tip, Some(&made_on))?, item];
             whole = match taken_by(dir, &works, &fork, before)? {
                 None => taken_unseen(dir, &works, &fork, before)?,
                 taken => taken,
             };
         }
         if let (Some(_), Some(met)) = (from, met(&made_on)?) {
-            alone = taken_by(dir, &[own()?], &met, before)?;
+            alone = taken_alone(dir, &made_on, tip, &pieces[at + 1..], &met, before)?;
         }
         brought.push((whole.or(merged), alone));
     }
@@ -5667,6 +5666,36 @@ pub fn places(dir: &str, pieces: &[PieceWork], base: &str) -> Result<Vec<Option<
         places.push(first.cloned());
     }
     Ok(places)
+}
+
+/// The commits of `base`'s first-parent line since commit `met` that took alone what a piece changed
+/// between the commits `from` and `tip`: as it left it, and as each of the `later` pieces left it that
+/// does not hold it so, which is that piece's own change merged onto it. One git cannot merge onto it is
+/// passed over.
+fn taken_alone(
+    dir: &str,
+    from: &str,
+    tip: &str,
+    later: &[PieceWork],
+    met: &str,
+    base: &str,
+) -> Result<Vec<String>, Error> {
+    let change = Work::between(dir, from, tip, Some(from))?;
+    let mut taken = Vec::from_iter(taken_by(dir, &[change], met, base)?);
+    let mut left = tip.to_string();
+    for PieceWork { from: before, tip } in later {
+        let change = Work::between(dir, from, &left, Some(from))?;
+        if before.is_none() || lacking(dir, tip, &[change])?.is_none() {
+            continue;
+        }
+        let rewritten = merged_over(dir, before.as_deref(), tip, &left, Conflicts::Kept)?;
+        if let Some(rewritten) = rewritten.filter(|merge| merge.clean) {
+            left = commit_of(dir, &rewritten.tree)?;
+            let change = Work::between(dir, from, &left, Some(from))?;
+            taken.extend(taken_by(dir, &[change], met, base)?);
+        }
+    }
+    Ok(taken)
 }
 
 /// The first commit of `base`'s first-parent line that is commit `tip` or holds it in its history, or
