@@ -62,8 +62,9 @@ fn an_archived_episode_reads_back_through_the_event_interface_as_the_owners_view
     let all: fn(&Seeded) -> Archived = |s| Archived {
         moved: s.due.len(),
         due: s.due.len(),
+        compaction_error: None,
     };
-    let zero: fn(&Seeded) -> Archived = |_| Archived { moved: 0, due: 0 };
+    let zero: fn(&Seeded) -> Archived = |_| Archived::default();
     let cases: [Case; 3] = [
         ("a fresh move", |s| s.cut, vec![(all, true)]),
         (

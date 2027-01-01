@@ -1217,7 +1217,7 @@ fn episode_move_refusal(
 /// which seals them, and with them the rows of an archive from before it was sealed, whether or not one
 /// of the log is due ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
 /// reclaim the space the log's file holds free against its size on disk before the move, and
-/// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
+/// answer [`moved_lines`] and [`reclamation_lines`]. A move that stops is the error that ends the
 /// reset, naming what it left and that a rerun completes it.
 ///
 /// [`EPISODE_ARCHIVE`]: rigger::retention::EPISODE_ARCHIVE
@@ -1242,15 +1242,20 @@ fn move_episodes(
                  cleared completes the move"
             )
         })?;
-    Ok(std::iter::once(format!(
-        "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
-        archived.moved, archived.due
-    ))
-    .chain(reclamation_lines(
+    let mut lines = moved_lines(&archive, &archived);
+    lines.extend(reclamation_lines(
         "reset --runs",
         &store.reclaim_space(before),
-    ))
-    .collect())
+    ));
+    Ok(lines)
+}
+
+/// The lines that say what the episode move `archived` did with the archive named `archive`.
+fn moved_lines(archive: &str, archived: &rigger::eventstore::sqlite::Archived) -> Vec<String> {
+    vec![format!(
+        "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
+        archived.moved, archived.due
+    )]
 }
 
 /// What a run-closure prune removed, in the one set of words both of its reports use: `rigger

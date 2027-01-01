@@ -535,6 +535,20 @@ impl Store {
         stream: &str,
         ended: &[Position],
     ) -> Result<Archived, Error> {
+        self.archive_episodes_compacting_with(archive, project, stream, ended, compact_in_place)
+    }
+
+    /// [`Store::archive_episodes`] with its compacting step injected, as
+    /// [`Store::reclaim_space_compacting_with`] has it and for the same reason; production passes
+    /// [`compact_in_place`] alone.
+    fn archive_episodes_compacting_with(
+        &self,
+        archive: &str,
+        project: &str,
+        stream: &str,
+        ended: &[Position],
+        compact: impl FnOnce(&Connection) -> Result<Compaction, Error>,
+    ) -> Result<Archived, Error> {
         let scoped = super::namespace::Namespaced::scoped_name(project, stream);
         let due_rows = format!(
             "{} AND position IN (SELECT value FROM json_each(?2))",
@@ -547,7 +561,7 @@ impl Store {
             .query_row(&any_due, params![scoped, ended], |r| r.get(0))
             .map_err(be)?;
         if !any_due && !is_unfinished(archive)? {
-            return Ok(Archived { moved: 0, due: 0 });
+            return Ok(Archived::default());
         }
         let mut sealing = open_connection(archive).map_err(be)?;
         let due = format!(
@@ -563,9 +577,13 @@ impl Store {
         let moved = moved?;
         detached?;
         if mostly_free(&sealing)? {
-            compact_in_place(&sealing)?;
+            compact(&sealing)?;
         }
-        Ok(Archived { moved, due })
+        Ok(Archived {
+            moved,
+            due,
+            compaction_error: None,
+        })
     }
 
     /// Hold this store's file for a move of its record (spec 217): until [`Store::moved_onto`], or until
@@ -867,11 +885,14 @@ fn typed_rows(types: &[&str]) -> String {
 }
 
 /// What [`Store::archive_episodes`] did: the rows it deleted from the log once the archive held
-/// them (`moved`), of the rows due, counted as it sealed them (`due`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// them (`moved`), of the rows due, counted as it sealed them (`due`), and why the archive's free space
+/// could not be given back where that was tried and failed, which the move stands beside and the next
+/// reset tries again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Archived {
     pub moved: usize,
     pub due: usize,
+    pub compaction_error: Option<String>,
 }
 
 /// Whether the archive file `archive` stands and is one a move seals or compacts with no row due.
@@ -3144,6 +3165,15 @@ mod tests {
 
     // --- Spec 143, criterion 1: THE MOVE LOSES NO ROW ---
 
+    /// What a move that left the archive nothing to give back, or gave it back, answers.
+    fn archived(moved: usize, due: usize) -> Archived {
+        Archived {
+            moved,
+            due,
+            compaction_error: None,
+        }
+    }
+
     /// The seeded log and the files a row of the move's table acts on.
     struct Moving {
         log: std::path::PathBuf,
@@ -3261,18 +3291,13 @@ mod tests {
 
         let moved_all: MoveStep = MoveStep {
             first: |_| {},
-            answer: |m| {
-                Ok(Archived {
-                    moved: m.due.len(),
-                    due: m.due.len(),
-                })
-            },
+            answer: |m| Ok(archived(m.due.len(), m.due.len())),
             log: |m| m.log_keeping(&[]),
             archive: |m| m.archived(&[], None),
         };
         let none_due = |first: fn(&Moving)| MoveStep {
             first,
-            answer: |_| Ok(Archived { moved: 0, due: 0 }),
+            answer: |_| Ok(Archived::default()),
             log: |m| m.log_keeping(&[]),
             archive: |m| m.archived(&[], None),
         };
@@ -3330,7 +3355,7 @@ mod tests {
                     },
                     MoveStep {
                         first: |m| refuse_deletes(&m.archive, "blocks", false),
-                        answer: |_| Ok(Archived { moved: 2, due: 2 }),
+                        answer: |_| Ok(archived(2, 2)),
                         ..moved_all
                     },
                 ],
@@ -3340,12 +3365,7 @@ mod tests {
                 below_the_cut,
                 vec![MoveStep {
                     first: |m| m.plant(m.foreign(m.first_due as i64, "foreign", 1000)),
-                    answer: |m| {
-                        Ok(Archived {
-                            moved: m.due.len() - 1,
-                            due: m.due.len(),
-                        })
-                    },
+                    answer: |m| Ok(archived(m.due.len() - 1, m.due.len())),
                     log: |m| m.log_keeping(&[m.first_due as i64]),
                     archive: |m| {
                         m.archived(
@@ -3406,7 +3426,7 @@ mod tests {
                 "an episodic row passed over between two that move",
                 |m| (0..m.cut).filter(|at| *at as i64 != m.due[1].0).collect(),
                 vec![MoveStep {
-                    answer: |_| Ok(Archived { moved: 2, due: 2 }),
+                    answer: |_| Ok(archived(2, 2)),
                     log: |m| m.log_keeping(&[m.due[1].0]),
                     archive: |m| m.archived(&[m.due[1].0], None),
                     ..moved_all
@@ -3841,7 +3861,7 @@ mod tests {
         let log = Store::open(log.to_str().unwrap()).unwrap();
         let moved = log.archive_episodes(path, "alpha", "run", &[]).unwrap();
 
-        assert_eq!(moved, Archived { moved: 0, due: 0 });
+        assert_eq!(moved, Archived::default());
         assert_eq!(sealed_rows(&archive), rows);
         let sealed = open_archive(path, None).unwrap();
         for (was, is) in before.iter().zip(answers(sealed.as_ref())) {
@@ -3881,13 +3901,7 @@ mod tests {
         (log.append("proj-alpha-run", ExpectedRevision::Any, &verdicts)).unwrap();
         let moves = |ended: &[Position]| {
             let moved = log.archive_episodes(archive, "alpha", "run", ended);
-            assert_eq!(
-                moved.unwrap(),
-                Archived {
-                    moved: ended.len(),
-                    due: ended.len()
-                }
-            );
+            assert_eq!(moved.unwrap(), archived(ended.len(), ended.len()));
         };
         let read = |archive: &dyn EventStore| {
             let all = archive.read_all(0, Direction::Forward, &Filter::default());
