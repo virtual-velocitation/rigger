@@ -64,12 +64,11 @@ rigger::test_cases! {
         assert_served_console_page_carries(&["\"Enter\"", "runHighlightedPaletteCommand(", "\"Escape\"", "closePalette("]);
 }
 
-/// THE PALETTE's five kinds of entry each resolve to a real action on the page: a view
-/// (the existing tab click handler), a unit's courtroom, an agent, jump to live and
+/// THE PALETTE's four kinds of entry each resolve to a real action on the page: a view
+/// (the existing tab click handler), an agent, jump to live and
 /// replay from start - the latter two reusing this SAME module's own `jumpToLive`/
 /// `goTo`/`togglePlay` (u94c3's cursor and replay functions), never a second copy of
-/// them (Design: "jumps to a view, a unit's courtroom, an agent or a round, to live, or
-/// to a replay from the start").
+/// them.
 #[test]
 fn the_served_console_page_resolves_every_palette_entry_kind_to_a_real_action() {
     let body = served_console_body();
@@ -77,7 +76,6 @@ fn the_served_console_page_resolves_every_palette_entry_kind_to_a_real_action() 
         &body,
         &[
             "cmd.kind === \"view\"",
-            "cmd.kind === \"courtroom\"",
             "cmd.kind === \"agent\"",
             "cmd.kind === \"live\"",
             "cmd.kind === \"replay\"",

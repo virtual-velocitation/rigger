@@ -20,8 +20,7 @@ view("agents", function (page) {
 
   // WHO IS AT WORK NOW (spec 302), as `rigger status` lists them, whatever moment the slider is at.
   // Neither an agent's report nor its sign of life is an event of the run, so no notice tells of
-  // one: while the view is shown it asks again by itself, this long after each answer.
-  var ASK_AGAIN_MS = 3000;
+  // one: while the view is shown it asks again by itself after each answer.
 
   var textEl = page.textEl;
   var whenText = page.whenText;
@@ -61,7 +60,7 @@ view("agents", function (page) {
     return row;
   }
 
-  page.keepAsked("/api/console/agents", ASK_AGAIN_MS, draw, function (why) {
+  page.keepAsked("/api/console/agents", page.askAgainMs, draw, function (why) {
     asOf.hidden = true;
     page.sayInPlaceOf("agents", "The agents could not be read: " + why);
   });

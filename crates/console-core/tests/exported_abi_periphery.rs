@@ -1509,8 +1509,7 @@ fn console_call_wires_palette_commands_through_the_public_abi() {
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
-    let direct = console::palette_commands(&events, &state.units);
+    let direct = console::palette_commands(&events);
     let expected_len = serde_json::to_vec(&serde_json::json!({ "commands": direct }))
         .unwrap()
         .len();
@@ -1564,8 +1563,7 @@ fn console_call_palette_commands_degrades_on_a_malformed_recorded_spawn_through_
     let mut bad = Event::new("SpawnRequested", br#""not a spawn request""#.to_vec());
     bad.position = 1;
     let events = [bad];
-    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
-    let direct = console::palette_commands(&events, &state.units);
+    let direct = console::palette_commands(&events);
     assert!(
         direct.iter().all(|c| c.kind != "agent"),
         "a malformed spawn must never produce an agent row: {direct:?}"
@@ -1620,8 +1618,7 @@ fn console_call_palette_commands_keeps_a_valid_spawn_alongside_a_malformed_one_t
     let mut bad = Event::new("SpawnRequested", br#""not a spawn request""#.to_vec());
     bad.position = 2;
     let events = [valid, bad];
-    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
-    let direct = console::palette_commands(&events, &state.units);
+    let direct = console::palette_commands(&events);
     let agents: Vec<&str> = direct
         .iter()
         .filter(|c| c.kind == "agent")
@@ -1646,9 +1643,8 @@ fn console_call_palette_commands_keeps_a_valid_spawn_alongside_a_malformed_one_t
     );
 }
 
-/// `palette_commands` scopes its agent section to the SAME explicit `position` argument as
-/// its courtroom section, THROUGH THE EXPORTED ABI (spec 94 criterion 4, THE PALETTE;
-/// adv-u94c4-r3-palette-agent-list-ignores-scrub-cursor-courtroom-list-does-not). Round-3
+/// `palette_commands` scopes its agent section to its explicit `position` argument, THROUGH THE
+/// EXPORTED ABI (spec 94 criterion 4, THE PALETTE). Round-3
 /// fixed this via an ambient `session.cursor` `fold_at` set as a side effect; round-4's own
 /// REQUIRED FIX (adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync) replaced that with
 /// an explicit `position` argument `palette_commands` itself takes, since the ambient
@@ -1686,7 +1682,7 @@ fn console_call_palette_commands_scopes_to_an_explicit_position_through_the_publ
     let queried = unsafe { call("palette_commands", r#"{"position":2}"#) };
 
     // The requested prefix only: u1's own two events. u2 and its spawn are past that
-    // position and must be absent from BOTH the courtroom and the agent sections.
+    // position, and its spawn must be absent from the agent section.
     let mut e1 = Event::new("UnitStarted", br#"{"id":"u1"}"#.to_vec());
     e1.position = 1;
     let mut e2 = Event::new(
@@ -1695,23 +1691,12 @@ fn console_call_palette_commands_scopes_to_an_explicit_position_through_the_publ
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
-    let direct = console::palette_commands(&events, &state.units);
-    let courtrooms: Vec<&str> = direct
-        .iter()
-        .filter(|c| c.kind == "courtroom")
-        .map(|c| c.id.as_str())
-        .collect();
+    let direct = console::palette_commands(&events);
     let agents: Vec<&str> = direct
         .iter()
         .filter(|c| c.kind == "agent")
         .map(|c| c.id.as_str())
         .collect();
-    assert_eq!(
-        courtrooms,
-        vec!["u1"],
-        "test setup must scope the courtroom section to u1 only, excluding u2: {direct:?}"
-    );
     assert_eq!(
         agents,
         vec!["u1/implementer#0"],
@@ -1725,8 +1710,8 @@ fn console_call_palette_commands_scopes_to_an_explicit_position_through_the_publ
     assert_eq!(
         reply_len(queried),
         expected_len,
-        "palette_commands must scope its agent section to the SAME explicit position as its \
-         courtroom section through the exported ABI - a regression (the agent section \
+        "palette_commands must scope its agent section to its explicit position through the \
+         exported ABI - a regression (the agent section \
          falling back to the full unscoped log) would answer a longer reply than this \
          scoped-window length, not the same one"
     );
@@ -1794,7 +1779,7 @@ fn console_call_palette_commands_answers_the_scrubbed_window_even_after_a_live_p
     );
 
     // (c) Ask `palette_commands` for the SAME position 2 through the real ABI - it must
-    // still exclude u2 and its spawn from BOTH sections, not silently answer live.
+    // still exclude u2's spawn, not silently answer live.
     let queried = unsafe { call("palette_commands", r#"{"position":2}"#) };
 
     let mut e1 = Event::new("UnitStarted", br#"{"id":"u1"}"#.to_vec());
@@ -1805,10 +1790,11 @@ fn console_call_palette_commands_answers_the_scrubbed_window_even_after_a_live_p
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
-    let direct = console::palette_commands(&events, &state.units);
+    let direct = console::palette_commands(&events);
     assert!(
-        !direct.iter().any(|c| c.kind == "courtroom" && c.id == "u2"),
+        !direct
+            .iter()
+            .any(|c| c.kind == "agent" && c.id == "u2/implementer#0"),
         "test setup's own scrubbed-window answer must exclude u2: {direct:?}"
     );
     let expected_len = serde_json::to_vec(&serde_json::json!({ "commands": direct }))
