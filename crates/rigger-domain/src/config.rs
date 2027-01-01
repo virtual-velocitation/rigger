@@ -1544,19 +1544,6 @@ impl Workflow {
         }
     }
 
-    /// Whether stage `st` would hold a meeting (spec 234) with nobody who built what it reviews: no
-    /// agent builds its units ([`is_built`]), and the panel it reviews them on is one
-    /// ([`ReviewPanel::holds_a_meeting`]). A planner and a review stage run no unit review of their own,
-    /// so the default panel is none of theirs, and only a panel they declare counts.
-    pub fn meets_without_a_builder(&self, st: &Stage) -> bool {
-        let panel = if is_producer(st) || is_fan_out(st) {
-            &st.review
-        } else {
-            self.effective_review_panel(st)
-        };
-        panel.holds_a_meeting() && !is_built(st)
-    }
-
     /// The autonomy stage `st`'s gates start at: its own when set, else `defaults.autonomy`.
     pub fn effective_autonomy<'a>(&'a self, st: &'a Stage) -> &'a str {
         first_set(&st.autonomy, &self.defaults.autonomy)

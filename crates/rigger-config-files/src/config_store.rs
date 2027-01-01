@@ -24,6 +24,7 @@ use crate::gate::GateRequirements;
 use crate::instructions::Instruction;
 use rigger_domain::agent::HelperCopy;
 use rigger_domain::playbooks::fnv1a_64;
+use rigger_domain::wave::meets_without_a_builder;
 // The rest of `config`'s pure surface this file's own PRODUCTION code never touches, but its
 // moved test module (spec 93, criterion 1 - see this file's own doc) does: Duration for a
 // backoff fixture, `failure` for classify() round-trips, and the lint/validate helpers'
@@ -493,7 +494,7 @@ impl Config {
             st.review
                 .validate_steps()
                 .map_err(|m| err(format!("stage {name:?} {m}")))?;
-            if wf.meets_without_a_builder(st) {
+            if meets_without_a_builder(wf, name, st) {
                 return Err(err(format!(
                     "stage {name:?} is reviewed in a meeting and has no builder: the agent that \
                      built a piece answers its reviewers there"
