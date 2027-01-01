@@ -40,9 +40,12 @@
 //! the hold on a refusal: any other hold, a release and a spawn's close each have their author. Its count of relaunches lives in memory
 //! over one supervisor's life, so a restarted supervisor starts it again.
 //!
-//! A conversation ([`AgentDriver::converse`]) is launched the same way, under its first turn's spawn id. Once
-//! that turn's result is recorded the id has ended, so an error of the session past it reaches whoever
-//! holds the conversation, who asks the seat anew.
+//! A conversation ([`AgentDriver::converse`]) is launched the same way, under its first turn's spawn id. Each
+//! later turn is given to a session at work, which launches nothing, so whoever holds the conversation waits
+//! a hold out before it asks for one ([`AgentDriver::await_release`]), as a launch waits here. An error of the
+//! session in a later turn is that turn's: it is recorded as that turn's result, or holds the run on that
+//! turn where the API refused it, and reaches whoever holds the conversation, who asks the seat anew. The
+//! first turn has ended by then, so nothing is launched again for it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,7 +53,7 @@ use std::sync::Mutex;
 
 use rigger_domain::agent::{
     failure_class, parked_spawn, store_fault, strip_failure_marker, AgentDriver, AgentFailure,
-    AgentResult, Error, Room, SpawnOpts,
+    AgentResult, Error, Next, Room, SpawnOpts,
 };
 use serde_json::Value;
 
@@ -84,6 +87,39 @@ pub struct HeldDriver<'a> {
     parked: AtomicBool,
     /// The fault this decorator last held the run on for a spawn the API refused.
     rejected: Mutex<Option<String>>,
+}
+
+/// The turn a session is on: its spawn, and how many characters it was given for it.
+#[derive(Clone)]
+struct OnTurn {
+    id: String,
+    given: usize,
+}
+
+impl OnTurn {
+    /// The turn the spawn `id` begins on `given`.
+    fn new(id: &str, given: &str) -> Self {
+        OnTurn {
+            id: id.to_string(),
+            given: given.chars().count(),
+        }
+    }
+}
+
+/// A conversation's room, which keeps the turn its session is on as it gives each.
+struct Followed<'r> {
+    room: &'r dyn Room,
+    on: Mutex<OnTurn>,
+}
+
+impl Room for Followed<'_> {
+    fn next(&self, working: bool) -> Next {
+        let next = self.room.next(working);
+        if let Next::Turn { id, message } = &next {
+            *self.on.lock().expect("turn lock") = OnTurn::new(id, message);
+        }
+        next
+    }
 }
 
 impl<'a> HeldDriver<'a> {
@@ -131,24 +167,24 @@ impl<'a> HeldDriver<'a> {
         self.rejected.lock().expect("rejected spawn lock").take()
     }
 
-    /// Hold the run on `e`, the API's refusal of the spawn `opts` names with `prompt`, as a fault
-    /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that spawn: the
+    /// Hold the run on `e`, the API's refusal of `turn` of `unit`, as a fault
+    /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that turn's spawn: the
     /// fault's first line names the spawn and its unit, the line the same refusal recurring after a
-    /// release is told apart by, and the next the size in characters of `prompt`, saying that it leaves out
-    /// the decisions and questions `inner` tells the launch, and the refusal.
+    /// release is told apart by, and the next the size in characters of what it was given, saying that it
+    /// leaves out the decisions and questions `inner` tells the launch, and the refusal.
     /// `None` when the hold cannot be written, leaving `e` to its spawn site.
-    fn park_the_refused(&self, e: &Error, prompt: &str, opts: &SpawnOpts) -> Option<Error> {
+    fn park_the_refused(&self, e: &Error, turn: &OnTurn, unit: &str) -> Option<Error> {
         let fault = format!(
             "the API refused spawn {} of unit {}\na prompt of {} characters, less the decisions and questions its launch was told: {}",
-            opts.id,
-            opts.unit,
-            prompt.chars().count(),
+            turn.id,
+            unit,
+            turn.given,
             strip_failure_marker(e)
         );
         crate::run_store::hold_on_a_fault(self.store, &fault).ok()?;
         self.parked.store(true, Ordering::SeqCst);
         *self.rejected.lock().expect("rejected spawn lock") = Some(fault);
-        Some(parked_spawn(&opts.id))
+        Some(parked_spawn(&turn.id))
     }
 
     /// The current run's slice of the log.
@@ -225,15 +261,17 @@ impl<'a> HeldDriver<'a> {
     /// the conductor for spawn `id`, as the spawn's result, so a restarted `rigger run` answers
     /// the spawn from the log with that error instead of launching it again. A park, an emit refusal and a store fault end no launched spawn, so their marked errors
     /// record nothing; neither does
-    /// an interrupted error while `id` has a relaunch owed, nor a spawn the current run never
+    /// an interrupted error while `id` `is_launched` and has a relaunch owed, where a later turn of a
+    /// conversation, which nothing launches, has none, nor a spawn the current run never
     /// parked. The write lands over no result or a liveness fault alone
     /// ([`spawn_store::record_result_unless_ended`]), never beside a result that ended the spawn.
     /// Best-effort: a failed read or write leaves `e` to reach the conductor unchanged.
-    fn record_error(&self, e: &Error, id: &str) {
+    fn record_error(&self, e: &Error, id: &str, is_launched: bool) {
         if is_parked_or_refused(e) || is_store_fault(e) {
             return;
         }
-        if is_interrupted(e)
+        if is_launched
+            && is_interrupted(e)
             && relaunch_owed(
                 &self.relaunch_counts.lock().expect("relaunch count lock"),
                 id,
@@ -252,25 +290,19 @@ impl<'a> HeldDriver<'a> {
         }
     }
 
-    /// Launch the spawn `opts` names on `prompt` through `inner`, once the run is not held, and again after
-    /// each error that carries across, as the module says.
+    /// Launch the spawn `opts` names through `inner`, once the run is not held, and again after
+    /// each error that carries across, as the module says. `on` is the turn its session is on: the
+    /// spawn's own, and past it each later one a conversation has gone on to, whose error ends the launch.
     fn launch(
         &self,
-        prompt: &str,
         opts: &SpawnOpts,
+        on: &Mutex<OnTurn>,
         inner: impl Fn() -> Result<AgentResult, Error>,
     ) -> Result<AgentResult, Error> {
         let mut relaunched = None;
         loop {
             self.wait_out_the_hold(&opts.id, relaunched.take())?;
-            match inner() {
-                Err(e) if is_rejected(&e) => match self.park_the_refused(&e, prompt, opts) {
-                    Some(parked) => return Err(parked),
-                    None => {
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
-                },
+            let e = match inner() {
                 Ok(result) => {
                     self.relaunch_counts
                         .lock()
@@ -278,20 +310,25 @@ impl<'a> HeldDriver<'a> {
                         .remove(&opts.id);
                     return Ok(result);
                 }
-                Err(e) if self.carries_across(&e, &opts.id) => {
-                    if self.try_spend_relaunch(&opts.id) {
-                        relaunched = Some(e);
-                    } else {
-                        let e = past_the_bound(&e, &opts.id);
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
+                Err(e) => e,
+            };
+            let turn = on.lock().expect("turn lock").clone();
+            let is_launched = turn.id == opts.id;
+            if is_rejected(&e) {
+                if let Some(parked) = self.park_the_refused(&e, &turn, &opts.unit) {
+                    return Err(parked);
                 }
-                Err(e) => {
-                    self.record_error(&e, &opts.id);
-                    return Err(e);
+            } else if is_launched && self.carries_across(&e, &opts.id) {
+                if self.try_spend_relaunch(&opts.id) {
+                    relaunched = Some(e);
+                    continue;
                 }
+                let e = past_the_bound(&e, &opts.id);
+                self.record_error(&e, &opts.id, is_launched);
+                return Err(e);
             }
+            self.record_error(&e, &turn.id, is_launched);
+            return Err(e);
         }
     }
 }
@@ -326,7 +363,8 @@ impl AgentDriver for HeldDriver<'_> {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
-        self.launch(prompt, opts, || self.inner.spawn(agent, prompt, opts, emit))
+        let on = Mutex::new(OnTurn::new(&opts.id, prompt));
+        self.launch(opts, &on, || self.inner.spawn(agent, prompt, opts, emit))
     }
 
     fn converse(
@@ -336,9 +374,15 @@ impl AgentDriver for HeldDriver<'_> {
         opts: &SpawnOpts,
         room: &dyn Room,
     ) -> Result<AgentResult, Error> {
-        self.launch(prompt, opts, || {
-            self.inner.converse(agent, prompt, opts, room)
+        let on = Mutex::new(OnTurn::new(&opts.id, prompt));
+        let room = Followed { room, on };
+        self.launch(opts, &room.on, || {
+            self.inner.converse(agent, prompt, opts, &room)
         })
+    }
+
+    fn await_release(&self, id: &str) -> Result<(), Error> {
+        self.wait_out_the_hold(id, None)
     }
 }
 

@@ -11584,7 +11584,9 @@ fn last_mark<'a>(
 }
 
 /// The session `role`'s latest spawn on `unit` at an attempt before `attempt` ran as, read
-/// from its [`STATUS_SPAWN_SESSION`] mark; `None` when no such spawn recorded one. Only a
+/// from its [`STATUS_SPAWN_SESSION`] mark, or of a turn of a meeting (spec 234) from the turn's result,
+/// since the mark of a session kept open is recorded only once it ends, which one its driver died with
+/// never does; `None` when no such spawn recorded one. Only a
 /// spawn recorded at `dir`, its unit tree or empty for none, counts: a session is the persona's
 /// memory of one tree, so one
 /// that ran elsewhere (a speculation lane's worktree, a worktree since reclaimed) is never
@@ -11596,21 +11598,30 @@ fn recorded_session(
     attempt: u32,
     dir: &str,
 ) -> Option<String> {
-    unit_status_marks(events, unit, &[STATUS_SPAWN_SESSION])
-        .filter(|(_, stamped, e)| {
-            *stamped < u64::from(attempt)
-                && serde_json::from_slice::<Value>(&e.data)
-                    .is_ok_and(|v| v.get("dir").and_then(Value::as_str) == Some(dir))
-                && e.meta
-                    .get(META_SPAWN)
-                    .is_some_and(|id| crate::spawn::spawn_role(id) == role)
-        })
-        // The latest attempt wins, and within it the LAST mark in log order (`max_by_key`
-        // keeps the last of equal keys): a `~retry{n}` respawn's mark follows the round's
-        // first spawn's, and the respawn - not the degenerate or verdict-less spawn before it -
-        // produced the output the round was judged on, so its session is the one to continue.
-        .max_by_key(|(_, stamped, _)| *stamped)
-        .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
+    let marks = unit_status_marks(events, unit, &[STATUS_SPAWN_SESSION]).filter(|(_, _, e)| {
+        serde_json::from_slice::<Value>(&e.data)
+            .is_ok_and(|v| v.get("dir").and_then(Value::as_str) == Some(dir))
+            && (e.meta.get(META_SPAWN)).is_some_and(|id| spawn::spawn_role(id) == role)
+    });
+    let marks =
+        marks.map(|(_, stamped, e)| (stamped, e.position, e.meta.get(META_SESSION_ID).cloned()));
+    let of_a_turn = |e: &Event| {
+        let result =
+            (e.type_ == spawn::TYPE_SPAWN_RESULT).then(|| e.decode::<spawn::SpawnResult>())??;
+        let id = &*result.id;
+        let is_its = spawn::turn_of(id).is_some()
+            && spawn::unit_of(id) == Some(unit)
+            && spawn::spawn_role(id) == role
+            && spawn::recorded_request_lenient(events, id).is_some_and(|asked| asked.dir == dir);
+        let session = Some(result.meta_str(spawn::META_SESSION_ID)).filter(|id| !id.is_empty())?;
+        is_its.then(|| (u64::from(spawn::attempt_of(id)), e.position, Some(session)))
+    };
+    // The latest attempt wins, and within it the LAST record in log order: a `~retry{n}` respawn's mark
+    // follows the round's first spawn's, and the respawn - not the degenerate or verdict-less spawn
+    // before it - produced the output the round was judged on, so its session is the one to continue.
+    let ran_as = marks.chain(events.iter().filter_map(of_a_turn));
+    let earlier = ran_as.filter(|(stamped, ..)| *stamped < u64::from(attempt));
+    earlier.max_by_key(|(stamped, at, _)| (*stamped, *at))?.2
 }
 
 /// The base of `unit`'s ROUND DELTA at `attempt` (see [`RunCtx::round_delta`]): the commit the

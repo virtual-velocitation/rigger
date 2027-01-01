@@ -517,6 +517,10 @@ impl AgentDriver for Accounting<'_> {
     ) -> Result<AgentResult, Error> {
         self.inner.converse(agent, prompt, opts, room)
     }
+
+    fn await_release(&self, id: &str) -> Result<(), Error> {
+        self.inner.await_release(id)
+    }
 }
 
 /// The words of every account [`Accounting`] records.

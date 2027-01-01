@@ -35,6 +35,15 @@ enum Conferred {
     Red(GateOutcome),
 }
 
+/// What the builder's last turn in its unit's meeting left that nobody else is asked about until it is
+/// mended ([`UnitMeeting::take_in`]).
+enum Unmended {
+    /// Gates are red on it.
+    Red(GateOutcome),
+    /// Its turn was cut short, and git refuses to commit the tree it left, saying this.
+    Refused(String),
+}
+
 /// A unit's meeting (spec 234) as its review holds it ([`room::hold`]): the domain's reading of it
 /// ([`PieceMeeting`]) over the run's record, the spawn each of its turns is, and what its builder
 /// changes in the unit's tree ([`Self::take_in`]).
@@ -68,9 +77,12 @@ impl<'m> UnitMeeting<'m, '_> {
     /// ([`checkpoint_attempt`]), and where the commit is not the one last judged, run every gate of the
     /// unit on it, an outage of one rerun uncharged ([`RunCtx::gates_past_outages`]). Green, it is the
     /// commit the round judges from now on ([`STATUS_REVIEW_ROUND_START`]). Red, this returns the gates'
-    /// verdicts, and returns them again after a turn that left the tree as it was. Git refusing the commit
-    /// is the error, the tree left as the builder left it.
-    fn take_in(&mut self) -> Result<Option<GateOutcome>, Error> {
+    /// verdicts, and returns them again after a turn that left the tree as it was. Once those gates were
+    /// started the turn's work is committed, so what is in no commit then is a gate's that its driver died
+    /// at, and is cleared. Git refusing the commit is the error, the tree left as the builder left it; but
+    /// of a turn `record` holds no words of, cut short, the refusal is returned for the builder to mend, as
+    /// a halted builder is told of it.
+    fn take_in(&mut self, record: &PieceMeeting) -> Result<Option<Unmended>, Error> {
         let UnitMeeting {
             run,
             st,
@@ -83,12 +95,28 @@ impl<'m> UnitMeeting<'m, '_> {
         let Some(turn) = run.builders_turn(st, attempt)? else {
             return Ok(None);
         };
+        let marks = run.recorded(&[ledger::TYPE_UNIT_STATUS])?;
+        let started = turn_mark_key(unit, STATUS_CHECKS_START, attempt, turn);
+        let is_committed = logged_under(&marks, &started).is_some();
         if let Some(wt) = wt {
             git_step(wt.ensure_present())?;
+            if is_committed {
+                git_step(wt.restore_reviewed_sha(&worktree::head_sha_of(dir)))?;
+            }
         }
-        checkpoint_attempt(wt, unit, attempt)?;
+        if !is_committed {
+            match checkpoint_attempt(wt, unit, attempt) {
+                Err(e) if refused_unit_work(&e) => {
+                    let has_ended = record.spoken(&room.turn_id(ROLE_IMPLEMENTER, turn)).is_ok();
+                    return match has_ended {
+                        true => Err(e),
+                        false => Ok(Some(Unmended::Refused(refusal_text(&e)))),
+                    };
+                }
+                taken => taken?,
+            }
+        }
         let left = worktree::head_sha_of(dir);
-        let marks = run.recorded(&[ledger::TYPE_UNIT_STATUS])?;
         let statuses = [STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START];
         let judged = last_mark(&marks, unit, attempt, &statuses);
         let sha = judged.and_then(|(_, mark)| mark.meta.get(META_WORKTREE_SHA));
@@ -105,7 +133,7 @@ impl<'m> UnitMeeting<'m, '_> {
                 run.run_gates_at(st, dir, attempt, ordinal, GateSelection::Exhaustive)
             })?;
             if !gates.pass {
-                return Ok(Some(gates));
+                return Ok(Some(Unmended::Red(gates)));
             }
         }
         // Read again: a gate may commit what it writes, as the attempt's own checks may.
@@ -201,8 +229,8 @@ impl<'m> UnitMeeting<'m, '_> {
     }
 
     /// The prompt a session of `seat`'s is started on, and `opts` with the session it continues where one
-    /// is on record: a reviewer's of an earlier attempt, and the builder's own, the one that built this
-    /// attempt before any other. Either is given the gates' verdicts, what the round judges now
+    /// is on record: the one its last turn ran as, here or in an earlier attempt's meeting, and of the builder
+    /// before its first turn the one that built this attempt. Either is given the gates' verdicts, what the round judges now
     /// ([`RunCtx::meeting_packet`]) and `opening`, the meeting's own words to it; a session that continues
     /// none is given all else the unit's reviewers are, its criterion first, and the builder's how the
     /// account it may have to record again is told.
@@ -238,7 +266,7 @@ impl<'m> UnitMeeting<'m, '_> {
         let prompt = task_of([base.trim_end(), duties.trim_start(), opening]);
         let evidence = run.review_gate_evidence(st, dir)? + &packet;
         let resume = task_of([evidence.trim(), opening]);
-        let before = opts.attempt + u32::from(is_builder);
+        let before = opts.attempt + 1;
         Ok((
             prompt,
             run.continue_session(opts, seat, before, Some(resume))?,
@@ -251,9 +279,12 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
 
     /// Once no seat is at work, take in what the builder's last turn left ([`Self::take_in`]). Where its
     /// gates are red ask the builder alone, with what they said, or end the meeting on them where it has
-    /// no ask left. Else ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
+    /// no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal. Else
+    /// ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
     /// reviewer's open session given what changed since it was last asked; all their requests are
-    /// recorded before one of them is given its message. Hear while any is at work; else the room is
+    /// recorded before one of them is given its message. While the run is held nobody is asked and no
+    /// request is recorded ([`AgentDriver::await_release`](rigger_domain::agent::AgentDriver::await_release)).
+    /// Hear while any is at work; else the room is
     /// quiet, and the meeting over.
     fn step(
         &mut self,
@@ -262,24 +293,38 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
     ) -> Result<(PieceMeeting<'m>, room::Step), Error> {
         let at_work = speaking(sessions);
         let is_open = |seat: &str| sessions.iter().any(|s| s.open && s.seat == seat);
-        let red = match at_work.is_empty() {
-            true => self.take_in()?,
+        let unmended = match at_work.is_empty() {
+            true => self.take_in(&record)?,
             false => None,
         };
-        let is_over = red.is_some() && !record.has_asks_left(ROLE_IMPLEMENTER);
-        if is_over {
-            self.red = red;
-            return Ok((record, room::Step::Over));
-        }
-        let asks = |meeting: &PieceMeeting| match &red {
+        let unmended = match unmended {
+            Some(Unmended::Red(gates)) if !record.has_asks_left(ROLE_IMPLEMENTER) => {
+                self.red = Some(gates);
+                return Ok((record, room::Step::Over));
+            }
+            unmended => unmended,
+        };
+        let asks = |meeting: &PieceMeeting| match &unmended {
             Some(_) => vec![ROLE_IMPLEMENTER.to_string()],
             None => meeting.asks(&at_work),
         };
+        let asked = asks(&record);
+        if let Some(first) = asked.first() {
+            let turn = self.room.turn_id(first, record.next_turn(first)?);
+            self.run.deps.driver.await_release(&turn)?;
+        }
         // What each seat is given ahead of its own message.
         let mut ahead: BTreeMap<String, String> = BTreeMap::new();
-        for seat in asks(&record) {
-            let given = match &red {
-                Some(red) => PieceMeeting::red_gates(&red.evidence),
+        for seat in asked {
+            let given = match &unmended {
+                Some(Unmended::Red(red)) => PieceMeeting::red_gates(&red.evidence),
+                Some(Unmended::Refused(why)) => {
+                    let refused = PriorFailure {
+                        refusal: why.clone(),
+                        ..PriorFailure::default()
+                    };
+                    refused.block(&self.st.name, self.room.attempt)
+                }
                 None if is_open(&seat) && seat != ROLE_IMPLEMENTER => {
                     self.changed_since_asked(&record, &seat)?
                 }

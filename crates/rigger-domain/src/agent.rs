@@ -450,6 +450,15 @@ pub trait AgentDriver: Send + Sync {
         let _ = room;
         self.spawn(agent, prompt, opts, &|_, _| Ok(()))
     }
+
+    /// Return once the turn `id` may be asked for (spec 234): what waits before a launch waits here too,
+    /// since a turn given to a session already open launches nothing. Whoever holds a run's conversation
+    /// calls this before it records the request of such a turn. An error is why the turn is not to be
+    /// asked for, a park among them, as a launch held back then returns it. The default holds nothing back.
+    fn await_release(&self, id: &str) -> Result<(), Error> {
+        let _ = id;
+        Ok(())
+    }
 }
 
 /// What a session a host keeps open is given ([`Room::next`]).

@@ -351,6 +351,35 @@ impl RunCtx<'_> {
         })
     }
 
+    /// The verdict on gate `gid` of `st`'s unit at `attempt` that an infra round before `ordinal` recorded and
+    /// that still answers ([`recorded_verdict`](RunCtx::recorded_verdict)), the newest of them, once its
+    /// meeting is under way (spec 234): the meeting goes on through an outage from its record, its gates'
+    /// verdicts among it. A red that was itself an outage answers for nothing, and the gate is run again.
+    fn stands_from_an_earlier_round(
+        &self,
+        st: &Stage,
+        attempt: u32,
+        ordinal: u32,
+        gid: &str,
+        commit: &str,
+        changed_at: Position,
+    ) -> Result<Option<Recorded>, Error> {
+        if ordinal == 0 || !self.has_met(st, attempt)? {
+            return Ok(None);
+        }
+        let mut earlier = (0..ordinal).rev().filter_map(|round| {
+            let key = gate_key(GateKey::Verdict, &st.name, attempt, round, gid);
+            self.recorded_verdict(&key, commit, changed_at)
+        });
+        Ok(earlier.find(|recorded| match recorded {
+            Recorded::Act(v) if v.pass => true,
+            Recorded::Act(v) => {
+                self.classify_gate_failure(&v.evidence).0 != failure::FailureClass::Infra
+            }
+            Recorded::Rerun { .. } => false,
+        }))
+    }
+
     /// Where the builder of `st`'s unit last changed it in its meeting at `attempt` (spec 234): the place
     /// of the mark recorded before the gates ran on that commit ([`STATUS_CHECKS_START`]), which alone of
     /// the marks of that status names its attempt. 0 where it changed nothing there.
@@ -530,6 +559,12 @@ impl RunCtx<'_> {
         )?;
         let changed_at = self.changed_at(st, attempt)?;
         for gid in &st.gates {
+            // A change made in the unit's meeting (spec 234) has each pass settled before the next gate
+            // starts, so a driver that goes on from one that died at a gate, and holds another verdict key,
+            // acts on those before it and runs that gate alone.
+            if changed_at > 0 {
+                self.settle_battery(&st.name, &acted)?;
+            }
             let gc = self
                 .cfg
                 .workflow
@@ -583,8 +618,20 @@ impl RunCtx<'_> {
             // (signed verdicts) is not replayed: the gate runs again under the next
             // re-verify key, its evidence saying why. Nor is a verdict, a red one included, from
             // before the unit's builder last changed it in its meeting (spec 234).
+            // One an outage's earlier round recorded in that meeting does stand.
             let mut why_rerun = String::new();
-            match self.recorded_verdict(&key, &start.head, changed_at) {
+            let mut recorded = self.recorded_verdict(&key, &start.head, changed_at);
+            if recorded.is_none() && !on_what_landed {
+                recorded = self.stands_from_an_earlier_round(
+                    st,
+                    attempt,
+                    ordinal,
+                    gid,
+                    &start.head,
+                    changed_at,
+                )?;
+            }
+            match recorded {
                 Some(Recorded::Act(v)) => {
                     if v.pass {
                         acted.push((v.id, v.position));
