@@ -19,7 +19,7 @@ use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use crate::eventstore::{
-    record_id_of, Error as StoreError, Event, EventStore, Kept, Position, TypeSelection,
+    record_id_of, Error as StoreError, Event, EventStore, Kept, Place, Position, TypeSelection,
 };
 use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
@@ -1826,6 +1826,14 @@ impl Meetings {
         }
         self.read_from = (spawns.len(), log.len());
         Ok(&self.shown)
+    }
+
+    /// Where the last event read of each stream stands ([`Kept::last`]).
+    pub fn last(&self) -> impl Iterator<Item = &Place> {
+        self.critiques
+            .last()
+            .into_iter()
+            .chain(self.decisions.last())
     }
 
     /// The meetings last read, as they stood once what was recorded at `at` was: those begun by then, and of
@@ -4985,6 +4993,9 @@ mod tests {
         let expected = (1..).zip(is_kept).filter(|(_, is_kept)| *is_kept);
         let expected: Vec<Position> = expected.map(|(at, _)| at).collect();
         assert_eq!(kept, expected);
+
+        let last: Vec<Position> = meetings.last().map(|(at, _)| *at).collect();
+        assert_eq!(last, [4, 12], "the last read of each stream");
 
         let store = ReadCountingStore::new(&log);
         meetings.read(&store, &store, root).unwrap();

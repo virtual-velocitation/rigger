@@ -803,23 +803,44 @@ struct HeldMeetings {
 
 impl HeldMeetings {
     /// The store to read on from, of the log at `events_db`; `None` for an absent log, of which no file is
-    /// created. What was read of it before it was gone, or of another store, is let go.
+    /// created. What was read of it before it was gone, or of another store, is let go: one under another
+    /// selection, or another record put at the same path, an earlier copy of the one read among them
+    /// ([`Self::is_of`]).
     fn store_at(
         &mut self,
         events_db: &str,
     ) -> Result<Option<Box<dyn EventStore>>, Box<dyn std::error::Error>> {
         let sel = store_selection(None, None)?;
+        let nothing_read = || HeldMeetings {
+            of: Some(sel.clone()),
+            ..HeldMeetings::default()
+        };
         let is_absent = sel.log_absent(events_db);
         if is_absent || self.of.as_ref() != Some(&sel) {
-            *self = HeldMeetings {
-                of: Some(sel.clone()),
-                ..HeldMeetings::default()
-            };
+            *self = nothing_read();
         }
         if is_absent {
             return Ok(None);
         }
-        resolve_store(&sel, events_db).map(Some)
+        if !sel.is_sqlite() {
+            return resolve_store(&sel, events_db).map(Some);
+        }
+        let log = open_sqlite_store(events_db)?;
+        if !self.is_of(&log)? {
+            *self = nothing_read();
+        }
+        Ok(Some(Box::new(log)))
+    }
+
+    /// Whether what is held was read of `log`: it holds the last event read of each stream where that stood
+    /// ([`Store::holds_event`]), and so each before it. It reads no event.
+    fn is_of(&self, log: &Store) -> Result<bool, rigger::eventstore::Error> {
+        for last in self.messages.last().into_iter().chain(self.meetings.last()) {
+            if !log.holds_event(last)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

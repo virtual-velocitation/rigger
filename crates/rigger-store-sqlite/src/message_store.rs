@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::eventstore::{
-    Direction, Error, Event, EventStore, ExpectedRevision, Kept, Position, Revision, NO_STREAM,
+    Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Revision, NO_STREAM,
 };
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
@@ -195,6 +195,11 @@ impl HeldMessages {
         self.read_from = events.len();
         Ok(&self.read)
     }
+
+    /// Where the last decision read stands, whether it bears on a message or not ([`Kept::last`]).
+    pub fn last(&self) -> Option<&Place> {
+        self.decisions.last()
+    }
 }
 
 /// Each pair of pieces a message on the record says meet.
@@ -255,9 +260,6 @@ fn newest(store: &dyn EventStore) -> Result<Option<Message>, Error> {
 
 /// The stream of a clone's progress store that says which messages the clone was given.
 const GIVEN: &str = "messages-given";
-
-/// A message on a record: its position there, and its event's id.
-type Place = (Position, String);
 
 /// One entry of [`GIVEN`]: which record the clone read, the last message it read there, and the messages
 /// it was given then.

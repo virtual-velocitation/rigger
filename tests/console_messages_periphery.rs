@@ -469,7 +469,7 @@ fn with_no_log_there_is_no_message_and_none_of_another_record_is_held() {
 
 /// ANOTHER RECORD AT THE SAME PLACE, put there while nobody asks: given a dash that has answered two messages,
 /// one of them in a meeting, when the record's file is made anew with fewer, as many or more, or an earlier
-/// copy of it is put back, as another file or over it in place, or it is removed, then the dash answers what
+/// copy of it is put back, as another file or over it in place, or begun again with none, then the dash answers what
 /// one started there just now does, of the messages and of the meetings, and so it does once one more is
 /// recorded. Where a later copy of the same record is put there, all it held still stands and the rest is read.
 #[test]
