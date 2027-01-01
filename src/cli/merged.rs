@@ -82,7 +82,7 @@ impl Landings {
     /// Whether the work of the run whose events are `run` has landed: git shows it merged into `base`
     /// in the repository at `repo`, or else its landing is `on_record`, found by rigger or recorded by
     /// hand, asked only where git does not show it.
-    pub(crate) fn landed(
+    fn landed(
         &self,
         repo: &str,
         run: &[Event],
@@ -90,6 +90,18 @@ impl Landings {
         on_record: impl FnOnce() -> bool,
     ) -> bool {
         self.merged(repo, run, base) || on_record()
+    }
+
+    /// How a person lands the work of the run whose events are `run` ([`hand_over`]), or `None` once it
+    /// has [`Self::landed`].
+    pub(crate) fn to_land(
+        &self,
+        repo: &str,
+        run: &[Event],
+        base: &str,
+        on_record: impl FnOnce() -> bool,
+    ) -> Option<HandOver> {
+        (!self.landed(repo, run, base, on_record)).then(|| hand_over(repo, base))
     }
 
     /// Whether the work of the run whose events are `run` is merged into `base` in the repository

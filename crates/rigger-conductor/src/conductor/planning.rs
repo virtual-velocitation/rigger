@@ -674,7 +674,7 @@ impl RunCtx<'_> {
         // carries below, as every baseline does. GATE INHERITANCE (spec 103, decided): a
         // proposal's own `gates` field is accepted for compatibility and UNIONED in
         // ([`union_gates`]), so a proposal can ADD a gate but never remove one the template
-        // already runs. Computed once per call (like `gate` just below): a proposal's
+        // already runs. Computed once per call (like `hold` just below): a proposal's
         // coverage never changes which fan-out it belongs to within one harvest pass.
         let template = self.template_shape();
         // The stage every proposed unit waits for (spec 318): the plan-critique gate (Unit 1,

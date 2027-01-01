@@ -1745,8 +1745,7 @@ fn run_cli(
     let to_land = || {
         let decisions = || runscope::read_decisions(&store, conductor::STREAM);
         let on_record = || on_record(&own, decisions);
-        let landed = Landings::default().landed(&project, &own, &release_base, on_record);
-        (!landed).then(|| hand_over(&project, &release_base))
+        Landings::default().to_land(&project, &own, &release_base, on_record)
     };
     print_run_state(
         &rs,
