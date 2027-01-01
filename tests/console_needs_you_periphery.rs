@@ -11,12 +11,12 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
-    append_whole_events, claimed_text, emit_decision, handed_text, question_line, question_lines,
-    run_rigger_ok, seed_run_events, start_run, temp_store_project,
+    append_whole_events, claimed_text, clone_at, emit_decision, handed_text, question_line,
+    question_lines, run_rigger_ok, seed_run_events, start_run, temp_store_project, this_host,
 };
 use common::fixtures::{
     a_harm, a_question, answering, asking_about, at, claiming, handing_over, on_piece, raising,
-    waiting_on, what_an_answer_does,
+    stamped, waiting_on, what_an_answer_does, OF_B,
 };
 use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
@@ -26,6 +26,7 @@ use rigger::eventstore::Event;
 use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
+use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::META_SPAWN;
 use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE};
 use serde_json::{json, Value};
@@ -737,4 +738,77 @@ fn no_style_hides_what_needs_a_person_in_a_narrow_window() {
         (narrow.iter()).any(|rule| rule.starts_with("aside.dock{order:-1;")),
         "the dock is not above the view: {narrow:?}"
     );
+}
+
+/// THE PIECES AN ENTRY NAMES ARE THOSE OF THIS CLONE'S RUN (spec 241): given two of the owner's questions
+/// about another spec than the run's, one that holds two pieces of the run, one of an earlier run and one of
+/// another clone's run, and one an agent of that other clone raised, which holds a piece there alone and
+/// which was handed over here, WHEN the operator lists what needs a person, THEN `rigger status` and the page
+/// alike name the run's own two pieces on the first, by name, and say on the second that none waits; and
+/// `rigger watch` prints neither.
+#[test]
+fn the_owners_question_names_each_piece_of_this_clones_run_that_waits_on_it_and_no_others() {
+    let project = temp_store_project();
+    let root = project.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let record = |whose: [&str; 4], type_: &str, data: Value| {
+        let event = Event::new(type_, data.to_string().into_bytes());
+        append_whole_events(root, &[stamped(event, whose)]);
+    };
+    let starts = |whose: [&str; 4], units: &[&str]| {
+        let run = json!({"run": whose[0], "spec": "specs/x.md"});
+        record(whose, TYPE_RUN_STARTED, run);
+        for unit in units {
+            record(whose, TYPE_UNIT_STARTED, json!({"id": unit}));
+        }
+    };
+    let claims = |piece: &str| {
+        let claim = claiming(&format!("c-{piece}"), "q-1", on_piece(a_harm(), piece));
+        emit_decision(root, &claim);
+    };
+    starts(["r0", &clone, &host, "engine"], &["w"]);
+    emit_decision(root, &asking_about("q-1", "specs/y.md"));
+    claims("w");
+    starts(["r1", &clone, &host, "engine"], &["v", "u"]);
+    claims("v");
+    claims("u");
+    starts(OF_B, &["t"]);
+    for data in [
+        asking_about("q-2", "specs/y.md"),
+        claiming("c-t1", "q-1", a_harm()),
+        claiming("c-t2", "q-2", a_harm()),
+    ] {
+        let event = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
+        let by_their_agent = event.with_meta(META_SPAWN, "t/implementer#0");
+        append_whole_events(root, &[stamped(by_their_agent, OF_B)]);
+    }
+    emit_decision(root, &handing_over("h-2", "q-2", "only he knows"));
+
+    let listed = needs_you_of_status(root);
+    let [first, second] = &listed[..] else {
+        panic!("two entries: {listed:#?}");
+    };
+    let both = fill(QUESTION_WAITED_ON, &[("pieces", "u, v")]);
+    assert!(first.starts_with("run: q-1 asked by "), "{first}");
+    assert!(first.ends_with(&both), "{first}");
+    assert!(second.starts_with("run: q-2 asked by "), "{second}");
+    assert!(second.ends_with(QUESTION_WAITED_ON_BY_NONE), "{second}");
+    let watched = run_rigger_ok(root, &["watch", "--once"]);
+    let printed: Vec<&str> = (watched.lines())
+        .filter(|line| line.starts_with("open question: "))
+        .collect();
+    assert_eq!(printed, Vec::<&str>::new(), "they are about another spec");
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let drive = format!(
+        r#"await settle(); needs({}, null, null, "open");"#,
+        json!(listed)
+    );
+    let drive = format!(
+        "{NEEDS} Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page("", "UTC", true, &drive, "the pieces that wait");
 }

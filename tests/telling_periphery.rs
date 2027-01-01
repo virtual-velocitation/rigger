@@ -24,7 +24,7 @@ use common::cli::{
     write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 use common::fixtures::{
-    answering, append_decisions, asking_about, decision_line, ev_value, not_knowing,
+    answering, append_decisions, asking_about, decision_line, ev_value, handing_over, not_knowing,
     run_started_with_spec, stamped, told_line, wait_until_for, with_graph_locked, STAMPS,
 };
 use common::mcp::{as_text, messages_given, McpSession};
@@ -280,6 +280,16 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
                 Call(BUILDER, &["a-2"]),
                 Operator(not_knowing("a-4", "q")),
                 Call(BUILDER, &[]),
+            ],
+        ),
+        (
+            "a handing over to the owner settles nothing, and holds back no answer that follows it",
+            vec![
+                begins(),
+                Operator(handing_over("h-1", "q", "only he knows")),
+                Call(BUILDER, &[]),
+                answer("a-1", "wait"),
+                Call(BUILDER, &["a-1"]),
             ],
         ),
         (

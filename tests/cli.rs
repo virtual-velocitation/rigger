@@ -9343,8 +9343,8 @@ enum Became {
 fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
     use common::cli::{driver_record, emit_decision, hold_step_lock, rigger_file, run_payloads};
     use common::fixtures::{
-        a_harm, a_question, answering, claiming, conductor_fault_hold, held_event, not_knowing,
-        on_piece, raising, run_held_event, waiting_hold,
+        a_harm, a_question, answering, claiming, conductor_fault_hold, handing_over, held_event,
+        not_knowing, on_piece, raising, run_held_event, waiting_hold,
     };
     use rigger::gate_channel::GATE_SOCKET_ENV;
     use rigger::run::HOLD_BY_OPERATOR;
@@ -9712,6 +9712,22 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
             true
         ),
         "an answer that leaves another question open starts nothing"
+    );
+    // Handed to the owner, the one question left is waited for as before: nobody is told of the piece.
+    let _ = std::fs::remove_file(common::relaunch_record());
+    let handed = handing_over("h-b", "q-b", "only he knows").to_string();
+    let (out, err, ok) = run_rigger_envs(root, &["emit", "DecisionMade", &handed], &[]);
+    let landed = common::cli::read_run_events(root).pop().unwrap();
+    assert_eq!(
+        (out, err, ok, recorded_relaunches(), hold_is_open(root)),
+        (
+            common::cli::emit_folded_line("DecisionMade", landed.position),
+            String::new(),
+            true,
+            vec![],
+            true
+        ),
+        "a question handed to the owner frees no run"
     );
     let (told, _, relaunches) = answers("q-b", root, &[]);
     assert_eq!(
