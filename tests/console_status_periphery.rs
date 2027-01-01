@@ -30,12 +30,14 @@ use common::cli::seed_run_events;
 use common::cli::temp_store_project;
 use common::cli::{
     backdate_store_file_by, current_run_progress_events, held_line_parts, plant_marker,
-    run_rigger_ok, seed_a_run, seed_a_supervisor_beat, seed_on_the_run, seed_store,
+    run_rigger_ok, seed_a_run, seed_a_supervisor_beat, seed_on_the_run, seed_store, start_run,
 };
 use common::fixtures::{
-    dated_ago, ev, git_ok_with_identity, git_out, hold_naming, landed_run, requested_spawn,
-    run_held_event, temp_git_project_with_commit, write_file,
+    a_harm, a_question, claiming, dated_ago, ended_unmerged, ev, git_ok_with_identity, git_out,
+    hold_naming, landed_run, on_piece, raising, requested_spawn, run_held_event,
+    temp_git_project_with_commit, write_file,
 };
+use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::ledger::{self, AttentionEntry, HandOver, ATTENTION_HELD, ATTENTION_RELEASED};
 use rigger::liveness;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
@@ -612,7 +614,8 @@ fn listed(lines: Vec<String>) -> Vec<String> {
 /// operator reads `rigger status` before that time has run out since that sign, THEN the matter is in a
 /// section of its own and nothing needs him; AND once it has, the matter is under `needs you:`, after
 /// what the dock lists, with no word that nothing needs him and no other section; AND each time
-/// `--json` holds its values beside the agents.
+/// `--json` holds its values beside the agents, and names `rigger status` as what to run where a dead
+/// driver left its record.
 #[test]
 fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_you() {
     const AGENT: &str = "u/implementer#0";
@@ -695,6 +698,39 @@ fn a_stopped_run_is_listed_apart_until_its_allowed_time_runs_out_and_then_needs_
         }
         assert_eq!(from_needs_you(root), expected, "{case}");
         assert_eq!(beside_the_agents(root), [matter.json()], "{case}: --json");
+
+        // A dead driver's record, which plain `rigger status` would relaunch and `--json` leaves.
+        write_file(&root.join(".rigger/step.lock"), b"{}");
+        let recorded = Matter {
+            commands: vec!["rigger status".to_string()],
+            ..matter
+        };
+        assert_eq!(beside_the_agents(root), [recorded.json()], "{case}: record");
+    }
+}
+
+/// GIVEN a run nothing has moved in for long, whose one piece ended unmerged, WHEN that piece waits for
+/// the answer to a question asked before the run, THEN the run has no matter, since the question says
+/// why; AND with no claim of that question on it, nothing moves in the run.
+#[test]
+fn a_run_whose_piece_waits_for_a_question_from_before_it_is_not_nothing_moving() {
+    for (claims, kinds) in [(true, vec![]), (false, vec!["nothing_moving"])] {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let asked = raising("q-1", "wait?", &a_question()).to_string();
+        seed_on_the_run(root, ev(TYPE_DECISION_MADE, &asked));
+        start_run(root, "r1", "specs/x.md");
+        seed_on_the_run(root, ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#));
+        if claims {
+            let claim = claiming("c-1", "q-1", on_piece(a_harm(), "u")).to_string();
+            seed_on_the_run(root, ev(TYPE_DECISION_MADE, &claim));
+        }
+        seed_on_the_run(root, ended_unmerged("u", 0));
+        seed_on_the_run(root, ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"v"}"#));
+        backdate_store_file_by(root, "events.db", Duration::from_secs(3600));
+        let told = beside_the_agents(root);
+        let told: Vec<&Value> = told.iter().map(|matter| &matter["kind"]).collect();
+        assert_eq!(told, kinds, "a claim on it: {claims}");
     }
 }
 
