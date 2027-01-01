@@ -14778,8 +14778,8 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
                     closing,
                     format!(
                         "LATER ATTEMPT: the implementer has revised this unit since review sent \
-                         this unit back at {base} - `git diff {base}..HEAD` since changed \
-                         {changed}. {LATER_ATTEMPT_CLOSE}\n{fact}{}{}",
+                         this unit back, last judged by its reviewers at {base} - `git diff \
+                         {base}..HEAD` since changed {changed}. {LATER_ATTEMPT_CLOSE}\n{fact}{}{}",
                         common::cli::handover_contract(),
                         headless_progress_frame()
                     ),
