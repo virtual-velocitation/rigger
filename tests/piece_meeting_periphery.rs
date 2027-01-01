@@ -36,6 +36,7 @@ use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
 use std::path::{Path, PathBuf};
 
 /// The reviewers of [`Met`]'s piece by role, in seat order, and its builder's seat.
@@ -95,7 +96,7 @@ struct Play<'a> {
     /// driver: the log then takes them, an operator releases the run, and a second driver goes on from the
     /// record.
     refused: Option<&'a str>,
-    /// The spawn the API refuses to start, which holds the run and ends its driver as a write the log refuses
+    /// The spawn the API refuses to start, or a shell pattern of several, which holds the run and ends its driver as a write the log refuses
     /// does, and is gone on from as that is.
     api_refuses: Option<&'a str>,
     /// Whether an outage is on record by then, so that the second driver has the piece at its next rerun.
@@ -184,7 +185,7 @@ stages:
         r#"  *"Take your part."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
     'solo/lens:arch#0~turn1') {claim} ;;
-    '{api_refuses}')
+    {api_refuses})
         echo '{{"type":"assistant","message":{{"content":[]}},"error":"invalid_request"}}' >&3
         exit 1 ;;
     esac
@@ -1340,6 +1341,43 @@ fn a_meeting_outlives_its_driver() {
         let at_work = run_rigger_ok(met.project.path(), &["status", "--json"]);
         assert_eq!(at_work, "[]\n", "{output}");
     }
+}
+
+/// GIVEN a meeting the API refuses one reviewer's every turn in, whose run was held for the orchestrator on
+/// the first and released, WHEN the operator runs the project again, THEN the seat's next turn is refused and
+/// holds the run for a person, as the same fault, and `rigger status` says so, with nothing charged.
+#[test]
+fn a_reviewer_the_api_refuses_again_after_a_release_is_held_for_a_person() {
+    let mut met = set_up(Play {
+        max_retries: 1,
+        api_refuses: Some("solo/lens:sdet#0~turn*"),
+        ..Play::default()
+    });
+    met.drive();
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (false, vec![]), "{output}");
+    let held = run_payloads(met.project.path(), TYPE_RUN_HELD);
+    let held: Vec<_> = held
+        .iter()
+        .map(|hold| {
+            let lines: Vec<&str> = hold["detail"].as_str().unwrap().lines().collect();
+            let on = lines[1].split_once(": ").unwrap().0;
+            (hold["needs_person"].as_bool(), lines[0], on)
+        })
+        .collect();
+    let fault = "the API refused spawn solo/lens:sdet#0 of unit solo";
+    let expected = [
+        (Some(false), fault, "turn 1"),
+        (Some(true), fault, "turn 2"),
+    ];
+    assert_eq!(held, expected, "{output}");
+    let status = run_rigger_ok(met.project.path(), &["status"]);
+    let needs_you = format!(
+        "  run: held - {CONDUCTOR_FAULT} - {}",
+        FAULT_RECURRED.action
+    );
+    let (_, listed) = status.split_once("needs you:\n").expect(&status);
+    assert_eq!(listed.lines().next(), Some(&*needs_you), "{status}");
 }
 
 /// GIVEN a run its operator holds while the builder answers, WHEN that turn ends, THEN it is recorded and
