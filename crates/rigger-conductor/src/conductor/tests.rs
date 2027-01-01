@@ -26381,6 +26381,7 @@ impl AgentDriver for RecordsTurns<'_> {
             return match result.is_error() {
                 true => Err(Error(result.error)),
                 false => Ok(AgentResult {
+                    resolved_model: result.meta_str(spawn::META_RESOLVED_MODEL),
                     output: result.output,
                     ..Default::default()
                 }),
@@ -26394,7 +26395,8 @@ impl AgentDriver for RecordsTurns<'_> {
         self.began.lock().unwrap().insert(opts.id.clone(), began);
         let ran = self.inner.spawn(a, prompt, opts, emit);
         let result = match &ran {
-            Ok(result) => spawn::SpawnResult::ok(&opts.id, &result.output),
+            Ok(result) => spawn::SpawnResult::ok(&opts.id, &result.output)
+                .with_meta(json!({ spawn::META_RESOLVED_MODEL: result.resolved_model })),
             Err(e) if is_parked(e) => return ran,
             Err(e) => spawn::SpawnResult::failed(&opts.id, &e.0),
         };
@@ -59931,6 +59933,8 @@ struct Conference<'a> {
     dies: &'a [String],
     /// What a session records as it starts, by the id of its first turn.
     records: HashMap<String, Vec<(String, Value)>>,
+    /// The spawns, by id, whose answer from the record one failed read of the store loses, once each.
+    unread: Mutex<Vec<String>>,
     attended: Mutex<Attended>,
 }
 
@@ -59993,6 +59997,15 @@ impl AgentDriver for Conference<'_> {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
+        let has_ended = spawn::has_ended_lenient(&run_log(self.spawns.store), &opts.id);
+        let mut unread = self.unread.lock().unwrap();
+        let lost = unread.iter().position(|id| has_ended && *id == opts.id);
+        if let Some(lost) = lost {
+            unread.remove(lost);
+            let read = Error("the store read failed".into());
+            return Err(rigger_domain::agent::store_fault(read));
+        }
+        drop(unread);
         self.spawns.spawn(a, prompt, opts, emit)
     }
 
@@ -60110,11 +60123,28 @@ impl Conferred {
         started
     }
 
-    /// What the record holds of the decider at `attempt`: how often it was asked for.
+    /// The decider's spawns the record holds at `attempt`, under every retry, in the order they were asked
+    /// for.
+    fn deciders(&self, attempt: u32) -> Vec<String> {
+        let requests = spawn::requests(&self.events).unwrap().into_iter();
+        let ids = requests.map(|request| request.id);
+        let is_decider = |id: &String| {
+            spawn::spawn_role(id) == ROLE_ADJUDICATOR && spawn::attempt_of(id) == attempt
+        };
+        ids.filter(is_decider).collect()
+    }
+
+    /// How often the decider was asked for at `attempt`.
     fn times_decided(&self, attempt: u32) -> usize {
-        let requests = spawn::requests(&self.events).unwrap();
-        let decider = spawn_id("implement", ROLE_ADJUDICATOR, attempt);
-        requests.iter().filter(|r| r.id == decider).count()
+        self.deciders(attempt).len()
+    }
+
+    /// The model the `reviewed` record at `attempt` says its decider ran as, `None` where it says none.
+    fn ran_as(&self, attempt: u32) -> Option<&String> {
+        let key = reviewed_key("implement", attempt);
+        let is_it = |e: &&Event| e.meta.get(META_REPLAY_KEY) == Some(&key);
+        let reviewed = self.events.iter().find(is_it)?;
+        reviewed.meta.get(META_MODEL_RESOLVED)
     }
 
     /// The `reviewed` record at `attempt`: its evidence, and the model alias it names.
@@ -60154,7 +60184,9 @@ impl Conferred {
 /// The meetings [`confer`] holds: what is said in them, the decider's verdict by its spawn's id, the
 /// turns whose session dies, what each session records as it starts, and what the write holds that the
 /// store refuses, which ends that drive: the hold it takes is released and the run driven again on the
-/// same record. Empty for a run that is driven once.
+/// same record. Empty for a run that is driven once. In that second drive a failed read loses once the
+/// answer from the record of each spawn `unread` names, and with an `outage` on record the stage is at its
+/// next infra round.
 #[derive(Default)]
 struct Meetings<'a> {
     says: &'a Says,
@@ -60162,6 +60194,8 @@ struct Meetings<'a> {
     dies: Vec<String>,
     records: HashMap<String, Vec<(String, Value)>>,
     refused: &'static str,
+    unread: Vec<String>,
+    outage: bool,
 }
 
 /// Run the piece of `cfg`, a [`meeting_cfg`], in a real repository through a [`Conference`] that holds
@@ -60182,6 +60216,7 @@ fn confer_in(
 ) -> Conferred {
     let stub = Stub {
         sessions: true,
+        resolved_model_by_agent: HashMap::from([("adj".into(), "judge-model-1".into())]),
         ..review_rounds_stub(&meetings.verdicts, HashMap::new())
     };
     let began = Turns::default();
@@ -60194,6 +60229,7 @@ fn confer_in(
         says: meetings.says,
         dies: &meetings.dies,
         records: meetings.records,
+        unread: Mutex::new(meetings.unread),
         attended: Mutex::default(),
     };
     let repo = repo.to_str().unwrap();
@@ -60210,6 +60246,12 @@ fn confer_in(
     if !meetings.refused.is_empty() {
         assert!(run_isolated(cfg, &refused).is_err(), "the drive refused");
         assert!(release_the_hold(&deps), "the refused write held the run");
+        let status = STATUS_INFRA_RETRY;
+        let mark = json!({"id": "implement", "status": status, "attempt": 0});
+        let mark = Event::new(ledger::TYPE_UNIT_STATUS, serde_json::to_vec(&mark).unwrap())
+            .with_meta(META_REPLAY_KEY, &infra_mark_key("implement", status, 0, 0));
+        let marks: Vec<Event> = meetings.outage.then_some(mark).into_iter().collect();
+        store.append(STREAM, ExpectedRevision::Any, &marks).unwrap();
     }
     let state = run_isolated(cfg, &deps).unwrap();
     let attended = host.attended.into_inner().unwrap();
@@ -60518,7 +60560,9 @@ fn a_deciders_reject_is_charged_and_a_second_meeting_is_held_until_the_bound() {
 /// ends as it does where that write went through. A reject is charged once, with its list, whatever called
 /// the decider: a point held for it, or a claim alone, which the verdict on record has decided by then. The
 /// next attempt's builder is given that list and a second meeting is held, but where the claim was upheld
-/// the piece waits for its answer. An approve is recorded as the decider's. No turn is asked again.
+/// the piece waits for its answer. An approve is recorded as the decider's. So it is too where a read of the
+/// store fails as the host would answer for the decider, and where an outage since has the stage at its next
+/// infra round. No turn is asked again, and the decider is asked for once in the attempt, under any retry.
 #[test]
 fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
     use rigger_domain::questions;
@@ -60575,8 +60619,17 @@ fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
         ),
     ];
     for (called_by, says, claims, verdict, acts, ends, waits) in rows {
-        for refused in ["", acts] {
-            let name = format!("{called_by}, the write refused: {refused:?}");
+        // (the write refused, whether the decider's answer is unread, whether an outage is on record)
+        let drives = [
+            ("", false, false),
+            (acts, false, false),
+            (acts, true, false),
+            (acts, false, true),
+        ];
+        for (refused, unread, outage) in drives {
+            let name = format!(
+                "{called_by}, the write refused: {refused:?}, unread: {unread}, an outage: {outage}"
+            );
             let turn = |seat: &str, attempt| spawn::spawn_turn_id("implement", seat, attempt, 1);
             let claimed = claims.then(|| claims_its_piece(&turn("lens:arch", 0), false));
             let met = confer(
@@ -60593,6 +60646,8 @@ fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
                     verdicts: vec![(adjudicator_at(0, 0), verdict)],
                     records: claimed.into_iter().collect(),
                     refused,
+                    unread: unread.then(|| adjudicator_at(0, 0)).into_iter().collect(),
+                    outage,
                     ..Meetings::default()
                 },
             );
@@ -60630,10 +60685,12 @@ fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
                 "{name}: who spoke when"
             );
             assert_eq!(
-                [met.times_decided(0), met.times_decided(1)],
-                [1, 0],
+                [met.deciders(0), met.deciders(1)],
+                [vec![adjudicator_at(0, 0)], Vec::new()],
                 "{name}: how often the decider was called"
             );
+            let ran_as = (!is_reject).then(|| "judge-model-1".to_string());
+            assert_eq!(met.ran_as(0), ran_as.as_ref(), "{name}: what it ran as");
             let by_the_decider = (
                 json!({ "review": verdict }),
                 Some("judge-model".to_string()),
@@ -60652,6 +60709,60 @@ fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
                 "{name}: what waits"
             );
         }
+    }
+}
+
+/// A DECIDER THAT GAVE NO VERDICT IS ASKED ANEW (spec 234): one whose reject blames infrastructure, by the
+/// stage's uncharged rerun, and one that ended with no verdict line, in the same round. Of what is then on
+/// record, the verdict it gave is the one read back where the write that acts on it was refused.
+#[test]
+fn a_decider_that_gave_no_verdict_is_asked_anew_and_the_one_it_gives_then_stands() {
+    let rerun = *review_retry_window(1).start();
+    // (what the decider said first, the retry it is asked again under, how often the stage is rerun)
+    let rows = [
+        (
+            r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["c-x"]}"#,
+            rerun,
+            1,
+        ),
+        ("The read is scoped.", 1, 0),
+    ];
+    for (first, again, reruns) in rows {
+        let met = confer(
+            &meeting_cfg(None),
+            Meetings {
+                says: &[
+                    ("lens:arch", 0, NOTHING),
+                    ("lens:sdet", 0, NOTHING),
+                    ("adversary", 0, NOTHING),
+                ],
+                verdicts: vec![
+                    (adjudicator_at(0, 0), first),
+                    (adjudicator_at(0, again), APPROVES),
+                ],
+                records: HashMap::from([claims_its_piece(
+                    &spawn::spawn_turn_id("implement", "lens:arch", 0, 1),
+                    false,
+                )]),
+                refused: "\"status\":\"reviewed\"",
+                ..Meetings::default()
+            },
+        );
+
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Integrated, Vec::new()),
+            "{first}"
+        );
+        assert_eq!(
+            met.deciders(0),
+            [adjudicator_at(0, 0), adjudicator_at(0, again)],
+            "{first}: the decider's spawns"
+        );
+        let rerun = status_mark_keys(&met.events, STATUS_INFRA_RETRY).len();
+        assert_eq!(rerun, reruns, "{first}: the stage's reruns");
+        let by_the_decider = (json!({ "review": APPROVES }), Some("judge-model".into()));
+        assert_eq!(met.reviewed(0), Some(by_the_decider), "{first}");
     }
 }
 
