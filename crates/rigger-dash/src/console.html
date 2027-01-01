@@ -1328,7 +1328,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // The address changed in the open page. Until the run is loaded only the view is taken from it,
-  // as at the start; start() then reads the moment.
+  // as at the start; start() then reads the moment. A replay stops where the address names another
+  // moment than the one it is at, and goes on where a view only named what it shows.
   function followAddress() {
     var parsed = parseHash();
     if (parsed.view === STATE.view) select(parsed.selection);
@@ -1336,7 +1337,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // The asking about the project's understanding is about no run.
     if (SAVING.run !== null && SAVING.run !== openRun()) document.getElementById("saveDialog").close();
     if (!STATE.loaded) return;
-    stopPlaying();
+    if (parsed.at !== STATE.cursor) stopPlaying();
     goToAddress(parsed.at);
   }
 
