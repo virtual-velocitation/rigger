@@ -61725,6 +61725,69 @@ fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_
     }
 }
 
+/// A REVIEW ENTERED AGAIN WITH A GATE RED ON A CHANGE OF ITS MEETING GOES ON THERE (spec 234), of a single
+/// lane's piece and of a lane's of a group: the write that asks the builder to mend it is refused, and the
+/// run that goes on from that record reads the red as the meeting's. It asks the builder, runs no gate
+/// again on that commit, charges nothing and loses no lane, and the mended change lands.
+#[test]
+fn a_review_entered_again_with_a_gate_red_in_its_meeting_asks_the_builder_there() {
+    for width in [1, 2] {
+        let builder = |n| first_meetings(ROLE_IMPLEMENTER, n);
+        let mut cfg = checked_meeting_cfg(None);
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.speculation_width = width;
+        let (repo, met) = confer_and_keep(
+            &cfg,
+            Meetings {
+                says: &[
+                    (
+                        "lens:arch",
+                        0,
+                        &["The bound is off by one.", "Nothing to add."],
+                    ),
+                    ("lens:sdet", 0, NOTHING),
+                    ("adversary", 0, NOTHING),
+                    ("implementer", 0, &["Mended."]),
+                ],
+                leaves: vec![
+                    (builder(1), "change.rs", "BROKEN\n"),
+                    (builder(2), "change.rs", "it ends at seven\n"),
+                ],
+                refused: "implement/implementer#0~turn2",
+                ..Meetings::default()
+            },
+        );
+        let repo = repo.path().to_str().unwrap();
+
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Integrated, Vec::new()),
+            "{width} wide"
+        );
+        let exchanges = [
+            every_reviewers(1),
+            vec![builder(1), builder(2)],
+            every_reviewers(2),
+        ];
+        assert_eq!(met.exchanges(0), exchanges, "{width} wide: who spoke when");
+        let given = met.given(&builder(2));
+        assert!(
+            given.contains(IS_BROKEN),
+            "{width} wide: it was given {given}"
+        );
+        let checks = met.checks(0);
+        let of_it = checks.iter().filter(|(gate, ..)| gate == "mended");
+        let ran: Vec<bool> = of_it.map(|(_, passed, _)| *passed).collect();
+        assert_eq!(
+            ran,
+            [true, false, true],
+            "{width} wide: the runs of the gate"
+        );
+        let change = Some("it ends at seven\n".to_string());
+        assert_eq!(file_at(repo, "HEAD", "change.rs"), change, "{width} wide");
+    }
+}
+
 /// WHAT A BUILDER CUT SHORT IN THE ROOM HAD CHANGED IS THE PIECE'S (spec 234): its session dies in mid turn
 /// with a change half made that a gate is red on, once or twice running, and the builder that is seated
 /// again goes on in that tree, given what that gate said and the point it had still to answer. No attempt is
