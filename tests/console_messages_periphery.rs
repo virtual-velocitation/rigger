@@ -2771,6 +2771,91 @@ fn a_word_of_the_owners_that_answers_is_one_row_that_its_question_leads_to() {
     drive_page("#/messages", "UTC", true, &drive, claim);
 }
 
+/// ONE LINE OF THE OWNER'S THAT ANSWERS SEVERAL QUESTIONS is told in the room once for each asked there, and is a row
+/// of the messages each time it was passed on (spec 241): given three questions, two about the spec of a meeting
+/// under way and one about another spec, when the line he typed is passed on plainly, then for each question, the
+/// last once the meeting has ended, then the room tells neither the plain word nor the answer about another spec,
+/// the first answer, and the last once a turn is asked for again, each at the place, under the id and in the words
+/// the messages have it; by each earlier moment it tells what it told then. Each row of an answer told there names
+/// that meeting, as a message that stands in one does, and the others name none.
+#[test]
+fn a_line_of_the_owners_that_answers_several_questions_stands_in_the_room_where_it_answers_its_own()
+{
+    let dir = temp_rigger_project();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    init_event_log(root);
+    let turn = |attempt: u32, words: &str| {
+        seed_turn(root, critics(NINE, "00000000000000aa", attempt), words);
+    };
+    turn(0, REMARK);
+    for (id, spec) in [("q-1", NINE), ("q-2", TEN), ("q-3", NINE)] {
+        emit_as(root, &[(ORCHESTRATOR, "docs")], &asking_about(id, spec));
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    host.writes("s-1", &[typed_now("row-1", "go on")]);
+    let passes_on = |answers: &[&str]| -> Value {
+        let args = [&["say", "--json", "--owner"], answers].concat();
+        let printed = run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+        serde_json::from_str::<Value>(&printed).unwrap()["id"].take()
+    };
+    let in_the_room = |at: &str| -> Vec<Value> {
+        let room = json_at(&served, &format!("{ROOM}?spec={NINE}{at}"));
+        let entries = room["meeting"]["entries"].as_array().unwrap().iter();
+        let told = entries.filter(|entry| entry["kind"] == "answer" || entry["kind"] == "message");
+        told.map(|entry| {
+            let of = &entry["answers"];
+            let [question, says] = ["question", "says"].map(|key| &of[key]);
+            json!([entry["at"], entry["id"], entry["by"], question, says])
+        })
+        .collect()
+    };
+
+    let plain = passes_on(&[]);
+    assert!(in_the_room("").is_empty(), "a plain word is not told");
+    let first = passes_on(&["--answers", "q-1"]);
+    let other = passes_on(&["--answers", "q-2"]);
+    turn(1, NOTHING);
+    let ended = json_at(&served, &format!("{ROOM}?spec={NINE}"));
+    assert_eq!(ended["meeting"]["stands"], "settled", "premise");
+    let late = passes_on(&["--answers", "q-3"]);
+
+    let rows_now = || json_at(&served, MESSAGES)["messages"].take();
+    let rows = rows_now();
+    let his = rows.as_array().unwrap()[3..].iter();
+    let his: Vec<Value> = his
+        .map(|row| json!([row["id"], row["from"], row["text"], row["answers"]]))
+        .collect();
+    let row = |id: &Value, answers: Option<&str>| json!([id, "owner", "go on", answers]);
+    let expected = [
+        row(&plain, None),
+        row(&first, Some("q-1")),
+        row(&other, Some("q-2")),
+        row(&late, Some("q-3")),
+    ];
+    assert_eq!(his, expected, "a row each time it was passed on");
+
+    let place = |n: usize| rows[n]["place"].as_u64().unwrap();
+    let told = [(4, &first, "q-1"), (6, &late, "q-3")]
+        .map(|(n, id, question)| json!([place(n), id, "the owner", question, "go on"]));
+    assert_eq!(in_the_room(""), told[..1], "the meeting has ended");
+    turn(2, REMARK);
+    assert_eq!(in_the_room(""), told, "a turn was asked for again");
+    for (n, by_then) in [(3, 0), (4, 1), (5, 1), (6, 1)] {
+        let at = format!("&at={}", place(n));
+        assert_eq!(in_the_room(&at), told[..by_then], "the room by row {n}");
+    }
+
+    let rows = rows_now();
+    let meetings = [3, 4, 5, 6].map(|n| rows[n]["meetings"].clone());
+    let (its, none) = (json!([NINE]), json!([]));
+    assert_eq!(
+        meetings,
+        [none.clone(), its.clone(), none, its],
+        "each leads to the meeting it is told in"
+    );
+}
+
 /// WHOSE A QUESTION IS READS THE SAME IN THE ROOM AND IN THE MESSAGES (spec 241), whatever is recorded on it: given
 /// one an agent asked in a meeting, handed over, stated again at a terminal and handed over again with an "I don't
 /// know" between, both read it as the owner's since the first handing over, as `rigger owed` does, on each of its
