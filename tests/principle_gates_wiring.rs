@@ -1690,7 +1690,6 @@ fn the_test_script_names_every_failed_test_before_anything_else() {
             run: format!("{set}sh '{}'", script.display()),
             kind: Kind::Core,
             autonomy: Autonomy::Silent,
-            history: Vec::new(),
         };
         let (env, budget) = Default::default();
         let kept = ExecRunner

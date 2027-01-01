@@ -109,8 +109,8 @@ next agent is never blind to what the last one decided.** It is the *producing* 
 - Tied to a database server. The default event store is embedded SQLite (zero-dependency,
   single file). A shared server backend is compiled into every build behind the same trait
   and selected **by configuration**, never a recompile (section 5.1.1).
-- Opinionated about your gates. A gate is "a command that must exit 0" plus an autonomy
-  level. `cargo test`, `go test`, `pytest`, `npm test`, a custom lint: all just YAML.
+- Opinionated about your gates. A gate is "a command that must exit 0". `cargo test`,
+  `go test`, `pytest`, `npm test`, a custom lint: all just YAML.
 
 ### The machinery / content split (why "no current config exists")
 
@@ -151,7 +151,7 @@ flowchart TB
     LOADER["config loader<br/>(parse agents + workflow -> runtime DAG)"]
     COND["conductor<br/>(execute the DAG . sole state writer)"]
     LEDGER["ledger / projector<br/>(durable run state)"]
-    GATES["gate engine<br/>(run . ratchet . autonomy)"]
+    GATES["gate engine<br/>(run . evidence . pause)"]
     SAFE["safety<br/>(remediate . escalate)"]
     LOADER --> COND
     COND --- LEDGER & GATES & SAFE
@@ -291,7 +291,8 @@ stages:
 **The YAML -> runtime mapping** (loader, section 4.1): each `stage` becomes a node in the
 run DAG; `needs` are the edges; `strategy: fan-out` + `partition` triggers the partitioner +
 the AgentDriver per unit; `gates` are looked up in the `gates:` library and run via the
-gate engine; `autonomy` seeds that gate/stage's ratchet. A stage with `produces: dag`
+gate engine; `autonomy`, declared on a stage or in `defaults` and never on a gate, says whether
+the stage's units pause for a person (section 4.3). A stage with `produces: dag`
 runs an agent whose output *extends* the run DAG (the living-DAG / `spawnUnit` mechanic).
 `defaults.review` is the panel every implementer unit reviews itself with; a
 stage's own `review:` block overrides it.
@@ -350,9 +351,10 @@ file none of the verdict's required items names, or when the log cannot be read.
 ### 3.3 Gates are config, not code
 
 A gate is `{ run: <command>, kind: core|elevated|deferred }`. Rigger runs it, captures a
-**compact summary** (verdict + a few failing lines, capped), never the raw log, and feeds
-that to the autonomy ratchet. `cargo test` / a project lexical check / `pytest` are all
-just entries in a project's `gates:` map. Rigger ships **zero** gates.
+**compact summary** (verdict + a few failing lines, capped), never the raw log, and records
+that as the gate's verdict. A `core` gate runs inline with its stage, a `deferred` one at the
+run's end, and `elevated` is accepted and acts as `core` does. `cargo test` / a project lexical
+check / `pytest` are all just entries in a project's `gates:` map. Rigger ships **zero** gates.
 
 ---
 
@@ -527,13 +529,17 @@ A unit's branch is deleted **only after a successful integrate**. An **interrupt
 (pause, escalation, error, or crash before integrate) keeps its branch, which is exactly
 what the next window reuses.
 
-### 4.3 The autonomy ratchet (bidirectional, self-correcting)
+### 4.3 Autonomy is declared; the ratchet was designed and is not built
 
-Per gate: `manual -> auto_notify -> silent` on N consecutive clean passes (proposed, never
-auto-applied); any non-manual gate that **fails** auto-demotes to `manual`. Autonomy tracks
-demonstrated reliability: a graduated gate can never become a silent hole that auto-passes
-bad work. The async manual-gate queue lets *independent* units advance while one waits on a
-human.
+Autonomy is declared on a stage or in `defaults`, never on a gate, and a run never changes it. A
+stage at `manual` that has gates pauses its units for a person; at `auto_notify` (what an undeclared
+autonomy means) or `silent` it runs unattended. The async manual-gate queue lets *independent*
+units advance while one waits on a human.
+
+A ratchet was designed and is **not built**: each gate would have moved `manual -> auto_notify ->
+silent` on N consecutive clean passes (proposed, never auto-applied) and back to `manual` on a
+failure. No gate run promotes or demotes anything. An earlier half of it, since removed, only
+recorded `GatePromoted` and `GateDemoted` events; a record that holds them still reads.
 
 ### 4.4 Safety rails and recovery
 
@@ -1437,7 +1443,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
 |---|---|---|
 | `conductor` | executes the workflow DAG: planning, waves, the per-unit lifecycle, remediation, recovery | the pipeline is declared in YAML, never hardcoded |
 | `ledger` | per-unit run state | a pure fold over the event log - never a second source of truth |
-| `gate` | the verification library + the per-gate autonomy ratchet | a gate is any command that must exit 0; rigor is config |
+| `gate` | the verification library + the pause a stage's declared autonomy asks for | a gate is any command that must exit 0; rigor is config |
 | `safety` | bounded retry, escalation | every bound is config, never a constant |
 | `grounder` | seeds each agent with exactly the code it needs | pluggable: `symbols` (structural; the default), `grep`, `nop` (explicit opt-outs) |
 | `eventstore` | the append-only log + the two backends + redaction | one trait; the backend is chosen by store resolution, not a recompile |
@@ -1507,7 +1513,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
 |---|---|
 | **Workflow** | the YAML DAG that declares the loop's stages, deps, gates, autonomy, store, dash |
 | **Agent def** | a markdown+frontmatter file declaring one agent's model/tools/prompt |
-| **Gate** | a command + kind + autonomy; the unit of verification |
+| **Gate** | a command + kind; the unit of verification |
 | **Event** | an immutable, bi-temporal fact appended to the log (the source of truth) |
 | **Knowledge graph** | the projected, bi-temporal read model of a project's code, design intent, and decisions |
 | **Lens** | one of three altitudes the inspector reads the graph at (`concepts`, `code`, `files`) |

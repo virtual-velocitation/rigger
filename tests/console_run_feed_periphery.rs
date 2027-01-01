@@ -293,7 +293,6 @@ fn the_feed_of_a_run_rigger_drove_names_who_recorded_each_line() {
         json!(["FileTouched", "not recorded", "rigger"]),
         json!(["UnitIntegrated", "solo", "rigger"]),
         json!(["GateVerdict", "the run", "rigger"]),
-        json!(["GateDemoted", "the run", "rigger"]),
         json!(["LessonLearned", "the run", "rigger"]),
         json!(["DeferredGateFailed", "the run", "rigger"]),
         json!(["RunHeld", "the run", "operator"]),
@@ -311,8 +310,8 @@ fn the_feed_of_a_run_rigger_drove_names_who_recorded_each_line() {
     let texts = [
         ("reading%20the%20plan", vec![]),
         ("do%20the%20unit.", vec![expected[3].clone()]),
-        ("LUNCH", vec![expected[15].clone()]),
-        ("eat%20about", vec![expected[17].clone()]),
+        ("LUNCH", vec![expected[14].clone()]),
+        ("eat%20about", vec![expected[16].clone()]),
     ];
     for (text, held) in texts {
         assert_eq!(narrowed(text), held, "{text}");
