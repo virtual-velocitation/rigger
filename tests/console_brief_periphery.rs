@@ -1109,6 +1109,21 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             }),
         ),
         (
+            "done, its workflow not on record, so its closing stage is a piece",
+            [
+                vec![(0, start(RUN, OURS, "specs/9-views.md", ""))],
+                done()[1..].to_vec(),
+            ]
+            .concat(),
+            json!({
+                "closing": {"state": "not-written"},
+                "landed": all(json!([
+                    bare_landing("a", 40, 0), bare_landing("b", 41, 0), bare_landing("c", 42, 0),
+                    bare_landing("checkin", 43, 0),
+                ])),
+            }),
+        ),
+        (
             "its closing account refused",
             planned(vec![
                 (40, closing()),

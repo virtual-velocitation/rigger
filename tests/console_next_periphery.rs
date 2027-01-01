@@ -82,8 +82,9 @@ fn after(events: &[Event], moment: &str) -> usize {
 
 /// WHAT IS NEXT AT EACH STEP OF A RUN RIGGER DROVE: given a plan its critique rejects once, two
 /// pieces, the second of which needs the first, the first rejected once in review, a hold placed and
-/// released while the second is built, a closing stage and a gate at the run's end, when the log is
-/// read up to each step, then `next` answers that step: who is at work and at which attempt, the
+/// released while the second is built, a closing stage and a gate at the run's end, the builder of each
+/// piece recording a decision, the second in place of the first, when the log is read up to each step,
+/// then `next` answers that step: who is at work and at which attempt, the
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
 /// the merge, the gate to pass, and the hold and the end of the run as its state; AND the run's brief, in
 /// the workflow the run itself recorded, holds the same entries and counts the one agent at work, and
@@ -116,6 +117,13 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             &json!({"id": id, "agent": "worker", "criterion": criterion, "needs": needs}),
         )
     };
+    // The builder of each piece takes a decision, the second in place of the first.
+    let taken = json!({"id": "d-rows", "summary": "Each view is rows.\n\nA row is read fastest."});
+    let in_its_place =
+        json!({"id": "d-cards", "summary": "Each view is cards.", "supersedes": "d-rows"});
+    let bin = common::rigger_bin();
+    let bin = bin.display();
+    let decide = |decision: &Value| format!("'{bin}' emit DecisionMade '{decision}' >&2 || exit 1");
     let reject = critique_reject("decomposition-conflict", &["f-1"]);
     let arms = format!(
         r#"  *"Do the unit."*)
@@ -126,8 +134,10 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
       u-alpha/adjudicator#0) printf '%s' '{reject}' ;;
       */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
       u-beta/implementer#0)
+        {decide_second}
         '{bin}' hold --reason look >&2 && '{bin}' release >&2 || exit 1
         echo beta > beta.txt; echo '{done}' ;;
+      u-alpha/implementer#0) {decide_first}; echo alpha > u-alpha.txt; echo '{done}' ;;
       */implementer#*) echo "$RIGGER_SPAWN" >> "${{RIGGER_SPAWN%%/*}}.txt"; echo '{done}' ;;
       *) exit 1 ;;
     esac
@@ -136,7 +146,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         alpha = propose("u-alpha", criteria[0], json!([])),
         beta = propose("u-beta", criteria[1], json!(["u-alpha"])),
         done = handed_over("done"),
-        bin = common::rigger_bin().display(),
+        decide_first = decide(&taken),
+        decide_second = decide(&in_its_place),
     );
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, _fake) =
@@ -339,7 +350,13 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             "unread": 0,
         },
         "failed": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},
-        "decisions": {"entries": [], "unread": 0},
+        "decisions": {
+            "entries": [
+                {"id": "d-rows", "by": "implementer", "words": taken["summary"], "replaced_by": "d-cards"},
+                {"id": "d-cards", "by": "implementer", "words": in_its_place["summary"], "replaced_by": null},
+            ],
+            "unread": 0,
+        },
     });
     let route = format!("/api/console/run/brief?id={id}");
     assert_eq!(json_at(&served, &route), brief, "the finished run's brief");
