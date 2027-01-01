@@ -660,7 +660,7 @@ fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
           ["decision d-1", "the <i>first</i> widget", AUTHOR + ", " + at(decided[1])],
         ], "the decisions");
         const isInView = function(li, what){{ same(broughtIntoView === li, true, what + " is in view"); broughtIntoView = null; }};
-        // Click what `link` finds, twice: the click itself goes to the message at the place `n`, and so does
+        // Click what link finds, twice: the click itself goes to the message at the place n, and so does
         // the drawing its address asks for; the second changes no address and asks for nothing.
         const goes = async function(link, n, what){{
           broughtIntoView = null;
