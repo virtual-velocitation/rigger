@@ -3454,8 +3454,8 @@ fn drive(
         // ALREADY-EMITTED UnitProposed events from a PRIOR window and apply the
         // planner-supersedes-baseline dedup BEFORE the first wave can schedule anything.
         //
-        // On a RESUME run the `plan` stage is already integrated (seeded into `integrated`
-        // above), so its baselines are immediately ready - and `run_wave` would otherwise
+        // On a RESUME run whose `plan` stage already integrated (seeded into `integrated`
+        // above), its baselines are immediately ready - and `run_wave` would otherwise
         // run them in the FIRST iteration, BEFORE the bottom-of-loop `harvest_proposed`
         // folds the prior planner's proposals and supersedes the matching baselines. That
         // races a baseline to run as a DUPLICATE alongside the planner's unit for the same
@@ -3474,7 +3474,8 @@ fn drive(
         // the proposed units FIRST, then check coverage against the extended DAG.
         // A run with no planner checks coverage up front, before any agent runs.
         // The adversarial plan-critique gate (Unit 1, spec 10) releases the fan-out. A
-        // workflow with no gate leaves it released, so the wave loop runs exactly as before.
+        // workflow with no gate leaves it released: each baseline and each proposed unit then
+        // needs the planner's stage, so none starts before the planner integrates.
         let mut fan_out_released = true;
         let mut gate_stopped = false;
         if has_producer(&stages) {
@@ -9050,18 +9051,19 @@ impl RunCtx<'_> {
     }
 }
 
-/// Re-apply the plan-critique gate-hold to a proposed unit's `needs` (spec 10 done-when
-/// 1): a PLANNER-proposed unit's `needs` name only sibling unit ids, never the gate, so
+/// Hold a proposed unit behind `hold`, the stage that lets the fan-out start: the plan-critique
+/// gate (spec 10 done-when 1), or the planner's stage where the workflow wires no gate (spec
+/// 318). A PLANNER-proposed unit's `needs` name only sibling unit ids, never that stage, so
 /// without this hold it would be scheduled the moment `plan` integrates - fanning out a
-/// decomposition three reviews may reject. Append the gate (idempotently - never twice,
-/// and never to the gate itself) so `ready_stages` holds the unit until the gate
-/// INTEGRATES. The ONE gate-hold authority shared by `harvest_proposed`'s add path and
-/// its same-id fold path (spec 31), so a refined re-emit stays held exactly as its first
-/// proposal was.
-fn with_gate_hold(mut needs: Vec<String>, id: &str, gate: Option<&String>) -> Vec<String> {
-    if let Some(g) = gate {
-        if id != g && !needs.iter().any(|n| n == g) {
-            needs.push(g.clone());
+/// decomposition three reviews may reject - or, with no gate, beside a planner still at work.
+/// Append `hold` (idempotently - never twice, and never to that stage itself) so
+/// `ready_stages` holds the unit until it INTEGRATES. The ONE hold authority shared by
+/// `harvest_proposed`'s add path and its same-id fold path (spec 31), so a refined re-emit
+/// stays held exactly as its first proposal was.
+fn with_gate_hold(mut needs: Vec<String>, id: &str, hold: Option<&String>) -> Vec<String> {
+    if let Some(stage) = hold {
+        if id != stage && !needs.contains(stage) {
+            needs.push(stage.clone());
         }
     }
     needs

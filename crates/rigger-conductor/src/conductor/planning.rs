@@ -677,11 +677,12 @@ impl RunCtx<'_> {
         // already runs. Computed once per call (like `gate` just below): a proposal's
         // coverage never changes which fan-out it belongs to within one harvest pass.
         let template = self.template_shape();
-        // The plan-critique gate (Unit 1, spec 10) that HOLDS the fan-out until it
-        // releases, if the workflow wires one. Computed once over the static gate stage
-        // (always present) so it is stable as the loop mutates `stages`; None when no
-        // gate is wired (the historical no-gate shape, untouched).
-        let gate = critique_gate_name(stages);
+        // The stage every proposed unit waits for (spec 318): the plan-critique gate (Unit 1,
+        // spec 10), which HOLDS the fan-out until it releases, or, where the workflow wires
+        // none, the planner's own stage, as a baseline waits for it. Computed once over the
+        // static stages (always present) so it is stable as the loop mutates `stages`, and from
+        // them alone, never from a need the run recorded; None when the workflow has no planner.
+        let hold = critique_gate_name(stages).or_else(|| first_stage_named(stages, is_producer));
         // PLAN-EPISODE ordering (spec 72, STATE PLACEMENT): the ONLY authority for
         // which episode is "later" is the log itself - the order each DISTINCT episode
         // identity is FIRST seen while folding THIS SAME forward pass. Built fresh on
@@ -778,7 +779,7 @@ impl RunCtx<'_> {
             let run_at = RunAt::read_map(&u.run_at, stamp.map_or(PROPOSAL_CHOOSER, String::as_str));
             // Update-in-place on a same-id re-emit (spec 31 crit 1). A `UnitProposed`
             // whose id already names a stage is a REFINEMENT, never a second unit: FOLD
-            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied),
+            // its re-emitted text, `needs` (with the hold [`with_gate_hold`] adds re-applied),
             // `run_at` and gates into that ONE stage instead of skipping. Before this, the
             // re-emit hit the `proposed.contains` short-circuit and was dropped, so a same-id
             // refine never "took" and the planner had to mint a NEW id, ADDING a second unit
@@ -827,7 +828,7 @@ impl RunCtx<'_> {
                     && !integrated.contains(&u.id)
                     && !terminal.contains(&u.id)
                 {
-                    let refined_needs = with_gate_hold(u.needs, &u.id, gate.as_ref());
+                    let refined_needs = with_gate_hold(u.needs, &u.id, hold.as_ref());
                     let refined_text = (!u.coverage.trim().is_empty()).then(|| {
                         self.resolve_served_criterion(&u.coverage, &u.criterion_id)
                             .unwrap_or_else(|| (String::new(), u.coverage.clone()))
@@ -1075,8 +1076,10 @@ impl RunCtx<'_> {
             // terminal-but-unintegrated (escalated) or still-parked (mid-review) gate never
             // surfaces it. The single hold the baselines already carry, now uniform - and
             // the SAME `with_gate_hold` authority the same-id fold path re-applies, so a
-            // refined re-emit stays held behind the gate exactly as its first proposal was.
-            let needs = with_gate_hold(u.needs, &u.id, gate.as_ref());
+            // refined re-emit stays held exactly as its first proposal was. With no gate wired
+            // the hold is the planner's stage (spec 318): a relaunch folds the proposals of a
+            // planner that has not finished, and none of them starts until it integrates.
+            let needs = with_gate_hold(u.needs, &u.id, hold.as_ref());
             let id = u.id.clone();
             stages.insert(
                 u.id.clone(),
