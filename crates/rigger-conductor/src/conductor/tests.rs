@@ -60249,7 +60249,7 @@ fn confer_in(
         let status = STATUS_INFRA_RETRY;
         let mark = json!({"id": "implement", "status": status, "attempt": 0});
         let mark = Event::new(ledger::TYPE_UNIT_STATUS, serde_json::to_vec(&mark).unwrap())
-            .with_meta(META_REPLAY_KEY, &infra_mark_key("implement", status, 0, 0));
+            .with_meta(META_REPLAY_KEY, infra_mark_key("implement", status, 0, 0));
         let marks: Vec<Event> = meetings.outage.then_some(mark).into_iter().collect();
         store.append(STREAM, ExpectedRevision::Any, &marks).unwrap();
     }
