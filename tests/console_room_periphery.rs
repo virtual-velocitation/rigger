@@ -17,8 +17,8 @@ use common::cli::spec_meeting::{
 use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
     read_run_events, rigger_db, rigger_file, say_with, seed_critique, seed_old_pass,
-    seed_on_the_run, seed_turn, seed_turn_start, temp_project, this_host, write_store_conn,
-    LiveCall, SeatTurn, ORCHESTRATOR,
+    seed_on_the_run, seed_turn, seed_turn_start, seed_turn_words, temp_project, this_host,
+    write_store_conn, LiveCall, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
@@ -313,7 +313,8 @@ fn of_the_pair(seat: &str, attempt: u32) -> SeatTurn<'_> {
 /// HOW A MEETING STANDS, over the shapes calls leave on the record. A request a later one of its seat's
 /// replaced shows nothing; what a dead call asked for reads as asked, with no answer yet, and the
 /// meeting as open; and one its author closed reads as closed, over the seat that owed a turn, with a
-/// turn asked for before the close and recorded after it standing after the mark.
+/// turn asked for before the close and recorded after it standing after the mark. A result that stands
+/// ahead of its request is told once, at the request, as its words or as its loss.
 #[test]
 fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
     type Seed = fn(&Path);
@@ -337,11 +338,19 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
         seed_critique(root, &[(TYPE_SPAWN_RESULT, late)]);
         emit_decision(root, &deciding("d-9", "it landed"));
     };
+    let ahead: Seed = |root| {
+        seed_turn_words(root, of_the_pair("critic", 0), REMARK);
+        let lost = SpawnResult::failed(turn_spawn_id(SPEC_HASH, "builder", 0), "it ended");
+        let lost = serde_json::to_value(&lost).unwrap();
+        seed_critique(root, &[(TYPE_SPAWN_RESULT, lost)]);
+        seed_turn_start(root, of_the_pair("critic", 0));
+        seed_turn_start(root, of_the_pair("builder", 0));
+    };
     let close = close_decision(SPEC_REL, SPEC_HASH);
     let mut late = nothing("builder");
     late["after_the_end"] = json!(true);
     // (the case, its record, how it stands, what is told; `by` of the close is filled in below)
-    let cases: [(&str, Seed, &str, Vec<Value>); 3] = [
+    let cases: [(&str, Seed, &str, Vec<Value>); 4] = [
         (
             "a request replaced",
             replaced,
@@ -353,6 +362,15 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
             left_open,
             "open",
             vec![nothing("critic"), asked("builder")],
+        ),
+        (
+            "results ahead of their requests",
+            ahead,
+            "open",
+            vec![
+                turn("critic", "remark", REMARK),
+                json!({"by": "builder", "kind": "lost", "why": "it ended"}),
+            ],
         ),
         (
             "closed by its author",
@@ -1548,6 +1566,75 @@ fn at_a_moment_the_room_holds_what_was_recorded_by_then() {
     }
     let refused = http_probe(&served, &format!("{ROOM}?at=noon")).unwrap();
     assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+}
+
+/// RESULTS THAT STAND AHEAD OF THEIR REQUESTS, told by the dash that was up before them: given a seat's words
+/// and a session of the other found silent, both recorded before either was asked for, there is no meeting
+/// until the first request, where the words are told; the loss is told at its own request; the seat lost
+/// reads as asked only once it is asked again; and a decision then leads to the words at their request. At
+/// each of those moments the same is told afterwards, and a dash started then tells the same.
+#[test]
+fn an_open_room_tells_a_result_ahead_of_its_request_once_it_is_asked_for() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let none = json!({"meetings": [], "meeting": null});
+    let (critic, builder) = (of_the_pair("critic", 0), of_the_pair("builder", 0));
+    seed_turn_words(root, critic, REMARK);
+    assert_eq!(
+        json_at(&served, ROOM),
+        none,
+        "words of a turn not asked for"
+    );
+    let silent = SpawnResult::liveness_fault(builder.id(), "it went silent", "hang");
+    let silent = serde_json::to_value(&silent).unwrap();
+    seed_critique(root, &[(TYPE_SPAWN_RESULT, silent)]);
+    assert_eq!(json_at(&served, ROOM), none, "a loss of one not asked for");
+
+    let words = turn("critic", "remark", REMARK);
+    let lost = json!({"by": "builder", "kind": "lost", "why": "it went silent"});
+    let asked = json!({"by": "builder", "kind": "asked"});
+    let decision = json!({"by": clone_at(root).1, "kind": "decision", "id": "d-1",
+        "summary": "it renders once", "request": null, "answers": null, "closes": false,
+        "open": [["critic", REMARK]]});
+    let (again, decided) = (
+        of_the_pair("builder", 1),
+        deciding("d-1", "it renders once"),
+    );
+    // (what is recorded next, all that is told from then on)
+    type Step<'a> = (&'a dyn Fn(), Vec<Value>);
+    let steps: [Step; 4] = [
+        (&|| seed_turn_start(root, critic), vec![words.clone()]),
+        (
+            &|| seed_turn_start(root, builder),
+            vec![words.clone(), lost.clone()],
+        ),
+        (
+            &|| seed_turn_start(root, again),
+            vec![words.clone(), lost.clone(), asked.clone()],
+        ),
+        (
+            &|| emit_decision(root, &decided),
+            vec![words, lost, asked, decision],
+        ),
+    ];
+    let mut by_then = Vec::new();
+    for (record, tells) in steps {
+        record();
+        let room = json_at(&served, ROOM);
+        assert_eq!(listed(&room), pairs(&[(SPEC_REL, "open")]));
+        assert_eq!(told(root, &room), tells);
+        let entries = room["meeting"]["entries"].as_array().unwrap();
+        by_then.push((entries.last().unwrap()["at"].clone(), room));
+    }
+    for (at, room) in &by_then {
+        let then = json_at(&served, &format!("{ROOM}?at={at}"));
+        assert_eq!(then, *room, "as it stood at {at}");
+    }
+    assert_eq!(room_of(root, None), by_then[3].1, "a dash started now");
 }
 
 /// STEPPING BACK WITH THE SLIDER asks for the room at that moment, once, since nothing recorded later

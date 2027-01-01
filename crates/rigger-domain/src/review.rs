@@ -8,7 +8,8 @@
 //! ([`Meetings`]). A piece's, of its reviewers and its builder (spec 234): who sits in it
 //! ([`PieceRoom`]) and, read from the run's record, who is asked next, whether it has settled and what a
 //! seat and the decider are given ([`PieceMeeting`]). Who is asked is one rule for both, the differences
-//! its inputs ([`OnText`]).
+//! its inputs ([`OnText`]), and so is what is read and shown of the turns ([`turns_in`],
+//! [`Turns::entries`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ use crate::prompt_surface::{
 use crate::questions::{self, is_about, made_at_a_terminal, recorder_of, said, Asked, Choice};
 use crate::reply::unbroken;
 use crate::spawn::{
-    attempt_of, has_ended_lenient, latest_results_lenient, recorded_lenient, requests,
+    attempt_of, has_ended_lenient, is_an_end, latest_results_lenient, recorded_lenient, requests,
     review_step_role, spawn_id, spawn_role, spawn_turn_id, turn_of, unit_of, Adjudication,
     ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_IMPLEMENTER, TYPE_SPAWN_REQUESTED,
     TYPE_SPAWN_RESULT,
@@ -401,7 +402,7 @@ pub struct Turn {
     pub hash: String,
     /// The log position the turn was started at: what was recorded before it, its seat was handed.
     pub started: Position,
-    /// The log position its words were recorded at.
+    /// The log position its words were recorded at, or of its request where they stand ahead of it.
     pub recorded: Position,
     pub words: String,
 }
@@ -464,6 +465,78 @@ pub struct Turns {
     pub said: Vec<Turn>,
     /// Every request of a turn, in log order.
     pub started: Vec<Start>,
+    /// Every session of a turn that ended with no words, in the order its end was recorded.
+    lost: Vec<Lost>,
+    /// The last request of each seat, by where it stands, where no result has ended that turn.
+    unanswered: Vec<(Position, String)>,
+}
+
+/// The session of a turn of `seat` that ended with no words, and `why`, `recorded` where its end was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Lost {
+    seat: String,
+    recorded: Position,
+    why: String,
+}
+
+impl Turns {
+    /// `turn` ended at `recorded`, with its words or with why it has none.
+    fn end(&mut self, turn: &Turn, recorded: Position, words: Result<String, String>) {
+        match words {
+            Ok(words) => self.said.push(Turn {
+                recorded,
+                words,
+                ..turn.clone()
+            }),
+            Err(why) => self.lost.push(Lost {
+                seat: turn.seat.clone(),
+                recorded,
+                why,
+            }),
+        }
+    }
+
+    /// WHAT THE ROOM SHOWS OF THE TURNS OF A MEETING, of either kind, in no order: each turn said, each
+    /// session lost that `is_heard`, and each seat asked and not heard yet. Where the two kinds differ,
+    /// the difference is given: `held` opens a turn that holds its words for whoever settles what the seats
+    /// cannot ([`Turn::kind_by`]), and `waited_for` are the seats a meeting still open is held with, none
+    /// once it has ended. `ends` are the places it ended at, and `entry` makes an entry of the record at a
+    /// place.
+    fn entries(
+        &self,
+        held: &str,
+        waited_for: &[String],
+        ends: &[Position],
+        is_heard: impl Fn(Position) -> bool,
+        entry: impl Fn(Position, Option<String>, EntryOf) -> Entry,
+    ) -> Vec<Entry> {
+        let said = self.said.iter().map(|turn| {
+            let mut started = self.started.iter();
+            let on = started.rfind(|start| start.at <= turn.recorded);
+            let is_earlier = on.is_some_and(|start| start.hash != turn.hash);
+            let is_late = |end: &Position| turn.started < *end && *end < turn.recorded;
+            let of = EntryOf::Turn {
+                says: turn.kind_by(held),
+                words: turn.words.clone(),
+                earlier_text: is_earlier.then(|| turn.hash.clone()),
+                after_the_end: ends.iter().any(is_late),
+            };
+            entry(turn.recorded, Some(turn.seat.clone()), of)
+        });
+        let lost = self.lost.iter().filter(|lost| is_heard(lost.recorded));
+        let lost = lost.map(|lost| {
+            let why = lost.why.clone();
+            entry(
+                lost.recorded,
+                Some(lost.seat.clone()),
+                EntryOf::Lost { why },
+            )
+        });
+        let asked = self.unanswered.iter();
+        let asked = asked.filter(|(_, seat)| waited_for.contains(seat));
+        let asked = asked.map(|(at, seat)| entry(*at, Some(seat.clone()), EntryOf::Asked));
+        said.chain(lost).chain(asked).collect()
+    }
 }
 
 /// The turns of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
@@ -474,11 +547,12 @@ pub struct Turns {
 /// be read is no turn.
 pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Turns {
     let spec = spec_name(root, spec);
-    turns_in(critiques, |request| {
+    let starts = |request: &SpawnRequest| {
         let (hash, seat) = seat_turn_of(&request.id)?;
         let is_of_it = spec_name(root, &request.title) == spec;
         is_of_it.then(|| (seat.to_string(), hash.to_string()))
-    })
+    };
+    turns_in(critiques, starts, |_| true)
 }
 
 /// The hash of the text the critique's spawn `id` is about ([`turn_spawn_id`]), `None` for any other
@@ -487,11 +561,18 @@ pub fn critiqued_hash(id: &str) -> Option<&str> {
     unit_of(id)?.strip_prefix(CRITIQUE_RUN_PREFIX)
 }
 
-/// The turns of one meeting among `log`, in log order: `starts` names the seat and the text of the turn
-/// a request starts, `None` for a request that starts none of that meeting's. A result that stands ahead
-/// of its request, as each does where a run is driven again over its recorded results, is said where its
-/// turn is first requested.
-fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, String)>) -> Turns {
+/// THE ONE READING OF A MEETING'S TURNS, of either kind (specs 229 and 234), among `log`, in log order:
+/// those said, the sessions lost, and the seats asked and not heard yet. Where the two kinds differ, the
+/// difference is given: `starts` names the seat and the text of the turn a request starts, `None` for a
+/// request that starts none of that meeting's, and `ends` whether a result ends its turn. A result that
+/// stands ahead of its request, as each does where a run is driven again over its recorded results, ends
+/// its turn where that is first requested: with the last words recorded ahead, or, where there are none,
+/// with the last loss.
+fn turns_in(
+    log: &[Event],
+    starts: impl Fn(&SpawnRequest) -> Option<(String, String)>,
+    ends: impl Fn(&SpawnResult) -> bool,
+) -> Turns {
     let started_by = |event: &Event| {
         let request = SpawnRequest::from_event(event).ok()?;
         let (seat, hash) = starts(&request)?;
@@ -505,11 +586,16 @@ fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, Str
         Some((request.id, request.reviews, turn))
     };
     let mut first: BTreeMap<String, Turn> = BTreeMap::new();
-    // The words recorded with no request before them, by spawn id.
-    let mut ahead: BTreeMap<String, String> = BTreeMap::new();
+    // The words, or why there are none, recorded with no request before them, by spawn id.
+    let mut ahead: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+    // The last request of each seat, and the spawns that ended.
+    let mut last: BTreeMap<String, (Position, String)> = BTreeMap::new();
+    let mut ended: BTreeSet<String> = BTreeSet::new();
     let mut turns = Turns {
         said: Vec::new(),
         started: Vec::new(),
+        lost: Vec::new(),
+        unanswered: Vec::new(),
     };
     for event in log {
         if event.type_ == TYPE_SPAWN_REQUESTED {
@@ -519,33 +605,30 @@ fn turns_in(log: &[Event], starts: impl Fn(&SpawnRequest) -> Option<(String, Str
                     seats,
                     at: event.position,
                 });
+                last.insert(turn.seat.clone(), (event.position, id.clone()));
                 let words = ahead.remove(&id);
                 let turn = &*first.entry(id).or_insert(turn);
-                turns.said.extend(words.map(|words| Turn {
-                    words,
-                    ..turn.clone()
-                }));
+                if let Some(words) = words {
+                    turns.end(turn, turn.started, words);
+                }
             }
         } else if event.type_ == TYPE_SPAWN_RESULT {
-            let Ok(said) = SpawnResult::from_event(event) else {
+            let result = SpawnResult::from_event(event).ok();
+            let Some(result) = result.filter(&ends) else {
                 continue;
             };
-            let id = said.id.clone();
-            let Ok(words) = said.words() else {
-                continue;
-            };
-            match first.get(&id) {
-                Some(turn) => turns.said.push(Turn {
-                    recorded: event.position,
-                    words,
-                    ..turn.clone()
-                }),
-                None => {
-                    ahead.insert(id, words);
-                }
+            let id = result.id.clone();
+            let words = result.words();
+            ended.insert(id.clone());
+            if let Some(turn) = first.get(&id) {
+                turns.end(turn, event.position, words);
+            } else if words.is_ok() || !matches!(ahead.get(&id), Some(Ok(_))) {
+                ahead.insert(id, words);
             }
         }
     }
+    let unanswered = last.into_iter().filter(|(_, (_, id))| !ended.contains(id));
+    turns.unanswered = unanswered.map(|(seat, (at, _))| (at, seat)).collect();
     turns
 }
 
@@ -1303,11 +1386,12 @@ impl PieceRoom {
 
     /// The meeting here as `run`, the records of the run in log order, holds it.
     pub fn meeting(&self, run: Vec<Event>) -> PieceMeeting<'_> {
-        let turns = turns_in(&run, |request| {
+        let starts = |request: &SpawnRequest| {
             let seat = spawn_role(&request.id);
             self.is_turn_of(&request.id, seat)
                 .then(|| (seat.to_string(), String::new()))
-        });
+        };
+        let turns = turns_in(&run, starts, is_an_end);
         PieceMeeting {
             room: self,
             run,
@@ -1808,7 +1892,8 @@ impl MeetingRecord {
     /// where the meeting ended; and each orchestrator's message about the spec sent while the meeting was
     /// in progress ([`Self::messages`]), which no seat was given. While it is open, a seat whose last
     /// request has no result stands where it was asked; a request a later one of its seat's replaced is not
-    /// shown. A record made after the end that is no turn is not of the meeting, unless a turn was asked for
+    /// shown. What a turn came to stands at its request where its result was recorded ahead of that. A record
+    /// made after the end that is no turn is not of the meeting, unless a turn was asked for
     /// later. Nothing where no turn was ever asked for.
     pub fn transcript(&self) -> Vec<Entry> {
         let Some(last) = self.turns.started.last() else {
@@ -1842,20 +1927,13 @@ impl MeetingRecord {
                 shown.push(entry(pair[1].at, None, EntryOf::TextChanged { from, to }));
             }
         }
-        shown.extend(self.turns.said.iter().map(|turn| {
-            let mut started = self.turns.started.iter();
-            let on = started.rfind(|start| start.at < turn.recorded);
-            let is_earlier = on.is_some_and(|start| start.hash != turn.hash);
-            let is_late = |end: &(Position, Meeting)| turn.started < end.0 && end.0 < turn.recorded;
-            let of = EntryOf::Turn {
-                says: turn.kind(),
-                words: turn.words.clone(),
-                earlier_text: is_earlier.then(|| turn.hash.clone()),
-                after_the_end: ends.iter().any(is_late),
-            };
-            entry(turn.recorded, Some(turn.seat.clone()), of)
-        }));
-        shown.extend(self.without_words(end.is_none(), &events, is_heard, entry));
+        let waited_for = match end {
+            None => self.seats_at(last),
+            Some(_) => Vec::new(),
+        };
+        let ended_at: Vec<Position> = ends.iter().map(|(at, _)| *at).collect();
+        let (turns, held) = (&self.turns, FOR_THE_AUTHOR);
+        shown.extend(turns.entries(held, &waited_for, &ended_at, is_heard, entry));
         let heard = self.heard_of_the_author_and_questions(&spans, &ends);
         let heard = heard
             .into_iter()
@@ -1878,56 +1956,6 @@ impl MeetingRecord {
             };
             (entry.at, rank)
         });
-        shown
-    }
-
-    /// The requests of turns that came to no words: each session lost that `is_heard`, and, where the
-    /// meeting `is_open`, each of its seats whose last request has no result. `entry` makes one, of
-    /// `events` by their places.
-    fn without_words(
-        &self,
-        is_open: bool,
-        events: &BTreeMap<Position, &Event>,
-        is_heard: impl Fn(Position) -> bool,
-        entry: impl Fn(Position, Option<String>, EntryOf) -> Entry,
-    ) -> Vec<Entry> {
-        let started = self.turns.started.iter();
-        let requested = started.filter_map(|start| {
-            let id = record_id_of(&events[&start.at].data)?;
-            Some((id, start.at))
-        });
-        let requested: Vec<(String, Position)> = requested.collect();
-        let mut answered: BTreeSet<String> = BTreeSet::new();
-        let mut shown = Vec::new();
-        for event in self
-            .critiques
-            .iter()
-            .filter(|e| e.type_ == TYPE_SPAWN_RESULT)
-        {
-            let Ok(result) = SpawnResult::from_event(event) else {
-                continue;
-            };
-            let is_its_own =
-                |(id, at): &(String, Position)| *id == result.id && *at < event.position;
-            if !requested.iter().any(is_its_own) {
-                continue;
-            }
-            let id = result.id.clone();
-            if let Err(why) = result.words() {
-                let seat = seat_of(&id).map(str::to_string);
-                let lost = entry(event.position, seat, EntryOf::Lost { why });
-                shown.extend(Some(lost).filter(|_| is_heard(event.position)));
-            }
-            answered.insert(id);
-        }
-        let last = self.turns.started.last().filter(|_| is_open);
-        for seat in last.into_iter().flat_map(|last| self.seats_at(last)) {
-            let of_it = |(id, _): &&(String, Position)| seat_of(id) == Some(&*seat);
-            if let Some((id, at)) = requested.iter().rfind(of_it) {
-                let asked = entry(*at, Some(seat.clone()), EntryOf::Asked);
-                shown.extend(Some(asked).filter(|_| !answered.contains(id)));
-            }
-        }
         shown
     }
 
@@ -2460,6 +2488,11 @@ mod tests {
             seats: named(seats),
             at,
         };
+        let lost = |recorded, why: &str| Lost {
+            seat: "critic".to_string(),
+            recorded,
+            why: why.to_string(),
+        };
         let expected = Turns {
             said: vec![
                 a_turn(HASH, "builder", (4, 7), REMARK),
@@ -2476,6 +2509,12 @@ mod tests {
                 start(OTHER_TEXT, &["critic"], 17),
                 start(OTHER_TEXT, &seats, 18),
             ],
+            lost: vec![
+                lost(10, "the session ended"),
+                lost(12, "its session ended with no words"),
+            ],
+            // Each seat's last request has a result; the critic's with none is an earlier one.
+            unanswered: Vec::new(),
         };
         let root = Path::new("/work/repo");
         for spec in [SPEC, "/work/repo/specs/x.md"] {
@@ -4317,6 +4356,107 @@ mod tests {
         }
     }
 
+    /// WHAT IS TOLD OF THE TURNS OF A PIECE'S MEETING (spec 239), by the rule a spec's is told by: a
+    /// remark, words held for the decider, the builder's answer, a session lost and asked again, and a seat
+    /// not heard yet. A result ahead of its request is told once, at the request. A session its host found
+    /// silent is not lost by that, and its seat is still to be heard.
+    #[test]
+    fn the_turns_of_a_pieces_room_are_told_as_a_specs_are_but_for_what_differs() {
+        const DECIDER: &str = "For the decider: it drops the last row";
+        let of = |seat, n| spawn_turn_id("u", seat, 1, n);
+        let said = |seat, n, words| vec![saying(&of(seat, n), words)];
+        let asked = |seat, n| asked_in_the_room(&[seat], n);
+        let lost = |seat, n| {
+            let failed = SpawnResult::failed(of(seat, n), "it ended");
+            vec![failed.to_event().unwrap()]
+        };
+        let silent = |seat, n| {
+            let fault = SpawnResult::liveness_fault(of(seat, n), "it went silent", "hang");
+            vec![fault.to_event().unwrap()]
+        };
+        // (the case, the record in order, what is told)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str]);
+        let rows: [Row; 5] = [
+            (
+                "a whole meeting, and a seat asked again",
+                vec![
+                    exchange(1, &[("lens:a", REMARK), ("lens:b", DECIDER)]),
+                    exchange(1, &[(BUILDER, "it stands")]),
+                    exchange(2, &[("lens:a", ASKS_THE_AUTHOR), ("lens:b", NOTHING)]),
+                    asked(BUILDER, 2),
+                ],
+                &[
+                    "3 lens:a Remark: What is a turn?",
+                    "4 lens:b ForTheAuthor: For the decider: it drops the last row",
+                    "6 implementer Remark: it stands",
+                    "9 lens:a Remark: For the author: what is a turn?",
+                    "10 lens:b Nothing: Nothing to add.",
+                    "11 implementer asked, no answer yet",
+                ],
+            ),
+            (
+                "a session lost and asked again",
+                vec![
+                    asked("lens:a", 1),
+                    lost("lens:a", 1),
+                    exchange(2, &[("lens:a", NOTHING)]),
+                ],
+                &[
+                    "2 lens:a lost: it ended",
+                    "4 lens:a Nothing: Nothing to add.",
+                ],
+            ),
+            (
+                "a session found silent, one that spoke after all, and one that was lost after all",
+                vec![
+                    asked_in_the_room(&["lens:a", "lens:b", "adversary"], 1),
+                    silent("lens:a", 1),
+                    silent("lens:b", 1),
+                    said("lens:b", 1, NOTHING),
+                    silent("adversary", 1),
+                    lost("adversary", 1),
+                ],
+                &[
+                    "1 lens:a asked, no answer yet",
+                    "6 lens:b Nothing: Nothing to add.",
+                    "8 adversary lost: it ended",
+                ],
+            ),
+            (
+                "words and a loss ahead of their requests",
+                vec![
+                    said("lens:a", 1, REMARK),
+                    lost("lens:b", 1),
+                    asked_in_the_room(&["lens:a", "lens:b"], 1),
+                ],
+                &[
+                    "3 lens:a Remark: What is a turn?",
+                    "4 lens:b lost: it ended",
+                ],
+            ),
+            (
+                "a silence found ahead of its request",
+                vec![silent("lens:a", 1), asked("lens:a", 1)],
+                &["2 lens:a asked, no answer yet"],
+            ),
+        ];
+        let room = room_of(&[]);
+        let seats = named(&["lens:a", "lens:b", "adversary", BUILDER]);
+        let entry = |at, by, of| Entry {
+            at,
+            when: SystemTime::UNIX_EPOCH,
+            by,
+            of,
+        };
+        for (case, log, told) in rows {
+            let turns = room.meeting(positioned(log.concat())).turns;
+            let mut entries = turns.entries(FOR_THE_DECIDER, &seats, &[], |_| true, entry);
+            entries.sort_by_key(|entry| entry.at);
+            let lines: Vec<String> = entries.iter().map(as_a_line).collect();
+            assert_eq!(lines, told, "{case}");
+        }
+    }
+
     /// A seat's next turn in a piece's meeting is one past the number of its turns requested there,
     /// whatever became of them; no other seat's, attempt's or piece's counts, nor a spawn of the seat's
     /// that is no turn. A request that cannot be read fails the count.
@@ -4991,7 +5131,7 @@ mod tests {
     /// stands: every turn in the order recorded, told apart by what it says; a session that was lost,
     /// with why; the author's requests and decisions, the questions about the spec and their answers;
     /// where the text changed and where the meeting ended; and, while it is open, each seat whose last
-    /// request came to nothing yet.
+    /// request came to nothing yet. What is recorded of a turn ahead of its request is told once, there.
     #[test]
     fn a_meetings_transcript_holds_all_the_meeting_heard_in_order_and_where_it_ended() {
         const TWO: &[&str] = &["critic", "builder"];
@@ -5187,6 +5327,65 @@ mod tests {
                 ],
                 vec!["6 critic Remark: What is a turn?"],
                 OPEN,
+            ),
+            (
+                "words and a loss that stand ahead of their requests, each told once, where it was asked",
+                vec![
+                    said("critic", 0, REMARK),
+                    lost("builder", 0),
+                    start("critic", 0),
+                    start("builder", 0),
+                ],
+                vec![
+                    "3 critic Remark: What is a turn?",
+                    "4 builder lost: the session ended",
+                ],
+                OPEN,
+            ),
+            (
+                "a loss ahead of a request, and its seat asked again",
+                vec![lost("critic", 0), start("critic", 0), start("critic", 1)],
+                vec![
+                    "2 critic lost: the session ended",
+                    "3 critic asked, no answer yet",
+                ],
+                OPEN,
+            ),
+            (
+                "a loss and words ahead of one request, in either order, told as the words",
+                vec![
+                    said("critic", 0, NOTHING),
+                    lost("critic", 0),
+                    lost("builder", 0),
+                    said("builder", 0, REMARK),
+                    start("critic", 0),
+                    start("builder", 0),
+                ],
+                vec![
+                    "5 critic Nothing: Nothing to add.",
+                    "6 builder Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "words ahead of the requests that change the text, which they settle",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    vec![
+                        saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), NOTHING),
+                        saying(&turn_spawn_id(OTHER_TEXT, "builder", 0), NOTHING),
+                        starting(&turn_spawn_id(OTHER_TEXT, "critic", 0), SPEC, TWO),
+                        starting(&turn_spawn_id(OTHER_TEXT, "builder", 0), SPEC, TWO),
+                    ],
+                ],
+                vec![
+                    "2 critic Remark: What is a turn?",
+                    "5 text 0123456789abcdef -> fedcba9876543210",
+                    "5 critic Nothing: Nothing to add.",
+                    "6 builder Nothing: Nothing to add.",
+                    "6 settled",
+                ],
+                "settled",
             ),
             (
                 "a request that names no seat is of the seat it is for alone",
