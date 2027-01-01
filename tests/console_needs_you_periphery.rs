@@ -11,11 +11,12 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
-    append_whole_events, question_line, question_lines, run_rigger_ok, seed_run_events, start_run,
-    temp_store_project,
+    append_whole_events, claimed_text, emit_decision, handed_text, question_line, question_lines,
+    run_rigger_ok, seed_run_events, start_run, temp_store_project,
 };
 use common::fixtures::{
-    a_harm, a_question, answering, asking_about, at, claiming, on_piece, raising, waiting_on,
+    a_harm, a_question, answering, asking_about, at, claiming, handing_over, on_piece, raising,
+    waiting_on, what_an_answer_does,
 };
 use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
@@ -26,6 +27,7 @@ use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
 use rigger::spawn::META_SPAWN;
+use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::Path;
@@ -336,9 +338,17 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
 /// spawn; AND once it is answered none does, on the page from the record of
 /// the answer on, the slider moved back before it showing the status line of that moment. A question
 /// about another spec, and any while the run has no spec, is in none of them, and one a piece waits
-/// on is listed with that piece alone.
+/// on is listed with that piece alone. But one that is the owner's (spec 241), raised at a terminal or
+/// handed over to him, is an entry of its own whatever spec it is about, in a run with none and beside the
+/// piece that waits on it, and says which pieces wait on it or that none does.
 #[test]
 fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
+    /// How a question came to be the owner's.
+    #[derive(Clone, Copy, PartialEq)]
+    enum His {
+        Raised,
+        HandedOver,
+    }
     struct Case {
         name: &'static str,
         /// The spec the run records, ROOT being the project's folder.
@@ -350,8 +360,12 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         about: [&'static str; 2],
         /// Whether a claim on the question holds the run's piece, handed back for it.
         holds: bool,
+        /// Whether the piece a claim holds is handed back, or still worked on.
+        handed_back: bool,
         /// Whether the question is listed as needing a person by itself.
         listed: bool,
+        /// How it came to be the owner's, where it is.
+        his: Option<His>,
     }
     let case = |name, run_of, about| Case {
         name,
@@ -360,7 +374,9 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         by_an_agent: false,
         about: [about; 2],
         holds: false,
+        handed_back: true,
         listed: true,
+        his: None,
     };
     let cases = [
         case("asked in the run", "specs/x.md", "specs/x.md"),
@@ -399,6 +415,64 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
             listed: false,
             ..case("a piece waits on it", "specs/x.md", "specs/x.md")
         },
+        Case {
+            by_an_agent: true,
+            listed: false,
+            ..case("an agent's about another spec", "specs/x.md", "specs/y.md")
+        },
+        Case {
+            by_an_agent: true,
+            his: Some(His::HandedOver),
+            ..case("an agent's handed over", "specs/x.md", "specs/y.md")
+        },
+        Case {
+            his: Some(His::HandedOver),
+            ..case(
+                "one from before the mark handed over",
+                "specs/x.md",
+                "specs/y.md",
+            )
+        },
+        Case {
+            his: Some(His::Raised),
+            ..case("raised at a terminal", "specs/x.md", "specs/x.md")
+        },
+        Case {
+            asked_before_the_run: true,
+            his: Some(His::Raised),
+            ..case(
+                "raised at a terminal about another spec",
+                "specs/x.md",
+                "specs/y.md",
+            )
+        },
+        Case {
+            his: Some(His::Raised),
+            ..case(
+                "raised at a terminal in a run with no spec",
+                "",
+                "specs/x.md",
+            )
+        },
+        Case {
+            holds: true,
+            his: Some(His::HandedOver),
+            ..case(
+                "one a piece waits on handed over",
+                "specs/x.md",
+                "specs/x.md",
+            )
+        },
+        Case {
+            holds: true,
+            handed_back: false,
+            his: Some(His::Raised),
+            ..case(
+                "one that holds a piece still worked on",
+                "specs/x.md",
+                "specs/y.md",
+            )
+        },
     ];
     for case in cases {
         let name = case.name;
@@ -409,6 +483,9 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
             |data: Value| seed_run_events(root, &[(TYPE_DECISION_MADE, &data.to_string())]);
         let ask = || {
             let asked = asking_about("q-1", &recorded(case.about[0]));
+            if case.his == Some(His::Raised) {
+                return emit_decision(root, &asked);
+            }
             if !case.by_an_agent {
                 return decide(asked);
             }
@@ -427,28 +504,55 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         }
         if case.holds {
             decide(claiming("c-1", "q-1", on_piece(a_harm(), "u")));
+        }
+        let waits = case.holds && case.handed_back;
+        if waits {
             seed_run_events(root, &[(TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#)]);
         }
+        if case.his == Some(His::HandedOver) {
+            emit_decision(root, &handing_over("h-1", "q-1", "only he knows"));
+        }
         // What needs a person and the status line, while the question is open and once it is answered.
-        let working = (vec![], "u . 0/1 units . working");
-        let [open, answered] = match (case.listed, case.holds) {
-            (true, _) => {
-                let question = match case.by_an_agent {
-                    true => question_line(root, "q-1", "rust-engineer on u1", "holds no work"),
-                    false => question_lines(root, &["q-1"]).remove(0),
-                };
-                let listed = vec![format!("run: {question}")];
-                [(listed, "u . 0/1 units . needs-you"), working]
+        let question = || {
+            let mut line = match case.by_an_agent {
+                true => question_line(root, "q-1", "rust-engineer on u1", "holds no work"),
+                false => question_line(root, "q-1", "no name given", "holds no work"),
+            };
+            if case.his == Some(His::HandedOver) {
+                line += &handed_text(root, "h-1", "no name given", "only he knows");
             }
-            (_, true) => {
-                let answered = "u: handed back for question q-1 (left: none), answered by no name \
-                                given (q-1)";
-                [format!("u: {}", waiting_on("q-1")), answered.to_string()]
-                    .map(|line| (vec![line], "- . 0/1 units . needs-you"))
+            if case.holds {
+                let held = "it holds u (harm that cannot be undone: every stored row is dropped)";
+                line += &claimed_text(root, "c-1", "for u by no name given", held);
+                line += &what_an_answer_does("u");
             }
-            (false, false) => [working.clone(), working],
+            line += &match (case.his, case.holds) {
+                (None, _) => String::new(),
+                (Some(_), true) => fill(QUESTION_WAITED_ON, &[("pieces", "u")]),
+                (Some(_), false) => QUESTION_WAITED_ON_BY_NONE.to_string(),
+            };
+            format!("run: {line}")
         };
-        let terminal_says = |(needs, line): &(Vec<String>, &str), when: &str| {
+        let given_back = "u: handed back for question q-1 (left: none), answered by no name given \
+                          (q-1)";
+        // The words before the health word of the status line, `u` in focus until it is handed back.
+        let counts = if waits { "- . 0/1" } else { "u . 0/1" };
+        let said = |needs: Vec<String>| {
+            let health = if needs.is_empty() {
+                "working"
+            } else {
+                "needs-you"
+            };
+            (needs, format!("{counts} units . {health}"))
+        };
+        let piece = waits.then(|| format!("u: {}", waiting_on("q-1")));
+        let open = said(
+            (piece.into_iter())
+                .chain(case.listed.then(question))
+                .collect(),
+        );
+        let answered = said(waits.then(|| given_back.to_string()).into_iter().collect());
+        let terminal_says = |(needs, line): &(Vec<String>, String), when: &str| {
             let (listed, _) = as_status_and_page_say(needs);
             assert_eq!(needs_you_of_status(root), listed, "{name}, {when}: status");
             let printed = run_rigger_ok(root, &["status", "--line"]);
@@ -468,7 +572,7 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         decide(answering("a-1", "q-1", "go on"));
         terminal_says(&answered, "answered");
 
-        let page_says = |(needs, line): &(Vec<String>, &str), when: &str| {
+        let page_says = |(needs, line): &(Vec<String>, String), when: &str| {
             let [given, shown] = case.about.map(recorded);
             let needs: Vec<String> = (needs.iter())
                 .map(|need| need.replace(&given, &shown))

@@ -2399,12 +2399,15 @@ mod tests {
 
     /// WHAT CHANGES ON A QUESTION IS NEWS (spec 201): a streaming watch prints an open question
     /// once, again for each "I don't know" said to it, that line naming who said it, again when it
-    /// is restated, with its new words, and again for each claim made on it (spec 202).
+    /// is restated, with its new words, again for each claim made on it (spec 202), and again when it is
+    /// handed to the owner (spec 241).
     #[test]
     fn a_streaming_watch_prints_an_open_question_again_for_each_thing_recorded_to_it() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::questions::{one_line, open};
-        use crate::test_support::{a_harm, asking_about, claiming, ev_value, not_knowing};
+        use crate::test_support::{
+            a_harm, asking_about, claiming, ev_value, handing_over, not_knowing,
+        };
         let mut log = vec![ev_value(
             TYPE_DECISION_MADE,
             asking_about("q-1", "specs/x.md"),
@@ -2424,6 +2427,8 @@ mod tests {
             (None, false),
             (unsure("a-2"), true),
             (Some(claiming("c-1", "q-1", a_harm())), true),
+            (None, false),
+            (Some(handing_over("h-1", "q-1", "only he knows")), true),
             (None, false),
         ];
         for (n, (recorded, prints)) in polls.into_iter().enumerate() {
@@ -2490,10 +2495,9 @@ mod tests {
         assert_eq!(
             raised_for(&questions[1]).line(),
             format!(
-                "open question: q-1 - {} (respond: read what each choice leads to, then emit a \
-                 `DecisionMade` whose `answer` gives its id as `question` and a choice or your own \
-                 words as `says`; it holds a piece only where its line says so)",
-                one_line(&questions[1])
+                "open question: q-1 - {} (respond: {})",
+                one_line(&questions[1]),
+                prompt_surface::QUESTION_OPEN_RESPONSE
             )
         );
     }

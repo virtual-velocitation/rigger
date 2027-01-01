@@ -12,14 +12,14 @@
 
 use rigger_domain::eventstore::{utc, Event};
 use rigger_domain::prompt_surface::{
-    debug_escaped, fill, ANSWER_PART_ID, ANSWER_PART_QUESTION, ANSWER_REFUSED_HELD,
-    ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANY_ANSWER_DOES,
-    CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND,
-    CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS,
-    CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_UNCLEAR, DECIDED_BEFORE,
-    QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
-    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES, TELLING_DECISION,
-    WAITING_HOLD,
+    debug_escaped, fill, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
+    ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
+    ANY_ANSWER_DOES, CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_LACKS_CONTRADICTION,
+    CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM, CLAIM_LACKS_UNCLEAR, CLAIM_READING, CLAIM_REFUSED_HELD,
+    CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_UNCLEAR,
+    DECIDED_BEFORE, QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW,
+    QUESTIONS_ASKED_STANDS, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_RULES,
+    TELLING_DECISION, WAITING_HOLD,
 };
 use rigger_domain::questions::Waiting;
 use serde_json::{json, Value};
@@ -382,6 +382,11 @@ pub fn not_knowing(id: &str, question: &str) -> Value {
     json!({"id": id, "answer": {"question": question, "unknown": true}})
 }
 
+/// The `DecisionMade` payload handing the question `question` to the owner because `why`, under `id`.
+pub fn handing_over(id: &str, question: &str, why: &str) -> Value {
+    json!({"id": id, "answer": {"question": question, "for_the_owner": why}})
+}
+
 /// `payload` with `by` naming `name`.
 pub fn named(mut payload: Value, name: &str) -> Value {
     payload["by"] = json!(name);
@@ -395,7 +400,7 @@ pub fn answer_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
     let whole = || answering(ANSWER_ID, QUESTION_ID, "go on");
     let lacks =
         |id: &str, part: &str| Err(fill(ANSWER_REFUSED_LACKS, &[("id", id), ("part", part)]));
-    let one_form = || lacks(ANSWER_ID, "exactly one of `says` and `unknown`");
+    let one_form = || lacks(ANSWER_ID, ANSWER_PART_FORM);
     let rules = |field: &str| {
         Err(fill(
             ANSWER_REFUSED_RULES,
@@ -411,6 +416,45 @@ pub fn answer_rows() -> Vec<(&'static str, Value, Result<(), String>)> {
             Ok(()),
         ),
         ("I don't know", not_knowing(ANSWER_ID, QUESTION_ID), Ok(())),
+        (
+            "handed to the owner",
+            handing_over(ANSWER_ID, QUESTION_ID, "only he\nknows"),
+            Ok(()),
+        ),
+        (
+            "handed to the owner for a blank reason",
+            handing_over(ANSWER_ID, QUESTION_ID, " \n"),
+            one_form(),
+        ),
+        (
+            "handed to the owner for a reason that is not text",
+            answer(json!({"question": QUESTION_ID, "for_the_owner": true})),
+            one_form(),
+        ),
+        (
+            "handed to the owner beside words",
+            answer(json!({"question": QUESTION_ID, "for_the_owner": "why", "says": "go on"})),
+            one_form(),
+        ),
+        (
+            "handed to the owner beside an unknown",
+            answer(json!({"question": QUESTION_ID, "for_the_owner": "why", "unknown": true})),
+            one_form(),
+        ),
+        (
+            "handed to the owner by a record that governs a file",
+            json!({"id": ANSWER_ID, "governs": ["a.rs"],
+                   "answer": {"question": QUESTION_ID, "for_the_owner": "why"}}),
+            rules("governs"),
+        ),
+        (
+            "a question no record asks handed to the owner",
+            handing_over(ANSWER_ID, "q-none", "why"),
+            Err(fill(
+                ANSWER_REFUSED_NO_QUESTION,
+                &[("id", ANSWER_ID), ("question", "q-none")],
+            )),
+        ),
         (
             "empty keys of a ruling, a name that is not text and an extra key",
             json!({"id": ANSWER_ID, "by": 7, "governs": [], "supersedes": "", "owed": null,

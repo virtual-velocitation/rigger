@@ -89,6 +89,10 @@ const CLAIM_KEY: &str = "claim";
 /// the top of its data: what a store that indexes those records finds them by.
 pub const RECORD_KEYS: [&str; 3] = [QUESTION_KEY, ANSWER_KEY, CLAIM_KEY];
 
+/// The metadata key rigger marks a question with as it is raised at a terminal ([`raised_to_the_owner`],
+/// spec 241), which no emit may name. A question from before the mark has none.
+pub const META_TO_THE_OWNER: &str = "to_the_owner";
+
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
 /// both as given and compared with no file, the choices, and the one of them it recommends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1872,9 +1876,10 @@ mod tests {
     use crate::test_support::{
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
         answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
-        ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
-        positioned, question_rows, raising, run_started, stamped, told_line, waiting_hold,
-        what_an_answer_does, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
+        ev_at, ev_value, ground_rows, handing_over, held_id_rows, named, not_knowing, obligation,
+        on_piece, positioned, question_rows, raising, run_started, stamped, told_line,
+        waiting_hold, what_an_answer_does, ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID,
+        QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -2421,6 +2426,133 @@ mod tests {
         let mut early = answered_log(&[says("a-1", "wait")]);
         early.reverse();
         assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");
+    }
+
+    /// WHOSE AN OPEN QUESTION IS (spec 241), and since when: the owner's since it was raised where rigger
+    /// marked its first record and no spawn stamped it, else since it was first handed over, whatever is
+    /// said to it or stated again since; the orchestrator's until then; and nobody's once an answer stands.
+    #[test]
+    fn an_open_question_is_the_owners_since_it_was_raised_or_first_handed_over() {
+        let agent = Some("u1/implementer#0");
+        let hands = |id: &str| (handing_over(id, QUESTION_ID, "only he knows"), None);
+        let unsure = (not_knowing("a-1", QUESTION_ID), None);
+        let says = (answering("a-2", QUESTION_ID, "wait"), None);
+        let again = (raising(QUESTION_ID, "wait?", &a_question()), None);
+        // (the case, whether the question is marked, its spawn, the records after it from second 2 on,
+        // since which second it is the owner's)
+        type Row<'a> = (
+            &'a str,
+            bool,
+            Option<&'a str>,
+            Vec<(Value, Option<&'a str>)>,
+            Option<u64>,
+        );
+        let rows: Vec<Row> = vec![
+            ("raised at a terminal", true, None, vec![], Some(1)),
+            ("raised before the mark", false, None, vec![], None),
+            ("an agent's", false, agent, vec![], None),
+            (
+                "an agent's that carries the mark",
+                true,
+                agent,
+                vec![],
+                None,
+            ),
+            (
+                "handed over twice",
+                false,
+                agent,
+                vec![unsure.clone(), hands("h-1"), hands("h-2")],
+                Some(3),
+            ),
+            (
+                "raised at a terminal and handed over",
+                true,
+                None,
+                vec![hands("h-1"), unsure.clone(), again.clone()],
+                Some(1),
+            ),
+            (
+                "not known to another and stated again since",
+                false,
+                agent,
+                vec![hands("h-1"), unsure, again],
+                Some(2),
+            ),
+            (
+                "handed over by a run's spawn, past the guard",
+                false,
+                agent,
+                vec![(hands("h-1").0, agent)],
+                None,
+            ),
+            (
+                "settled",
+                true,
+                None,
+                vec![hands("h-1"), says.clone()],
+                None,
+            ),
+            (
+                "handed over as an answer landed",
+                false,
+                agent,
+                vec![says, hands("h-1")],
+                None,
+            ),
+        ];
+        for (case, is_marked, spawn, later, since) in rows {
+            let mut log = answered_log(&later);
+            log[0] = recorded(raising(QUESTION_ID, "wait?", &a_question()), 1, spawn);
+            if is_marked {
+                log[0] = log[0].clone().with_meta(META_TO_THE_OWNER, "true");
+            }
+            for restated in &mut log[1..] {
+                if is_question(restated) {
+                    *restated = restated.clone().with_meta(META_TO_THE_OWNER, "true");
+                }
+            }
+            let question = &asked(&log)[0];
+            assert_eq!(question.the_owners_since(), since.map(at), "{case}");
+            let whose = match since {
+                Some(secs) => fill(QUESTION_THE_OWNERS, &[("since", &utc(at(secs)))]),
+                None if question.is_open() => QUESTION_THE_ORCHESTRATORS.to_string(),
+                None => String::new(),
+            };
+            let bare = line(&Asked {
+                answers: vec![],
+                to_the_owner: false,
+                ..question.clone()
+            });
+            let bare = bare.strip_suffix(QUESTION_THE_ORCHESTRATORS).unwrap();
+            let shown = line(question);
+            let told = shown.strip_prefix(&format!("{bare}{whose}"));
+            let told = told.unwrap_or_else(|| panic!("{case}: {shown}"));
+            assert!(told.is_empty() || told.starts_with("; "), "{case}: {shown}");
+            assert!(!told.contains("'s to answer"), "{case}: {shown}");
+        }
+    }
+
+    /// WHAT EACH FORM OF AN ANSWER SAYS, where its words show by themselves and whether it settles its
+    /// question: words as given; nothing for an "I don't know"; and a handing over that it is the owner's
+    /// and why, which settles nothing.
+    #[test]
+    fn each_form_of_an_answer_gives_its_words_and_words_alone_settle() {
+        let handed = fill(ANSWER_HANDED_WORDS, &[("why", "only he knows")]);
+        let rows = [
+            (answering("a-1", QUESTION_ID, "wait"), Some("wait"), true),
+            (not_knowing("a-1", QUESTION_ID), None, false),
+            (
+                handing_over("a-1", QUESTION_ID, "only he knows"),
+                Some(&*handed),
+                false,
+            ),
+        ];
+        for (payload, words, settles) in rows {
+            let answered = &asked(&answered_log(&[(payload.clone(), None)]))[0].answers[0];
+            let read = (answered.words(), answered.settles());
+            assert_eq!(read, (words.map(String::from), settles), "{payload}");
+        }
     }
 
     /// SETTLED ALONE: an answer to one question leaves every other open, in the order they were
@@ -5246,6 +5378,7 @@ mod tests {
             json!({"id": "d-1"}),
             raising("q-1", "s", &a_question()),
             claiming("c-1", "q-1", a_harm()),
+            handing_over("h-1", QUESTION_ID, "only he knows"),
         ] {
             assert_eq!(answered_so(&quiet, 6, failed, || true, never), None);
         }

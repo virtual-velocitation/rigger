@@ -15,9 +15,10 @@ use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision};
 use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE, QUESTION_CHOICE,
-    QUESTION_LINE,
+    fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE,
+    QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
 };
+use rigger_domain::questions::META_TO_THE_OWNER;
 
 pub use super::fixtures::keyed;
 use super::fixtures::{dated_ago, run_held_event, OwnedChild, NOTHING, STAMPS};
@@ -2180,11 +2181,40 @@ pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
             ("quote", quote),
             ("choices", &choices),
             ("recommends", "go on"),
+            ("whose", &whose(root, id)),
             ("answers", ""),
             ("claims", ""),
             ("does", ""),
         ],
     )
+}
+
+/// Whose the question `id` on `root`'s log is, as its line says: nobody's once an answer says something;
+/// else the owner's, since it was raised where rigger marked that record, or since it was first handed
+/// over; else the orchestrator's.
+fn whose(root: &Path, id: &str) -> String {
+    let log = read_run_events(root);
+    let answers = log.iter().filter_map(|e| {
+        let answer = e.decode::<serde_json::Value>()?["answer"].take();
+        (answer["question"] == id).then_some((answer, e))
+    });
+    let answers: Vec<_> = answers.collect();
+    if answers.iter().any(|(answer, _)| answer["says"].is_string()) {
+        return String::new();
+    }
+    let raised = (log.iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .filter(|e| e.meta.contains_key(META_TO_THE_OWNER));
+    let handed = answers.iter().find(|(a, _)| a["for_the_owner"].is_string());
+    match raised.or(handed.map(|(_, e)| *e)) {
+        Some(e) => the_owners_since(&rigger::eventstore::utc(e.recorded_at)),
+        None => QUESTION_THE_ORCHESTRATORS.to_string(),
+    }
+}
+
+/// What the line of an open question says where it is the owner's since `since`.
+pub fn the_owners_since(since: &str) -> String {
+    fill(QUESTION_THE_OWNERS, &[("since", since)])
 }
 
 /// How a list of questions names each of `ids`, raised at the terminal under no name by
@@ -2199,7 +2229,7 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
 
 /// What the line of the question `question` says of each answer `root`'s log holds to it, each
 /// given at the terminal under no name: the last that says something as given, on one line, any
-/// before it as replaced, and each "I don't know" as settling nothing.
+/// before it as replaced, each "I don't know" as settling nothing, and each handing over with its reason.
 fn answers_said(root: &Path, question: &str) -> String {
     let answers: Vec<serde_json::Value> = (read_run_events(root).iter())
         .filter_map(|e| e.decode::<serde_json::Value>())
@@ -2208,6 +2238,9 @@ fn answers_said(root: &Path, question: &str) -> String {
     let stands = (answers.iter()).rposition(|payload| payload["answer"]["says"].is_string());
     let said = answers.iter().enumerate().map(|(n, payload)| {
         let id = payload["id"].as_str().unwrap();
+        if let Some(why) = payload["answer"]["for_the_owner"].as_str() {
+            return handed_text(root, id, "no name given", why);
+        }
         let Some(says) = payload["answer"]["says"].as_str() else {
             return unsure_text(root, id, "no name given");
         };
@@ -2236,6 +2269,16 @@ pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
     fill(ANSWER_UNKNOWN_LINE, &[("id", id), ("by", who), ("at", at)])
 }
 
+/// What a question's line says of its handing over `id` to the owner on `root`'s log, by `who` because
+/// `why`.
+pub fn handed_text(root: &Path, id: &str, who: &str, why: &str) -> String {
+    let at = &recorded_at(root, id);
+    fill(
+        ANSWER_HANDED_LINE,
+        &[("id", id), ("by", who), ("at", at), ("why", why)],
+    )
+}
+
 /// What a question's line says of the claim `id` on `root`'s log, made by `who`, who a claim for a
 /// piece names it after, in the words `says`: what it holds and its ground.
 pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
@@ -2256,7 +2299,7 @@ pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
 }
 
 /// When the first record of the id `id` on `root`'s log was written, in UTC.
-fn recorded_at(root: &Path, id: &str) -> String {
+pub fn recorded_at(root: &Path, id: &str) -> String {
     let event = (read_run_events(root).into_iter())
         .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
         .expect("the record is on the log");

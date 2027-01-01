@@ -7127,33 +7127,42 @@ mod tests {
     /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
     /// a record names, which console-core's `WireEvent` restores so the page's fold tells another run's
     /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
-    /// who asked as `rigger status` does (spec 231). None a record does not name is sent.
+    /// who asked as `rigger status` does (spec 231), and the mark of a question raised at a terminal, by which
+    /// the page lists it as the owner's (spec 241). None a record does not name is sent.
     #[test]
-    fn console_event_wire_carries_the_run_the_clone_the_host_and_the_actor_a_record_names() {
+    fn console_event_wire_carries_the_run_the_clone_the_host_the_actor_and_the_mark_a_record_names()
+    {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
         let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
         let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
         let of_an_agent = decided().with_meta(crate::contextgraph::META_ACTOR, "rust-engineer");
+        let of_the_owner = decided().with_meta(questions::META_TO_THE_OWNER, "true");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host"), None],
+                [Some("r1"), Some("/work/a"), Some("host"), None, None],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None, None],
+                [None, Some("/work/a"), None, None, None],
             ),
             (
                 "of an agent",
                 of_an_agent,
-                [None, None, None, Some("rust-engineer")],
+                [None, None, None, Some("rust-engineer"), None],
             ),
-            ("from before the stamps", decided(), [None; 4]),
+            (
+                "of a question raised at a terminal",
+                of_the_owner,
+                [None, None, None, None, Some("true")],
+            ),
+            ("from before the stamps", decided(), [None; 5]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host", "actor"].map(|key| v.get(key).cloned());
+            let said = ["run", "clone", "host", "actor", "to_the_owner"];
+            let said = said.map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
         }

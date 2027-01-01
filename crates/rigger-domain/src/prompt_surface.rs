@@ -479,6 +479,13 @@ pub const ANSWER_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{i
      \"{question}\", and no question on the log has that id. `rigger owed` lists each open \
      question with its id.";
 
+/// FRAMING: the emit guard's refusal of a question handed to the owner that an answer stands for (spec
+/// 241), the decision's id in `{id}`, the question's in `{question}` and that answer's in `{answer}`,
+/// each as its `Debug` form prints it between its quotes.
+pub const ANSWER_REFUSED_STANDS: &str = "refusing to emit DecisionMade \"{id}\": it hands \
+     \"{question}\" to the owner, and the answer \"{answer}\" stands for that question, so nobody \
+     is left to answer it. `rigger graph --show` of its id prints it with its answers.";
+
 /// FRAMING: the emit guard's refusal of a claim on a question already asked that lacks what makes it
 /// one (spec 202), the decision's id in `{id}` as its `Debug` form prints it between its quotes and
 /// [`ANSWER_PART_ID`] or [`ANSWER_PART_QUESTION`] in `{part}`.
@@ -526,6 +533,22 @@ pub const ANY_ANSWER_DOES: &str = "; any answer sends {piece} back to be worked 
 /// FRAMING: the piece a question was raised on, in [`QUESTION_LINE`]'s `{piece}` (spec 201).
 pub const QUESTION_PIECE: &str = " on {piece}";
 
+/// FRAMING: whose an open question is where it is the owner's (spec 241), in [`QUESTION_LINE`]'s
+/// `{whose}`, and in `{since}` when it became his.
+pub const QUESTION_THE_OWNERS: &str = "; the owner's to answer, since {since}";
+
+/// FRAMING: whose an open question is where it is not the owner's (spec 241), in [`QUESTION_LINE`]'s
+/// `{whose}`.
+pub const QUESTION_THE_ORCHESTRATORS: &str = "; the orchestrator's to answer";
+
+/// FRAMING: what follows the line of a question that is the owner's in the list of what needs a person
+/// (spec 241): the pieces of this clone's run that wait on it in `{pieces}`.
+pub const QUESTION_WAITED_ON: &str =
+    "; until it is answered, these of this clone's run wait: {pieces}";
+
+/// FRAMING: [`QUESTION_WAITED_ON`] for a question no piece waits on.
+pub const QUESTION_WAITED_ON_BY_NONE: &str = "; no piece of this clone's run waits on it";
+
 /// FRAMING: one choice of a question's line (spec 201): its place in the list in `{n}`, the choice
 /// in `{choice}` and what it leads to in `{leads_to}`.
 pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
@@ -542,6 +565,14 @@ pub const ANSWER_REPLACED: &str = " (replaced)";
 /// `{by}` and when in `{at}`.
 pub const ANSWER_UNKNOWN_LINE: &str =
     "; {id} \"I don't know\" said by {by} at {at}, which settles nothing";
+
+/// FRAMING: one handing over to the owner on a question's line (spec 241): its id in `{id}`, who handed
+/// it over in `{by}`, when in `{at}` and why in `{why}`.
+pub const ANSWER_HANDED_LINE: &str = "; {id} handed to the owner by {by} at {at}: \"{why}\"";
+
+/// FRAMING: the words of a handing over where an answer's words show by themselves (spec 241), why in
+/// `{why}`.
+pub const ANSWER_HANDED_WORDS: &str = "for the owner to answer: {why}";
 
 /// FRAMING: one claim on a question's line (spec 202): its id in `{id}`, who made it in `{by}`,
 /// [`CLAIM_PIECE`] or nothing in `{piece}`, when in `{at}`, what it holds in `{state}`, one of

@@ -1673,7 +1673,8 @@ mod tests {
     }
 
     /// WHOSE A RECORD IS IS NOT THE CALLER'S TO SAY (spec 215): an emit whose `meta` names its run,
-    /// its clone, its host or its orchestrator, even as nothing, is refused by the shared emit core
+    /// its clone, its host or its orchestrator, or marks it as the owner's to answer (spec 241), even as
+    /// nothing, is refused by the shared emit core
     /// and lands nothing, while any other key still rides.
     #[test]
     fn emit_event_refuses_a_meta_that_says_whose_the_record_is() {
@@ -1687,7 +1688,7 @@ mod tests {
                 landed.into_iter().map(|e| e.meta).collect::<Vec<_>>(),
             )
         };
-        for key in ["run_id", "clone", "host", "orchestrator"] {
+        for key in ["run_id", "clone", "host", "orchestrator", "to_the_owner"] {
             let refused = format!(
                 "rigger_emit: meta may not name {key:?}: rigger stamps whose each record is"
             );
