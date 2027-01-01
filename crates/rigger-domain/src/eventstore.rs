@@ -80,6 +80,13 @@ pub struct Filter {
     pub stream_prefix: Option<String>,
 }
 
+impl Filter {
+    /// Whether it admits the events of `stream`: every stream's where it names no prefix.
+    pub fn admits(&self, stream: &str) -> bool {
+        (self.stream_prefix.as_ref()).is_none_or(|prefix| stream.starts_with(prefix))
+    }
+}
+
 /// Which event types a [`EventStore::read_stream_typed`] hands back (spec 101): `Only` the named
 /// types, or every type `Except` the named ones. The store answers either from its type index, so
 /// an event the selection refuses is never materialized.
@@ -87,6 +94,16 @@ pub struct Filter {
 pub enum TypeSelection<'a> {
     Only(&'a [&'a str]),
     Except(&'a [&'a str]),
+}
+
+impl TypeSelection<'_> {
+    /// Whether it admits an event of type `type_`.
+    pub fn admits(self, type_: &str) -> bool {
+        match self {
+            TypeSelection::Only(types) => types.contains(&type_),
+            TypeSelection::Except(types) => !types.contains(&type_),
+        }
+    }
 }
 
 /// The metadata key under which an event carries its GROUP (spec 101): the identity of the batch
@@ -1273,8 +1290,41 @@ mod record_id_tests {
 }
 
 #[cfg(test)]
-mod expected_revision_tests {
-    use super::{ExpectedRevision, NO_STREAM};
+mod admits_tests {
+    use super::{ExpectedRevision, Filter, TypeSelection, NO_STREAM};
+
+    #[test]
+    fn a_filter_admits_the_streams_its_prefix_begins_and_every_one_without_a_prefix() {
+        for (prefix, stream, admitted) in [
+            (None, "run", true),
+            (None, "", true),
+            (Some(""), "run", true),
+            (Some("run"), "run", true),
+            (Some("run"), "runner", true),
+            (Some("run"), "ru", false),
+            (Some("run"), "a-run", false),
+        ] {
+            let filter = Filter {
+                stream_prefix: prefix.map(String::from),
+            };
+            assert_eq!(filter.admits(stream), admitted, "{prefix:?} {stream:?}");
+        }
+    }
+
+    #[test]
+    fn a_selection_admits_the_types_it_names_or_every_other() {
+        // (the types named, a type, whether one that names them alone admits it)
+        for (named, type_, among) in [
+            (&["A", "B"][..], "A", true),
+            (&["A", "B"], "B", true),
+            (&["A", "B"], "AB", false),
+            (&[], "A", false),
+        ] {
+            let case = format!("{type_} of {named:?}");
+            assert_eq!(TypeSelection::Only(named).admits(type_), among, "{case}");
+            assert_eq!(TypeSelection::Except(named).admits(type_), !among, "{case}");
+        }
+    }
 
     #[test]
     fn an_expectation_admits_exactly_the_last_revisions_it_names() {

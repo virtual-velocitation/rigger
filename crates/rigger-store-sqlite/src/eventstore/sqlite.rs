@@ -256,11 +256,13 @@ pub fn is_the_logs_archive(log: &str, archive: &str) -> Result<bool, (PairFile, 
     let of_archive = |e| (PairFile::Archive, be(e));
     let of_log = |e| (PairFile::Log, be(e));
     let archived = open_read_only(archive).map_err(of_archive)?;
-    let has = |table| holds(&archived, table).map_err(|e| (PairFile::Archive, e));
-    let records = match (has("sealed")?, has("events")?) {
-        (true, _) => "sealed",
-        (false, true) => "events",
-        (false, false) => return Ok(true),
+    let unread = |e| (PairFile::Archive, e);
+    let records = if blocks::is_sealed(&archived).map_err(unread)? {
+        blocks::SEALED
+    } else if holds(&archived, "events").map_err(unread)? {
+        "events"
+    } else {
+        return Ok(true);
     };
     let newest = format!("SELECT MAX(position) FROM {records}");
     let newest: Option<i64> = archived
@@ -309,7 +311,7 @@ pub fn open_archive(path: &str, run: Option<&str>) -> Result<Box<dyn EventStore>
 
 /// Whether the archive `archive` holds a row for each record, as one from before the blocks does.
 fn a_row_each(archive: &Connection) -> Result<bool, Error> {
-    Ok(holds(archive, "events")? && !holds(archive, "blocks")?)
+    Ok(holds(archive, "events")? && !blocks::is_sealed(archive)?)
 }
 
 /// Whether more of `conn`'s file is free than used.
@@ -933,8 +935,8 @@ fn delete_sealed(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(be)?;
     let sql = format!(
-        "DELETE FROM main.events WHERE {due_rows} AND EXISTS (SELECT 1 FROM archive.sealed a \
-         WHERE a.position = events.position AND a.id = events.id)"
+        "DELETE FROM main.events WHERE {due_rows} AND {}",
+        blocks::sealed_at("archive", "events.position", "events.id")
     );
     let moved = delete.execute(&sql, params![scoped, ended]).map_err(be)?;
     delete.commit().map_err(be)?;

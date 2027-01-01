@@ -927,10 +927,9 @@ impl EventStore for HandBuiltLog {
         filter: &Filter,
         max: usize,
     ) -> Result<Vec<Event>, Error> {
-        let prefix = filter.stream_prefix.as_deref().unwrap_or_default();
         // A page from 0 opens with the log's first event, which a server may hold at position 0.
         let past = (self.events.iter()).filter(|e| from == 0 || e.position > from);
-        let named = past.filter(|e| e.stream.starts_with(prefix));
+        let named = past.filter(|e| filter.admits(&e.stream));
         Ok(named.take(max).cloned().collect())
     }
     fn log_head(&self) -> Result<Option<Position>, Error> {
@@ -957,10 +956,7 @@ impl EventStore for HandBuiltLog {
             .of(stream)
             .iter()
             .filter(|e| e.revision >= from)
-            .filter(|e| match selection {
-                TypeSelection::Only(types) => types.contains(&e.type_.as_str()),
-                TypeSelection::Except(types) => !types.contains(&e.type_.as_str()),
-            })
+            .filter(|e| selection.admits(&e.type_))
             .cloned()
             .collect())
     }

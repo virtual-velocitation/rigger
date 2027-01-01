@@ -291,12 +291,7 @@ fn envelope(custom_metadata: &[u8]) -> Envelope {
 /// system stream's record nor a system (`$`) record - a group stream's links among them - and only
 /// a record of a stream the filter's prefix admits.
 fn delivered(stream: &str, event_type: &str, filter: &Filter) -> bool {
-    !stream.starts_with('$')
-        && !event_type.starts_with('$')
-        && filter
-            .stream_prefix
-            .as_ref()
-            .is_none_or(|p| stream.starts_with(p.as_str()))
+    !stream.starts_with('$') && !event_type.starts_with('$') && filter.admits(stream)
 }
 
 /// Convert a recorded event, skipping every record [`delivered`] refuses. Data stored as a frame is

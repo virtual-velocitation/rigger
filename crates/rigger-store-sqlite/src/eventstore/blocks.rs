@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS sealed (
 CREATE VIEW IF NOT EXISTS events AS SELECT * FROM \"a newer rigger sealed this file\";
 ";
 
+/// The table of the position and id of each sealed record.
+pub(super) const SEALED: &str = "sealed";
+
+/// Whether `archive` is a sealed file: one that holds the [`TABLES`], which one commit makes together.
+pub(super) fn is_sealed(archive: &Connection) -> Result<bool, Error> {
+    holds(archive, "blocks")
+}
+
+/// The SQL of whether the record `id` is sealed at `position` in the sealed file attached as `file`, both
+/// of them SQL themselves: what says that the log's row there is the sealed record and no other.
+pub(super) fn sealed_at(file: &str, position: &str, id: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM {file}.{SEALED} s WHERE s.position = {position} AND s.id = {id})"
+    )
+}
+
 /// Every type there is.
 const ALL: TypeSelection = TypeSelection::Except(&[]);
 
@@ -95,7 +111,7 @@ impl Block {
     /// Whether it may hold a record [`read`] hands over for `run` and `types`.
     pub fn may_hold(&self, run: Option<&str>, types: TypeSelection) -> bool {
         self.runs.iter().any(|named| may_be_of(named, run))
-            && self.types.iter().any(|type_| admits(types, type_))
+            && self.types.iter().any(|type_| types.admits(type_))
     }
 
     /// Whether it is a block of starts.
@@ -115,17 +131,11 @@ fn named_run(record: &Event) -> &str {
 }
 
 /// Whether a record that names the run `named` may be of `run`, any run where that is `None`. One that
-/// names none may be the project's own or of the run it stands in, which its place in the log says and
-/// no block does: who asked for a run tells them apart.
+/// names none is the project's own where it names its clone, and else of the run it stands in
+/// ([`run_of_each`](rigger_domain::run::live::run_of_each)), which no block says: it may be of any, and
+/// who asked for a run tells them apart.
 fn may_be_of(named: &str, run: Option<&str>) -> bool {
     run.is_none_or(|run| named.is_empty() || named == run)
-}
-
-fn admits(types: TypeSelection, type_: &str) -> bool {
-    match types {
-        TypeSelection::Only(types) => types.contains(&type_),
-        TypeSelection::Except(types) => !types.contains(&type_),
-    }
 }
 
 /// Seal `rows`, handed in log order, into the blocks of the file `archive` writes to, making the tables
@@ -157,8 +167,8 @@ pub fn seal(
         let sql = "INSERT OR IGNORE INTO sealed (position, id) VALUES (?1, ?2)";
         let place = params![row.position, row.id];
         if archive.execute(sql, place).map_err(be)? == 0 {
-            let sql = "SELECT id = ?2 FROM sealed WHERE position = ?1";
-            if archive.query_row(sql, place, |r| r.get(0)).map_err(be)? {
+            let sql = format!("SELECT {}", sealed_at("main", "?1", "?2"));
+            if archive.query_row(&sql, place, |r| r.get(0)).map_err(be)? {
                 still_holds(archive, &mut standing, &row)?;
             }
             continue;
@@ -320,7 +330,7 @@ impl<'a> Filling<'a> {
 /// block; none where the file holds no table of them, as one does whose first sealing stopped. One of a
 /// format this rigger does not know is refused: what its entry says cannot be trusted either.
 pub fn blocks(archive: &Connection) -> Result<Vec<Block>, Error> {
-    if !holds(archive, "blocks")? {
+    if !is_sealed(archive)? {
         return Ok(Vec::new());
     }
     let sql = "SELECT id, format, runs, types, first, last, records, bytes_before, bytes_after
@@ -375,9 +385,10 @@ pub fn records(archive: &Connection, block: &Block) -> Result<Vec<Event>, Error>
     Ok(records)
 }
 
-/// The sealed records of `run`, and those that name none, or of every run where that is `None`, of
-/// `types`, in log order. It opens the blocks that may hold one ([`Block::may_hold`]) and no other, all
-/// as one state of the file, which the transaction `archive` is in holds.
+/// The sealed records of `run`, and those that name none, which may be of another run or of none
+/// ([`may_be_of`]), or of every run where that is `None`, of `types`, in log order. It opens the blocks
+/// that may hold one ([`Block::may_hold`]) and no other, all as one state of the file, which the
+/// transaction `archive` is in holds.
 pub fn read(
     archive: &Connection,
     run: Option<&str>,
@@ -387,7 +398,7 @@ pub fn read(
     for block in blocks(archive)? {
         if block.may_hold(run, types) {
             let held = records(archive, &block)?.into_iter();
-            read.extend(held.filter(|e| may_be_of(named_run(e), run) && admits(types, &e.type_)));
+            read.extend(held.filter(|e| may_be_of(named_run(e), run) && types.admits(&e.type_)));
         }
     }
     read.sort_by_key(|record| record.position);
@@ -445,11 +456,6 @@ fn takes_no_more<T>() -> Result<T, Error> {
     Err(be("a sealed archive takes no more records"))
 }
 
-/// Whether `filter` admits the stream `stream`.
-fn in_filter(filter: &Filter, stream: &str) -> bool {
-    (filter.stream_prefix.as_ref()).is_none_or(|prefix| stream.starts_with(prefix))
-}
-
 /// `events`, which are in their forward order, in the order `dir` reads them.
 fn directed(mut events: Vec<Event>, dir: Direction) -> Vec<Event> {
     if matches!(dir, Direction::Backward) {
@@ -481,7 +487,7 @@ impl EventStore for Sealed {
         dir: Direction,
         filter: &Filter,
     ) -> Result<Vec<Event>, Error> {
-        let mut events = self.read(ALL, |stream| in_filter(filter, stream))?;
+        let mut events = self.read(ALL, |stream| filter.admits(stream))?;
         events.retain(|event| event.position > from);
         Ok(directed(events, dir))
     }
@@ -506,7 +512,7 @@ impl EventStore for Sealed {
             let Some(event) = walk.next(&archive)? else {
                 break;
             };
-            if may_be_of(named_run(&event), run) && in_filter(filter, &event.stream) {
+            if may_be_of(named_run(&event), run) && filter.admits(&event.stream) {
                 page.push(event);
             }
         }
@@ -1003,8 +1009,8 @@ mod tests {
 
     /// A read opens the blocks their entries say may hold what it asks for, and no other: with every
     /// other block damaged it answers, and with one of them damaged it is refused, naming the block. A
-    /// block that holds a record naming no run is among those of every run, since only the record's
-    /// place in the log says whose it is.
+    /// block that holds a record naming no run is among those of every run, since no block says whose
+    /// that record is.
     #[test]
     fn a_read_opens_the_blocks_it_picks_by_run_and_type_alone() {
         let records = [
