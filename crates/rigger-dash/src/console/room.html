@@ -83,9 +83,21 @@ view("room", function (page) {
     return ["meeting"].concat(spec.split("/"));
   }
 
-  // Make the element `a` the link to the message at the place `at` of the meeting on `spec`.
+  // Each message of the meeting drawn, by its place.
+  var messages = new Map();
+
+  // Make the element `a`, drawn with the meeting on `spec`, the link to its message at the place `at`. The
+  // click itself goes there: where the address names that message already it does not change, so nothing
+  // is drawn anew.
   function leadToMessage(a, at, spec) {
+    a.addEventListener("click", function () {
+      bringIntoView(messages.get(String(at)));
+    });
     return links.lead(a, ["message", String(at)].concat(spec.split("/")));
+  }
+
+  function bringIntoView(message) {
+    message.scrollIntoView({ block: "center" });
   }
 
   var room = page.asker(
@@ -140,15 +152,16 @@ view("room", function (page) {
         return decided(entry, meeting.spec);
       })
     );
-    var found = null;
+    messages.clear();
     put(
       "roomTranscript",
       entries.map(function (entry) {
         var li = drawn(entry, meeting.spec);
-        if (isMessage(entry) && String(entry.at) === asked.at) found = li;
+        if (isMessage(entry)) messages.set(String(entry.at), li);
         return li;
       })
     );
+    var found = messages.get(asked.at);
     var said = "";
     if (asked.strays) said = "This address names no meeting and no message.";
     else if (!meeting) said = "No meeting on " + asked.spec + " is on record.";
@@ -156,7 +169,7 @@ view("room", function (page) {
     page.sayAt("roomSaid", said);
     if (found) {
       found.setAttribute("aria-current", "true");
-      found.scrollIntoView({ block: "center" });
+      bringIntoView(found);
     }
     if (!asked.spec && !asked.strays) name(meeting.spec);
   }
