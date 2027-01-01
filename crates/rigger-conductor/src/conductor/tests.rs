@@ -19113,7 +19113,7 @@ fn the_round_two_review_prompt_carries_the_prior_required_list_and_the_delta_bas
             prompts[0]
         );
         for needle in [
-            format!("..{base}, read when this round started"),
+            format!("..{base}; {base} is the commit the gate evidence names"),
             "A feature.rs (+1 -0)".into(),
             format!("{feature_hunk}\n"),
             "+work\n".into(),
@@ -38758,7 +38758,9 @@ fn a_frontier_pass_is_acted_on_only_when_its_mac_verifies_under_the_live_key_or_
 /// A RECORDED PASS NEVER JUDGES ANOTHER TREE: GIVEN a recorded verdict, WHEN the replay
 /// re-reaches its gate on a commit, THEN a red or a settled pass is acted on as recorded, a
 /// live-signed pass is acted on only when it gated that same commit (or either side gated no
-/// tree), and any other pass re-runs under the next re-verify key with evidence naming why.
+/// tree), and any other pass re-runs under the next re-verify key with evidence naming why. Any of
+/// them from before the unit's builder last changed it in its meeting (spec 234) re-runs so too, with
+/// no such reason.
 #[test]
 fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
     struct Case {
@@ -38768,6 +38770,8 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
         settled: bool,
         recorded: &'static str,
         now: &'static str,
+        /// Where the unit's builder last changed it in its meeting, the verdict standing at 7.
+        changed_at: Position,
         /// `None` when the verdict is acted on, else the text the re-run's reason holds.
         rerun: Option<&'static str>,
     }
@@ -38779,6 +38783,7 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: false,
             recorded: "aaa",
             now: "aaa",
+            changed_at: 0,
             rerun: None,
         },
         Case {
@@ -38788,6 +38793,7 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: false,
             recorded: "aaa",
             now: "bbb",
+            changed_at: 0,
             rerun: Some("(it gated commit aaa, and the gate runs on bbb now)"),
         },
         Case {
@@ -38797,6 +38803,7 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: false,
             recorded: "",
             now: "bbb",
+            changed_at: 0,
             rerun: None,
         },
         Case {
@@ -38806,6 +38813,7 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: false,
             recorded: "aaa",
             now: "aaa",
+            changed_at: 0,
             rerun: Some("re-run: unverified recorded pass at log position 7; "),
         },
         Case {
@@ -38815,6 +38823,7 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: true,
             recorded: "aaa",
             now: "bbb",
+            changed_at: 0,
             rerun: None,
         },
         Case {
@@ -38824,6 +38833,37 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
             settled: false,
             recorded: "aaa",
             now: "bbb",
+            changed_at: 0,
+            rerun: None,
+        },
+        Case {
+            why: "a red from before the builder's last change",
+            pass: false,
+            verified: false,
+            settled: false,
+            recorded: "aaa",
+            now: "bbb",
+            changed_at: 8,
+            rerun: Some(""),
+        },
+        Case {
+            why: "a settled pass from before the builder's last change",
+            pass: true,
+            verified: true,
+            settled: true,
+            recorded: "aaa",
+            now: "bbb",
+            changed_at: 8,
+            rerun: Some(""),
+        },
+        Case {
+            why: "a red from no earlier than the builder's last change",
+            pass: false,
+            verified: false,
+            settled: false,
+            recorded: "bbb",
+            now: "bbb",
+            changed_at: 7,
             rerun: None,
         },
     ];
@@ -38848,11 +38888,15 @@ fn a_live_signed_pass_on_another_commit_re_runs_and_names_both_commits() {
         if case.settled {
             ctx.settled.lock().unwrap().insert(7);
         }
-        match (ctx.recorded_verdict(key, case.now), case.rerun) {
+        match (
+            ctx.recorded_verdict(key, case.now, case.changed_at),
+            case.rerun,
+        ) {
             (Some(Recorded::Act(v)), None) => assert_eq!(v.position, 7, "{}", case.why),
             (Some(Recorded::Rerun { key: rerun, why }), Some(text)) => {
                 assert_eq!(rerun, "u/gate:g~reverify1#0", "{}", case.why);
                 assert!(why.contains(text), "{}: the reason: {why}", case.why);
+                assert_eq!(why.is_empty(), text.is_empty(), "{}", case.why);
             }
             (Some(Recorded::Act(_)), Some(_)) => panic!("{}: acted on, not re-run", case.why),
             (Some(Recorded::Rerun { why, .. }), None) => {
@@ -60224,7 +60268,9 @@ impl Conferred {
             .position(|e| ended(e).as_deref() == Some(id));
         let since = &self.events[at.expect("the turn ended") + 1..];
         let until = since.iter().take_while(|e| ended(e).is_none());
-        let told = until.filter_map(|e| match e.type_.as_str() {
+        // The record that the verdicts of a run of gates are settled is no gate's.
+        let told = until.filter(|e| !is_settle_record(e));
+        let told = told.filter_map(|e| match e.type_.as_str() {
             contextgraph::TYPE_GATE_VERDICT => Some(format!(
                 "ran {}",
                 e.decode::<GateVerdictData>().unwrap().gate

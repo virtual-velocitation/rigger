@@ -514,11 +514,10 @@ pub const REVIEW_CLOSING_ACCOUNT: &str =
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
      something its reader would want to know, that is a finding.\n";
 
-/// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
-/// from git when the round started.
-pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}, read when \
-     this round started; {head} is the commit the gate evidence names and the one an approve \
-     lands.\n";
+/// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, or what a
+/// piece's builder changed of it in its meeting (spec 234), read from git as it is given.
+pub const REVIEW_PACKET_HEADER: &str = "\n\nREVIEW PACKET: git diff {base}..{head}; {head} is the \
+     commit the gate evidence names and the one an approve lands.\n";
 
 /// FRAMING: what stands for the packet's change, `{base}..{head}`, when git could not read it.
 pub const PACKET_UNREADABLE: &str = "The change could not be read here - read it with git diff \

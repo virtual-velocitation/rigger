@@ -211,8 +211,10 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
                 match mark["status"].as_str().unwrap_or_default() {
                     "green" => stood.built(),
                     // The checks an approve leads to start on one alone, and a review that renders
-                    // no verdict records no other sign of it.
-                    "reviewed" | STATUS_DOOR_CHECKS_START => stood.judge(true),
+                    // no verdict records no other sign of it, but that a lane's meeting settled.
+                    "reviewed" | STATUS_MEETING_SETTLED | STATUS_DOOR_CHECKS_START => {
+                        stood.judge(true)
+                    }
                     STATUS_INTEGRATE_MERGE_OUTCOME => {
                         let paths = mark["evidence"]["paths"].as_str();
                         conflict = paths.unwrap_or_default().to_string();
@@ -545,8 +547,25 @@ impl RunCtx<'_> {
         )
     }
 
+    /// Whether `st`'s unit is reviewed in a meeting (spec 234), at whichever tier. Where it is not, no
+    /// turn and no mark of one is looked for.
+    pub(super) fn meets(&self, st: &Stage) -> bool {
+        let panel = self.cfg.workflow.effective_review_panel(st);
+        panel.holds_a_meeting()
+    }
+
+    /// Whether the meeting on `st`'s unit at `attempt` is under way or over (spec 234): this run requested
+    /// a turn of it. The checks its review waited for were green then, and what its builder changes there
+    /// is checked there, so a stage entered again runs none of them anew.
+    pub(super) fn has_met(&self, st: &Stage, attempt: u32) -> Result<bool, Error> {
+        Ok(self.meets(st)
+            && self.requested(attempt, |id| {
+                spawn::turn_of(id).is_some() && spawn::unit_of(id) == Some(&*st.name)
+            })?)
+    }
+
     /// The events of `types` this run's log holds.
-    fn recorded(&self, types: &[&str]) -> Result<Vec<Event>, Error> {
+    pub(super) fn recorded(&self, types: &[&str]) -> Result<Vec<Event>, Error> {
         let types = [&[crate::run::TYPE_RUN_STARTED], types].concat();
         crate::run::read::read_current_run_typed(self.deps.store, STREAM, &types)
             .map_err(infra_fault)
@@ -609,8 +628,9 @@ impl RunCtx<'_> {
     /// Record the mark `status` of `unit` at `attempt`, once ([`mark_key`]), with what `said` adds to
     /// it: the start of a run of checks, before its first gate ([`STATUS_CHECKS_START`],
     /// [`STATUS_DOOR_CHECKS_START`]), its landing's start and end ([`STATUS_LANDING_START`],
-    /// [`STATUS_LANDING_OVER`]), that it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), or that
-    /// it goes on with an answer ([`ledger::STATUS_ANSWERED`]).
+    /// [`STATUS_LANDING_OVER`]), that it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), that
+    /// it goes on with an answer ([`ledger::STATUS_ANSWERED`]), or that a lane's meeting settled
+    /// ([`STATUS_MEETING_SETTLED`]).
     pub(super) fn mark(
         &self,
         unit: &str,

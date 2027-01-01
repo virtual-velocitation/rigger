@@ -35,8 +35,8 @@ use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, is_builder, recorded_lenient, spawn_role, unit_of, META_SPEC_WINNER,
-    ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    attempt_of, is_builder, recorded_lenient, spawn_id, spawn_role, turn_of, unit_of,
+    META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
@@ -273,21 +273,28 @@ struct Told<'e, T> {
     account: T,
 }
 
-/// The newest account the session `spawn` recorded, of those `told` reads.
+/// The newest account the session `spawn` recorded, of those `told` reads, or that its seat recorded in a
+/// turn of the meeting on what it built ([`turn_of`]), where a change can make the one before untrue.
 fn newest_of<'e, T>(
     events: &'e [Event],
     spawn: &str,
     told: impl Fn(&Event) -> Option<T>,
 ) -> Option<Told<'e, T>> {
+    let is_turn = |by: &str| {
+        let seat = unit_of(by).map(|unit| spawn_id(unit, spawn_role(by), attempt_of(by)));
+        turn_of(by).is_some() && seat.as_deref() == Some(spawn)
+    };
+    let is_own = |by: &&str| *by == spawn || is_turn(by);
     let own = |(at, event): (usize, &'e Event)| {
-        let by = stamp(event).filter(|by| *by == spawn)?;
+        let by = stamp(event).filter(is_own)?;
         told(event).map(|account| Told { by, at, account })
     };
     events.iter().enumerate().rev().find_map(own)
 }
 
-/// The account of its piece the session `spawn` recorded for its own hand-back, its newest: another
-/// session's, an earlier attempt's or an earlier try's of the same attempt among them, is not it.
+/// The account of its piece the session `spawn` recorded for its own hand-back, or told again in the
+/// meeting on that piece, its newest: another session's, an earlier attempt's or an earlier try's of the
+/// same attempt among them, is not it.
 pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
     newest_of(events, spawn, told).map(|of| of.account)
 }

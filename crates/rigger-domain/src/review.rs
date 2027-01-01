@@ -22,10 +22,11 @@ use crate::glob::glob_matches;
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
-    fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS, ROOM_FRAMING,
-    ROOM_NEXT, ROOM_NO_REQUEST, ROOM_RECORD, ROOM_REQUESTS, ROOM_TURN, SEAT_CHANGED, SEAT_CONTRACT,
-    SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN, SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET,
-    SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER, SEAT_SPEC, SEAT_TURN,
+    fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CHANGED, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS,
+    ROOM_FRAMING, ROOM_NEXT, ROOM_NO_REQUEST, ROOM_RECORD, ROOM_RED, ROOM_RED_ROW, ROOM_REQUESTS,
+    ROOM_TURN, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN,
+    SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER,
+    SEAT_SPEC, SEAT_TURN,
 };
 use crate::questions::{self, is_about, made_at_a_terminal, said, Asked};
 use crate::reply::unbroken;
@@ -685,8 +686,15 @@ impl<'a> OnText<'a> {
         })
     }
 
+    /// Whether `seat` has had [`ASKS_BETWEEN_DECISIONS`] turns started since the count began.
+    fn is_out_of_asks(&self, seat: &str) -> bool {
+        let turns = self.turns.iter().filter(|turn| turn.seat == seat);
+        let counted = turns.filter(|turn| self.counted_from.is_none_or(|at| turn.started > at));
+        counted.count() >= ASKS_BETWEEN_DECISIONS
+    }
+
     /// WHO IS ASKED NEXT, in seat order, `speaking` the seats at work. None is asked while it speaks, nor
-    /// once it has had [`ASKS_BETWEEN_DECISIONS`] turns started since the count began. A seat with no
+    /// once it is out of asks ([`Self::is_out_of_asks`]). A seat with no
     /// turn, or with something it was not given that brings it back, is asked for a turn. When no seat
     /// speaks and none is left to be asked for one, the room is quiet: a seat that answers the others
     /// ([`Self::answers`]) is asked where a remark waits for it, and in a room with none each seat whose
@@ -696,17 +704,12 @@ impl<'a> OnText<'a> {
         if self.answers.is_some() && !speaking.is_empty() {
             return Vec::new();
         }
-        let is_out_of_asks = |seat: &str| {
-            let turns = self.turns.iter().filter(|turn| turn.seat == seat);
-            let counted = turns.filter(|turn| self.counted_from.is_none_or(|at| turn.started > at));
-            counted.count() >= ASKS_BETWEEN_DECISIONS
-        };
         let is_brought_back = |seat: &str, last: &Turn| {
             self.is_called(last, now)
                 || self.answers.is_none() && self.has_unheard(seat, Some(last), now)
         };
         let ask = |seat: &String| {
-            if speaking.contains(seat) || is_out_of_asks(seat) {
+            if speaking.contains(seat) || self.is_out_of_asks(seat) {
                 return None;
             }
             match self.last_turn(seat, now) {
@@ -725,7 +728,7 @@ impl<'a> OnText<'a> {
         asks.retain(|(_, ask)| is_quiet || *ask == Ask::Turn);
         let answers = self.answers.filter(|seat| {
             let is_waited_for = self.has_unheard(seat, self.last_turn(seat, now), now);
-            is_quiet && !is_out_of_asks(seat) && is_waited_for
+            is_quiet && !self.is_out_of_asks(seat) && is_waited_for
         });
         asks.extend(answers.map(|seat| (seat.to_string(), Ask::Turn)));
         asks
@@ -1309,6 +1312,19 @@ impl PieceMeeting<'_> {
         asked.map(|(seat, _)| seat).collect()
     }
 
+    /// Whether `seat` may be asked for another turn in this attempt: it has had fewer than
+    /// [`ASKS_BETWEEN_DECISIONS`].
+    pub fn has_asks_left(&self, seat: &str) -> bool {
+        !self.on_record().is_out_of_asks(seat)
+    }
+
+    /// Where the request of the last turn `seat` took stands, 0 where it has taken none: what is recorded
+    /// after it, the seat was not given.
+    pub fn asked_at(&self, seat: &str) -> Position {
+        let had = self.on_record().last_turn(seat, Position::MAX);
+        had.map_or(0, |last| last.started)
+    }
+
     /// Whether the meeting has settled: every reviewer's last word is that it has nothing to add, said
     /// when it had been given every remark and the builder's last answer.
     pub fn is_settled(&self) -> bool {
@@ -1339,7 +1355,7 @@ impl PieceMeeting<'_> {
         told.map(row).collect()
     }
 
-    /// What `seat` is told as a session of its is seated, after what its piece is: whose seat it is and
+    /// What `seat` is told as a session of its is seated, after what its piece is now: whose seat it is and
     /// who else sits here, how it speaks, the requests that stand or that none is on record, and every
     /// word said so far, its own among them.
     pub fn opening(&self, seat: &str) -> String {
@@ -1363,8 +1379,7 @@ impl PieceMeeting<'_> {
     /// What `seat`'s open session is given to ask it for its next turn: in one message, every word of
     /// another seat's it was not given when it was last asked, then what it is asked.
     pub fn asking(&self, seat: &str) -> String {
-        let had = self.on_record().last_turn(seat, Position::MAX);
-        let since = had.map_or(0, |last| last.started);
+        let since = self.asked_at(seat);
         let ungiven = |turn: &Turn| turn.seat != seat && turn.recorded > since;
         let given = listed(SEAT_GIVEN, self.rows(ungiven));
         if seat == ROLE_IMPLEMENTER {
@@ -1372,6 +1387,22 @@ impl PieceMeeting<'_> {
         } else {
             given + ROOM_NEXT + &fill(ROOM_FORMS, &ROOM_WORDS)
         }
+    }
+
+    /// What the builder is given ahead of all else when its last change turned gates red: what each of
+    /// them said, in `evidence`, and that it is the one to mend it.
+    pub fn red_gates(evidence: &[String]) -> String {
+        let row = |said: &String| fill(ROOM_RED_ROW, &[("said", &indented(said))]);
+        listed(ROOM_RED, evidence.iter().map(row))
+    }
+
+    /// What a reviewer's open session is given ahead of the builder's words when the builder has changed
+    /// the piece since that seat was last asked: `change`, the gates' verdicts on the new commit and what
+    /// it changes, and `account`, the piece's account where it was told again. Empty where neither is.
+    pub fn changed(change: &str, account: &str) -> String {
+        let told = [account.trim(), change.trim()];
+        let told = told.into_iter().filter(|told| !told.is_empty());
+        listed(ROOM_CHANGED, told.map(|told| format!("\n\n{told}")))
     }
 
     /// The whole conversation, as the decider is given it.
@@ -3596,6 +3627,36 @@ mod tests {
             list("ROOM_DECIDER", &[&of_a, &of_b, &of_adversary, &of_builder]),
             "the decider"
         );
+        let red = |said: &str| filled("ROOM_RED_ROW", &[("said", said)]);
+        let evidence = ["test: FAIL\nerror: off\n- lint: PASS\n", "lint: FAIL"].map(String::from);
+        let rows = [
+            red("test: FAIL\n  error: off\n  - lint: PASS"),
+            red("lint: FAIL"),
+        ];
+        assert_eq!(
+            PieceMeeting::red_gates(&evidence),
+            list("ROOM_RED", &[&rows[0], &rows[1]]),
+            "the gates a change turned red, ahead of what the builder is asked"
+        );
+        // (the change, the account told again, what a reviewer is given ahead of the others' words)
+        for (change, account, told) in [
+            ("\n\nthe change\n", "", vec!["the change"]),
+            ("", "\n\nthe account\n", vec!["the account"]),
+            (
+                "the change",
+                "the account",
+                vec!["the account", "the change"],
+            ),
+            ("", "", vec![]),
+        ] {
+            let told = told.iter().map(|told| format!("\n\n{told}"));
+            let told: Vec<String> = told.collect();
+            let given = match told.is_empty() {
+                true => String::new(),
+                false => list("ROOM_CHANGED", &told.iter().collect::<Vec<_>>()),
+            };
+            assert_eq!(PieceMeeting::changed(change, account), given, "{told:?}");
+        }
     }
 
     /// WHO REVIEWS A PIECE IN ITS MEETING (spec 234): the agent of every lens step and every adversary

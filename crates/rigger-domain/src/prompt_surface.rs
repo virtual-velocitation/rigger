@@ -203,8 +203,10 @@ pub const ROOM_CONTRACT: &str = "Your first duty is to say whether the code as b
      verdict line in this meeting. Where the criterion itself is wrong, raise that as a question \
      about the spec, with a claim that holds the piece, and never ask the builder to depart from \
      the criterion.\n\nYour session stays open for the whole meeting. Every reviewer speaks, then \
-     the builder answers every point, then every reviewer is given the others' words and that \
-     answer and speaks again. Your final message of each turn is that turn: it is kept as you \
+     the builder answers every point, and may change the code to do it, then every reviewer is \
+     given the others' words, that answer, what it changed and the gates' verdicts on the change, \
+     every one of them green, and speaks again. The builder alone changes the piece: what you leave \
+     in its tree is put back. Your final message of each turn is that turn: it is kept as you \
      write it, and the others read it. ";
 
 /// CONTRACT: the three things a reviewer's turn says in a piece's meeting (spec 234), which every
@@ -219,17 +221,21 @@ pub const ROOM_FORMS: &str = "A turn is one of three things, told apart by its w
      heard the builder's answer, and for a fault in a piece that has already landed. Anything else \
      is a remark, which the builder answers.\n\n";
 
-/// CONTRACT: how the builder answers in the meeting on its piece (spec 234): in words, the tree left as
-/// it is, since the binary puts back an edit made there. Its final message is its answer and owes no
-/// hand-over line.
+/// CONTRACT: how the builder answers in the meeting on its piece (spec 234): by changing the code or by
+/// saying why it stands. The binary commits what the turn leaves in the tree and runs the piece's gates on
+/// it before it asks anybody, and a red one comes back to the builder ([`ROOM_RED`]). Its final message
+/// is its answer and owes no hand-over line.
 pub const ROOM_ANSWERS: &str = "You built this piece. Its reviewers raise their points here and you \
-     answer each of them, by name: say why the code stands, and where in the code or its tests that \
-     shows. Where a point is right, say so and what the code needs: its reviewer then holds it for \
-     the decider, whose reject brings the piece back to you to change. Answer in words and leave \
-     the tree as it is: an edit you leave there now is put back. Where the criterion itself is \
-     wrong, raise that as a question about the spec, and never depart from it.\n\nYour session stays \
-     open for the whole meeting. Your final message of each turn is your answer: it is kept as you \
-     write it, every reviewer is given it, and it owes no hand-over line.\n\n";
+     answer each of them, by name. Where a point is right, change the code now, with the test that \
+     shows it, and say what you changed. Where it is not, say why the code stands, and where in the \
+     code or its tests that shows. Where the criterion itself is wrong, raise that as a question \
+     about the spec, and never depart from it.\n\nWhat you leave in the tree as your turn ends is \
+     committed for you, and every gate of the piece runs on it at once. A gate that is red comes \
+     back to you here, before any reviewer is asked, for you to mend. Once all of them are green \
+     every reviewer is given the change and your words and speaks again. Where a change makes the \
+     account you recorded of this piece untrue, record it again before your turn ends.\n\nYour \
+     session stays open for the whole meeting. Your final message of each turn is your answer: it \
+     is kept as you write it, every reviewer is given it, and it owes no hand-over line.\n\n";
 
 /// FRAMING: what opens the requests that stand on the spec of the piece a meeting reviews (spec 234), a
 /// [`SEAT_REQUEST`] for each after it.
@@ -260,7 +266,25 @@ pub const ROOM_NEXT: &str =
 /// CONTRACT: what asks the builder's open session for its next answer (spec 234), as [`ROOM_ANSWERS`]
 /// told it to give one.
 pub const ROOM_ANSWER: &str =
-    "Answer each point you were given, in words, the tree left as it is.\n\n";
+    "Answer each point you were given: change the code, with the test that \
+     shows it, or say why it stands.\n\n";
+
+/// CONTRACT: what gives the builder the gates its last change turned red (spec 234), a [`ROOM_RED_ROW`]
+/// each after it, ahead of [`ROOM_ANSWER`] or, in a new session, of [`ROOM_FRAMING`].
+pub const ROOM_RED: &str = "These gates are red on what your last turn left in the tree. Mend it \
+     now: no reviewer is asked until every gate of the piece is green, and where you have no turn \
+     left to mend it in, the attempt fails on them.";
+
+/// FRAMING: one red gate after [`ROOM_RED`]: its name and what it said in `{said}`, each line of it
+/// after the first indented.
+pub const ROOM_RED_ROW: &str = "\n- {said}";
+
+/// FRAMING: what opens what the builder changed since a reviewer was last asked (spec 234), ahead of the
+/// words it was not given: the piece's account where the builder told it again, the gates' verdicts on
+/// the new commit and the change itself.
+pub const ROOM_CHANGED: &str =
+    "The builder has changed the piece since you last spoke. Judge it as \
+     it is now:";
 
 /// CONTRACT: what gives the decider the conversation of a meeting that did not settle (spec 234), a
 /// [`ROOM_TURN`] each after it, and says what its verdict is on.
@@ -989,6 +1013,9 @@ pub fn prompt_groups() -> &'static [Group] {
             ROOM_TURN,
             ROOM_NEXT,
             ROOM_ANSWER,
+            ROOM_RED,
+            ROOM_RED_ROW,
+            ROOM_CHANGED,
             ROOM_DECIDER,
         ],
         "obligations::refuse_emit" => [

@@ -316,6 +316,10 @@ use crate::ledger::STATUS_REVIEW_TIER;
 /// it. Like [`STATUS_ADOPTION_RECORDED`] this is deliberately NOT a [`ledger::Status`]
 /// variant, so `Status::parse` returns `None` and both the ledger and metrics folds
 /// ignore it - the mark exists purely as log-derived ground truth for this one read.
+///
+/// In a unit's meeting (spec 234) each turn of its builder's records one more
+/// ([`turn_mark_key`]), once every gate is green on what the turn left: from then on that commit is
+/// the one the round judges, so the attempt's LAST mark is the round's baseline.
 const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 
 /// The `UnitStatus.status` token of the mark a lane records before the first gate of an
@@ -323,7 +327,17 @@ const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 /// stopped before any of them gave a verdict tells they were under way
 /// ([`RunCtx::attempt_gates_started`]). Like [`STATUS_REVIEW_ROUND_START`] it is deliberately NOT
 /// a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
+///
+/// Each change the builder makes in the unit's meeting (spec 234) records one more before the gates
+/// run on it ([`turn_mark_key`]), with its attempt and its commit, which the lane's own carries
+/// neither of: no verdict from before it answers for a commit after it ([`RunCtx::changed_at`]).
 const STATUS_CHECKS_START: &str = "checks-start";
+
+/// The `UnitStatus.status` token of the mark that a speculation lane's meeting settled (spec 234),
+/// which approves its work with no adjudicator's verdict on record: the lane's `reviewed` waits until it
+/// wins, and a lane brought back before that reads here that it was approved ([`RunCtx::stood`]). Like
+/// [`STATUS_REVIEW_ROUND_START`] no fold of the ledger or the metrics reads it.
+const STATUS_MEETING_SETTLED: &str = "meeting-settled";
 
 /// The `UnitStatus` token of a SPAWN SESSION mark: spawn [`META_SPAWN`] of the unit, at the
 /// mark's `attempt` and in its `dir`, ran as the Claude Code session [`META_SESSION_ID`] names (continuing
@@ -366,9 +380,17 @@ fn review_round_start_key(unit: &str, attempt: u32) -> String {
 
 /// The replay key of the mark `status` that `unit` records once at `attempt`: the start of its
 /// checks ([`STATUS_CHECKS_START`], [`STATUS_DOOR_CHECKS_START`]), its landing's start and end, that
-/// it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), or that it goes on at `attempt` with an answer ([`ledger::STATUS_ANSWERED`]).
+/// it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), that it goes on at `attempt` with an answer
+/// ([`ledger::STATUS_ANSWERED`]), or that its meeting settled ([`STATUS_MEETING_SETTLED`]).
 fn mark_key(unit: &str, status: &str, attempt: u32) -> String {
     format!("{unit}/{status}#{attempt}")
+}
+
+/// The replay key of the mark `status` recorded of what the `turn`-th turn of `unit`'s builder left in
+/// the unit's meeting at `attempt` (spec 234): that the gates started on it ([`STATUS_CHECKS_START`]),
+/// or that they are green and the round judges it ([`STATUS_REVIEW_ROUND_START`]).
+fn turn_mark_key(unit: &str, status: &str, attempt: u32, turn: u32) -> String {
+    spawn::spawn_turn_id(unit, status, attempt, turn)
 }
 
 /// The replay key of the `green` status `unit`'s builder handing its work over at `attempt`
@@ -1401,17 +1423,15 @@ fn gate_evidence_block(events: &[Event], unit: &str, commit: &str) -> String {
 /// earlier red reading `passed`: the prior attempt's red does not carry over. Within an attempt
 /// the LATEST infra rerun ordinal (`~retry{n}`, F3) is the gate run in force the same way: the
 /// red an infrastructure fault left at ordinal 0 does not outlive the green its rerun recorded.
-/// Within one gate key the latest verdict by log position wins (the same last-write-wins the
-/// replay cache reads).
+/// Within one gate run each gate's latest verdict by log position wins, whether under its own key (the
+/// same last-write-wins the replay cache reads) or a re-verify of it, as a commit made in the unit's
+/// meeting is checked under (spec 234).
 pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
-    // Fold this unit's gate-run verdicts into a per-(attempt, rerun ordinal), per-gate-key map in
-    // ONE pass over events. Keying the inner map by the full gate-run key keeps distinct gates
-    // distinct while letting a re-emit of the SAME key overwrite (last-write-wins by log
+    // Fold this unit's gate-run verdicts into a per-(attempt, rerun ordinal), per-gate map in
+    // ONE pass over events. Keying the inner map by the gate keeps distinct gates
+    // distinct while letting a later verdict of the SAME gate overwrite (last-write-wins by log
     // position); the outer `BTreeMap` keeps the gate runs ordered so the latest is `next_back`.
-    let mut by_attempt: std::collections::BTreeMap<
-        (u32, u32),
-        std::collections::BTreeMap<&str, bool>,
-    > = std::collections::BTreeMap::new();
+    let mut by_attempt: BTreeMap<(u32, u32), BTreeMap<String, bool>> = BTreeMap::new();
     for (_, key, v) in unit_gate_runs(events, unit, unit_of_gate_key) {
         let Some(attempt) = gate_key_attempt(key) else {
             continue;
@@ -1419,7 +1439,7 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
         by_attempt
             .entry((attempt, spawn::retry_of(key)))
             .or_default()
-            .insert(key, v.pass);
+            .insert(v.gate, v.pass);
     }
     // The latest gate run's outcome is the AND across its gates: any failing gate => `Some(false)`.
     let (_, latest) = by_attempt.iter().next_back()?;
@@ -1503,7 +1523,8 @@ fn gate_line(gate: &str, found: &str) -> String {
 /// - [`GateSelection::Exhaustive`] is the INTEGRATE step: the FULL gate library runs, so
 ///   "done" is asserted against the exhaustive suite (R6). Nothing is skipped. Cheap via
 ///   unit-1's content cache - the gates the inner loop already ran replay from the log,
-///   so only the gates it SKIPPED actually run here.
+///   so only the gates it SKIPPED actually run here. It is each change the builder makes in the
+///   unit's meeting too (spec 234), which the radius it was built on does not bound.
 /// - [`GateSelection::PostMerge`] is the POST-MERGE re-gate (spec 12, unit 5): the FULL
 ///   library runs against the MERGED run-branch tree, keyed apart (`{unit}/postmerge-gate:`)
 ///   from the pre-merge `{unit}/gate:` verdict so it never REPLAYS the isolation green but
@@ -1647,7 +1668,8 @@ impl GateRatchet {
 }
 
 /// The outcome of a unit's review: whether the adjudicator approved, or the unit's meeting settled with
-/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none). On approval the reason is
+/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none), or the gates
+/// its meeting ended red on ([`Self::red`]). On approval the reason is
 /// folded into the unit's `reviewed` evidence (item 4); on a reject it is threaded
 /// into the next attempt's prompt (item 5).
 struct ReviewOutcome {
@@ -1687,12 +1709,16 @@ struct ReviewOutcome {
     /// Who settled the unit's meeting where it called no adjudicator (spec 234), as its `reviewed`
     /// evidence names them ([`unit_review_evidence`]). Empty for every other review.
     settled: String,
+    /// The gates that were red on the builder's last change in the unit's meeting, which it had no ask
+    /// left to mend (spec 234): the attempt fails on them, with no verdict rendered. `None` for every
+    /// other review.
+    red: Option<GateOutcome>,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice and nobody who
-    /// settled it.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice, nobody who settled it
+    /// and no red gate.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1703,6 +1729,7 @@ impl ReviewOutcome {
             required: Vec::new(),
             run_at: RunAtMap::default(),
             settled: String::new(),
+            red: None,
         }
     }
     fn approved(reason: String) -> Self {
@@ -2278,8 +2305,9 @@ enum Recorded {
     /// Act on the recorded verdict as recorded: a red, a pass a settle record cites, or a pass the
     /// live key verifies on the commit the gate would run on now.
     Act(RecordedVerdict),
-    /// The recorded pass proves nothing to this driver: run the gate again under `key`, the next
-    /// re-verify key, with evidence opening with `why`.
+    /// The recorded pass proves nothing to this driver, or the verdict, a red one too, is of a commit
+    /// the unit's builder has changed since in its meeting (spec 234): run the gate again under `key`,
+    /// the next re-verify key, with evidence opening with `why`, which is empty for the second.
     Rerun { key: String, why: String },
 }
 
@@ -2686,7 +2714,8 @@ impl PriorFailure {
 /// Commit unit `unit`'s worktree `wt` as the checkpoint of its attempt numbered `attempt`, which
 /// the message counts from 1: the commit an
 /// attempt's edits land in whether it reached its gates (§3.2: they measure exactly the
-/// committed artifact) or the emit guard refused a record it printed, so a failed attempt's
+/// committed artifact), left them in a turn of the unit's meeting (spec 234, [`RunCtx::review_unit`]),
+/// whose gates run on it too, or the emit guard refused a record it printed, so a failed attempt's
 /// `UnitFailed` carries that sha either way and an escalation's teardown keeps the edits on the
 /// unit's branch. A no-op on the worktree-less path (`None`). Never called for a producer, whose
 /// tree lands only the commits its agent makes.
@@ -2805,20 +2834,29 @@ fn unstamped_round_authors(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<
         .collect()
 }
 
-/// The seats asked for a turn in the meeting on `unit` at `attempt` (spec 234), by role token: a
-/// reviewer there says what it found in the meeting, which its adjudicator is given whole, and records no
-/// finding, so [`round_findings_block`] never calls it silent.
-fn seats_of_the_meeting(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<String> {
+/// The id of each turn `run` requested in the meeting on `unit` at `attempt` (spec 234), in log order.
+fn turns_of_the_meeting<'a>(
+    run: &'a [Event],
+    unit: &'a str,
+    attempt: u32,
+) -> impl Iterator<Item = String> + 'a {
     let requested = run
         .iter()
         .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED);
     let requested = requested.filter_map(Event::decode::<spawn::SpawnRequest>);
-    let of_it = requested.map(|request| request.id).filter(|id| {
+    requested.map(|request| request.id).filter(move |id| {
         spawn::turn_of(id).is_some()
             && spawn::unit_of(id) == Some(unit)
             && spawn::attempt_of(id) == attempt
-    });
-    of_it.map(|id| spawn::spawn_role(&id).to_string()).collect()
+    })
+}
+
+/// The seats asked for a turn in the meeting on `unit` at `attempt` (spec 234), by role token: a
+/// reviewer there says what it found in the meeting, which its adjudicator is given whole, and records no
+/// finding, so [`round_findings_block`] never calls it silent.
+fn seats_of_the_meeting(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<String> {
+    let turns = turns_of_the_meeting(run, unit, attempt);
+    turns.map(|id| spawn::spawn_role(&id).to_string()).collect()
 }
 
 /// The block a review spawn's task closes on over its round's `findings`: for a unit's
@@ -6114,10 +6152,13 @@ impl RunCtx<'_> {
                     //
                     // The checks of a piece a question holds are not started (spec 202), a run of
                     // them under way finishes whole, and one that passed is not made again for the
-                    // rerun of a review an outage cut short.
+                    // rerun of a review an outage cut short. Nor are those of a piece whose meeting
+                    // is under way (spec 234): they passed before it, and what its builder leaves in
+                    // the tree there is the meeting's to commit and check.
                     let gate_outcome = match self.go(&st.name, attempts, Step::Checks)? {
                         Go::Back => return self.hand_back(st, wt, attempts),
                         Go::Past => GateOutcome::green(),
+                        Go::On if self.has_met(st, attempts)? => GateOutcome::green(),
                         Go::On => {
                             checkpoint_attempt(wt, &st.name, attempts)?;
                             self.mark(&st.name, STATUS_CHECKS_START, attempts, json!({}))?;
@@ -6189,7 +6230,7 @@ impl RunCtx<'_> {
                                 st,
                                 dir,
                                 attempts,
-                                infra.ordinal,
+                                &mut infra,
                                 failed_before,
                                 false,
                                 &radius.safe,
@@ -6208,6 +6249,13 @@ impl RunCtx<'_> {
                             Err(crash) => {
                                 tier_crash = Some(crash);
                                 cause = CAUSE_INFRA_SPAWN.to_string();
+                            }
+                            // The builder's last change in the unit's meeting left gates red with no
+                            // ask left to mend it (spec 234): a gate failure, on which nobody ruled, so
+                            // the REQUIRED list stays open.
+                            Ok(ReviewOutcome { red: Some(red), .. }) => {
+                                cause = red.cause();
+                                next.gate_evidence = red.evidence;
                             }
                             Ok(mut review) => {
                                 // The round has ruled on the REQUIRED list: what stays open is what
@@ -6568,44 +6616,43 @@ impl RunCtx<'_> {
             // every speculation candidate's own `cargo` invocations land in its own lane's
             // per-unit cache, never a `target/` dir embedded in its own lane worktree.
             let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(&dir));
+            let opts = SpawnOpts {
+                system_prompt: self.build_system_prompt(&agent_def),
+                dir: dir.clone(),
+                isolation: true,
+                parallel: true,
+                blast_radius: blast_radius.clone(),
+                id: impl_id.clone(),
+                unit: st.name.clone(),
+                stage: st.name.clone(),
+                // The live work-line: the unit's criterion, so each speculation
+                // candidate narrates the WORK, not just `{unit}:{stage}` (spec 19a, c4).
+                title: st.coverage.trim().to_string(),
+                attempt,
+                run_id: self.run_id.clone(),
+                env: site.vars,
+                build_cache: site.cache,
+                // A speculation candidate is an implementer lane, never a review
+                // tier: no roster to render (spec 67, criterion 4).
+                reviews: Vec::new(),
+                // The headless host and the cli driver read these; the other
+                // drivers ignore them.
+                settings_json: String::new(),
+                resumed_from: String::new(),
+                resume_task: String::new(),
+                // The candidate's checkpoint commits its lane's tree onto the
+                // lane's branch once the session ends.
+                tree_duty: TreeDuty::Checkpoint {
+                    branch: wt.branch.clone(),
+                },
+                ..self.spawn_opts()
+            };
             let spawned = isolation_check
-                .and_then(|()| {
-                    self.deps.driver.spawn(
-                        &agent_def,
-                        &prompt,
-                        &SpawnOpts {
-                            system_prompt: self.build_system_prompt(&agent_def),
-                            dir: dir.clone(),
-                            isolation: true,
-                            parallel: true,
-                            blast_radius: blast_radius.clone(),
-                            id: impl_id.clone(),
-                            unit: st.name.clone(),
-                            stage: st.name.clone(),
-                            // The live work-line: the unit's criterion, so each speculation
-                            // candidate narrates the WORK, not just `{unit}:{stage}` (spec 19a, c4).
-                            title: st.coverage.trim().to_string(),
-                            attempt,
-                            run_id: self.run_id.clone(),
-                            env: site.vars,
-                            build_cache: site.cache,
-                            // A speculation candidate is an implementer lane, never a review
-                            // tier: no roster to render (spec 67, criterion 4).
-                            reviews: Vec::new(),
-                            // The headless host and the cli driver read these; the other
-                            // drivers ignore them.
-                            settings_json: String::new(),
-                            resumed_from: String::new(),
-                            resume_task: String::new(),
-                            // The candidate's checkpoint commits its lane's tree onto the
-                            // lane's branch once the session ends.
-                            tree_duty: TreeDuty::Checkpoint {
-                                branch: wt.branch.clone(),
-                            },
-                            ..self.spawn_opts()
-                        },
-                        &emit,
-                    )
+                .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit))
+                // The lane's meeting seats its builder on the session that built it (spec 234).
+                .and_then(|result| {
+                    self.record_session(&opts, &result)?;
+                    Ok(result)
                 })
                 // The SDET-author spawn (spec 33): author periphery tests into THIS candidate's
                 // worktree at the same build seam the single-lane path uses - AFTER the implementer
@@ -6657,9 +6704,10 @@ impl RunCtx<'_> {
                 // exactly the committed artifact. A commit git refuses loses the lane, and one
                 // git does not answer ends the drive ([`LaneError`]). A lane re-entered past its
                 // approve committed long ago, and its tree is its landing's, which an agent
-                // resolving a conflict may be working in.
+                // resolving a conflict may be working in; and what is in the tree of one whose meeting
+                // is under way is the meeting's to commit or put back (spec 234).
                 .and_then(|result| {
-                    if self.door_checks_started(&st.name, attempt) {
+                    if self.door_checks_started(&st.name, attempt) || self.has_met(st, attempt)? {
                         return Ok(result);
                     }
                     git_step(wt.commit_checkpoint(&format!(
@@ -6765,8 +6813,14 @@ impl RunCtx<'_> {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             self.mark(&st.name, STATUS_CHECKS_START, attempt, json!({}))?;
-            let gate_outcome =
-                self.run_gates(st, &dir, attempt, GateSelection::Narrowed(&blast_radius))?;
+            // A lane whose meeting is under way passed them before it, and what its builder changed
+            // there is checked there (spec 234).
+            let gate_outcome = match self.has_met(st, attempt)? {
+                true => GateOutcome::green(),
+                false => {
+                    self.run_gates(st, &dir, attempt, GateSelection::Narrowed(&blast_radius))?
+                }
+            };
             if !gate_outcome.pass {
                 lost.gates(gate_outcome.cause(), gate_outcome.evidence);
                 continue; // gate-red candidate loses; a later candidate may still win.
@@ -6792,19 +6846,41 @@ impl RunCtx<'_> {
             // loops, so every candidate's worktree already survives regardless. The signal
             // has no consumer to correct here.
             let lane_any_parked = std::sync::atomic::AtomicBool::new(false);
-            let review = self.review_unit(
-                st,
-                &dir,
-                attempt,
-                0,
-                false,
-                true,
-                &radius.safe,
-                &lane_any_parked,
-                Some(&candidates[i].wt),
-                // A candidate is a parallel first attempt: no REQUIRED list is open on it.
-                &[],
-            )?;
+            let mut infra = InfraRetries::default();
+            let review = {
+                // While its builder may change it, a `rigger gate <id>` request from the lane's tree may
+                // be answered (spec 234).
+                let _live = self.live_unit(&dir, &st.name);
+                self.review_unit(
+                    st,
+                    &dir,
+                    attempt,
+                    &mut infra,
+                    false,
+                    true,
+                    &radius.safe,
+                    &lane_any_parked,
+                    Some(&candidates[i].wt),
+                    // A candidate is a parallel first attempt: no REQUIRED list is open on it.
+                    &[],
+                )
+            };
+            let review = match review {
+                Ok(review) => review,
+                // Git refused to commit what the lane's builder left in its meeting (spec 234): the
+                // lane loses, its work kept, and the next is tried.
+                Err(e) if self.lane_error(&st.name, attempt, &e) == LaneError::Refused => {
+                    let wt = &candidates[i].wt;
+                    self.lane_refused(st, candidates[i].lane, wt, &e, &mut lost);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(red) = review.red {
+                // Its builder's last change in its meeting left gates red with no ask left to mend it.
+                lost.gates(red.cause(), red.evidence);
+                continue;
+            }
             // A candidate's review may name a PRIOR integrated unit as the real defect source
             // (spec 12, unit 4), independent of whether it approves this candidate: queue the
             // rollback exactly as the single-lane path does, so the reverse gear is not lost.
@@ -6845,7 +6921,8 @@ impl RunCtx<'_> {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
             self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempt, json!({}))?;
-            let full = self.run_gates(st, &dir, attempt, GateSelection::Exhaustive)?;
+            let full =
+                self.run_gates_at(st, &dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
             if !full.pass {
                 lost.gates(full.cause(), full.evidence);
                 continue; // even a full-suite-red candidate cannot land - try the next.
@@ -6873,7 +6950,7 @@ impl RunCtx<'_> {
                 let _ = worktree::drop_keeps(&self.deps.repo, lost.kept());
                 return self.end_unmerged(&st.name, attempt);
             }
-            let mut infra = InfraRetries::recorded(&run, &st.name, attempt);
+            let mut infra = InfraRetries::recorded(&self.read_current_run()?, &st.name, attempt);
             let integration = match self.land(
                 Some(&candidates[i].wt),
                 st,
@@ -9822,8 +9899,9 @@ const PACKET_ROWS_N: usize = 64;
 const PACKET_ROWS_BYTES: usize = 8 * 1024;
 
 /// THE REVIEW PACKET a review round's every step reads ([`ReviewPacket::block`]): the change from
-/// `base` to `head`, the round-start sha the round judges, read from git once when the round
-/// starts ([`RunCtx::review_packet`]), so no reviewer spends a read fetching it.
+/// `base` to `head`, the round-start sha the round judges, read from git when the round starts
+/// ([`RunCtx::review_packet`]), and in a meeting as each seat is given it and again once the builder
+/// changed the unit (spec 234), so no reviewer spends a read fetching it.
 struct ReviewPacket {
     /// Where the commits and the hunks start: the unit's fork point on a first round, the
     /// round-start sha of the round that sent the unit back on a later one.
@@ -11465,14 +11543,15 @@ fn unit_status_marks<'a>(
     })
 }
 
-/// The durable [`STATUS_REVIEW_ROUND_START`] sha [`RunCtx::review_round_start_sha`]
-/// stamped the FIRST time `review_unit` was entered for this EXACT `(unit, attempt)`, if
-/// any (spec 103, criterion 6, round 3). `None` when this exact `(unit, attempt)` was
-/// never stamped - the caller's own first-entry path handles that case by stamping fresh
-/// rather than calling this at all.
+/// The sha the review round of this EXACT `(unit, attempt)` judges, if its mark is on record: the one
+/// its LAST [`STATUS_REVIEW_ROUND_START`] mark carries, which [`RunCtx::review_round_start_sha`]
+/// stamped the FIRST time `review_unit` was entered there (spec 103, criterion 6, round 3), or the
+/// unit's builder's last change in its meeting that every gate is green on (spec 234). `None` when
+/// this exact `(unit, attempt)` was never stamped.
 fn recorded_review_round_start_sha(events: &[Event], unit: &str, attempt: u32) -> Option<String> {
-    review_round_starts(events, unit)
-        .find_map(|(stamped, sha, _)| (stamped == u64::from(attempt)).then_some(sha))
+    let starts = review_round_starts(events, unit);
+    let of_it = starts.filter(|(stamped, _, _)| *stamped == u64::from(attempt));
+    of_it.last().map(|(_, sha, _)| sha)
 }
 
 /// The session `role`'s latest spawn on `unit` at an attempt before `attempt` ran as, read
