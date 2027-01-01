@@ -1395,6 +1395,15 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              string in its own `.rigger/store.conn`, readable by you alone, and a `rigger setup` \
              there; one still on the old file is set to it by the same `rigger reset --onto`, which \
              finds nothing left to copy.",
+            "- On a server each agent's start (`SpawnRequested`, which holds its prompt) is stored \
+             compressed, and every read gives it as it was recorded; one recorded there by an \
+             older rigger stays as it was and reads the same. An older rigger cannot read a \
+             compressed start, and nothing on the record can stop it from trying, so update \
+             rigger in every clone that records on the server before any of them records there \
+             with this one, `rigger reset --onto` included. A clone left behind fails at such a \
+             start or acts as if it were not there: `rigger stats` misses times, a meeting reads \
+             as if its seats had not spoken, a run finds no request for a session, and a piece is \
+             taken for one no agent was started on when its worktree is judged.",
             "- The prunes compose: `rigger reset --runs --derived` sheds both store \
              accumulations in one pass. On a server record the two together are refused and \
              nothing is done: give `rigger reset --runs` without `--derived` there. `--onto` is \
