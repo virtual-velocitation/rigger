@@ -39,8 +39,8 @@ use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, is_builder, latest_results_lenient, spawn_id, spawn_role, turn_of, unit_of,
-    META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    attempt_of, is_builder, latest_results_lenient, recorded_lenient, retry_of, spawn_id,
+    spawn_role, turn_of, unit_of, META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
@@ -470,17 +470,18 @@ struct Told<'e, T> {
 }
 
 /// The newest account the session `spawn` recorded, of those `told` reads, or that its seat recorded in a
-/// turn of the meeting on what it built ([`turn_of`]), where a change can make the one before untrue.
+/// turn of the meeting on what it built ([`turn_of`]), a rerun's too, where a change can make the one before
+/// untrue or reach a file it does not answer for.
 fn newest_of<'e, T>(
     events: &'e [Event],
     spawn: &str,
     told: impl Fn(&Event) -> Option<T>,
 ) -> Option<Told<'e, T>> {
-    let is_turn = |by: &str| {
-        let seat = unit_of(by).map(|unit| spawn_id(unit, spawn_role(by), attempt_of(by)));
-        turn_of(by).is_some() && seat.as_deref() == Some(spawn)
-    };
-    let is_own = |by: &&str| *by == spawn || is_turn(by);
+    let seat = (unit_of(spawn), spawn_role(spawn), attempt_of(spawn));
+    let is_its_seats = |by: &str| (unit_of(by), spawn_role(by), attempt_of(by)) == seat;
+    let has_turns = turn_of(spawn).is_none();
+    let is_own =
+        |by: &&str| *by == spawn || (has_turns && turn_of(by).is_some() && is_its_seats(by));
     let own = |(at, event): (usize, &'e Event)| {
         let by = stamp(event).filter(is_own)?;
         told(event).map(|account| Told { by, at, account })
@@ -493,6 +494,19 @@ fn newest_of<'e, T>(
 /// same attempt among them, is not it.
 pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
     newest_of(events, spawn, told).map(|of| of.account)
+}
+
+/// The session whose hand-back of `unit` at `attempt` was taken, once one was: the last that was asked to
+/// write it there, which a rerun is where the one before was refused or died.
+pub fn handed_back_by(events: &[Event], unit: &str, attempt: u32) -> String {
+    let wrote_it = |id: &String| {
+        is_writer(id)
+            && turn_of(id).is_none()
+            && (unit_of(id), attempt_of(id)) == (Some(unit), attempt)
+    };
+    let asked = recorded_lenient(events).into_keys().filter(wrote_it);
+    let last = asked.max_by_key(|id| retry_of(id));
+    last.unwrap_or_else(|| spawn_id(unit, ROLE_IMPLEMENTER, attempt))
 }
 
 /// The closing account of the run `events` hold that the session `spawn` recorded for its own
@@ -1350,6 +1364,32 @@ mod tests {
         ];
         for (spawn, account) in cases {
             assert_eq!(account_of(&events, spawn), account, "{spawn}");
+        }
+    }
+
+    /// The session that handed back an attempt's work is the last asked to write it there, a rerun after every
+    /// one before it, and no turn of a meeting, no resolver of a conflict, no test author and no other piece's
+    /// or attempt's writer; the attempt's first where none is on record.
+    #[test]
+    fn an_attempt_was_handed_back_by_the_last_session_asked_to_write_it() {
+        let asked = [
+            "u/implementer#0",
+            "u/implementer#1",
+            "u/implementer#1~retry4",
+            "u/implementer#1~retry12",
+            "u/implementer#1~retry13",
+            "u/implementer#1~turn20",
+            "u/sdet-author#1~retry16",
+            "u-2/implementer#1~retry16",
+        ];
+        let events: Vec<Event> = asked.iter().map(|id| requested(id)).collect();
+        // (the attempt, the session that handed it back)
+        for (attempt, by) in [
+            (0, "u/implementer#0"),
+            (1, "u/implementer#1~retry12"),
+            (2, "u/implementer#2"),
+        ] {
+            assert_eq!(handed_back_by(&events, "u", attempt), by);
         }
     }
 

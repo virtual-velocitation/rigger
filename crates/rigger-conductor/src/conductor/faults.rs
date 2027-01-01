@@ -605,6 +605,8 @@ impl InfraRetries {
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
+/// - [`CAUSE_UNANSWERED`]: the builder changed files in the unit's meeting and had no ask left to answer
+///   for them in (spec 221), so no gate and no reviewer judged them.
 pub(super) const CAUSE_REJECT: &str = ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
@@ -612,6 +614,7 @@ pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
 pub(super) const CAUSE_GIT_REFUSED: &str = "git-refused";
+pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
 
 /// The most characters of a missed hand-over's last line its evidence records.
 pub(super) const HANDOVER_LAST_LINE_CHARS: usize = 200;

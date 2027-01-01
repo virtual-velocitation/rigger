@@ -97,8 +97,8 @@ pub struct Unit {
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
-    /// `integrate-conflict`, `git-refused`, `infra:<kind>`) for WHY this attempt failed, stamped at the
-    /// branch that failed it, never inferred downstream. Raw passthrough (mirrors
+    /// `integrate-conflict`, `git-refused`, `unanswered`, `infra:<kind>`) for WHY this attempt
+    /// failed, stamped at the branch that failed it, never inferred downstream. Raw passthrough (mirrors
     /// `attempts`: each `UnitFailed` unconditionally overwrites it), so it always
     /// reflects the LATEST failure. Empty on a unit that has never failed, or on a
     /// cause-less prior event (additive, serde-defaulted) - readers default an empty
@@ -123,6 +123,10 @@ pub struct Unit {
     /// unit's own work, which no gate or review judged. Raw passthrough like `cause`; empty when
     /// that failure was no refusal.
     pub refusal: String,
+    /// The files the most recent `UnitFailed` says the builder changed in the unit's meeting and never
+    /// answered for (spec 221), by path. Raw passthrough like `cause`; empty when that failure was none
+    /// of that.
+    pub unanswered: Vec<String>,
     /// The most recent `UnitFailed`'s review reason: the adjudicator's rejection reasoning
     /// (its raw output) when review rejected that attempt, or the conductor's own refusal of
     /// a plan-stage commit. Raw passthrough like `cause`; empty when that failure was no
@@ -950,6 +954,8 @@ pub(crate) struct UnitFailed {
     #[serde(default)]
     refusal: String,
     #[serde(default)]
+    unanswered: Vec<String>,
+    #[serde(default)]
     review_reason: String,
     #[serde(default)]
     required: Vec<RequiredItem>,
@@ -1176,6 +1182,7 @@ impl RunState {
                 u.max_retries = p.max_retries;
                 u.gate_evidence = p.gate_evidence;
                 u.refusal = p.refusal;
+                u.unanswered = p.unanswered;
                 u.review_reason = p.review_reason;
                 u.required = p.required;
                 u.keep(p.kept);

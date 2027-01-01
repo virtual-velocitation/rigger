@@ -263,8 +263,9 @@ pub const MISSED_ANSWERS: &str = "Your last result came with an account that doe
      file your work changed, so rigger has not taken it. Finish the work if it is unfinished, record \
      the account again, whole, with an answer that fits for each of them, then hand it over.";
 
-/// FRAMING: the files a writer handed back with no answer that fits (spec 221), one [`FILE_ON_RECORD`]
-/// each in `{files}`, [`FILE_ANSWERED_BEFORE`] after one an earlier attempt answered for.
+/// FRAMING: the files a writer handed back, or a builder left in its unit's meeting, with no answer that
+/// fits (spec 221), one [`FILE_ON_RECORD`] each in `{files}`, [`FILE_ANSWERED_BEFORE`] after one an
+/// earlier attempt answered for.
 pub const FILES_SILENT: &str =
     "\n\nThese files have no answer that fits, each with what is on record \
      of it:\n{files}";
@@ -431,13 +432,19 @@ pub const PRIOR_HALTED: &str = "A prior incarnation of this spawn was halted bef
 pub const PRIOR_REFUSED: &str = "Git refused a step on the work in your tree: {refusal}\nThat \
      work is still in your tree. Fix what git refused and carry on - do not start over.\n";
 
-/// FRAMING: the retry header, printed only when a gate, review, REQUIRED or contradiction cause
-/// is set.
+/// FRAMING: the retry header, printed only when a gate, unanswered-file, review, REQUIRED or contradiction
+/// cause is set.
 pub const PRIOR_RETRY_HEADER: &str =
     "Your previous attempt failed the checks below. Fix exactly these - do not start over:\n";
 
 /// FRAMING: one failed gate's `{evidence}`, once per gate the previous attempt failed.
 pub const PRIOR_GATE: &str = "Your previous attempt failed these gates: {evidence}\n";
+
+/// FRAMING: the `{files}` the previous attempt's builder changed in the piece's meeting and never answered
+/// for (spec 221), printed only when it failed on them.
+pub const PRIOR_UNANSWERED: &str = "Your previous attempt never answered for what it changed in: \
+     {files}. Answer for every file the piece leaves changed, since that attempt's answers do not \
+     count.\n";
 
 /// FRAMING: the review rejection's `{reason}`, printed only when review rejected.
 pub const PRIOR_REVIEW: &str = "Your previous attempt was rejected by review: {reason}\n";
@@ -925,6 +932,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PRIOR_REFUSED,
             PRIOR_RETRY_HEADER,
             PRIOR_GATE,
+            PRIOR_UNANSWERED,
             PRIOR_REVIEW,
             PRIOR_REQUIRED_LEAD,
             PATTERN_LABEL,

@@ -1,9 +1,9 @@
 //! THE ANSWERS A WRITER OWES ABOUT THE FILES ITS WORK CHANGED (spec 221): what it is asked at its launch
 //! ([`RunCtx::files_ask`]), which of those files its account leaves with no answer that fits
-//! ([`RunCtx::silent_files`]), what its refusal says of each ([`RunCtx::silent_block`]), and what its
-//! reviewers are given of those it answered ([`RunCtx::answers_block`]). Which account of a file exists
-//! for the writer, and whether an answer fits it, is the domain's to say ([`part_accounts`]), over what
-//! git shows of the writer's tree.
+//! ([`RunCtx::silent_files`]), as it hands back and after each turn of a meeting, what it is told of each
+//! ([`RunCtx::silent_block`]), and what its reviewers are given of those it answered
+//! ([`RunCtx::answers_block`]). Which account of a file exists for the writer, and whether an answer fits
+//! it, is the domain's to say ([`part_accounts`]), over what git shows of the writer's tree.
 
 use rigger_domain::resolve::Resolver;
 use rigger_domain::run::part_accounts::{self, Standing, Stands, Writer};

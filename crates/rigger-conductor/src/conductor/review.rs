@@ -35,13 +35,16 @@ enum Conferred {
     Settled,
     /// The adjudicator is called on what is left, given this conversation.
     ForTheDecider(String),
-    /// These gates are red on the builder's last change, which it has no ask left to mend.
-    Red(GateOutcome),
+    /// Nobody rules: the builder's last change is not as it must be for anybody to be asked about it, and it
+    /// has no ask left to mend it. The review's outcome, which says what is wrong.
+    Unmended(Box<ReviewOutcome>),
 }
 
 /// What the builder's last turn in its unit's meeting left that nobody else is asked about until it is
 /// mended ([`UnitMeeting::take_in`]).
 enum Unmended {
+    /// The piece's account has no answer that fits for these files it leaves changed (spec 221).
+    Silent(Vec<String>),
     /// Gates are red on it.
     Red(GateOutcome),
     /// Its turn was cut short, and git refuses to commit the tree it left, saying this.
@@ -66,8 +69,8 @@ struct UnitMeeting<'m, 'r> {
     required: &'m [RequiredItem],
     /// The outages of the attempt, which one of its gates here is counted with.
     infra: &'m mut InfraRetries,
-    /// The gates that ended the meeting ([`Conferred::Red`]).
-    red: Option<GateOutcome>,
+    /// The outcome the meeting ended on with nobody ruling ([`Conferred::Unmended`]).
+    ended: Option<ReviewOutcome>,
 }
 
 impl<'m> UnitMeeting<'m, '_> {
@@ -91,14 +94,16 @@ impl<'m> UnitMeeting<'m, '_> {
 
     /// TAKE IN WHAT THE BUILDER'S LAST TURN LEFT in the unit's tree, where that is not done yet
     /// ([`RunCtx::builders_turn`]), a turn cut short too: commit it as an attempt's work is
-    /// ([`checkpoint_attempt`]), and where the commit is not the one last judged, run every gate of the
-    /// unit on it, an outage of one rerun uncharged ([`RunCtx::gates_past_outages`]). Green, it is the
-    /// commit the round judges from now on ([`STATUS_REVIEW_ROUND_START`]). Red, this returns the gates'
-    /// verdicts, and returns them again after a turn that left the tree as it was. Once those gates were
-    /// started the turn's work is committed, so what is in no commit then is a gate's that its driver died
-    /// at, and is cleared. Git refusing the commit is the error, the tree left as the builder left it; but
-    /// of a turn `record` holds no words of, cut short, the refusal is returned for the builder to mend, as
-    /// a halted builder is told of it.
+    /// ([`checkpoint_attempt`]), and where the piece's account does not answer for every file it leaves
+    /// changed by then ([`Self::silent_files`], spec 221), return those, as after every turn until it does.
+    /// Else, where the commit is not the one last judged, run every gate of the unit on it, an outage of
+    /// one rerun uncharged ([`RunCtx::gates_past_outages`]). Green, it is the commit the round judges from
+    /// now on ([`STATUS_REVIEW_ROUND_START`]). Red, this returns the gates' verdicts, and returns them again
+    /// after a turn that left the tree as it was. Once those gates were started the turn's work is committed
+    /// and its files answered for, so neither is looked at again, and what is in no commit then is a gate's
+    /// that its driver died at, and is cleared. Git refusing the commit is the error, the tree left as the
+    /// builder left it; but of a turn `record` holds no words of, cut short, the refusal is returned for the
+    /// builder to mend, as a halted builder is told of it.
     fn take_in(&mut self, record: &PieceMeeting) -> Result<Option<Unmended>, Error> {
         let UnitMeeting {
             run,
@@ -132,6 +137,10 @@ impl<'m> UnitMeeting<'m, '_> {
                 }
                 taken => taken?,
             }
+            let silent = self.silent_files()?;
+            if !silent.is_empty() {
+                return Ok(Some(Unmended::Silent(silent)));
+            }
         }
         let left = worktree::head_sha_of(dir);
         let statuses = [STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START];
@@ -156,6 +165,28 @@ impl<'m> UnitMeeting<'m, '_> {
         // Read again: a gate may commit what it writes, as the attempt's own checks may.
         mark(STATUS_REVIEW_ROUND_START, &worktree::head_sha_of(dir))?;
         Ok(None)
+    }
+
+    /// The files the piece leaves changed in its tree that the account its builder told last, as it handed
+    /// its work back or in a turn here, has no answer that fits for ([`RunCtx::silent_files`]); none where
+    /// it owes no account or has no tree of its own.
+    fn silent_files(&self) -> Result<Vec<String>, Error> {
+        let UnitMeeting { run, st, wt, .. } = *self;
+        let Some((of, wt)) = run.owes_account(st).zip(wt) else {
+            return Ok(Vec::new());
+        };
+        let records = run.read_current_run()?;
+        let built = accounts::handed_back_by(&records, &st.name, self.room.attempt);
+        run.silent_files(&records, &built, of, wt)
+    }
+
+    /// What the builder is given of the `files` its account has no answer for: what is on record of each
+    /// ([`RunCtx::silent_block`]), as its hand-back's refusal gives it.
+    fn told_silent(&self, files: &[String]) -> Result<String, Error> {
+        let records = self.run.read_current_run()?;
+        let built = accounts::handed_back_by(&records, &self.st.name, self.room.attempt);
+        let told = self.run.silent_block(&records, &built, self.dir, files)?;
+        Ok(PieceMeeting::silent(&told))
     }
 
     /// What `seat`'s open session is given ahead of the words it was not given, a reviewer's: what the
@@ -297,12 +328,12 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
     type Record = PieceMeeting<'m>;
 
     /// Once no seat is at work, end the turns that were lost ([`Self::end_the_lost`]) and take in what the
-    /// builder's last turn left ([`Self::take_in`]). Where its
-    /// gates are red ask the builder alone, with what they said, or end the meeting on them where it has
-    /// no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal. Else
-    /// ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
-    /// reviewer's open session given what changed since it was last asked; all their requests are
-    /// recorded before one of them is given its message. While the run is held nobody is asked and no
+    /// builder's last turn left ([`Self::take_in`]). Where files of it are unanswered, or its gates are red,
+    /// ask the builder alone, with which files or what the gates said, or end the meeting on them where it
+    /// has no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal.
+    /// Else ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a reviewer's open
+    /// session given what changed since it was last asked; all their requests are recorded before one of
+    /// them is given its message. While the run is held nobody is asked and no
     /// request is recorded ([`AgentDriver::await_release`](rigger_domain::agent::AgentDriver::await_release)),
     /// and a hold that cannot be read is an outage of the attempt, as it is before a reviewer's launch.
     /// Hear while any is at work; else the room is quiet, and the meeting over.
@@ -320,9 +351,16 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
             }
             false => None,
         };
+        let mut ends_on = ReviewOutcome::rejected(String::new());
         let unmended = match unmended {
+            Some(Unmended::Silent(files)) if !record.has_asks_left(ROLE_IMPLEMENTER) => {
+                ends_on.unanswered = files;
+                self.ended = Some(ends_on);
+                return Ok((record, room::Step::Over));
+            }
             Some(Unmended::Red(gates)) if !record.has_asks_left(ROLE_IMPLEMENTER) => {
-                self.red = Some(gates);
+                ends_on.red = Some(gates);
+                self.ended = Some(ends_on);
                 return Ok((record, room::Step::Over));
             }
             unmended => unmended,
@@ -344,6 +382,7 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         let mut ahead: BTreeMap<String, String> = BTreeMap::new();
         for seat in asked {
             let given = match &unmended {
+                Some(Unmended::Silent(files)) => self.told_silent(files)?,
                 Some(Unmended::Red(red)) => PieceMeeting::red_gates(&red.evidence),
                 Some(Unmended::Refused(why)) => {
                     let refused = PriorFailure {
@@ -1120,11 +1159,7 @@ impl RunCtx<'_> {
                 );
                 match met.map_err(guarded)? {
                     Conferred::Settled => settled = agents.join(", "),
-                    Conferred::Red(gates) => {
-                        let mut outcome = ReviewOutcome::rejected(String::new());
-                        outcome.red = Some(gates);
-                        return Ok(outcome);
-                    }
+                    Conferred::Unmended(outcome) => return Ok(*outcome),
                     Conferred::ForTheDecider(conversation) => {
                         guard()?;
                         let packet = self.meeting_packet(
@@ -1330,10 +1365,10 @@ impl RunCtx<'_> {
     /// a rerun goes on from what was said: `reviewers`, by role token and by agent id, and the unit's
     /// builder talk in open sessions in its tree at `dir` ([`room::hold`]), each first given what the
     /// round judges ([`Self::meeting_packet`]), with the requests its run's spec answers. What the builder
-    /// leaves in the tree is committed and gated before anybody is asked ([`UnitMeeting::take_in`]), an
-    /// outage of a gate counted on `infra`. Returns how it ended: gates red on a change the builder has no
-    /// ask left to mend; else the conversation where the adjudicator is called on it, since a reviewer
-    /// holds a point for it or has no asks left and has not let its point go, or a claim made in the
+    /// leaves in the tree is committed, answered for and gated before anybody else is asked
+    /// ([`UnitMeeting::take_in`]), an outage of a gate counted on `infra`. Returns how it ended: on a file
+    /// unanswered or gates red with no ask of the builder's left to mend it; else the conversation where
+    /// the adjudicator is called on it, since a reviewer holds a point for it or has no asks left and has not let its point go, or a claim made in the
     /// meeting waits for a verdict; else that it settled. So it
     /// is asked only while the adjudicator has given no verdict in the attempt ([`Self::verdict_given`]),
     /// which would have decided that claim: one that stands is acted on, never read here as a meeting that
@@ -1373,7 +1408,7 @@ impl RunCtx<'_> {
             is_lane,
             required,
             infra,
-            red: None,
+            ended: None,
         };
         let record = meeting.read()?;
         let (met, sessions) = room::hold(&mut meeting, self.deps.driver, record);
@@ -1383,8 +1418,8 @@ impl RunCtx<'_> {
             }
         }
         let met = met?;
-        if let Some(gates) = meeting.red {
-            return Ok(Conferred::Red(gates));
+        if let Some(outcome) = meeting.ended {
+            return Ok(Conferred::Unmended(Box::new(outcome)));
         }
         let asked = questions::asked(&read_log()?);
         let is_settled = met.is_settled() && questions::to_decide(&asked, &st.name).is_empty();

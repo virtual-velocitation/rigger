@@ -33,9 +33,9 @@ use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CHANGED, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS,
     ROOM_FRAMING, ROOM_NEXT, ROOM_NO_REQUEST, ROOM_RECORD, ROOM_RED, ROOM_RED_ROW, ROOM_REQUESTS,
-    ROOM_TURN, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN,
-    SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER,
-    SEAT_SPEC, SEAT_TURN,
+    ROOM_SILENT, ROOM_TURN, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING,
+    SEAT_GIVEN, SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS,
+    SEAT_ROSTER, SEAT_SPEC, SEAT_TURN,
 };
 use crate::questions::{self, is_about, made_at_a_terminal, said, Asked, Choice};
 use crate::reply::unbroken;
@@ -1443,6 +1443,13 @@ impl PieceMeeting<'_> {
     pub fn red_gates(evidence: &[String]) -> String {
         let row = |said: &String| fill(ROOM_RED_ROW, &[("said", &indented(said))]);
         listed(ROOM_RED, evidence.iter().map(row))
+    }
+
+    /// What the builder is given ahead of all else when its account has no answer for files the piece
+    /// leaves changed (spec 221): that it is to record it again, whole, and `files`, what is on record of
+    /// each.
+    pub fn silent(files: &str) -> String {
+        listed(ROOM_SILENT, [format!("\n\n{}", files.trim())])
     }
 
     /// What a reviewer's open session is given ahead of the builder's words when the builder has changed
@@ -4461,6 +4468,11 @@ mod tests {
             PieceMeeting::red_gates(&evidence),
             list("ROOM_RED", &[&rows[0], &rows[1]]),
             "the gates a change turned red, ahead of what the builder is asked"
+        );
+        assert_eq!(
+            PieceMeeting::silent("\n\nthese files:\n- a.rs\n"),
+            list("ROOM_SILENT", &[&"\n\nthese files:\n- a.rs".to_string()]),
+            "the files it has no answer for, ahead of what the builder is asked"
         );
         // (the change, the account told again, what a reviewer is given ahead of the others' words)
         for (change, account, told) in [

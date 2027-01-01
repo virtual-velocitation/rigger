@@ -222,18 +222,22 @@ pub const ROOM_FORMS: &str = "A turn is one of three things, told apart by its w
      is a remark, which the builder answers.\n\n";
 
 /// CONTRACT: how the builder answers in the meeting on its piece (spec 234): by changing the code or by
-/// saying why it stands. The binary commits what the turn leaves in the tree and runs the piece's gates on
-/// it before it asks anybody, and a red one comes back to the builder ([`ROOM_RED`]). Its final message
+/// saying why it stands. The binary commits what the turn leaves in the tree, asks the builder for each file
+/// of it that its account has no answer for ([`ROOM_SILENT`], spec 221), and runs the piece's gates on
+/// it before it asks anybody else, a red one coming back to the builder ([`ROOM_RED`]). Its final message
 /// is its answer and owes no hand-over line.
 pub const ROOM_ANSWERS: &str = "You built this piece. Its reviewers raise their points here and you \
      answer each of them, by name. Where a point is right, change the code now, with the test that \
      shows it, and say what you changed. Where it is not, say why the code stands, and where in the \
      code or its tests that shows. Where the criterion itself is wrong, raise that as a question \
-     about the spec, and never depart from it.\n\nWhat you leave in the tree as your turn ends is \
-     committed for you, and every gate of the piece runs on it at once. A gate that is red comes \
-     back to you here, before any reviewer is asked, for you to mend. Once all of them are green \
-     every reviewer is given the change and your words and speaks again. Where a change makes the \
-     account you recorded of this piece untrue, record it again before your turn ends.\n\nYour \
+     about the spec, and never depart from it.\n\nWhere a change makes the account you recorded of this \
+     piece untrue, or reaches a file it has no answer for, record the account again before your turn \
+     ends, whole, every answer that still stands in it: the newest one alone counts, and it answers \
+     for each file the piece leaves changed, as you were asked when you built it.\n\nWhat you leave in \
+     the tree as your turn ends is committed for you. A file it changed that your account has no answer \
+     for comes back to you here first. Then every gate of the piece runs on it, and one that is red comes \
+     back to you too, for you to mend, before any reviewer is asked. Once all of them are green \
+     every reviewer is given the change, your answers and your words and speaks again.\n\nYour \
      session stays open for the whole meeting. Your final message of each turn is your answer: it \
      is kept as you write it, every reviewer is given it, and it owes no hand-over line.\n\n";
 
@@ -274,6 +278,13 @@ pub const ROOM_ANSWER: &str =
 pub const ROOM_RED: &str = "These gates are red on what your last turn left in the tree. Mend it \
      now: no reviewer is asked until every gate of the piece is green, and where you have no turn \
      left to mend it in, the attempt fails on them.";
+
+/// CONTRACT: what gives the builder the files the piece leaves changed that its account has no answer for
+/// (spec 221), what is on record of each after it, where [`ROOM_RED`] gives it red gates.
+pub const ROOM_SILENT: &str = "The account you recorded of this piece does not answer for every file \
+     the piece leaves changed by now. Record it again in this turn, whole, every answer that still \
+     stands in it and one that fits for each file below: no gate runs and no reviewer is asked until \
+     each has one, and where you have no turn left to give it in, the attempt fails on them.";
 
 /// FRAMING: one red gate after [`ROOM_RED`]: its name and what it said in `{said}`, each line of it
 /// after the first indented.
@@ -1120,6 +1131,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ROOM_NEXT,
             ROOM_ANSWER,
             ROOM_RED,
+            ROOM_SILENT,
             ROOM_RED_ROW,
             ROOM_CHANGED,
             ROOM_DECIDER,

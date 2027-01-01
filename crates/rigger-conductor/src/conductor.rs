@@ -1604,8 +1604,8 @@ fn conflict_resolution_prompt(unit: &str, conflicting: &[String]) -> String {
 }
 
 /// The outcome of a unit's review: whether the adjudicator approved, or the unit's meeting settled with
-/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none), or the gates
-/// its meeting ended red on ([`Self::red`]). On approval the reason is
+/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none), or what
+/// its meeting ended on with nobody ruling ([`Self::red`], [`Self::unanswered`]). On approval the reason is
 /// folded into the unit's `reviewed` evidence (item 4); on a reject it is threaded
 /// into the next attempt's prompt (item 5).
 struct ReviewOutcome {
@@ -1649,12 +1649,15 @@ struct ReviewOutcome {
     /// left to mend (spec 234): the attempt fails on them, with no verdict rendered. `None` for every
     /// other review.
     red: Option<GateOutcome>,
+    /// The files the builder changed in the unit's meeting and had no ask left to answer for (spec 221):
+    /// the attempt fails on them, with no verdict rendered. Empty for every other review.
+    unanswered: Vec<String>,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice, nobody who settled it
-    /// and no red gate.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice, nobody who settled it,
+    /// no red gate and no unanswered file.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1666,6 +1669,7 @@ impl ReviewOutcome {
             run_at: RunAtMap::default(),
             settled: String::new(),
             red: None,
+            unanswered: Vec::new(),
         }
     }
     fn approved(reason: String) -> Self {
@@ -1724,7 +1728,8 @@ struct SpecCandidate {
 /// ([`LostLanes::still_running`], [`LostLanes::handed_back`]): `unjudged`, the lanes still in the running that built nothing
 /// to judge, not started or their work refused by git, and `refusals`, git's words for each lane
 /// lost on such a refusal, by the lane's branch. `unanswered` holds, for each lane that handed back with
-/// no answer for files it changed (spec 221), those files: no failure of its work, and no outage.
+/// no answer for files it changed, or never gave one in its meeting (spec 221), those files: no failure of
+/// its work, and no outage.
 #[derive(Default)]
 struct LostLanes {
     cause: Option<String>,
@@ -1843,7 +1848,7 @@ impl LostLanes {
         let failed = (self.cause.is_some()).then(|| self.failure.escalation_reason());
         let unanswered = (self.unanswered.iter()).map(|files| {
             let lacked = no_answer(files);
-            format!("a speculation candidate handed its work back with {lacked}")
+            format!("a speculation candidate gave {lacked}")
         });
         let others = width - self.unanswered.len();
         let crashed = (failed.is_none() && others > 0).then(|| {
@@ -2465,6 +2470,8 @@ struct PriorFailure {
     /// Git's message when git refused a step on the unit's own work last attempt, which no gate
     /// or review judged ([`RunCtx::charge_refused_work`]).
     refusal: String,
+    /// The files the last attempt's builder changed in the unit's meeting and never answered for (spec 221).
+    unanswered: Vec<String>,
     /// The adjudicator's rejection reasoning (its raw output) when review rejected.
     review_reason: String,
     /// The REQUIRED list: the review items the next attempt must fix. It stays open across a
@@ -2490,8 +2497,8 @@ struct PriorFailure {
 }
 
 impl PriorFailure {
-    /// The failure `u`'s latest `UnitFailed` recorded (gap 61): its gate evidence, refusal,
-    /// review reason and REQUIRED list, exactly as [`Self::failed_body`] wrote them. A unit re-entering the implementer
+    /// The failure `u`'s latest `UnitFailed` recorded (gap 61): its gate evidence, refusal, unanswered
+    /// files, review reason and REQUIRED list, exactly as [`Self::failed_body`] wrote them. A unit re-entering the implementer
     /// stage in a LATER process than the one that saw the failure - an operator's `rigger
     /// resume-unit` grant, or any step that picks up a mid-remediation unit - is prompted from
     /// these, so its block is the one the in-process retry built from the same facts.
@@ -2499,6 +2506,7 @@ impl PriorFailure {
         PriorFailure {
             gate_evidence: u.gate_evidence.clone(),
             refusal: u.refusal.clone(),
+            unanswered: u.unanswered.clone(),
             review_reason: u.review_reason.clone(),
             required: u.required.clone(),
             contradiction: String::new(),
@@ -2509,8 +2517,8 @@ impl PriorFailure {
 
     /// The `UnitFailed` body recording that `unit`'s attempt numbered `attempt` failed with
     /// `cause`, leaving `attempts` counted against it of the `max_retries` it escalates at
-    /// ([`RunCtx::max_retries_for`] on its own stage): this failure's gate evidence, refusal and review reason ride on it, so the next
-    /// attempt's prompt is rebuilt from the log ([`Self::logged`]) by whichever process
+    /// ([`RunCtx::max_retries_for`] on its own stage): this failure's gate evidence, refusal, unanswered
+    /// files and review reason ride on it, so the next attempt's prompt is rebuilt from the log ([`Self::logged`]) by whichever process
     /// re-enters the unit, and the bound rides on it so an operator surface holding only the
     /// log and the run's defaults shows the bound the unit escalates at, and the trees kept for
     /// it ride on it so its integration removes them ([`ledger::Unit::keeps`]). The one body
@@ -2532,6 +2540,7 @@ impl PriorFailure {
             "cause": cause,
             "gate_evidence": self.gate_evidence,
             "refusal": self.refusal,
+            "unanswered": self.unanswered,
             "review_reason": self.review_reason,
             "required": self.required,
             "kept": self.kept,
@@ -2541,6 +2550,7 @@ impl PriorFailure {
     fn is_empty(&self) -> bool {
         self.gate_evidence.is_empty()
             && self.refusal.trim().is_empty()
+            && self.unanswered.is_empty()
             && self.review_reason.trim().is_empty()
             && self.required.is_empty()
             && self.contradiction.trim().is_empty()
@@ -2557,6 +2567,9 @@ impl PriorFailure {
         }
         if !self.refusal.trim().is_empty() {
             parts.push(format!("git refused: {}", self.refusal.trim()));
+        }
+        if !self.unanswered.is_empty() {
+            parts.push(no_answer(&self.unanswered));
         }
         if !self.review_reason.trim().is_empty() {
             parts.push(format!("review rejected: {}", self.review_reason.trim()));
@@ -2624,6 +2637,7 @@ impl PriorFailure {
             b.push_str(&fill(PRIOR_REFUSED, &[("refusal", self.refusal.trim())]));
         }
         if !self.gate_evidence.is_empty()
+            || !self.unanswered.is_empty()
             || !self.review_reason.trim().is_empty()
             || !self.required.is_empty()
             || !self.contradiction.trim().is_empty()
@@ -2632,6 +2646,10 @@ impl PriorFailure {
         }
         for ev in &self.gate_evidence {
             b.push_str(&fill(PRIOR_GATE, &[("evidence", ev)]));
+        }
+        if !self.unanswered.is_empty() {
+            let files = escaped_list(&self.unanswered);
+            b.push_str(&fill(PRIOR_UNANSWERED, &[("files", &files)]));
         }
         if !self.review_reason.trim().is_empty() {
             b.push_str(&fill(
@@ -6276,6 +6294,12 @@ impl RunCtx<'_> {
                                 cause = red.cause();
                                 next.gate_evidence = red.evidence;
                             }
+                            // Nor did anybody rule where that change left a file the builder had no ask left
+                            // to answer for (spec 221).
+                            Ok(ReviewOutcome { unanswered, .. }) if !unanswered.is_empty() => {
+                                cause = CAUSE_UNANSWERED.to_string();
+                                next.unanswered = unanswered;
+                            }
                             Ok(mut review) => {
                                 // The round has ruled on the REQUIRED list: what stays open is what
                                 // its verdict requires (nothing, on an approve).
@@ -6841,6 +6865,15 @@ impl RunCtx<'_> {
         for i in 0..candidates.len() {
             let attempt = candidates[i].attempt;
             let dir = candidates[i].dir.clone();
+            // One whose builder never answered for a file in its meeting lost by it, as the record says, also
+            // where its tree is gone by now.
+            let unjudged = mark_key(&st.name, ledger::STATUS_SPECULATION_UNJUDGED, attempt);
+            let marks = self.recorded(&[ledger::TYPE_UNIT_STATUS])?;
+            let lacked = logged_under(&marks, &unjudged).map(|mark| Missing::on(mark).files);
+            if let Some(files) = lacked.filter(|files| !files.is_empty()) {
+                lost.unanswered.push(files);
+                continue;
+            }
             if self.go(&st.name, attempt, Step::Checks)? == Go::Back {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
@@ -6898,11 +6931,17 @@ impl RunCtx<'_> {
                 )
             };
             // A lane whose meeting ended with nobody ruling on it loses, and the next is tried (spec
-            // 234): its builder's last change left gates red with no ask left to mend it, or git
-            // refused to commit it, and then its work is kept.
+            // 234): its builder's last change left gates red with no ask left to mend it, or a file with
+            // none left to answer for it (spec 221), or git refused to commit it, and then its work is kept.
+            let mut lacked = Missing::default();
             let review = match review {
                 Ok(ReviewOutcome { red: Some(red), .. }) => {
                     lost.gates(red.cause(), red.evidence);
+                    None
+                }
+                Ok(ReviewOutcome { unanswered, .. }) if !unanswered.is_empty() => {
+                    lost.unanswered.push(unanswered.clone());
+                    lacked.files = unanswered;
                     None
                 }
                 Ok(review) => Some(review),
@@ -6915,7 +6954,7 @@ impl RunCtx<'_> {
             };
             let Some(review) = review else {
                 // Its review is over for the claims made in it, as a rejected lane's is.
-                let of_it = json!({"attempt": attempt});
+                let of_it = json!({"attempt": attempt, MISSING: lacked});
                 self.mark(
                     &st.name,
                     ledger::STATUS_SPECULATION_UNJUDGED,

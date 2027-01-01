@@ -613,6 +613,7 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
             "CAUSE_INFRA_REVIEW",
             "CAUSE_INFRA_HANDOVER",
             "CAUSE_GIT_REFUSED",
+            "CAUSE_UNANSWERED",
             "HANDOVER_LAST_LINE_CHARS",
             "is_infra_cause",
             "review_failure_cause",

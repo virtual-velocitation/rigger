@@ -22701,6 +22701,13 @@ fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
         };
         failed("u", CAUSE_GIT_REFUSED, refused)
     };
+    let unanswered = || {
+        let unanswered = PriorFailure {
+            unanswered: named(&["a.rs"]),
+            ..Default::default()
+        };
+        failed("u", CAUSE_UNANSWERED, unanswered)
+    };
     let item = || RequiredItem {
         finding: "close it".into(),
         path: "a.rs".into(),
@@ -22724,6 +22731,7 @@ fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
     };
     let answered = |of: &str| said(of, json!({"attempt": 1}), ledger::STATUS_ANSWERED);
     let conflict = "gates failed: integrate conflict unresolved; still unmerged: a.rs,b.rs";
+    let lacks = no_answer(&named(&["a.rs"]));
     // Each row: what the piece's log held before its answer, whether its work was approved, and what
     // was left to repair, with the REQUIRED items.
     type Row<'a> = (&'a str, Vec<Event>, bool, &'a str, Vec<RequiredItem>);
@@ -22871,6 +22879,20 @@ fn how_a_piece_stood_as_it_began_to_wait_is_what_nothing_since_has_passed() {
         (
             "git refused its work, and took the next turn's",
             vec![refused(), status("green")],
+            false,
+            "",
+            vec![],
+        ),
+        (
+            "a file was never answered for",
+            vec![unanswered()],
+            false,
+            &lacks,
+            vec![],
+        ),
+        (
+            "a file was never answered for, and the next turn's work answered for it",
+            vec![unanswered(), status("green")],
             false,
             "",
             vec![],
@@ -26486,7 +26508,7 @@ type Turns = Mutex<BTreeMap<String, (Vec<String>, String)>>;
 /// and its result as it ends, one the log says ended answered from it, and keeps what each turn it
 /// starts `began` with.
 struct RecordsTurns<'a> {
-    inner: &'a Stub,
+    inner: &'a dyn AgentDriver,
     store: &'a dyn EventStore,
     began: &'a Turns,
 }
@@ -59481,6 +59503,18 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
             format!("{}\n", prior(&["PRIOR_REFUSED"])),
         ),
         (
+            "unanswered files alone",
+            failure(PriorFailure {
+                unanswered: strings(&["a.rs", "b.rs"]),
+                ..PriorFailure::default()
+            }),
+            format!(
+                "{}{}\n",
+                prior(&["PRIOR_RETRY_HEADER"]),
+                fill(&prior(&["PRIOR_UNANSWERED"]), &[("files", "a.rs, b.rs")])
+            ),
+        ),
+        (
             "a review reason alone",
             failure(PriorFailure {
                 review_reason: "{reason}".to_string(),
@@ -59515,6 +59549,7 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
             failure(PriorFailure {
                 gate_evidence: strings(&["{evidence}"]),
                 refusal: "{refusal}".to_string(),
+                unanswered: strings(&["{files}"]),
                 review_reason: "{reason}".to_string(),
                 required: vec![required("{shape}")],
                 contradiction: "{contradiction}".to_string(),
@@ -59531,6 +59566,7 @@ fn the_retry_and_review_round_blocks_are_their_groups_on_each_branch() {
                     "PRIOR_REFUSED",
                     "PRIOR_RETRY_HEADER",
                     "PRIOR_GATE",
+                    "PRIOR_UNANSWERED",
                     "PRIOR_REVIEW",
                     "PRIOR_REQUIRED_LEAD",
                 ]),
@@ -61684,9 +61720,13 @@ fn confer_in(
     let began = Turns::default();
     let is_to_die = meetings.driver_dies.is_some();
     let death = Death(Mutex::new(meetings.driver_dies));
+    let accounting = Accounting {
+        inner: &stub,
+        withheld: meetings.withheld.clone(),
+    };
     let host = Conference {
         spawns: RecordsTurns {
-            inner: &stub,
+            inner: &accounting,
             store,
             began: &began,
         },
@@ -61722,10 +61762,6 @@ fn confer_in(
     let driver = HoldUnread {
         inner: &held,
         unread: std::sync::atomic::AtomicBool::new(meetings.hold_unread),
-    };
-    let driver = Accounting {
-        inner: &driver,
-        withheld: meetings.withheld.clone(),
     };
     let records = crate::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
     let context = DirectoryContext {
@@ -63212,8 +63248,8 @@ fn a_file_the_builder_changes_in_a_meeting_is_answered_for_before_any_gate_or_re
         assert_eq!(ran, [&[true], row.ran].concat(), "{name}: the gate's runs");
 
         if is_answered {
-            let tells = row.turns.iter().filter_map(|(_, tells)| *tells);
-            if let Some(files) = tells.last() {
+            let mut tells = row.turns.iter().filter_map(|(_, tells)| *tells);
+            if let Some(files) = tells.next_back() {
                 let told: Vec<_> = files.iter().map(|path| (*path, WHAT_IT_IS_FOR)).collect();
                 let told = answers_given("implement", &told);
                 for id in every_reviewers(2) {
@@ -63229,10 +63265,11 @@ fn a_file_the_builder_changes_in_a_meeting_is_answered_for_before_any_gate_or_re
             let failed = payloads_of_type(&met.events, ledger::TYPE_UNIT_FAILED);
             assert_eq!(failed[0]["unanswered"], json!(OTHER), "{name}");
             assert_eq!(failed[0]["gate_evidence"], json!([]), "{name}: no gate ran");
-            let reason = escalation_reason_of(&met.events, "implement");
+            let lessons = lessons_of(&met.events);
+            let named = no_answer(&named(OTHER));
             assert!(
-                reason.contains(&no_answer(&named(OTHER))),
-                "{name}: {reason}"
+                lessons.iter().any(|l| l.contains(&named)),
+                "{name}: {lessons:?}"
             );
         }
     }
