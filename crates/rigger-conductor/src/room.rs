@@ -474,9 +474,9 @@ fn converse<M: Meeting>(
 /// a later turn of its own, whose request is then left as an ended call leaves one and whose seat is
 /// asked anew; and otherwise the turn is lost: the meeting's log says why, and the meeting takes note of it
 /// in the same words ([`Meeting::lost`]). A session that lost its turn is over, one that ended it wordless
-/// too, so its seat, asked anew while it owes a turn, is started again. `lost` holds the seats whose last turn was lost: a second loss of a seat's with no turn
-/// between ends the meeting with it, and a loss the meeting cannot take note of ends it with why, once its
-/// log has said that loss. A turn the meeting itself ended is no loss. A session the host parked
+/// too, so its seat, asked anew while it owes a turn, is started again. `lost` holds the seats whose last
+/// turn was lost: a second loss of a seat's with no turn between ends the meeting with it, and a loss the
+/// meeting cannot take note of ends it with why, once its log has said that loss. A turn the meeting itself ended is no loss. A session the host parked
 /// ([`is_parked`]) took no turn, and that park is the error. A panic a session ended in is raised again here.
 fn hear<M: Meeting>(
     meeting: &M,
@@ -743,9 +743,9 @@ mod tests {
     /// EVERY SESSION THAT FAILED BY ITSELF IS LOST (spec 238): given a seat lost twice running while a third
     /// is at work, when a second seat's session fails by itself before the meeting ends, whenever its host says
     /// so, then each lost turn is noted once with its own reason, without the mark of its class, that reason
-    /// said, and a session the meeting ended, or one that failed past that end, is no loss. A loss that cannot be recorded ends the meeting with why,
-    /// every reason said first.
-    /// A record that cannot be read again is said, and words it holds by then are a turn.
+    /// said, and a session the meeting ended, or one that failed past that end, is no loss. A loss that
+    /// cannot be recorded ends the meeting with why, every reason said first. A record that cannot be read
+    /// again is said, and words it holds by then are a turn.
     #[test]
     fn a_loss_that_ends_the_meeting_leaves_every_session_that_failed_by_itself_lost() {
         let all: &[&str] = &["dead", "other", "working"];
