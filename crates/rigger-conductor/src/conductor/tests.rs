@@ -18795,7 +18795,7 @@ fn integrate_plan_commits_keeps_the_earlier_commits_identity_when_the_worktree_g
 }
 
 /// An [`EventStore`] wrapper that fails ONE specific append - any batch containing
-/// an event whose JSON payload contains `fail_containing` - and delegates every
+/// an event whose JSON payload or replay key contains `fail_containing` - and delegates every
 /// other call straight to `inner` (the real store), so a test can force a hard
 /// Err out of exactly one internal write ([`RunCtx::record_plan_intent`]'s
 /// `plan-intent:<unit>` `DecisionMade`, in the tests below) without disturbing
@@ -18813,8 +18813,10 @@ impl EventStore for FailingStore<'_> {
         events: &[Event],
     ) -> Result<Appended, crate::eventstore::Error> {
         if events.iter().any(|e| {
+            let key = e.meta.get(META_REPLAY_KEY);
             e.type_ != crate::run::TYPE_RUN_HELD
-                && String::from_utf8_lossy(&e.data).contains(self.fail_containing)
+                && (String::from_utf8_lossy(&e.data).contains(self.fail_containing)
+                    || key.is_some_and(|key| key.contains(self.fail_containing)))
         }) {
             return Err(crate::eventstore::Error::Backend(format!(
                 "simulated store failure appending an event containing {:?}",
@@ -20037,13 +20039,16 @@ const REUSE_REJECT: &str = r#"{"verdict":"reject","upheld":[],"required":[{"find
 const REUSE_SETTLED: &str = "arch, sdet";
 
 /// Round 0's verdict in a [`ReuseRow`]'s log, and what sent the unit back to attempt 1.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RoundZero {
     /// An approve recorded at the unit branch's tip, then a merge the post-merge gates
     /// blocked.
     ApprovedAtTip,
     /// The approve of a meeting that settled, recorded at the tip, then a blocked merge.
     SettledAtTip,
+    /// A meeting's decider's approve, recorded at the tip, of a change its builder made once its
+    /// reviewers were asked for the last time, then a blocked merge.
+    ApprovedUnasked,
     /// An approve recorded at another sha, then a blocked merge.
     ApprovedElsewhere,
     /// An approve recorded at the tip, then a later review's reject of the unit.
@@ -20192,12 +20197,21 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
         let closing = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, closing);
         log.push(closing.with_meta(META_SPAWN, lane(0)));
     }
-    if row.started {
-        log.push(status(
-            &review_round_start_key("s", 0),
-            json!({"id": "s", "status": STATUS_REVIEW_ROUND_START, "attempt": 0}),
-            &[(META_WORKTREE_SHA, tip)],
-        ));
+    let start = |key: &str, sha: &str| {
+        let mark = json!({"id": "s", "status": STATUS_REVIEW_ROUND_START, "attempt": 0});
+        status(key, mark, &[(META_WORKTREE_SHA, sha)])
+    };
+    let first = review_round_start_key("s", 0);
+    if row.verdict == RoundZero::ApprovedUnasked {
+        let asked = spawn::spawn_turn_id("s", &lens_role("lens"), 0, 1);
+        let (kind, asked) = spawn_requested(&asked, false);
+        log.extend([
+            start(&first, &format!("{tip}~1")),
+            crate::test_support::ev_value(&kind, asked),
+            start(&turn_mark_key("s", STATUS_REVIEW_ROUND_START, 0, 1), tip),
+        ]);
+    } else if row.started {
+        log.push(start(&first, tip));
     }
     if let Some(tier) = row.tier {
         log.push(status(
@@ -20222,7 +20236,9 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
         )
     };
     log.extend(match row.verdict {
-        RoundZero::ApprovedAtTip => vec![approved(tip), failed(CAUSE_INTEGRATE_CONFLICT, "")],
+        RoundZero::ApprovedAtTip | RoundZero::ApprovedUnasked => {
+            vec![approved(tip), failed(CAUSE_INTEGRATE_CONFLICT, "")]
+        }
         RoundZero::SettledAtTip => vec![settled(), failed(CAUSE_INTEGRATE_CONFLICT, "")],
         RoundZero::ApprovedElsewhere => vec![
             approved("0123456789abcdef0123456789abcdef01234567"),
@@ -20332,6 +20348,14 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             "an approve of another sha runs the panel",
             true,
             RoundZero::ApprovedElsewhere,
+            None,
+            AttemptOne::Unchanged,
+            false,
+        ),
+        row(
+            "a decider's approve of a change no reviewer was asked on runs the panel",
+            true,
+            RoundZero::ApprovedUnasked,
             None,
             AttemptOne::Unchanged,
             false,
@@ -51526,6 +51550,67 @@ fn round_delta_base_is_the_latest_review_round_before_the_attempt() {
     assert_eq!(base(3), None, "the latest earlier round recorded no sha");
 }
 
+/// THE ROUND AFTER A MEETING REVIEWS FROM THE COMMIT ITS REVIEWERS WERE LAST ASKED ON (spec 234), not from
+/// the one it judged last where the builder changed the unit once more and none of them was asked again:
+/// a turn of the builder's asks no reviewer. What the guard puts back and the decider rules on is still
+/// the last commit judged.
+#[test]
+fn a_round_after_a_meeting_reviews_from_the_commit_its_reviewers_were_last_asked_on() {
+    let asked = |seat: &str, n| {
+        let (kind, request) = spawn_requested(&spawn::spawn_turn_id("u", seat, 0, n), false);
+        Event::new(&kind, serde_json::to_vec(&request).unwrap())
+    };
+    let (reviewer, builder) = (|n| asked("lens:arch", n), |n| asked(ROLE_IMPLEMENTER, n));
+    let built = || vec![round_start("u", 0, "built"), reviewer(1), builder(1)];
+    let changed = || round_start("u", 0, "changed");
+    // (what the meeting recorded after the builder's first turn, the last commit judged, the one the next
+    // round reviews from)
+    let rows = [
+        ("no change", vec![], "built", "built"),
+        (
+            "a change they were asked on",
+            vec![changed(), reviewer(2)],
+            "changed",
+            "changed",
+        ),
+        (
+            "a change none was asked on",
+            vec![changed()],
+            "changed",
+            "built",
+        ),
+        (
+            "a change the builder alone was asked after",
+            vec![changed(), builder(2)],
+            "changed",
+            "built",
+        ),
+        (
+            "a second change none was asked on",
+            vec![
+                changed(),
+                reviewer(2),
+                builder(2),
+                round_start("u", 0, "again"),
+            ],
+            "again",
+            "changed",
+        ),
+    ];
+    for (case, since, judged, base) in rows {
+        let mut events = [built(), since].concat();
+        for (at, event) in events.iter_mut().enumerate() {
+            event.position = at as Position + 1;
+        }
+        let found = [
+            recorded_review_round_start_sha(&events, "u", 0),
+            round_delta_base(&events, "u", 1),
+        ];
+        let said = [judged, base].map(|sha| Some(sha.to_string()));
+        assert_eq!(found, said, "{case}");
+    }
+}
+
 /// The mark `unit` goes on by at `attempt` once the question it waited for is answered.
 fn went_on_at(unit: &str, attempt: u32) -> Event {
     let mark = json!({"id": unit, "status": "answered", "attempt": attempt});
@@ -61371,8 +61456,9 @@ fn a_gate_a_change_turns_red_goes_back_to_the_builder_until_it_is_green_or_its_a
 
 /// THE DECIDER RULES ON THE COMMIT THE GATES LAST JUDGED GREEN (spec 234), the builder's last change
 /// included, whether or not a reviewer spoke on it: that change is in what it is given and is what its
-/// approve lands. Its reject sends the piece back from that commit, so the next meeting is first given
-/// what changed since it and not what the reviewers have read.
+/// approve lands. Its reject sends the piece back, and every reviewer of the next meeting is first given
+/// what changed since the commit they were last asked on: the builder's last change where none of them was
+/// asked after it, and never what they have read.
 #[test]
 fn a_decider_rules_on_the_builders_last_change_and_its_reject_sends_the_piece_back_from_it() {
     const HELD: &[&str] = &[
@@ -61381,7 +61467,13 @@ fn a_decider_rules_on_the_builders_last_change_and_its_reject_sends_the_piece_ba
     ];
     const KEPT: &[&str] = &["The bound is off by one."];
     // (what `arch` says, the turn of the builder's that leaves the change, whether the decider rejects)
-    for (says, last, is_rejected) in [(HELD, 1, false), (KEPT, 8, false), (HELD, 1, true)] {
+    let rows = [
+        (HELD, 1, false),
+        (KEPT, 8, false),
+        (HELD, 1, true),
+        (KEPT, 8, true),
+    ];
+    for (says, last, is_rejected) in rows {
         let name = format!("{says:?}, rejected: {is_rejected}");
         let verdict = if is_rejected {
             REJECT_FEATURE
@@ -61431,10 +61523,19 @@ fn a_decider_rules_on_the_builders_last_change_and_its_reject_sends_the_piece_ba
             assert!(asked.contains(told), "{name}: {told} is not in {asked}");
         }
         if is_rejected {
-            let given = met.given(&spawn::spawn_turn_id("implement", "lens:arch", 1, 1));
-            assert!(given.contains(&format!("{judged}..")), "{name}: {given}");
-            assert!(given.contains("+++ b/fix1.rs"), "{name}: {given}");
-            assert!(!given.contains("+++ b/change.rs"), "{name}: {given}");
+            let is_read = says == HELD;
+            let built = met.checks(0)[0].2.clone();
+            let asked_on = if is_read { judged } else { built };
+            let fixed = recorded_review_round_start_sha(&met.events, "implement", 1).unwrap();
+            for seat in reviewers_in_the_room() {
+                let given = met.given(&spawn::spawn_turn_id("implement", &seat, 1, 1));
+                let name = format!("{name}: {seat} was given {given}");
+                for told in [&format!("git diff {asked_on}..{fixed};"), "+++ b/fix1.rs"] {
+                    assert!(given.contains(told), "{name}: {told}");
+                }
+                assert_eq!(given.contains("+it ends at seven"), !is_read, "{name}");
+                assert!(!given.contains("+++ b/feature.rs"), "{name}");
+            }
         } else {
             assert_eq!(met.approved_commit(0), judged, "{name}");
         }
@@ -61737,14 +61838,36 @@ fn an_outage_of_a_gate_on_a_change_in_a_meeting_is_rerun_and_never_given_to_the_
     }
 }
 
-/// A REVIEW ENTERED AGAIN WITH A GATE RED ON A CHANGE OF ITS MEETING GOES ON THERE (spec 234), of a single
-/// lane's piece and of a lane's of a group: the write that asks the builder to mend it is refused, and the
-/// run that goes on from that record reads the red as the meeting's. It asks the builder, runs no gate
-/// again on that commit, charges nothing and loses no lane, and the mended change lands.
+/// A REVIEW ENTERED AGAIN OVER A CHANGE OF ITS MEETING GOES ON FROM THAT CHANGE (spec 234), of a single
+/// lane's piece and of a lane's of a group: one write is refused as the change is taken in, and the run
+/// goes on from that record. Where it is the one that starts its gates, or the one that says they are all
+/// green on it, the change is still the builder's work, never put back as what a reviewer left; where it is
+/// the one that asks the builder to mend a gate the change turned red, the red is the meeting's, and the
+/// builder is asked there. No gate runs again on that commit, nothing is charged and no lane lost, and the
+/// builder's last change is given to every reviewer and lands.
 #[test]
-fn a_review_entered_again_with_a_gate_red_in_its_meeting_asks_the_builder_there() {
-    for width in [1, 2] {
-        let builder = |n| first_meetings(ROLE_IMPLEMENTER, n);
+fn a_review_entered_again_over_a_change_of_its_meeting_goes_on_from_that_change() {
+    const GREEN: &str = "it ends at seven\n";
+    // (the write refused, what each of the builder's turns leaves, each run of the gate)
+    let rows: [(&str, &[&str], &[bool]); 3] = [
+        ("implement/checks-start#0~turn1", &[GREEN], &[true, true]),
+        (
+            "implement/review-round-start#0~turn1",
+            &[GREEN],
+            &[true, true],
+        ),
+        (
+            "implement/implementer#0~turn2",
+            &["BROKEN\n", GREEN],
+            &[true, false, true],
+        ),
+    ];
+    let wide = |row| [1, 2].map(|width| (row, width));
+    for ((refused, leaves, runs), width) in rows.into_iter().flat_map(wide) {
+        let name = format!("{width} wide, refused {refused}");
+        let turns = 1..=u32::try_from(leaves.len()).unwrap();
+        let builders: Vec<String> = turns.map(|n| first_meetings(ROLE_IMPLEMENTER, n)).collect();
+        let leaves = builders.iter().cloned().zip(leaves);
         let mut cfg = checked_meeting_cfg(None);
         let stage = cfg.workflow.stages.get_mut("implement").unwrap();
         stage.speculation_width = width;
@@ -61761,11 +61884,10 @@ fn a_review_entered_again_with_a_gate_red_in_its_meeting_asks_the_builder_there(
                     ("adversary", 0, NOTHING),
                     ("implementer", 0, &["Mended."]),
                 ],
-                leaves: vec![
-                    (builder(1), "change.rs", "BROKEN\n"),
-                    (builder(2), "change.rs", "it ends at seven\n"),
-                ],
-                refused: "implement/implementer#0~turn2",
+                leaves: leaves
+                    .map(|(turn, left)| (turn, "change.rs", *left))
+                    .collect(),
+                refused,
                 ..Meetings::default()
             },
         );
@@ -61774,29 +61896,27 @@ fn a_review_entered_again_with_a_gate_red_in_its_meeting_asks_the_builder_there(
         assert_eq!(
             (met.state.units["implement"].status, met.charged()),
             (ledger::Status::Integrated, Vec::new()),
-            "{width} wide"
+            "{name}"
         );
-        let exchanges = [
-            every_reviewers(1),
-            vec![builder(1), builder(2)],
-            every_reviewers(2),
-        ];
-        assert_eq!(met.exchanges(0), exchanges, "{width} wide: who spoke when");
-        let given = met.given(&builder(2));
-        assert!(
-            given.contains(IS_BROKEN),
-            "{width} wide: it was given {given}"
-        );
+        let exchanges = [every_reviewers(1), builders.clone(), every_reviewers(2)];
+        assert_eq!(met.exchanges(0), exchanges, "{name}: who spoke when");
+        for mends in &builders[1..] {
+            let given = met.given(mends);
+            assert!(given.contains(IS_BROKEN), "{name}: it was given {given}");
+        }
         let checks = met.checks(0);
         let of_it = checks.iter().filter(|(gate, ..)| gate == "mended");
         let ran: Vec<bool> = of_it.map(|(_, passed, _)| *passed).collect();
-        assert_eq!(
-            ran,
-            [true, false, true],
-            "{width} wide: the runs of the gate"
-        );
-        let change = Some("it ends at seven\n".to_string());
-        assert_eq!(file_at(repo, "HEAD", "change.rs"), change, "{width} wide");
+        assert_eq!(ran, runs, "{name}: the runs of the gate");
+        for id in every_reviewers(2) {
+            let given = met.given(&id);
+            assert!(
+                given.contains("+it ends at seven"),
+                "{name}: {id} was given {given}"
+            );
+        }
+        let change = Some(GREEN.to_string());
+        assert_eq!(file_at(repo, "HEAD", "change.rs"), change, "{name}");
     }
 }
 
