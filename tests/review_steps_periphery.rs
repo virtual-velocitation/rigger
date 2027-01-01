@@ -151,7 +151,7 @@ fn a_tiered_map_keeps_its_full_steps_and_gives_its_light_panel_its_own() {
     assert_eq!(light.steps(), [lenses(&["c"]), Adjudicator("w".into())]);
 }
 
-/// A `rigger init` project whose `defaults.review` is the list `steps` in place of the three map
+/// A `rigger init` project whose `defaults.review` is the list `steps` in place of the map
 /// keys the scaffold writes.
 fn project_reviewing_with(steps: &str) -> tempfile::TempDir {
     let project = temp_project();
@@ -161,10 +161,10 @@ fn project_reviewing_with(steps: &str) -> tempfile::TempDir {
     let (before, panel) = scaffolded
         .split_once("  review:\n")
         .expect("the scaffold declares defaults.review");
-    let after = panel
-        .splitn(4, '\n')
-        .nth(3)
-        .expect("the scaffold's panel is its three map keys");
+    let keys = panel
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("    "));
+    let after = &panel[keys.map(str::len).sum()..];
     std::fs::write(
         &workflow,
         format!("{before}  review:\n    steps: {steps}\n{after}"),

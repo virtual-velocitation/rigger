@@ -21061,6 +21061,32 @@ fn each_spawns_session_is_recorded_in_the_log_and_read_back_from_it() {
     );
 }
 
+/// A seat of a piece's meeting goes on in the session its last turn ran as, recorded on that turn's
+/// result, only from the tree that turn was asked in: one that ran elsewhere is never continued here.
+#[test]
+fn a_turns_session_is_continued_only_from_the_tree_it_ran_in() {
+    let asked_in = |attempt, dir: &str| {
+        let id = spawn::spawn_turn_id("implement", "lens:arch", attempt, 1);
+        let request = spawn::SpawnRequest {
+            id: id.clone(),
+            dir: dir.into(),
+            ..spawn::SpawnRequest::default()
+        };
+        let session = json!({ spawn::META_SESSION_ID: format!("sess-{dir}") });
+        let said = spawn::SpawnResult::ok(id, "Nothing to add.").with_meta(session);
+        [request.to_event().unwrap(), said.to_event().unwrap()]
+    };
+    let events = [asked_in(0, "/here"), asked_in(1, "/there")].concat();
+    for (dir, session) in [
+        ("/here", Some("sess-/here".to_string())),
+        ("/there", Some("sess-/there".to_string())),
+        ("/elsewhere", None),
+    ] {
+        let recorded = recorded_session(&events, "implement", "lens:arch", 2, dir);
+        assert_eq!(recorded, session, "from {dir}");
+    }
+}
+
 /// A driver whose spawns report no session (the workflow and replay drivers) leaves every
 /// spawn fresh with its full prompt: no mark is recorded and nothing is resumed.
 #[test]
@@ -62614,7 +62640,8 @@ fn a_seats_asks_are_counted_over_every_driver_of_its_meeting() {
 
 /// A VERDICT ON A CHANGE MADE IN THE ROOM STANDS THROUGH AN OUTAGE OF THE ATTEMPT (spec 234), though the
 /// attempt goes on in its next infra round and by then under a new driver: no gate runs again on that commit,
-/// in the room or at the door.
+/// in the room or at the door. Each runs on the merge the piece lands as, which no verdict on the piece's
+/// own tree answers for.
 #[test]
 fn a_gates_verdict_in_a_meeting_stands_through_an_outage_and_a_new_driver() {
     let arch = |n| first_meetings("lens:arch", n);
@@ -62651,6 +62678,16 @@ fn a_gates_verdict_in_a_meeting_stands_through_an_outage_and_a_new_driver() {
     let ran = met.checks(0);
     let ran: Vec<&str> = ran.iter().map(|(gate, ..)| &**gate).collect();
     assert_eq!(ran, ["ok", "mended", "ok", "mended", "far"]);
+    let on_the_merge = |gate: &&str| {
+        let key = gate_key(GateKey::PostMergeVerdict, "implement", 0, 1, gate);
+        let keys = met.events.iter().map(|e| e.meta.get(META_REPLAY_KEY));
+        keys.flatten().filter(|of| **of == key).count() == 1
+    };
+    let ran: Vec<&str> = ["ok", "mended", "far"]
+        .into_iter()
+        .filter(on_the_merge)
+        .collect();
+    assert_eq!(ran, ["ok", "mended", "far"], "on what landed");
 }
 
 /// A RUN HELD IN MID MEETING ASKS NO SEAT UNTIL ITS RELEASE (spec 234): the turns under way end and are

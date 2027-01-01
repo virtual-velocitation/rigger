@@ -502,8 +502,13 @@ mod tests {
 
     /// [`refusal`] of the spawn `id`, given `size` characters.
     fn refusal_of(id: &str, size: usize, e: &Error) -> String {
+        refusal_to(id, "", size, e)
+    }
+
+    /// The fault of a refusal of `seat`'s spawn or, where `turn` names one, of that turn of its.
+    fn refusal_to(seat: &str, turn: &str, size: usize, e: &Error) -> String {
         format!(
-            "the API refused spawn {id} of unit solo\na prompt of {size} characters, less the decisions and questions its launch was told: {}",
+            "the API refused spawn {seat} of unit solo\n{turn}a prompt of {size} characters, less the decisions and questions its launch was told: {}",
             strip_failure_marker(e)
         )
     }
@@ -932,10 +937,53 @@ mod tests {
                 calls: one_call(Err(parked_spawn(LATER))),
                 launched: vec![ID, LATER],
                 parked: true,
-                rejected: Some(refusal_of(LATER, 5, &classed(REJECTED))),
+                rejected: Some(refusal_to(ID, "turn 2: ", 5, &classed(REJECTED))),
                 ..conversation()
             },
         ]);
+    }
+
+    /// A REFUSAL THAT RECURS IN A MEETING REACHES A PERSON (spec 105): a seat refused in one turn and,
+    /// released, in its next, which is another spawn, is refused by the same fault, as a spawn refused
+    /// twice under its one id is. Another seat's refusal, or the seat's at a later attempt, is a fault of
+    /// its own.
+    #[test]
+    fn a_seat_refused_again_in_its_next_turn_is_held_for_a_person() {
+        let turn = |role, attempt, turn| crate::spawn::spawn_turn_id("solo", role, attempt, turn);
+        let arch = || turn("lens:arch", 0, 1);
+        let rows = [
+            ("its next turn", arch(), turn("lens:arch", 0, 2), true),
+            ("one id twice", ID.to_string(), ID.to_string(), true),
+            ("another seat", arch(), turn("lens:sdet", 0, 1), false),
+            ("a later attempt", arch(), turn("lens:arch", 1, 1), false),
+        ];
+        for (name, first, second, is_a_persons) in rows {
+            let store = Store::open(":memory:").unwrap();
+            run_store::ensure_started(&store, &["c".to_string()]).unwrap();
+            let host = Scripted {
+                store: &store,
+                armed: &AtomicBool::new(false),
+                script: Mutex::new((0..2).map(|_| fails(classed(REJECTED))).collect()),
+                launched: Mutex::new(Vec::new()),
+                authored: &Mutex::default(),
+            };
+            let pause = || panic!("{name}: no hold stands");
+            for id in [&first, &second] {
+                let held = HeldDriver::new(&host, &store, &pause);
+                let opts = SpawnOpts {
+                    unit: "solo".to_string(),
+                    ..implementer_opts(id)
+                };
+                let refused = held.spawn(&agent("implementer"), "task", &opts, &no_emit);
+                assert_eq!(refused.unwrap_err().0, parked_spawn(id).0, "{name}");
+                let now = std::time::SystemTime::now();
+                run_store::release_hold(&store, HOLD_BY_OPERATOR, now).unwrap();
+            }
+            let log = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            let needs_a_person = holds_in(&log).into_iter().map(|hold| hold.needs_person);
+            let needs_a_person: Vec<bool> = needs_a_person.collect();
+            assert_eq!(needs_a_person, [false, is_a_persons], "{name}");
+        }
     }
 
     /// AN OPERATOR HOLD IS THE STOP OF AN ADOPTING DRIVER: a decorator parking on an operator hold

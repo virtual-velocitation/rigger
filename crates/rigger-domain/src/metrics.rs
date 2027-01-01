@@ -2375,6 +2375,20 @@ mod tests {
             integrated("ruled"),
         ]);
 
+        // Changed in a meeting that was rejected, then settled as it stood in the next: a settled
+        // record names no attempt and is the latest meeting's, in which nothing changed.
+        log.extend([started("again", "implementer"), status("again", "verified")]);
+        log.extend(turn("again", "lens:a", 0, 1));
+        log.extend(turn("again", "implementer", 0, 1));
+        log.extend([
+            changed_in_the_room("again", 0),
+            spawn_requested("again/adjudicator#0", 0),
+            failed_at("again", 0, "reject"),
+            status("again", "verified"),
+        ]);
+        log.extend(turn("again", "lens:a", 1, 1));
+        log.extend([settled_review("again"), integrated("again")]);
+
         // A change left red: the attempt fails on the gate, which is no review's reject.
         log.extend([started("red", "implementer"), status("red", "verified")]);
         log.extend(turn("red", "lens:a", 0, 1));
@@ -2391,14 +2405,14 @@ mod tests {
 
         let m = project(&log);
         let counted = MeetingCounts {
-            held: 6,
-            settled: 3,
+            held: 8,
+            settled: 4,
             changed: 1,
-            decided: 2,
-            turns: 11,
+            decided: 3,
+            turns: 14,
         };
         assert_eq!(m.meetings, counted);
-        assert_eq!((m.review_approve, m.review_reject), (4, 2));
+        assert_eq!((m.review_approve, m.review_reject), (5, 3));
 
         let today = project(&reviewed_as_today());
         assert_eq!(today.meetings, MeetingCounts::default());

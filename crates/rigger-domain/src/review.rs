@@ -3492,6 +3492,51 @@ mod tests {
         }
     }
 
+    /// A MEETING WHOSE WORDS STAND ON THE RECORD AHEAD OF ITS REQUESTS, as a re-drive of a run holds
+    /// them: a turn is said once it is asked for, where it is asked for, so each seat is asked as it was,
+    /// to the meeting's end. Words recorded again ahead of it are the last ones, and a turn that recorded
+    /// none is still none.
+    #[test]
+    fn words_recorded_ahead_of_their_request_are_said_where_it_stands() {
+        const ALL: &[&str] = &["lens:a", "lens:b", "adversary"];
+        let of = |seat, n| spawn_turn_id("u", seat, 1, n);
+        let lost = SpawnResult::failed(of("adversary", 1), "it ended");
+        let ahead = vec![
+            saying(&of("lens:a", 1), NOTHING),
+            saying(&of("lens:a", 1), REMARK),
+            saying(&of("lens:b", 1), NOTHING),
+            lost.to_event().unwrap(),
+            saying(&of("adversary", 2), NOTHING),
+            saying(&of(BUILDER, 1), "it stands"),
+            saying(&of("lens:a", 2), NOTHING),
+            saying(&of("lens:b", 2), NOTHING),
+            saying(&of("adversary", 3), NOTHING),
+        ];
+        // (the seats asked, each with the number of its turn; who is asked next; whether it is settled)
+        type Row<'a> = (&'a [(&'a str, u32)], &'a [&'a str], bool);
+        let rows: [Row; 5] = [
+            (&[], ALL, false),
+            (
+                &[("lens:a", 1), ("lens:b", 1), ("adversary", 1)],
+                &["adversary"],
+                false,
+            ),
+            (&[("adversary", 2)], &[BUILDER], false),
+            (&[(BUILDER, 1)], ALL, false),
+            (&[("lens:a", 2), ("lens:b", 2), ("adversary", 3)], &[], true),
+        ];
+        let room = room_of(&[]);
+        let mut log = ahead;
+        for (requested, asked, settled) in rows {
+            for (seat, n) in requested {
+                log.extend(asked_in_the_room(&[seat], *n));
+            }
+            let meeting = room.meeting(positioned(log.clone()));
+            assert_eq!(meeting.asks(&[]), named(asked), "after {requested:?}");
+            assert_eq!(meeting.is_settled(), settled, "after {requested:?}");
+        }
+    }
+
     /// A seat's next turn in a piece's meeting is one past the number of its turns requested there,
     /// whatever became of them; no other seat's, attempt's or piece's counts, nor a spawn of the seat's
     /// that is no turn. A request that cannot be read fails the count.

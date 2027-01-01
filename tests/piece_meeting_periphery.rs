@@ -4,7 +4,8 @@
 //! the project, THEN the turns are asked for in exchanges, each seat has one session, what a turn was
 //! given is what the others said, what the builder changes there is gated, given to every reviewer and
 //! landed, the decider is called only for what the room could not settle, `rigger status` names who
-//! checked the piece, and `rigger stats` says what the meetings did. So it ends too where a seat's session
+//! checked the piece, `rigger stats` says what the meetings did, and `rigger replay` holds them again from
+//! the record. So it ends too where a seat's session
 //! dies, where the driver does, where an operator holds the run, and where no session outlives its turn.
 //! A project `rigger setup` has just set up holds such meetings, with nothing in it declared by hand.
 //! `rigger validate` refuses a meeting with no builder; the panels no meeting can be held on are among
@@ -1133,6 +1134,68 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             format!("  meetings           {meetings}"),
         ];
         assert_eq!(said, expected, "{name}: {stats}\n{}", met.output);
+    }
+}
+
+/// GIVEN a run whose piece a meeting settled, on the code as built, after an answer, or on a change that
+/// was red once, or whose meeting went to its decider, WHEN the operator replays it against the very config
+/// it ran under, THEN the re-drive holds the meeting from the words on record and every figure is the run's
+/// own.
+#[test]
+fn rigger_replay_holds_a_meeting_again_from_the_words_on_record() {
+    let answered: &[(&str, &[&str])] = &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])];
+    let rows = [
+        ("nothing to add at once", Play::default()),
+        (
+            "a point the builder says no to",
+            Play {
+                says: answered,
+                ..Play::default()
+            },
+        ),
+        (
+            "a change red once, a session lost on the way",
+            Play {
+                says: answered,
+                leaves: &[
+                    (BUILDER, 0, "change.rs", BROKEN),
+                    (BUILDER, 1, "change.rs", MENDED),
+                ],
+                dies: &[("lens:sdet", &[0])],
+                ..Play::default()
+            },
+        ),
+        (
+            "a point held for the decider",
+            Play {
+                says: &[("lens:arch", &[HELD])],
+                verdict: APPROVES,
+                ..Play::default()
+            },
+        ),
+    ];
+    for (name, play) in rows {
+        let met = meet(play);
+        assert!(met.landed(), "{name}: {}", met.output);
+        let root = met.project.path();
+        git_ok(
+            root,
+            &["add", "-f", ".rigger/workflow.yml", ".rigger/agents"],
+        );
+        git_ok(root, &["commit", "-q", "--allow-empty", "-m", "config"]);
+        let (diff, err, ok) = run_rigger(root, &["replay", "latest", "--against", "HEAD"]);
+        assert!(ok, "{name}: {err}");
+        assert!(!err.contains("did not complete"), "{name}: {err}");
+        for (row, of_the_run) in [
+            ("first-pass yield", "100.0%"),
+            ("review approved", "1"),
+            ("review rejected", "0"),
+        ] {
+            let said = diff.lines().find(|line| line.contains(row));
+            let said = said.unwrap_or_else(|| panic!("{name}: no row {row}: {diff}"));
+            let figures: Vec<&str> = said.split_whitespace().skip(2).collect();
+            assert_eq!(figures, [of_the_run; 2], "{name}: {diff}\n{err}");
+        }
     }
 }
 
