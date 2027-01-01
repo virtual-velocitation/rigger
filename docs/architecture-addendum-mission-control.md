@@ -315,7 +315,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                records could not be read and whether its plan is on
                                                record, asked for as the run itself is
    GET /api/console/run/brief?id=       --->  where that run stands, asked for and missing as the
-                                               run itself is: its spec's name, the moment of its
+                                               run itself is, and asked for of the clone's current run
+                                               while the Briefing shows its lists: its spec's name, the moment of its
                                                newest record, how long it took less its holds, how
                                                many agents it asked for, its pieces landed of
                                                planned, where each piece stands, or each step of a
@@ -743,13 +744,36 @@ three it used.
 
 #### 6.6 Briefing
 
-Prose generated from the fold at the cursor: a headline (release-ready, or where things stand
-at the cursor's time), a metadata line (run, elapsed, steps, tokens, units landed of total),
-one summary sentence, then Landed (each unit with its time, commit and reject count), Rejects
-and why (the first sentence of each rejecting ruling), Decisions taken, What happens next (the
-same steps the dock shows), and, on a done run, the release commands `ledger::ReleaseReady`
-already produces for `rigger status`. Every sentence is assembled from recorded text; the page
-adds no adjectives.
+One page for a person who was away: a run's brief, of its newest record whatever moment the time
+scrubber shows. On an opened run it stands between what the run is headed by and its account; with no
+run opened it is the brief of the clone's current run, above the two lists, and the page says there when
+no run is recorded or why the run could not be read. In order it holds:
+
+- a headline: the name of the spec the run started from and the moment of its newest record, in the
+  reader's own zone;
+- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
+  and how many of its pieces landed of those it planned;
+- a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
+  makes it, and how many agents are at work by the record. Under it stand the closing account, with who
+  checked or refused it, or that none was told, written or can be told of, and each piece's account in its
+  writer's words, with what it left undone;
+- Landed: each piece with its criterion, when it landed, its commit and how many rejects came before;
+- Rejects and why: every failed attempt in the order recorded, with what the review required, git's
+  refusal, the check it failed, or its cause;
+- Decisions taken: each decision of the run with who recorded it, its words whole and what replaced it;
+- What happens next: what the console's rail lists under Next, drawn by the same function, with the run's
+  state ahead of it where one holds: done, held and by whom, stopped on a defect of its spec, or, of a run
+  not known to be done, that it is no clone's current one, so nothing moves it;
+- a footer that says the page is made from the run's records.
+
+A block with nothing to show is left out, but What happens next always stands. The brief is asked for by
+itself and again as any record arrives. Where it cannot be read it says why in its place, and a part some
+of whose records could not be read says how many, while the rest of the page goes on. It says when the
+run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
+could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
+many pieces landed of those planned nor how long it took; the records the rest is told from are never
+moved there. A saved copy of the project's understanding holds no brief. The hand-over of a run that is
+ready to release is not on the page yet.
 
 The tab lists the project's runs, latest first: what each set out to do (the spec it started
 from, else its criteria with the spec said to be not recorded), when it started in the reader's
@@ -778,20 +802,18 @@ another after it says when the episode archive, where that
 run's checks, holds and plan are kept, is missing or could not be read. An address that names no
 run of the project says so there, as does a run that could not be read, with why.
 
-Under the heading stands the run's short account, from the facts it recorded: what was asked (the
+Under the brief stands the run's short account, from the facts it recorded: what was asked (the
 spec it started from, else its criteria), then each piece the heading counts, with where it stood
-last and when. A step the run plans in is named as the run's own. It says that no closing account
-was written, that the plan is not recorded or could not be read where that is so, and how many of
-the run's records could not be read. It is asked for by itself, so it shows or says why it cannot
-be read whatever the heading does.
+last and when. A step the run plans in is named as the run's own. It says that the plan is not
+recorded or could not be read where that is so, and how many of the run's records could not be read.
+It is asked for by itself, so it shows or says why it cannot be read whatever the heading does.
 
 Below the account an open run tells its story, in order and in words, each line with its time in the
 reader's own zone: the plan and each later change of its pieces; a piece starting, landing, each
 failed attempt of it, its being handed to a person, waiting for an answer, resumed and going on; a
 check that failed; a review that rejected; a hold, with who and the reason given or that none was;
 and a release, with who. It says so beside the story when the plan is not recorded and how many
-records could not be read, and in its place why it could not be read. Of this section the tab draws
-the two lists, the open run's heading, account and story, and those words alone today.
+records could not be read, and in its place why it could not be read.
 
 #### 6.7 Fleet
 

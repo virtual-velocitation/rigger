@@ -117,7 +117,8 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .dock #mattersHead,.dock #nextHead{margin-top:18px}
 #next{font-size:13.5px}
 .next{list-style:none;margin:0;padding:0}
-.dock .next li{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:4px 0;border-top:0}
+.next li{display:grid;grid-template-columns:22px 1fr;gap:8px}
+.dock .next li{padding:4px 0;border-top:0}
 .next i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:10px var(--mono);color:var(--muted)}
 .next li[aria-current] i{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 #needsStopped{color:var(--crit);font-size:12.5px}
@@ -441,7 +442,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       saving: "a run",
       of: "a run",
       itself: "its run",
-      holds: "It holds the run's account, its story and its feed with the whole words of every line.",
+      holds: "It holds the run's brief, its account, its story and its feed with the whole words of every line.",
       views: ["brief"],
     },
     understanding: {
@@ -609,8 +610,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
   // one a fold at the head holds, null where none is recorded and undefined while that was not read.
-  // `line` is that status line as the core says it.
-  var RUN = { shown: null, head: undefined, line: "" };
+  // `line` is that status line as the core says it, and `id` the whole id of the clone's current run, ""
+  // where the last read of it found none.
+  var RUN = { shown: null, head: undefined, line: "", id: "" };
 
   // What each kind of matter is, in words. Of a run nothing moves in while its driver is there, all that
   // is known is what DRIVER_IS_THERE says: it may be at a long check.
@@ -695,6 +697,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (fold.error) said = "Cannot tell what needs you: " + fold.error;
     sayAt("needsNone", said);
     sayStatusLine();
+  }
+
+  // The whole id of the clone's current run, and with "" for it `why` there is none, in words. Until the
+  // page first read the run, and in a saved copy, which follows none, it says nothing.
+  function currentRun() {
+    var why = "";
+    if (!COPY && NEEDS.fold && !RUN.id) {
+      if (NEEDS.fold.error) why = "The current run could not be read: " + NEEDS.fold.error;
+      else if (RUN.head) why = "The current run cannot be opened: its start names no run id that can be read.";
+      else why = sentence(NO_RUN + RUN_COMMAND);
+    }
+    return { id: RUN.id, why: why };
   }
 
   // Draw the run's matters as the dash sent them in `data`. What cannot be read leaves the last ones.
@@ -1064,6 +1078,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       selection: selection,
       // The id of the run open in the Briefing (openRun, below).
       openRun: openRun,
+      // The whole id of the clone's current run, or why there is none (currentRun, above).
+      currentRun: currentRun,
+      // The elements that say what is next in a run, as the rail says it (nextDrawn, above), a fact in an
+      // element of its own, and an element holding parts, each words or an element (fact and partsIn).
+      nextDrawn: nextDrawn,
+      fact: fact,
+      partsIn: partsIn,
       // The id of the part of the code the address opens in the Knowledge view, "" where it opens none.
       // An address that begins with `memory` is the project's memory's (spec 304), whatever id a part
       // has.
@@ -1094,6 +1115,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onMoved: on("moved"),
       // The selection changed with the view staying shown.
       onSelected: on("selected"),
+      // The page could not read the run as it opened, which currentRun then says why.
+      onUnread: on("unread"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
       // is recovered, and by askWorkflow.
       onWorkflow: on("workflow"),
@@ -1775,6 +1798,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return askJson("/api/console/snapshot")
       .then(function (snapshot) {
         var events = snapshot.events || [];
+        RUN.id = snapshot.run_id || "";
         keepNeeds(
           callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
         );
@@ -1809,7 +1833,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       } else {
         renderTrack();
       }
-      if (wire.type === "RunStarted") askWorkflow();
+      if (wire.type === "RunStarted") {
+        // The stream sends the records of the clone's current run, so its start is that run's.
+        if (wire.data) RUN.id = wire.data.run || "";
+        askWorkflow();
+      }
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
     });
@@ -2312,6 +2340,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       .catch(function (err) {
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
+        tell("unread");
         var statusEl = document.getElementById("statusline");
         if (statusEl) {
           statusEl.textContent = "console core failed to load: " + err;
