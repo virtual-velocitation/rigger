@@ -12495,7 +12495,9 @@ mod tests {
                 }
                 let (file, lines) = file.split_once('=').unwrap_or((file, ""));
                 let path = repo.path().join(file.trim_end_matches('-'));
-                if lines.is_empty() {
+                if path.is_dir() {
+                    std::fs::remove_dir(&path).unwrap();
+                } else if lines.is_empty() {
                     std::fs::remove_file(&path).unwrap();
                 } else {
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -12678,6 +12680,11 @@ mod tests {
             (
                 "a squash of a submodule's move alone, where git is told to ignore it",
                 "base m@1; item m@2; squash; base o=1",
+                Landed,
+            ),
+            (
+                "a squash onto a submodule the base had renamed, where git is told to ignore it",
+                "base m@1; item m@2; base m- n@1; squash",
                 Landed,
             ),
             (
