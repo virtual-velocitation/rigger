@@ -3746,6 +3746,12 @@ fn a_session_passes_on_the_owners_word_by_the_tool() {
     session.finish_cleanly();
 }
 
+/// The time of day at `moment` on the machine's clock in what a host hands a command ([`HostsRecord::hands`]).
+fn on_the_hosts_clock(moment: SystemTime) -> String {
+    let there = utc(moment + Duration::from_secs(19_800));
+    there["2026-12-30T".len()..][..5].to_string()
+}
+
 /// The time `hours` ago, as the host writes when a line was typed.
 fn hours_ago(hours: u64) -> String {
     utc(SystemTime::now() - Duration::from_secs(hours * 3600))
@@ -3861,16 +3867,14 @@ fn a_line_of_the_owners_answers_no_question_raised_after_he_typed_it_and_no_othe
     let asks = asking_about("q-1", "specs/x.md");
     seed_aged_decision(shared, &asks, Duration::from_secs(2 * 3600));
     emit_decision(two.root(1), &asking_about("q-2", "specs/x.md"));
-    let (early, late) = (hours_ago(3), hours_ago(1));
+    let earlier = SystemTime::now() - Duration::from_secs(3 * 3600);
+    let (early, minute) = (utc(earlier), on_the_hosts_clock(earlier));
+    let late = hours_ago(1);
     let lines = [
         typed("l-1", &early, "an earlier one"),
         typed("l-2", &late, "go on"),
     ];
     host.writes("s-1", &lines);
-    // The machine's own clock stands five and a half hours ahead of UTC.
-    let there =
-        utc(SystemTime::now() - Duration::from_secs(3 * 3600) + Duration::from_secs(19_800));
-    let minute = &there["2026-12-30T".len()..][..5];
     let raised = |id: &str| {
         let events = read_run_events(shared);
         let asked =
@@ -3892,7 +3896,7 @@ fn a_line_of_the_owners_answers_no_question_raised_after_he_typed_it_and_no_othe
         (&["--answers", "d-1"], answers_no_question("d-1")),
         (&["--answers", ""], answers_no_question("")),
         (&["--answers", "q-2"], too_early("q-2", &late)),
-        (&[minute, "--answers", "q-1"], too_early("q-1", &early)),
+        (&[&minute, "--answers", "q-1"], too_early("q-1", &early)),
         (&["--answers"], usage(ANSWERS_ONE_QUESTION)),
         (
             &["--answers", "q-1", "--answers", "q-2"],
@@ -4003,34 +4007,51 @@ fn an_i_dont_know_of_the_owners_gives_the_question_back_until_it_is_handed_over_
     assert_eq!(told[0], told[1]);
 }
 
-/// THE OWNER'S ANSWER BY THE TOOL (spec 241): given a session's `rigger mcp`, when it calls `rigger_say` with
-/// `owner` and `answers`, then the newest line he typed, or that of the time given, is his answer to that
-/// question, and the reply is the command's; for an id no question has, and for the same line again, it is
-/// refused and nothing is recorded.
+/// THE OWNER'S ANSWER BY THE TOOL (spec 241): given a session's `rigger mcp` and two lines he typed in it, when
+/// it calls `rigger_say` with `owner` and `answers`, then the newest line, or that of the time given, is his
+/// answer to that question, and the reply is the command's; for an id no question has, and for the same line
+/// again, it is refused and nothing is recorded.
 #[test]
 fn a_session_passes_on_the_owners_answer_by_the_tool() {
     let two = Clones::on_one_record(2, 2);
     let (seat, shared, host) = (two.root(0), two.shared.path(), HostsRecord::new());
-    let asks = asking_about("q-1", "specs/x.md");
-    seed_aged_decision(shared, &asks, Duration::from_secs(4 * 3600));
-    let at = hours_ago(1);
-    host.writes("s-1", &[typed("l-1", &at, "go on")]);
+    for id in ["q-1", "q-2"] {
+        let asks = asking_about(id, "specs/x.md");
+        seed_aged_decision(shared, &asks, Duration::from_secs(4 * 3600));
+    }
+    let earlier = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let (early, minute) = (utc(earlier), on_the_hosts_clock(earlier));
+    let late = hours_ago(1);
+    let lines = [
+        typed("l-1", &early, "go on"),
+        typed("l-2", &late, "pass that on"),
+    ];
+    host.writes("s-1", &lines);
     host.is_in("s-1");
     let mut session = tools_of(seat, "engine", &host.hands("s-1"));
-    let asked = |question: &str| json!({"owner": true, "answers": question});
-    let said = answered(&mut session, "rigger_say", asked("q-1"));
-    let id = said["id"].as_str().unwrap();
-    assert_eq!(said, json!({"id": id, "typed": at, "text": "go on"}));
-    let shown = run_rigger_ok(two.root(1), &["graph", "--show", "q-1"]);
-    let settled = typed_answer(ANSWER_LINE, seat, id, &at, "go on");
-    assert!(shown.contains(&format!("{settled}\n")), "{shown}");
+    let asked = |owner: &Value, question: &str| json!({"owner": owner, "answers": question});
+    let (by_its_time, newest) = (json!(minute), json!(true));
+    let ids = [
+        ("q-1", &by_its_time, &early, "go on"),
+        ("q-2", &newest, &late, "pass that on"),
+    ]
+    .map(|(question, owner, at, text)| {
+        let said = answered(&mut session, "rigger_say", asked(owner, question));
+        let id = said["id"].as_str().unwrap().to_string();
+        assert_eq!(said, json!({"id": id, "typed": at, "text": text}));
+        let shown = run_rigger_ok(two.root(1), &["graph", "--show", question]);
+        let settled = typed_answer(ANSWER_LINE, seat, &id, at, text);
+        assert!(shown.contains(&format!("{settled}\n")), "{shown}");
+        id
+    });
 
     let before = read_run_events(shared).len();
-    for (question, why) in [
-        ("q-none", answers_no_question("q-none")),
-        ("q-1", passed_on_already(id)),
+    for (owner, question, why) in [
+        (&newest, "q-none", answers_no_question("q-none")),
+        (&by_its_time, "q-1", passed_on_already(&ids[0])),
+        (&newest, "q-2", passed_on_already(&ids[1])),
     ] {
-        let error = session.tool_call("rigger_say", asked(question))["error"].take();
+        let error = session.tool_call("rigger_say", asked(owner, question))["error"].take();
         assert_eq!(error["message"], why, "{question}");
     }
     assert_eq!(read_run_events(shared).len(), before);
