@@ -339,32 +339,25 @@ fn event_of(ev: &ResolvedEvent, filter: &Filter) -> Result<Option<Event>, kurren
     original(ev).map_or(Ok(None), |rec| to_event(rec, filter))
 }
 
-/// The server-side `$all` event-type filter a typed read hands the server (spec 101): `Only`
-/// matches exactly the named types, `Except` every type but the named ones and never a system
-/// (`$`) type, so a refused event - a derived one, or a link or metadata record - never leaves
-/// the server. Rigger's type names are plain identifiers, so each matches only itself.
-fn typed_read_filter(selection: TypeSelection) -> String {
-    match selection {
-        TypeSelection::Only(types) => format!("^(?:{})$", types.join("|")),
-        TypeSelection::Except(types) => format!("^(?!\\$)(?!(?:{})$)", types.join("|")),
-    }
+/// The server-side `$all` event-type filter a typed read of named types hands the server
+/// (spec 101): exactly those types, so no other - a derived one, or a link or metadata record -
+/// leaves the server. Rigger's type names are plain identifiers, so each matches only itself.
+fn typed_read_filter(types: &[&str]) -> String {
+    format!("^(?:{})$", types.join("|"))
 }
 
-/// The `$all` read a typed read drives from `start`: forward, filtered by the server on event
-/// type ([`typed_read_filter`]).
-fn typed_read_options(
-    start: StreamPosition<KdbPosition>,
-    selection: TypeSelection,
-) -> ReadAllOptions {
+/// The `$all` read a typed read of named types drives from `start`: forward, filtered by the
+/// server on event type ([`typed_read_filter`]).
+fn typed_read_options(start: StreamPosition<KdbPosition>, types: &[&str]) -> ReadAllOptions {
     ReadAllOptions::default()
         .position(start)
         .forwards()
-        .filter(SubscriptionFilter::on_event_type().regex(typed_read_filter(selection)))
+        .filter(SubscriptionFilter::on_event_type().regex(typed_read_filter(types)))
 }
 
-/// Where a typed read from revision `from` starts in `$all`: the log's start for a `from` of 0 (or
-/// below), else the position of the event at that revision, which `anchor` reads back (one event)
-/// - `None` when the stream holds no such event, so the read has nothing to hand back.
+/// Where a typed read of named types from revision `from` starts in `$all`: the log's start for a
+/// `from` of 0 (or below), else the position of the event at that revision, which `anchor` reads
+/// back (one event) - `None` when the stream holds no such event, so the read has nothing to hand back.
 fn typed_read_start(
     from: Revision,
     anchor: impl FnOnce() -> Result<Option<Position>, Error>,
@@ -376,9 +369,9 @@ fn typed_read_start(
     }
 }
 
-/// The events of `stream` among a typed read's `(stream id, record)` pulls, in pull order: a
-/// record of another stream is refused on its stream id BEFORE `decode` ever sees it, and a pull
-/// the server failed, or a record that does not decode, ends the read in that failure.
+/// The events of `stream` among the `(stream id, record)` pulls of a typed read of named types, in
+/// pull order: a record of another stream is refused on its stream id BEFORE `decode` ever sees it,
+/// and a pull the server failed, or a record that does not decode, ends the read in that failure.
 fn records_of<R>(
     pulls: impl IntoIterator<Item = Result<(String, R), kurrentdb::Error>>,
     stream: &str,
@@ -627,7 +620,7 @@ impl Store {
     }
 
     /// `$all` read as `opts` say, through the one puller ([`Store::pulled`]): the global read, its
-    /// page, the log's head and a typed read are this pull with their own options.
+    /// page, the log's head and a typed read of named types are this pull with their own options.
     fn pull_all(
         &self,
         opts: &ReadAllOptions,
@@ -698,26 +691,34 @@ impl Store {
 
     /// THE FORWARD READ: the ONE forward read of a stream this adapter drives - `stream`'s
     /// records from revision `from` (inclusive) on, through the one puller ([`Store::pull`]), so a
-    /// consumer holds no more than it keeps: the events of the interface's `read_stream` and
-    /// `read_stream_batched` ([`Store::forward_events`]), and the positions of `read_stream_positions`,
-    /// of the append's read-back and of a typed read's anchor ([`Store::forward_positions`]). A stream the
-    /// server does not know, at the open or mid-stream, reads as ending there; any other failure is
-    /// the read's error.
-    fn forward_records(
+    /// consumer holds no more than it keeps: a typed read of every type except some takes them as
+    /// they are, and the rest through [`Store::forward_records`]. A stream the server does not know,
+    /// at the open or mid-stream, reads as ending there.
+    fn forward_pulls(
         &self,
         stream: &str,
         from: Revision,
-    ) -> impl Iterator<Item = Result<ResolvedEvent, Error>> + '_ {
+    ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
         self.pull(
             stream,
             ReadStreamOptions::default()
                 .position(stream_position(from))
                 .forwards(),
         )
-        .map_while(|pulled| match pulled {
-            Err(kurrentdb::Error::ResourceNotFound) => None,
-            pulled => Some(pulled.map_err(|e| failed("read stream", e))),
-        })
+        .take_while(|pulled| !matches!(pulled, Err(kurrentdb::Error::ResourceNotFound)))
+    }
+
+    /// The forward read ([`Store::forward_pulls`]) with its failure named `read stream`: the events
+    /// of the interface's `read_stream` and `read_stream_batched` ([`Store::forward_events`]), and the
+    /// positions of `read_stream_positions`, of the append's read-back and of the anchor of a typed
+    /// read of named types ([`Store::forward_positions`]).
+    fn forward_records(
+        &self,
+        stream: &str,
+        from: Revision,
+    ) -> impl Iterator<Item = Result<ResolvedEvent, Error>> + '_ {
+        self.forward_pulls(stream, from)
+            .map(|pulled| pulled.map_err(|e| failed("read stream", e)))
     }
 
     /// The events of `stream` from revision `from` (inclusive) on, each built from its record as
@@ -1153,21 +1154,34 @@ impl EventStore for Store {
         newest_of_type(records, event_type)
     }
 
-    /// A `$all` read the SERVER filters on event type ([`typed_read_filter`]), so a type the
-    /// selection refuses never leaves it, started at the `$all` position of the event at
-    /// revision `from` ([`typed_read_start`]) so the read is anchored on that event; another
-    /// stream's record is refused on its stream id before it is decoded ([`records_of`]).
+    /// Every type except some is read off the stream itself from revision `from`
+    /// ([`Store::forward_pulls`]), since it hands back nearly all it passes over; a refused record is
+    /// dropped on its type name, never opened. Named types are a `$all` read the SERVER filters on
+    /// event type ([`typed_read_filter`]), so another type never leaves it, started at the `$all`
+    /// position of the event at revision `from` ([`typed_read_start`]) so the read is anchored on
+    /// that event; another stream's record is refused on its stream id before it is decoded
+    /// ([`records_of`]).
     fn read_stream_typed(
         &self,
         stream: &str,
         from: Revision,
         selection: TypeSelection,
     ) -> Result<Vec<Event>, Error> {
+        let TypeSelection::Only(types) = selection else {
+            let admitted = |ev: ResolvedEvent| match original(&ev) {
+                Some(rec) if selection.admits(&rec.event_type) => event_of(&ev, &Filter::default()),
+                _ => Ok(None),
+            };
+            return (self.forward_pulls(stream, from))
+                .filter_map(|pulled| pulled.and_then(admitted).transpose())
+                .collect::<Result<_, _>>()
+                .map_err(|e| failed("read typed", e));
+        };
         let anchor = || self.forward_positions(stream, from).next().transpose();
         let Some(start) = typed_read_start(from, anchor)? else {
             return Ok(Vec::new());
         };
-        let opts = typed_read_options(start, selection);
+        let opts = typed_read_options(start, types);
         let pulls = self.pull_all(&opts).filter_map(|pulled| {
             pulled
                 .map(|ev| {
@@ -1371,20 +1385,17 @@ mod ack {
     }
 }
 
-/// The server-side filter a typed read hands KurrentDB is pinned WITHOUT a server: the exact
-/// pattern for each selection shape, since the server - never this adapter - applies it.
+/// The server-side filter a typed read of named types hands KurrentDB is pinned WITHOUT a server:
+/// the exact pattern, since the server - never this adapter - applies it.
 #[cfg(test)]
 mod typed_filter {
     use super::*;
 
-    crate::test_cases! {
-        only_matches_exactly_the_named_types: assert_eq!(
-            typed_read_filter(TypeSelection::Only(&["DecisionMade", "LessonLearned"])),
+    #[test]
+    fn the_filter_matches_exactly_the_named_types() {
+        assert_eq!(
+            typed_read_filter(&["DecisionMade", "LessonLearned"]),
             "^(?:DecisionMade|LessonLearned)$"
-        );
-        except_refuses_the_named_types_and_every_system_type: assert_eq!(
-            typed_read_filter(TypeSelection::Except(&["EdgeInferred", "DocLinkExtracted"])),
-            "^(?!\\$)(?!(?:EdgeInferred|DocLinkExtracted)$)"
         );
     }
 
@@ -1767,10 +1778,10 @@ mod tests {
         });
     }
 
-    /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read drives is filtered by
-    /// the SERVER, so every record that leaves it - on any stream - is of a type the selection
-    /// admits and never a system (`$`) type; the refused types never cross the wire, and the
-    /// adapter then keeps only the named stream's share.
+    /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read of named types drives is
+    /// filtered by the SERVER, so every record that leaves it - on any stream - is of a named type
+    /// and never a system (`$`) type; no other type crosses the wire, and the adapter then keeps only
+    /// the named stream's share.
     fn the_server_hands_a_typed_read_only_the_selected_types(store: &Store) {
         let at = |t: &str| Event::new(t, b"{}".to_vec());
         store
@@ -1787,11 +1798,11 @@ mod tests {
                 &[at("KWork"), at("KDerived"), at("KLesson")],
             )
             .unwrap();
-        let handed_over = |selection: TypeSelection| -> Vec<(String, String)> {
+        let handed_over = |types: &[&str]| -> Vec<(String, String)> {
             store.rt.block_on(async {
                 let mut rs = store
                     .client
-                    .read_all(&typed_read_options(StreamPosition::Start, selection))
+                    .read_all(&typed_read_options(StreamPosition::Start, types))
                     .await
                     .unwrap();
                 let mut out = Vec::new();
@@ -1815,25 +1826,14 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            handed_over(TypeSelection::Only(&["KLesson", "KWork"])),
+            handed_over(&["KLesson", "KWork"]),
             pairs(&[
                 ("k-handed", "KLesson"),
                 ("k-handed", "KWork"),
                 ("k-handed-sibling", "KWork"),
                 ("k-handed-sibling", "KLesson"),
             ]),
-            "Only: the server hands over the named types alone"
-        );
-        let except = handed_over(TypeSelection::Except(&["KDerived"]));
-        assert_eq!(
-            except,
-            pairs(&[
-                ("k-handed", "KLesson"),
-                ("k-handed", "KWork"),
-                ("k-handed-sibling", "KWork"),
-                ("k-handed-sibling", "KLesson"),
-            ]),
-            "Except: the server never hands over a refused type"
+            "the server hands over the named types alone"
         );
         let kept: Vec<String> = store
             .read_stream_typed("k-handed", 1, TypeSelection::Except(&["KDerived"]))
@@ -1844,7 +1844,7 @@ mod tests {
         assert_eq!(
             kept,
             ["KWork"],
-            "the adapter keeps the named stream's share from the anchor event on"
+            "every type except some: the named stream's share from the revision asked"
         );
     }
 

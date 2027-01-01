@@ -88,8 +88,8 @@ impl Filter {
 }
 
 /// Which event types a [`EventStore::read_stream_typed`] hands back (spec 101): `Only` the named
-/// types, or every type `Except` the named ones. The store answers either from its type index, so
-/// an event the selection refuses is never materialized.
+/// types, or every type `Except` the named ones. A refused event is never materialized: its data
+/// is not opened and no [`Event`] is made of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeSelection<'a> {
     Only(&'a [&'a str]),
@@ -921,9 +921,9 @@ pub trait EventStore: Send + Sync {
     /// read is anchored on that EVENT: it hands back the event and everything the log recorded
     /// on this stream after it, which on a well-formed stream is exactly the events at revision
     /// `from` and above; a `from` of 0 (or below) reads from the stream's start, and a `from`
-    /// past the stream's last revision reads nothing. A backend answers the selection from its
-    /// own type index or server-side filter, so a refused event is never materialized for the
-    /// caller.
+    /// past the stream's last revision reads nothing. A backend is free in how it finds the
+    /// admitted events, and a refused event is never materialized: its data is not opened and it
+    /// is not handed to the caller.
     fn read_stream_typed(
         &self,
         stream: &str,
