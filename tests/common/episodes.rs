@@ -7,8 +7,8 @@
 //! which every suite reading its report compares against, and the two ways an archive that is not the
 //! log's comes to stand beside it (spec 315): [`seed_a_new_log_beside_an_old_archive`] and
 //! [`seed_a_log_put_back_after_a_move`]; what an archive holds, sealed or not ([`archived`]), and the
-//! shape one had before it was sealed (spec 237, [`unseal`]). [`EpisodeArchive`] stands one of the archives a read must not join
-//! beside the log of any project, with the words that say so.
+//! shape one had before it was sealed (spec 237, [`unseal`]). [`EpisodeArchive`] stands one of the
+//! archives a read must not join beside the log of any project, with the words that say so.
 
 use super::cli::{
     another_project_records, real_result_body, rigger_db, rigger_file, run_rigger_envs,
