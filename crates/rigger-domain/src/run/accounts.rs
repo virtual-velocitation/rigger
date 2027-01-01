@@ -9,7 +9,8 @@
 //! account with who checked it ([`closing`]), and whether the run is from before this work
 //! ([`is_from_before`]), which reads "not recorded" for good. Beside whether a run has ended, which
 //! its closing account waits for, stands whether every piece of it is settled ([`is_settled`]), which
-//! its end-of-run gates wait for (spec 312). It is pure and compiles in the `core` lane, so the
+//! its end-of-run gates wait for (spec 312), and whether one is done with its work unmerged
+//! ([`is_done_unmerged`]). It is pure and compiles in the `core` lane, so the
 //! terminal and the console tell the same facts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -531,7 +532,7 @@ fn adjudicator(unit: &str, state: &RunState, stages: Option<&BTreeMap<String, St
 /// it last recorded, which for a stage that only reviews is neither `verified` nor `reviewed`. A mark
 /// left on an attempt that failed, which its replay key names, is not that: the unit's next attempt
 /// waits for the next start.
-fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
+pub fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
     let marks_its_attempt = |left: &Event| {
         let attempt = (left.meta.get(META_REPLAY_KEY)).map_or(0, |key| attempt_of(key));
         left.type_ == TYPE_UNIT_STATUS && attempt >= unit.at_attempt

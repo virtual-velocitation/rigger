@@ -21,6 +21,10 @@
 //! order a progress record takes against a run-stream event: a close the one its writer last read,
 //! and an open record the one the launch was told the run's questions up to, by which a session at
 //! work is told of what the operator records after it ([`at_work`]).
+//!
+//! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
+//! work in it: its requests at work ([`requests_at_work`], spec 322), and the units paused until an
+//! agent is asked for again ([`paused`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
@@ -28,8 +32,9 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::eventstore::{Direction, Error, Event, EventStore, Revision};
+use crate::ledger::{self, RunState, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
 use crate::run::META_RUN_ID;
-use crate::spawn::{self, WaveItem};
+use crate::spawn::{self, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED};
 
 /// The stream the progress store's events live on WITHIN its own db file. Its file already
 /// isolates it from the run stream; the dedicated stream name keeps the store
@@ -754,6 +759,66 @@ pub fn consolidate(
             }
         })
         .collect())
+}
+
+/// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, by spawn id:
+/// each request with no result ([`spawn::step_result`]), but one a later request replaced, one from
+/// before its unit last failed, landed or escalated, and one of a unit the latest plan does not name.
+/// A request whose driver died before its answer may never have a result, so without these it would be
+/// at work for good.
+pub fn requests_at_work(
+    run_events: &[Event],
+    run: &RunState,
+) -> Result<Vec<WaveItem>, serde_json::Error> {
+    let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);
+    let mut at_work = spawn::step_result(run_events)?.wave;
+    at_work.retain(|agent| is_planned(&agent.unit) && !is_over(run_events, agent));
+    Ok(at_work)
+}
+
+/// What tells the requests of one agent apart from every other's: its unit and role, and its attempt.
+fn seat(id: &str) -> (&str, u32) {
+    (spawn::unit_role_of(id), spawn::attempt_of(id))
+}
+
+/// Whether a record since the request of `agent` ended it with no result: its unit failed, landed or
+/// escalated, or a request replaced it, one of its unit, role and attempt. The lanes of a speculation
+/// group are one unit and role at an attempt each, side by side, so none of them replaces another.
+fn is_over(run_events: &[Event], agent: &WaveItem) -> bool {
+    for event in run_events.iter().rev() {
+        match event.type_.as_str() {
+            TYPE_SPAWN_REQUESTED => match SpawnRequest::from_event(event) {
+                Ok(request) if request.id == agent.id => return false,
+                Ok(request) if seat(&request.id) == seat(&agent.id) => return true,
+                _ => {}
+            },
+            TYPE_UNIT_FAILED | TYPE_UNIT_INTEGRATED | TYPE_UNIT_ESCALATED
+                if event_unit_id(event).as_ref() == Some(&agent.unit) =>
+            {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The units paused for a person's review in the run whose records are `run_events`, which fold to
+/// `run`: each of its review inbox ([`RunState::manual_review`]) no agent was asked for since its own
+/// latest pause, whenever another unit paused.
+pub fn paused<'r>(run_events: &[Event], run: &'r RunState) -> Vec<&'r str> {
+    let inbox = run.manual_review.iter().map(String::as_str);
+    let pauses = |event: &Event, unit: &str| ledger::paused_unit(event).as_deref() == Some(unit);
+    let is_paused = |unit: &&str| !asked_since(run_events, unit, |event| pauses(event, unit));
+    inbox.filter(is_paused).collect()
+}
+
+/// Whether an agent was asked for on `unit` since the last of `run_events`, the records of one run,
+/// that `marks` holds of, or at all where it holds of none.
+pub fn asked_since(run_events: &[Event], unit: &str, marks: impl Fn(&Event) -> bool) -> bool {
+    let since = run_events.rsplit(marks).next().unwrap_or_default();
+    let asked = spawn::recorded_lenient(since);
+    asked.into_values().any(|agent| agent.unit == unit)
 }
 
 /// The `id` field of a lifecycle event's JSON data - the unit id for `UnitStarted` /

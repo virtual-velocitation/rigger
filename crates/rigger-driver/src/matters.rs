@@ -28,10 +28,9 @@ use crate::ledger::{
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::liveness;
+use crate::progress;
 use crate::run::TYPE_RUN_STARTED;
-use crate::spawn::{
-    self, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
-};
+use crate::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 
 /// What is said beside the command that merges finished work git does not find on its base.
 pub const MERGED_IN_ALTERED_FORM: &str =
@@ -277,7 +276,8 @@ impl Reading<'_> {
         if state.done() || state.hold.as_ref().is_some_and(holds) {
             return Ok(None);
         }
-        let at_work = at_work(self.events, state)?;
+        let at_work = progress::requests_at_work(self.events, state)?.into_iter();
+        let at_work: Vec<String> = at_work.map(|agent| agent.id).collect();
         // With no driver there the last beat is a sign too: a run was driven until then.
         let last_beat = self.beats.last().filter(|_| driver.is_none());
         let touched = at_work.iter().filter_map(|agent| self.touched.get(agent));
@@ -325,20 +325,8 @@ impl Reading<'_> {
             || state.deferred_gate_failed()
             || units.any(|unit| unit.status == Status::Escalated)
             || pieces.any(|piece| Waiting::waits(self.waiting, piece))
-            || self.is_paused(state)
+            || !progress::paused(self.events, state).is_empty()
             || (self.is_settled(state) && state.gates_to_pass().is_empty())
-    }
-
-    /// Whether a piece is paused for a person's review: no agent was asked for it since its own latest
-    /// pause, whenever another piece paused.
-    fn is_paused(&self, state: &RunState) -> bool {
-        let went_on = |piece: &String| {
-            let pauses = |event: &Event| ledger::paused_unit(event).as_ref() == Some(piece);
-            let since = self.events.rsplit(pauses).next().unwrap_or_default();
-            let asked = spawn::recorded_lenient(since);
-            asked.into_values().any(|agent| agent.unit == *piece)
-        };
-        !state.manual_review.iter().all(went_on)
     }
 
     /// Whether the run has pieces and every one is settled ([`accounts::is_settled`]).
@@ -421,62 +409,21 @@ fn in_hand(since: SystemTime, driver: Option<SystemTime>) -> (Who, Length, Syste
     }
 }
 
-/// The agents at work in the run whose records are `events`, which fold to `state`, by spawn id: each
-/// request with no result ([`spawn::step_result`]), but one a later request replaced, one from before
-/// its unit last failed, landed or escalated, and one of a unit the latest plan does not name. A
-/// request whose driver died before its answer may never have a result, so without these it would be at
-/// work for good.
-fn at_work(events: &[Event], state: &RunState) -> Result<Vec<String>, serde_json::Error> {
-    let is_planned = |unit: &str| state.owed.is_empty() || state.owed.contains(unit);
-    let wave = spawn::step_result(events)?.wave.into_iter();
-    let at_work = wave.filter(|agent| is_planned(&agent.unit) && !is_over(events, agent));
-    Ok(at_work.map(|agent| agent.id).collect())
-}
-
-/// What tells the requests of one agent apart from every other's: its unit and role, and its attempt.
-fn seat(id: &str) -> (&str, u32) {
-    (spawn::unit_role_of(id), spawn::attempt_of(id))
-}
-
-/// Whether a record since the request of `agent` ended it with no result: its unit failed, landed or
-/// escalated, or a request replaced it, one of its unit, role and attempt. The lanes of a speculation
-/// group are one unit and role at an attempt each, side by side, so none of them replaces another.
-fn is_over(events: &[Event], agent: &WaveItem) -> bool {
-    for event in events.iter().rev() {
-        match event.type_.as_str() {
-            TYPE_SPAWN_REQUESTED => match SpawnRequest::from_event(event) {
-                Ok(request) if request.id == agent.id => return false,
-                Ok(request) if seat(&request.id) == seat(&agent.id) => return true,
-                _ => {}
-            },
-            TYPE_UNIT_FAILED | TYPE_UNIT_INTEGRATED | TYPE_UNIT_ESCALATED => {
-                let said = event.decode::<Value>();
-                if said.is_some_and(|said| said["id"] == agent.unit.as_str()) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
-    use crate::eventstore::META_REPLAY_KEY;
+    use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::ledger::{
-        deferred_gate_verdict_key, HandOver, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START,
-        STATUS_FIRST_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
-        TYPE_MANUAL_REVIEW, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-        TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+        HandOver, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START,
+        TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW, TYPE_SPEC_DEFECT,
+        TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+        TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult};
     use crate::test_support::{
-        answering, asking_about, at, dated, ended_unmerged, ev_value, requested_spawn, run_started,
-        unit_status,
+        self, answering, asking_about, at, dated, ended_unmerged, ev_value, requested_spawn,
+        run_started, unit_status, verdict_at_the_end,
     };
     use rigger_domain::config::AllowedTime;
     use rigger_domain::questions;
@@ -590,7 +537,7 @@ mod tests {
 
     /// The record of `type_` whose unit is `unit`.
     fn of_unit(type_: &str, unit: &str, secs: u64) -> Event {
-        dated(ev_value(type_, json!({"id": unit})), secs)
+        dated(test_support::of_unit(type_, unit), secs)
     }
 
     fn started(unit: &str, secs: u64) -> Event {
@@ -626,9 +573,7 @@ mod tests {
     }
 
     fn verdict(gate: &str, pass: bool, secs: u64) -> Event {
-        let verdict = ev_value(TYPE_GATE_VERDICT, json!({"gate": gate, "pass": pass}));
-        let key = deferred_gate_verdict_key(gate);
-        dated(verdict.with_meta(META_REPLAY_KEY, key), secs)
+        dated(verdict_at_the_end(gate, pass), secs)
     }
 
     /// A hold of `cause` by `by`, which needs a person where `needs_person`.
