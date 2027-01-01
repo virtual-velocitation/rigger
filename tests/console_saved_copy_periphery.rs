@@ -40,11 +40,12 @@ const FILE: &str = "/api/console/run/file";
 const UNDERSTANDING: &str = "/api/console/understanding/file";
 
 /// The routes whose answers about the run the file holds.
-const ANSWERS: [&str; 4] = [
+const ANSWERS: [&str; 5] = [
     "/api/console/run",
     "/api/console/run/account",
     "/api/console/run/story",
     "/api/console/run/feed",
+    "/api/console/run/brief",
 ];
 
 /// A run's id that must be encoded to stand in a request, and as one names it there.
