@@ -26,7 +26,8 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use rigger_console::console;
-use rigger_console::console::theater::{theater, DeclaredStage, Theater};
+use rigger_console::console::next::next;
+use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
@@ -148,7 +149,8 @@ thread_local! {
 /// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
-/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
+/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) and
+/// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
@@ -187,7 +189,8 @@ struct WireEvent {
     clone: Option<String>,
     #[serde(default)]
     host: Option<String>,
-    // The key an end-of-run gate's verdict is known by, absent on every other record.
+    // The key an end-of-run gate's verdict, or the attempt a piece ended unmerged at, is known by,
+    // absent on every other record.
     #[serde(default)]
     replay_key: Option<String>,
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
@@ -401,10 +404,9 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater` is no facet of that fold: it is drawn at the position its
-/// input names ([`op_theater`]). Every other name (`plan`/`brief`/`health`/
-/// `next_steps`) is a documented `{"error": ...}` reply, never a stall or a stub return shaped
-/// like real data.
+/// `console::fold` computes. `theater` and `next` are no facets of that fold: each is read at the
+/// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
+/// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
         Ok(v) => v,
@@ -415,16 +417,17 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
         "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
-        "theater" => op_theater(session, input),
+        "theater" => op_of_the_run(session, input, theater),
+        "next" => op_of_the_run(session, input, next),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
 
-/// The Theater's input beside its name: the position it is drawn at, explicit as
+/// The input of a view of the run beside its name: the position it is read at, explicit as
 /// [`PaletteCommandsInput`]'s is but never left out, and the stages the project declares, none
 /// where they could not be read.
 #[derive(serde::Deserialize)]
-struct TheaterInput {
+struct OfTheRunInput {
     position: u64,
     stages: Vec<DeclaredStage>,
 }
@@ -432,18 +435,25 @@ struct TheaterInput {
 /// What stands of the run at the position asked of.
 #[derive(serde::Serialize)]
 #[serde(tag = "run", rename_all = "kebab-case")]
-enum TheaterReply {
+enum OfTheRunReply<T> {
     /// The log holds no run.
     None,
     /// The log holds a run, which had not started by then, whatever run came before it.
     NotStarted,
-    Started(Theater),
+    Started(T),
 }
 
-/// `view("theater")` (spec 302): the run at the position asked of in the stages asked with, or an
-/// error saying why the session holds none to draw.
-fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
-    let asked: TheaterInput = match serde_json::from_slice(input) {
+/// What answers a view of the run: its records, the configured remediation bound and the stages.
+type OfTheRun<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+
+/// `view("theater")` (spec 302) and `view("next")` (spec 323): what `read` answers of the run at the
+/// position asked of in the stages asked with, or an error saying why the session holds none to read.
+fn op_of_the_run<T: serde::Serialize>(
+    session: &ConsoleSession,
+    input: &[u8],
+    read: OfTheRun<T>,
+) -> Vec<u8> {
+    let asked: OfTheRunInput = match serde_json::from_slice(input) {
         Ok(v) => v,
         Err(e) => return error_reply(format!("view: malformed input: {e}")),
     };
@@ -451,14 +461,14 @@ fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         return error_reply(why);
     }
     let reply = match current_run_start(&session.events) {
-        None => TheaterReply::None,
-        Some(start) if asked.position < start.position => TheaterReply::NotStarted,
+        None => OfTheRunReply::None,
+        Some(start) if asked.position < start.position => OfTheRunReply::NotStarted,
         Some(_) => {
             let events = events_up_to(&session.events, Some(asked.position));
             let asked_before = events_up_to(&session.asked_before, Some(asked.position));
-            let read = read_beside(&asked_before, &events);
-            match theater(&read, session.max_retries, asked.stages) {
-                Ok(drawn) => TheaterReply::Started(drawn),
+            let records = read_beside(&asked_before, &events);
+            match read(&records, session.max_retries, asked.stages) {
+                Ok(answer) => OfTheRunReply::Started(answer),
                 Err(e) => return error_reply(format!("view: {e}")),
             }
         }

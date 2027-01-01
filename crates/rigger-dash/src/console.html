@@ -114,7 +114,12 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
 .dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .dock pre{margin:4px 0;font:12.5px/1.45 var(--mono);white-space:pre-wrap;font-variant-ligatures:none}
-.dock #mattersHead{margin-top:18px}
+.dock #mattersHead,.dock #nextHead{margin-top:18px}
+#next{font-size:13.5px}
+.next{list-style:none;margin:0;padding:0}
+.dock .next li{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:4px 0;border-top:0}
+.next i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:10px var(--mono);color:var(--muted)}
+.next li[aria-current] i{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 #needsStopped{color:var(--crit);font-size:12.5px}
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
@@ -246,13 +251,16 @@ function view(name, start) {
   </div>
 
   <main class="body">
-__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now">
+__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now and what is next">
       <h2>Needs you now</h2>
       <p id="needsStopped" hidden></p>
       <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
       <ul id="needs"></ul>
       <h2 id="mattersHead" hidden>Stopped or waiting, not yours yet</h2>
       <ul id="matters"></ul>
+      <h2 id="nextHead">Next</h2>
+      <p class="hint" id="nextNone">Cannot tell yet what is next: the page is loading</p>
+      <div id="next"></div>
     </aside>
   </main>
 
@@ -578,6 +586,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var NO_RUN = "no run recorded; start one with ";
   var RUN_COMMAND = "rigger run <spec>";
 
+  // What is said of the run at a moment before its start.
+  var NOT_STARTED = "The run had not started at the moment the slider shows.";
+
   // What stands for the spec of a run whose start records none.
   var NO_SPEC = "spec not recorded";
 
@@ -710,6 +721,144 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       : RUN.line;
   }
 
+  // THE WORKFLOW THE PROJECT DECLARES TODAY, in whose stages what is next and the Theater read the run:
+  // `answer` is the latest, with `why` there are no stages where it could not be read, and null before
+  // the first; `asked` counts the requests, so an older answer is dropped.
+  var WORKFLOW = { answer: null, asked: 0 };
+
+  function askWorkflow() {
+    var mine = ++WORKFLOW.asked;
+    return askJson("/api/console/workflow")
+      .catch(function (err) {
+        return { stages: [], why: err.message };
+      })
+      .then(function (answer) {
+        if (mine !== WORKFLOW.asked) return;
+        WORKFLOW.answer = answer;
+        sayNext();
+        tell("workflow");
+      });
+  }
+
+  // What the core says in its view `name` of the run at the moment the slider is at, in the stages of
+  // that workflow, or why it says nothing.
+  function runNow(name) {
+    try {
+      return callOp("view", { name: name, position: STATE.cursor, stages: WORKFLOW.answer.stages });
+    } catch (err) {
+      return { error: err.message };
+    }
+  }
+
+  // WHAT IS NEXT IN THE RUN (spec 323), beside every view, at the moment the slider is at. Until the run
+  // and the workflow are read, what stands there stays.
+  function sayNext() {
+    if (!STATE.loaded || !WORKFLOW.answer) return;
+    var now = runNow("next");
+    if (now.error) return drawNext(CANNOT_TELL_NEXT + now.error, []);
+    if (now.run === "none") return drawNext(sentence(NO_RUN + RUN_COMMAND), []);
+    if (now.run === "not-started") return drawNext(NOT_STARTED, []);
+    var why = WORKFLOW.answer.why;
+    var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
+    drawNext(why === undefined ? "" : unread + why, nextDrawn(now));
+  }
+
+  var CANNOT_TELL_NEXT = "Cannot tell what is next: ";
+
+  // `said` stands over what is `drawn` of what is next.
+  function drawNext(said, drawn) {
+    sayAt("nextNone", said);
+    var place = document.getElementById("next");
+    place.replaceChildren.apply(place, drawn);
+  }
+
+  // What each state of a run is, and each entry of what is next in it, in parts: each words, or a fact
+  // the record gives, in an element of its own.
+  var STATE_IS = {
+    done: function () {
+      return ["The run is done"];
+    },
+    held: function (state) {
+      return ["The run is held by ", fact(state.by)];
+    },
+    "spec-defect": function () {
+      return ["The run stopped on a defect of its spec"];
+    },
+  };
+  var ENTRY_IS = {
+    "judge-rules": function (entry) {
+      return ["The judge rules on ", fact(entry.unit), ", attempt ", fact(entry.attempt)];
+    },
+    "at-work": function (entry) {
+      return [fact(entry.role), " is at work on ", fact(entry.unit), ", attempt ", fact(entry.attempt)];
+    },
+    "goes-back": function (entry) {
+      return [fact(entry.unit), " goes back to build, for attempt ", fact(entry.attempt)];
+    },
+    "once-every-piece-lands": function (entry) {
+      var tally = entry.pieces;
+      return [fact(entry.unit), " runs once every piece lands: "].concat(
+        tally ? [fact(tally.landed), " of ", fact(tally.planned), " landed"] : ["no piece is planned yet"]
+      );
+    },
+    waits: function (entry) {
+      return [fact(entry.unit), " waits for these to land: "].concat(facts(entry.needs));
+    },
+    "merge-next": function (entry) {
+      return ["The merge of ", fact(entry.unit), " is next, attempt ", fact(entry.attempt), " approved"];
+    },
+    "ready-to-build": function (entry) {
+      return [fact(entry.unit), " is ready to build"];
+    },
+    "gates-failed": function (entry) {
+      return ["Failed at the run's end: "].concat(facts(entry.gates));
+    },
+    "gates-to-pass": function (entry) {
+      return ["Still to pass at the run's end: "].concat(facts(entry.gates));
+    },
+  };
+
+  function fact(said) {
+    return textEl("span", "mono", String(said));
+  }
+
+  // Each of `names` as a fact, with a comma between two.
+  function facts(names) {
+    return names.flatMap(function (name, at) {
+      return at ? [", ", fact(name)] : [fact(name)];
+    });
+  }
+
+  // THE ONE DRAWING OF WHAT IS NEXT: the elements that say `next`, the core's answer. Each state of the
+  // run stands first, then a numbered line for each entry, the one at hand marked, or, where the answer
+  // has neither, where each unit that has not landed is.
+  function nextDrawn(next) {
+    var drawn = next.states.map(function (state) {
+      var said = partsIn(document.createElement("p"), STATE_IS[state.state](state));
+      said.setAttribute("data-state", state.state);
+      return said;
+    });
+    if (next.entries.length) {
+      var list = textEl("ol", "next", "");
+      next.entries.forEach(function (entry, at) {
+        var line = list.appendChild(document.createElement("li"));
+        line.setAttribute("data-kind", entry.kind);
+        if (at === next.at_hand) line.setAttribute("aria-current", "step");
+        line.appendChild(textEl("i", "", String(at + 1)));
+        line.appendChild(partsIn(document.createElement("div"), ENTRY_IS[entry.kind](entry)));
+      });
+      drawn.push(list);
+    }
+    if (next.standing.length) {
+      var standing = document.createElement("ul");
+      next.standing.forEach(function (line) {
+        standing.appendChild(textEl("li", "", line));
+      });
+      drawn.push(standing);
+    }
+    return drawn.length ? drawn : [textEl("p", "hint", "Nothing is recorded yet of what comes next.")];
+  }
+
   function sayStopped(words) {
     NEEDS.stopped = words;
     sayAt("needsStopped", words);
@@ -729,6 +878,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     sayStatusLine();
     if (!state.error) RUN.shown = state.run;
     sayRun();
+    sayNext();
     renderCursor();
     renderTrack();
   }
@@ -816,9 +966,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // WHAT A VIEW MAY USE OF THE REST OF THE PAGE, all of it (with the shared styles the head of
   // this file names). A view reaches nothing else of the frame and nothing of another view, and
-  // the frame asks for no view's data. What a view's start or a notice throws, or refuses a promise
-  // it returns with, is said in the view's own place: return the promise of a request to have its
-  // failure said there. One act given to several notices has one failure, which any of them clears.
+  // the frame asks for no view's data but the workflow, which it reads itself. What a view's start or a
+  // notice throws, or refuses a promise it returns with, is said in the view's own place: return the
+  // promise of a request to have its failure said there. One act given to several notices has one failure,
+  // which any of them clears.
   function pageFor(name) {
     var acts = new Map(); // each act the view gave, and that act contained
     function selection() {
@@ -881,6 +1032,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // What a view says where no run is recorded, and for the spec of a run that records none.
       noRunText: sentence(NO_RUN + RUN_COMMAND),
       noSpecText: NO_SPEC,
+      // What a view of the run says at a moment before its start.
+      notStartedText: NOT_STARTED,
       // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
       // below).
       sayNeeds: sayNeeds,
@@ -892,6 +1045,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       recordAsked: recordAsked,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
+      // The workflow the project declares as last answered, null before the first answer, the asking for it
+      // again, and what the core says of the run in its stages (WORKFLOW, askWorkflow and runNow, above).
+      workflow: function () {
+        return WORKFLOW.answer;
+      },
+      askWorkflow: askWorkflow,
+      runNow: runNow,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
       position: function () {
         return { at: STATE.cursor, live: STATE.live };
@@ -934,6 +1094,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onMoved: on("moved"),
       // The selection changed with the view staying shown.
       onSelected: on("selected"),
+      // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
+      // is recovered, and by askWorkflow.
+      onWorkflow: on("workflow"),
       // An event of one of `types` was recorded, or of any type where `types` is null, whatever
       // moment the slider is at. The stream sends the console's own event types alone
       // (CONSOLE_EVENT_TYPES in dash.rs), so a view is told of no other.
@@ -1088,11 +1251,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // A cell of `parts`, each words or an element.
   function cell(parts) {
-    var td = document.createElement("td");
+    return partsIn(document.createElement("td"), parts);
+  }
+
+  // `el` holding `parts`, each words or an element.
+  function partsIn(el, parts) {
     parts.forEach(function (part) {
-      td.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
+      el.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
     });
-    return td;
+    return el;
   }
 
   // A table called `about`, under the headings `columns`, of `rows`, each its cells' parts.
@@ -1642,6 +1809,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       } else {
         renderTrack();
       }
+      if (wire.type === "RunStarted") askWorkflow();
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
     });
@@ -1684,6 +1852,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
           connectStream(STATE.head);
+          askWorkflow(); // the start of a run may have been missed
           tell("shown");
         })
         .catch(function (err) {
@@ -2126,6 +2295,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       })();
     });
     wireViews();
+    if (!COPY) askWorkflow();
     var opened = parseHash();
     openView(opened.view, opened.selection);
     loadCore()
@@ -2141,6 +2311,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       })
       .catch(function (err) {
         keepNeeds({ error: err.message });
+        drawNext(CANNOT_TELL_NEXT + err.message, []);
         var statusEl = document.getElementById("statusline");
         if (statusEl) {
           statusEl.textContent = "console core failed to load: " + err;

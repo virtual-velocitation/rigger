@@ -357,7 +357,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
-                                               when the Theater is shown and when a run starts
+                                               as the page opens, when the Theater is shown, when a
+                                               run starts and when a closed stream is recovered
    GET /api/console/words?text=         --->  the parts of the dash's own project's code each word of
                                                the text names, as `rigger graph --lookup` names them,
                                                of its first twelve words, with how many it has:
@@ -794,10 +795,13 @@ list and those words alone today.
 
 #### 6.8 The dock, the health strip and the statusline
 
-**Next** is a numbered list of the run's next steps derived from the fold (the adjudicator
-rules on a unit in review; an implementer finishes a round; a rejected unit re-spawns for its
-next round; a blocked unit unblocks when its needs land; the capstone runs; release-ready) -
-the current one highlighted. **Needs you** is the attention list: every `AttentionEntry` the
+**Next**, under Needs you, is a numbered list of what comes next in the run at the moment the slider
+is at, in the order of the Theater, the one at hand highlighted: at most one line for each unit (the judge
+rules on it, or an agent is at work on it; it goes back to build; its merge is next; it is ready to
+build; it waits for units that have not landed; the closing stage runs once every piece lands) and then
+one for the gates at the run's end, failed or still to pass. Above them it says when the run is done,
+held and by whom, or stopped on a defect of its spec; with no line and no such state it says where each
+unit that has not landed is. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
 listed as handed back waits on, plus release-ready and stale heartbeats; each item carries the

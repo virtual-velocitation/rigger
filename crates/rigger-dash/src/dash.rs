@@ -3849,7 +3849,8 @@ fn is_console_event(e: &Event) -> bool {
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
 /// which it says who asked a question (spec 231). The verdict of a gate at the run's end
-/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
+/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
+/// the mark of a piece that ended unmerged, which names its attempt in that key alone (spec 323).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
@@ -3890,8 +3891,12 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         }
     }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
-    let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;
-    if let Some(key) = key.filter(|key| is_verdict && ledger::deferred_gate_of(key).is_some()) {
+    let is_read_by_it = |key: &&String| match e.type_.as_str() {
+        crate::contextgraph::TYPE_GATE_VERDICT => ledger::deferred_gate_of(key).is_some(),
+        ledger::TYPE_UNIT_STATUS => wire["data"]["status"] == ledger::STATUS_ENDED_UNMERGED,
+        _ => false,
+    };
+    if let Some(key) = key.filter(is_read_by_it) {
         wire["replay_key"] = serde_json::json!(key);
     }
     wire
