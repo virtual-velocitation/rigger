@@ -372,8 +372,10 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         heard.then(|| self.read()).transpose()
     }
 
+    /// Why a turn recorded none is told as [`Self::cause`] tells a session's error.
     fn spoken(&self, record: &PieceMeeting<'m>, id: &str) -> Result<String, Option<String>> {
-        record.spoken(id)
+        let told = |why: String| self.cause(&Error(why));
+        record.spoken(id).map_err(|why| why.map(told))
     }
 
     /// Nothing more to note: the words are on the run's record.
