@@ -52,7 +52,8 @@ fn room_of(root: &Path, spec: Option<&str>) -> Value {
 
 /// The messages and marks of the meeting `room` holds, each without its place and its time, which are
 /// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
-/// a decision leads to stands as its seat and what that seat's turn, at the place named, says.
+/// a decision leads to stands as its seat and what that seat's turn, at the place named, says. Each is held
+/// to say that it decides something where it is a decision or an answer that says something, and no other.
 fn told(root: &Path, room: &Value) -> Vec<Value> {
     let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
     let all = log.read_all(0, Direction::Forward, &Filter::default());
@@ -66,7 +67,9 @@ fn told(root: &Path, room: &Value) -> Vec<Value> {
     (entries.iter())
         .map(|entry| {
             let mut entry = entry.clone();
+            let decides = entry["kind"] == "decision" || entry["answers"]["says"].is_string();
             let row = entry.as_object_mut().unwrap();
+            assert_eq!(row.remove("decides"), Some(json!(decides)), "{row:?}");
             let at = row.remove("at").unwrap().as_u64().unwrap();
             let when = row.remove("when").unwrap().as_u64().unwrap();
             assert_eq!(when, recorded[&at], "when the record at {at} was made");
@@ -546,11 +549,13 @@ fn a_log_that_is_gone_leaves_nothing_of_it_in_the_room() {
 
 /// A SPEC IS ASKED FOR BY ITS PATH, whatever that path holds, and the page asks as the dash reads: the
 /// meeting on it is the one told, one never met on is told of as none beside the whole list, and a
-/// critique recorded before turns were is no meeting.
+/// critique recorded before turns were is no meeting. After the open meetings the list holds the one last
+/// spoken in first, whatever their paths.
 #[test]
 fn a_meeting_is_asked_for_by_its_path_and_a_spec_never_met_on_has_none() {
     const ODD: &str = "specs/50% of a+b & c?.md";
     const EARLIER: &str = "specs/1-earlier.md";
+    const BEFORE: &str = "specs/2-before.md";
     let dir = temp_project();
     let root = dir.path();
     scaffold(root, CRITIC_WORKFLOW);
@@ -563,8 +568,9 @@ fn a_meeting_is_asked_for_by_its_path_and_a_spec_never_met_on_has_none() {
     };
     seed_old_pass(root, EARLIER, "0123456789abcdef");
     seed_turn(root, of(ODD, "fedcba9876543210"), REMARK);
+    seed_turn(root, of(BEFORE, "00000000000000aa"), NOTHING);
     seed_turn(root, of(SPEC_REL, SPEC_HASH), NOTHING);
-    let list = pairs(&[(ODD, "open"), (SPEC_REL, "settled")]);
+    let list = pairs(&[(ODD, "open"), (SPEC_REL, "settled"), (BEFORE, "settled")]);
 
     for never_met in [EARLIER, "specs/none.md", "specs/50"] {
         let room = room_of(root, Some(never_met));
@@ -726,13 +732,13 @@ fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
         entry
     };
     let decision = |id: &str, request: Value, answers: Value, closes: bool| {
-        json!({"kind": "decision", "id": id, "summary": format!("{id} says"), "request": request,
-            "answers": answers, "closes": closes, "open": []})
+        json!({"kind": "decision", "decides": true, "id": id, "summary": format!("{id} says"),
+            "request": request, "answers": answers, "closes": closes, "open": []})
     };
-    let answer = |says: Value| json!({"kind": "answer", "id": "a", "answers": {"question": "q-1", "says": says}, "open": []});
+    let answer = |says: Value| json!({"kind": "answer", "decides": says.is_string(), "id": "a", "answers": {"question": "q-1", "says": says}, "open": []});
     let turn = json!({"kind": "turn", "says": "remark", "words": REMARK, "earlier_text": null,
         "after_the_end": false});
-    let said = json!({"kind": "message", "id": "message-1", "text": "hi", "answers": null});
+    let said = json!({"kind": "message", "id": "message-1", "text": "hi", "reply_to": null});
     let question = json!({"kind": "question", "id": "q-1", "summary": "wait?", "quote": "holds",
         "choices": [], "recommends": "go on"});
     let none = a_room(json!([entry(1, turn.clone()), entry(2, said.clone())]));
@@ -815,7 +821,7 @@ fn a_message_about_the_spec_in_mid_meeting_is_told_with_its_answer_and_no_other_
     assert!(ok, "the call settles the text: {out}\n{err}");
     say("docs", &[], &["spec:9", &by_file], "after the settlement");
 
-    let message = |by: &str, id: &str, text: &str, answers: Value| json!({"by": by, "kind": "message", "id": id, "text": text, "answers": answers});
+    let message = |by: &str, id: &str, text: &str, reply_to: Value| json!({"by": by, "kind": "message", "id": id, "text": text, "reply_to": reply_to});
     let author = clone_at(root).1;
     assert_eq!(
         told(root, &room_of(root, None)),
@@ -893,7 +899,7 @@ fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
         [
             turn("critic", "remark", REMARK),
             json!({"by": "docs", "kind": "message", "id": own, "text": "an orchestrator's",
-                "answers": null}),
+                "reply_to": null}),
         ]
     );
 }
@@ -1061,7 +1067,7 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
                 10,
                 json!("docs"),
                 json!({"kind": "message", "id": "message-7", "text": "it <b>lands</b>\ntoday",
-                    "answers": null}),
+                    "reply_to": null}),
             ),
             json!([
                 "docs",
@@ -1076,7 +1082,7 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
                 11,
                 json!("docs"),
                 json!({"kind": "message", "id": "message-8", "text": "yes",
-                    "answers": "message-7"}),
+                    "reply_to": "message-7"}),
             ),
             json!([
                 "docs",
@@ -1237,7 +1243,7 @@ fn what_others_record_appears_in_the_open_room_and_moves_no_reader_further_up() 
             "request": null, "answers": null, "closes": false,
             "open": [["critic", REMARK], ["builder", ASKS_THE_AUTHOR]]}),
         json!({"by": "docs", "kind": "message", "id": sent, "text": "it is read here too",
-            "answers": null}),
+            "reply_to": null}),
     ];
     for (room, holds) in [
         (&first, 1),
@@ -1595,4 +1601,27 @@ fn an_answer_names_its_meeting_only_where_the_room_was_open_at_none() {
         let claim = "an answer names its meeting where none was named";
         drive_page("#/room?at=1", "UTC", true, &drive, claim);
     }
+}
+
+/// A REPLAY GOES ON WHEN THE ROOM IS OPENED: given one that plays, when the room is opened by its tab and the
+/// answer names its meeting in the address, which nobody followed, then it plays on from the moment it was
+/// at; an address of another moment, followed, stops it there.
+#[test]
+fn a_replay_goes_on_when_the_room_names_its_meeting_and_stops_at_an_address_of_another_moment() {
+    let room = a_room(json!([]));
+    let drive = format!(
+        r##"
+        await settle();
+        const play = document.getElementById("play"), label = function(){{ return play.getAttribute("aria-label"); }};
+        play.click(); tab("room"); await settle();
+        askedRoom[askedRoom.length - 1](true, {room}); await settle();
+        same([location.hash, label(), __tick !== null], ["#/room/meeting/specs/1-a.md?at=1", "Pause", true], "it plays on");
+        cursor("event 1/5 . replay", "at the moment it was at");
+        location.hash = "#/room/meeting/specs/1-a.md?at=2"; await settle();
+        same([location.hash, label(), __tick], ["#/room/meeting/specs/1-a.md?at=2", "Play", null], "another moment stops it");
+        cursor("event 2/5 . replay", "there");
+        "##
+    );
+    let claim = "a replay goes on when the room is opened";
+    drive_page("#/plan?at=1", "UTC", true, &drive, claim);
 }

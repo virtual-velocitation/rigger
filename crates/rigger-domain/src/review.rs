@@ -4820,4 +4820,58 @@ mod tests {
             );
         }
     }
+
+    /// WHAT NO MEETING CAN HEAR IS NOT KEPT between askings, and is not read again either: of the critique's
+    /// stream each request and result of a seat's turn is, and of the decisions each question and answer,
+    /// each that a terminal made and that governs something, and each orchestrator's own message, whichever
+    /// spec they are about, since a meeting on it may begin later.
+    #[test]
+    fn of_what_is_read_only_what_a_meeting_can_hear_is_kept() {
+        let root = Path::new("/work/repo");
+        let turn = turn_spawn_id(HASH, "critic", 0);
+        let agent = Agent {
+            spawn: "u1/implementer#0".to_string(),
+            run: "r-1".to_string(),
+            piece: None,
+        };
+        let says = |agent, act| said_by(agent, act, None, &["spec:7"], "words");
+        let passed = Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+        };
+        let recorded = [
+            (starting(&critique_pass_id(), SPEC, &[]), false),
+            (saying(&critique_pass_id(), REMARK), false),
+            (starting(&turn, SPEC, &["critic"]), true),
+            (saying(&turn, REMARK), true),
+            (by_a_spawn(ruling("an agent's", SPEC, &[])), false),
+            (ruled(json!({"id": "of nothing", "summary": "s"})), false),
+            (ruling("of another", "specs/z.md", &[]), true),
+            (by_a_spawn(ruled(asking_about("q", "specs/z.md"))), true),
+            (ruled(answering("a", "q", "go on")), true),
+            (says(Some(&agent), Act::Tells), false),
+            (says(None, Act::Passes(passed)), false),
+            (says(None, Act::Tells), true),
+        ];
+        let (events, is_kept): (Vec<Event>, Vec<bool>) = recorded.into_iter().unzip();
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let mut meetings = Meetings::default();
+        meetings.read(&log, &log, root).unwrap();
+        let Meetings {
+            critiques,
+            decisions,
+            ..
+        } = &meetings;
+        let kept: Vec<Position> = (critiques.events().iter().chain(decisions.events()))
+            .map(|event| event.position)
+            .collect();
+        let expected = (1..).zip(is_kept).filter(|(_, is_kept)| *is_kept);
+        let expected: Vec<Position> = expected.map(|(at, _)| at).collect();
+        assert_eq!(kept, expected);
+
+        let store = ReadCountingStore::new(&log);
+        meetings.read(&store, &store, root).unwrap();
+        let looked = |read: &CountedRead| matches!(read, CountedRead::LastPosition { .. });
+        assert!(store.reads().iter().all(looked), "nothing is read again");
+    }
 }
