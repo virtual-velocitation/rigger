@@ -2972,6 +2972,74 @@ class: product\n";
         );
     }
 
+    /// THE ALLOWED TIMES (spec 322): a workflow with `defaults.allowed_time` and
+    /// `allowed_time_long` loads, and [`AllowedTimes`] answers each time as the project's number
+    /// for a key above 0, and as rigger's own for an absent key or 0.
+    #[test]
+    fn an_allowed_time_is_the_projects_above_zero_and_riggers_own_otherwise() {
+        use crate::config::{AllowedTime, AllowedTimes};
+        use rigger_domain::watch::{DEAD_DRIVER_HEARTBEAT_BOUND, DEAD_DRIVER_QUIET_BOUND};
+
+        let riggers = |time| AllowedTime {
+            time,
+            of_project: false,
+        };
+        let projects = |secs| AllowedTime {
+            time: std::time::Duration::from_secs(secs),
+            of_project: true,
+        };
+        let short = riggers(DEAD_DRIVER_HEARTBEAT_BOUND);
+        let long = riggers(DEAD_DRIVER_QUIET_BOUND);
+        // (the case, the workflow YAML, the two parsed keys, the short time, the long time)
+        let cases = [
+            ("both left out", "{}", (0, 0), short, long),
+            (
+                "both 0",
+                "defaults:\n  allowed_time: 0\n  allowed_time_long: 0\n",
+                (0, 0),
+                short,
+                long,
+            ),
+            (
+                "the short one set",
+                "defaults:\n  allowed_time: 1\n",
+                (1, 0),
+                projects(1),
+                long,
+            ),
+            (
+                "the long one set",
+                "defaults:\n  allowed_time_long: 1\n",
+                (0, 1),
+                short,
+                projects(1),
+            ),
+            (
+                "both set",
+                "defaults:\n  allowed_time: 7\n  allowed_time_long: 11\n",
+                (7, 11),
+                projects(7),
+                projects(11),
+            ),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join(WORKFLOW_FILE);
+        for (case, yaml, keys, short, long) in cases {
+            std::fs::write(&path, yaml).expect("write workflow.yml");
+            let defaults = load_workflow(&path).expect(case).defaults;
+            assert_eq!(
+                (defaults.allowed_time, defaults.allowed_time_long),
+                keys,
+                "{case}"
+            );
+            assert_eq!(
+                AllowedTimes::of(&defaults),
+                AllowedTimes { short, long },
+                "{case}"
+            );
+        }
+    }
+
     /// THE EXTRACTION READS BYTES (spec 107): `parse_workflow` answers, for the text of the
     /// extraction tree's workflow definition, the parse `load_workflow` gives the file holding
     /// it - the one stage named after its key with its agent and gate, and the one gate.
