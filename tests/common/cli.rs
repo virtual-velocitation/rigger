@@ -139,6 +139,28 @@ pub fn rigger_file(root: &Path, name: &str) -> PathBuf {
     root.join(RIGGER_DIR).join(name)
 }
 
+/// The files of the local record of `root`.
+pub fn record_files(root: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(root.join(RIGGER_DIR)).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    let is_the_records = |file: &PathBuf| {
+        let name = file.file_name().unwrap().to_string_lossy();
+        name.starts_with("events.db")
+    };
+    files.filter(is_the_records).collect()
+}
+
+/// Copy the local record of `from` to `to`, in place of any that stands there.
+pub fn copy_record(from: &Path, to: &Path) {
+    for file in record_files(to) {
+        std::fs::remove_file(file).unwrap();
+    }
+    for file in record_files(from) {
+        let copy = to.join(RIGGER_DIR).join(file.file_name().unwrap());
+        std::fs::copy(file, copy).unwrap();
+    }
+}
+
 /// Write `<root>/.rigger/store.conn`, the per-machine file that names the project's record, holding
 /// `conn` and nothing else: a server's connection string, or `sqlite:` and a local record's path.
 /// Owner-only (`0o600`) on Unix, so the warning over an exposed secret stays out of every case but

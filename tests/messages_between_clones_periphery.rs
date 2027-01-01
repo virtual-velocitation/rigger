@@ -26,8 +26,8 @@
 
 use crate::common;
 use common::cli::{
-    clone_at, decided_row, emit_decision, failure_line, handed, hook_adding, hook_handed,
-    hook_printed, init_event_log, lines_of, message_line, moved_away, pin_identity,
+    clone_at, copy_record, decided_row, emit_decision, failure_line, handed, hook_adding,
+    hook_handed, hook_printed, init_event_log, lines_of, message_line, moved_away, pin_identity,
     read_run_events, refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger,
     run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts,
     setup_ok, temp_rigger_project, this_host, two_at_once, with_store_file, write_store_conn,
@@ -47,7 +47,7 @@ use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSessi
 use common::repo::hook_words;
 
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
@@ -3284,28 +3284,6 @@ fn a_move_onto_a_server_gives_no_message_twice_and_loses_none() {
         let told: Vec<_> = printed.as_array().unwrap().iter().map(told).collect();
         assert_eq!(told, [(json!(id), json!("third"))]);
     });
-}
-
-/// The files of the local record of `root`.
-fn record_files(root: &Path) -> Vec<PathBuf> {
-    let files = std::fs::read_dir(root.join(".rigger")).unwrap();
-    let files = files.map(|file| file.unwrap().path());
-    let is_the_records = |file: &PathBuf| {
-        let name = file.file_name().unwrap().to_string_lossy();
-        name.starts_with("events.db")
-    };
-    files.filter(is_the_records).collect()
-}
-
-/// Copy the local record of `from` to `to`, in place of any that stands there.
-fn copy_record(from: &Path, to: &Path) {
-    for file in record_files(to) {
-        std::fs::remove_file(file).unwrap();
-    }
-    for file in record_files(from) {
-        let copy = to.join(".rigger").join(file.file_name().unwrap());
-        std::fs::copy(file, copy).unwrap();
-    }
 }
 
 /// A RECORD PUT BACK TO AN EARLIER COPY: given a clone that was given messages sent after its record was

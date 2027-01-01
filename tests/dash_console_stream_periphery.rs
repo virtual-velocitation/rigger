@@ -129,6 +129,7 @@ where
             common::served::memory_unread,
             common::served::places_unread,
             common::served::room_unread,
+            common::served::messages_unread,
             common::served::record_unread,
             3,
             |_, _| "rigger-run".to_string(),

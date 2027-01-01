@@ -17,7 +17,8 @@
 //! for have come ([`answered`]),
 //! what a piece waits on for its questions or went on with ([`waiting`]), what a run with
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
-//! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
+//! questions are open ([`open`]), who recorded a question or an answer as a person is shown it
+//! ([`recorder_of`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
 //! ([`read_log`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
@@ -32,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::SystemTime;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::contextgraph::{superseded, META_ACTOR, TYPE_DECISION_MADE};
@@ -67,8 +69,8 @@ use crate::prompt_surface::{
     WAITING_QUESTION,
 };
 use crate::reply::unbroken;
-use crate::run::live::run_of_each;
-use crate::run::stamp::{clone_of, riggers_own};
+use crate::run::live::{run_of_each, said_run};
+use crate::run::stamp::{clone_of, orchestrator_of, riggers_own};
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
@@ -89,7 +91,7 @@ pub const RECORD_KEYS: [&str; 3] = [QUESTION_KEY, ANSWER_KEY, CLAIM_KEY];
 
 /// What a question asks: the path of the spec it is about, the words of it the question quotes,
 /// both as given and compared with no file, the choices, and the one of them it recommends.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Question {
     pub spec: String,
     pub quote: String,
@@ -98,7 +100,7 @@ pub struct Question {
 }
 
 /// One choice of a [`Question`] and what it leads to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub choice: String,
     pub leads_to: String,
@@ -107,8 +109,9 @@ pub struct Choice {
 /// A question as [`asked`] folds it: its id, the summary and `question` its id was last stated with
 /// while no answer stood, each time it was `stated` until then, the asking first, and who asked, on
 /// which piece and when, each read from the id's first record. A record a
-/// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
-/// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
+/// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives, in the `run` it
+/// names, if any; any
+/// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece and in no run. Its `answers` are
 /// every [`Answer`] recorded to it and its `claims` every [`Claim`], each in log order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
@@ -117,6 +120,7 @@ pub struct Asked {
     pub question: Question,
     pub by: String,
     pub piece: Option<String>,
+    pub run: Option<String>,
     pub at: SystemTime,
     pub stated: Vec<Stated>,
     pub answers: Vec<Answer>,
@@ -1672,6 +1676,7 @@ fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
         question,
         by: by(event, payload),
         piece: spawn.and_then(unit_of).map(str::to_string),
+        run: (spawn.and_then(|_| said_run(event)?)).map(str::to_string),
         at: event.recorded_at,
         answers: Vec::new(),
         claims: Vec::new(),
@@ -1697,6 +1702,15 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
 /// else rigger where it is rigger's own ([`riggers_own`]).
 pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     stamped_by(event).or(by).or_else(|| riggers_own(event))
+}
+
+/// Who recorded `event` ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
+/// nothing says.
+pub(crate) fn recorder_of(event: &Event) -> Option<String> {
+    let body: Option<Value> = event.decode();
+    let named = body.and_then(|body| said(&body, "by"));
+    let by = recorded_by(event, named.as_deref()).map(str::to_string);
+    by.or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))
 }
 
 /// What `event` holds where it is a `DecisionMade` made at a terminal, `None` for a run's spawn's and
@@ -2165,6 +2179,7 @@ mod tests {
                     question: read_question("specs/x.md"),
                     by: who.to_string(),
                     piece: piece.map(str::to_string),
+                    run: None,
                     at: at(7),
                     stated: vec![Stated {
                         position: 7,
@@ -2175,6 +2190,25 @@ mod tests {
                 }],
                 "stamped {stamp:?}, by {by}"
             );
+        }
+    }
+
+    /// THE RUN A QUESTION WAS ASKED IN is the one its own record names where an agent asked it, and none for one
+    /// asked at a terminal, whatever run its record names, or for one whose record names none.
+    #[test]
+    fn a_question_reads_the_run_of_the_agent_that_asked_it() {
+        for (spawn, run, read) in [
+            (Some("u1/implementer#0"), Some("r-1"), Some("r-1")),
+            (Some("u1/implementer#0"), Some(""), None),
+            (Some("u1/implementer#0"), None, None),
+            (None, Some("r-1"), None),
+        ] {
+            let mut event = recorded(raising("q-1", "s", &a_question()), 7, spawn);
+            if let Some(run) = run {
+                event = event.with_meta(META_RUN_ID, run);
+            }
+            let asked = asked(&[event]).remove(0);
+            assert_eq!(asked.run.as_deref(), read, "{spawn:?} {run:?}");
         }
     }
 
@@ -2214,6 +2248,7 @@ mod tests {
                     question: read_question(stated[stated.len() - 1].1),
                     by: by.to_string(),
                     piece: piece.map(str::to_string),
+                    run: None,
                     at: at(stated[0].0),
                     stated: stated.iter().map(statement).collect(),
                     answers: vec![],
