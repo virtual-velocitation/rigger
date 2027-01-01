@@ -2130,7 +2130,7 @@ pub(crate) mod tests {
                 by,
             } => {
                 assert_eq!(question, QUESTION_ID);
-                let says = format!("{:?}", answer.words());
+                let says = format!("{:?}", answer.form.says());
                 (row.place, answer.id.clone(), by.clone(), says)
             }
             Spoken::Message { .. } => panic!("no message is on record"),

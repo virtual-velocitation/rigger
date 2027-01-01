@@ -50,12 +50,12 @@ use crate::ledger::{
 };
 use crate::metrics::STATUS_SPECULATION_REJECTED;
 use crate::prompt_surface::{
-    debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_HANDED_LINE, ANSWER_HANDED_WORDS,
-    ANSWER_LINE, ANSWER_OTHER_CLONE, ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID,
-    ANSWER_PART_QUESTION, ANSWER_PIECE_GOES_ON, ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS,
-    ANSWER_REFUSED_HELD, ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES,
-    ANSWER_REFUSED_SPAWN, ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING,
-    ANSWER_TOLD, ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD, ANSWER_WAITS_CLAIM,
+    debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_HANDED_LINE, ANSWER_LINE,
+    ANSWER_OTHER_CLONE, ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
+    ANSWER_PIECE_GOES_ON, ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS, ANSWER_REFUSED_HELD,
+    ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN,
+    ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING, ANSWER_TOLD,
+    ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD, ANSWER_WAITS_CLAIM,
     ANSWER_WAITS_FINISH, ANSWER_WAITS_LAND, ANSWER_WAITS_QUESTION, ANY_ANSWER_DOES,
     CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT,
     CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS, CLAIM_HOLDS_NONE,
@@ -292,21 +292,27 @@ impl Answer {
     pub fn settles(&self) -> bool {
         self.form.settles()
     }
-
-    /// Its words where they show by themselves: what it says, or that the question is the owner's and why
-    /// ([`ANSWER_HANDED_WORDS`]), `None` for an "I don't know".
-    pub fn words(&self) -> Option<String> {
-        match &self.form {
-            Form::Says(says) => Some(says.clone()),
-            Form::Unknown => None,
-            Form::ForTheOwner(why) => Some(fill(ANSWER_HANDED_WORDS, &[("why", why)])),
-        }
-    }
 }
 
 impl Form {
     fn settles(&self) -> bool {
-        matches!(self, Form::Says(_))
+        self.says().is_some()
+    }
+
+    /// What an answer that settles its question says, `None` for the other two.
+    pub fn says(&self) -> Option<&str> {
+        match self {
+            Form::Says(says) => Some(says),
+            Form::Unknown | Form::ForTheOwner(_) => None,
+        }
+    }
+
+    /// Why a question is handed to the owner, `None` for the other two.
+    pub fn for_the_owner(&self) -> Option<&str> {
+        match self {
+            Form::ForTheOwner(why) => Some(why),
+            Form::Says(_) | Form::Unknown => None,
+        }
     }
 }
 
@@ -1495,10 +1501,10 @@ pub(crate) fn told_row(question: &Asked) -> String {
 /// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, and as an agent already at work is
 /// told of an answer to it ([`crate::telling`]).
 pub(crate) fn told_words(question: &Asked) -> String {
-    let says = question.standing().and_then(Answer::words);
+    let says = question.standing().and_then(|answer| answer.form.says());
     let stands = says.map_or_else(
         || QUESTIONS_ASKED_OPEN.to_string(),
-        |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(&says))]),
+        |says| fill(QUESTIONS_ASKED_STANDS, &[("says", &unbroken(says))]),
     );
     fill(
         QUESTIONS_ASKED_ROW,
@@ -2661,25 +2667,27 @@ mod tests {
         }
     }
 
-    /// WHAT EACH FORM OF AN ANSWER SAYS, where its words show by themselves and whether it settles its
-    /// question: words as given; nothing for an "I don't know"; and a handing over that it is the owner's
-    /// and why, which settles nothing.
+    /// WHAT EACH FORM OF AN ANSWER GIVES, and whether it settles its question: one that says something its words
+    /// as given, and it alone settles; an "I don't know" nothing; and a handing over why, which are no words of
+    /// an answer.
     #[test]
-    fn each_form_of_an_answer_gives_its_words_and_words_alone_settle() {
-        let handed = fill(ANSWER_HANDED_WORDS, &[("why", "only he knows")]);
+    fn each_form_of_an_answer_gives_its_words_or_why_and_words_alone_settle() {
         let rows = [
-            (answering("a-1", QUESTION_ID, "wait"), Some("wait"), true),
-            (not_knowing("a-1", QUESTION_ID), None, false),
+            (
+                answering("a-1", QUESTION_ID, "wait"),
+                (Some("wait"), None, true),
+            ),
+            (not_knowing("a-1", QUESTION_ID), (None, None, false)),
             (
                 handing_over("a-1", QUESTION_ID, "only he knows"),
-                Some(&*handed),
-                false,
+                (None, Some("only he knows"), false),
             ),
         ];
-        for (payload, words, settles) in rows {
+        for (payload, gives) in rows {
             let answered = &asked(&answered_log(&[(payload.clone(), None)]))[0].answers[0];
-            let read = (answered.words(), answered.settles());
-            assert_eq!(read, (words.map(String::from), settles), "{payload}");
+            let form = &answered.form;
+            let read = (form.says(), form.for_the_owner(), answered.settles());
+            assert_eq!(read, gives, "{payload}");
         }
     }
 

@@ -273,7 +273,7 @@ view("messages", function (page) {
     (row.question ? [row.question.spec] : row.about || []).forEach(function (label) {
       head.appendChild(textEl("span", "mono", label));
     });
-    head.appendChild(leadTo(row.id, textEl("a", "hint", timeText(row.at))));
+    head.appendChild(leadTo(row.id, textEl("a", "hint", page.timeText(row.at))));
     wordsOf(row).forEach(function (said) {
       li.appendChild(textEl("p", "said", said));
     });
@@ -288,7 +288,7 @@ view("messages", function (page) {
   // The words of a message, a question or an answer, each part on its own.
   function wordsOf(row) {
     if (row.question) return page.questionWords(row.question);
-    return [row.answer ? page.answerWords(row.answer.says) : row.text];
+    return [row.answer ? page.answerWords(row.answer) : row.text];
   }
 
   // What became of a message that asks, the ask it answers, and the meetings it was said in.
@@ -306,8 +306,9 @@ view("messages", function (page) {
     ].filter(Boolean);
   }
 
-  // The answer that stands for `question`, or that it is open, the others given to it, and the meetings it
-  // stands in, each leading to its newest statement there.
+  // The answer that stands for `question`, or that it is open and whose it is then, each handing over to the
+  // owner, the other answers given to it, and the meetings it stands in, each leading to its newest statement
+  // there.
   function questionLines(question) {
     var others = question.answers.filter(function (id) {
       return id !== question.stands;
@@ -317,13 +318,16 @@ view("messages", function (page) {
       question.stands
         ? line("Asks. The answer that stands is", leadsTo([question.stands]))
         : line("Asks, and is open: no answer stands.", []),
+      !question.stands && line(page.whoseText(question.the_owners_since), []),
+      question.handed_over.length && line("Handed to the owner in", leadsTo(question.handed_over)),
       others.length && line("Other answers given:", leadsTo(others)),
       meetings.length && meetingsLine("Stands in the meeting on", meetings),
     ].filter(Boolean);
   }
 
   function answerLines(answer) {
-    return [line("In answer to the question", leadsTo([answer.question]))];
+    var words = answer.for_the_owner ? "Hands to the owner the question" : "In answer to the question";
+    return [line(words, leadsTo([answer.question]))];
   }
 
   // `words` and the meetings of `places`, each a spec and the place in its meeting that it leads to.
@@ -349,9 +353,11 @@ view("messages", function (page) {
     return row.from === "owner" ? "the owner" : row.orchestrator;
   }
 
-  // What tells a question and an answer to one from a message.
+  // What tells a question, an answer to one and a handing over of one to the owner from a message.
   function statesText(row) {
-    return row.question ? "question, " : row.answer ? "answer, " : "";
+    if (row.question) return "question, ";
+    if (!row.answer) return "";
+    return row.answer.for_the_owner ? "handing over to the owner, " : "answer, ";
   }
 
   function kindText(row) {
@@ -366,15 +372,10 @@ view("messages", function (page) {
       case "rigger":
         return "rigger's own";
       case "owner":
-        return "typed " + timeText(row.typed) + ", passed on by the orchestrator " + row.orchestrator;
+        return "typed " + page.timeText(row.typed) + ", passed on by the orchestrator " + row.orchestrator;
       default:
         return "orchestrator";
     }
-  }
-
-  // A time of the record, which it gives in words, for the reader.
-  function timeText(at) {
-    return page.whenText(Date.parse(at) / 1000);
   }
 
   // What became of an ask, `closed` being what closed it, null while it is open.

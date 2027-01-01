@@ -572,10 +572,6 @@ pub const ANSWER_UNKNOWN_LINE: &str =
 /// it over in `{by}`, when in `{at}` and why in `{why}`.
 pub const ANSWER_HANDED_LINE: &str = "; {id} handed to the owner by {by} at {at}: \"{why}\"";
 
-/// FRAMING: the words of a handing over where an answer's words show by themselves (spec 241), why in
-/// `{why}`.
-pub const ANSWER_HANDED_WORDS: &str = "for the owner to answer: {why}";
-
 /// FRAMING: one claim on a question's line (spec 202): its id in `{id}`, who made it in `{by}`,
 /// [`CLAIM_PIECE`] or nothing in `{piece}`, when in `{at}`, what it holds in `{state}`, one of
 /// [`CLAIM_HOLDS`], [`CLAIM_HOLDS_NONE`], [`CLAIM_AWAITS_VERDICT`] and [`CLAIM_AWAITS_LANDING`], with
@@ -1166,7 +1162,6 @@ pub fn prompt_groups() -> &'static [Group] {
         "questions::left_to_answer" => [WAITING_HOLD, WAITING_QUESTION, WAITING_OTHERS],
         "questions::owed_line" => [QUESTION_OWED_LINE],
         "questions::owners_entry" => [QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE],
-        "questions::Answer::words" => [ANSWER_HANDED_WORDS],
         "questions::told" => [
             QUESTIONS_ASKED,
             TOLD_ROW,

@@ -87,7 +87,7 @@ use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::review::{Answered, Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -1977,22 +1977,22 @@ const TERMINAL: &str = "terminal";
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stated {
-    /// A question, its words and choices, the ids of the `answers` given to it and of the one that `stands`,
-    /// and where it stands in the specs' meetings.
+    /// A question, its words and choices, the ids of the `answers` given to it, of the one that `stands` and of
+    /// those that `handed_over` the question to the owner, since when it is his to answer in UTC
+    /// ([`questions::Asked::the_owners_since`]), `None` for an open one that is the orchestrator's and a settled
+    /// one, and where it stands in the specs' meetings.
     Question {
         summary: String,
         #[serde(flatten)]
         asks: questions::Question,
         answers: Vec<String>,
+        handed_over: Vec<String>,
         stands: Option<String>,
+        the_owners_since: Option<String>,
         meetings: Stands,
     },
-    /// An answer to the question of this id, and its words ([`questions::Answer::words`]), `None` for an "I
-    /// don't know".
-    Answer {
-        question: String,
-        says: Option<String>,
-    },
+    /// An answer, as the Conference room has it.
+    Answer(Answered),
 }
 
 impl From<messages::Row<'_>> for RowView {
@@ -2014,27 +2014,36 @@ impl From<messages::Row<'_>> for RowView {
                 asked,
                 by,
                 is_agents,
-            } => RowView::Stated(Box::new(StatedView {
-                place,
-                from: match is_agents {
-                    true => serde_json::json!(messages::Sender::Agent),
-                    false => TERMINAL.into(),
-                },
-                agent: is_agents.then(|| {
-                    let [run, role, piece] = [&asked.run, &by, &asked.piece].map(Option::as_deref);
-                    messages::agent_view(run, role, piece)
-                }),
-                by,
-                at: utc(asked.at),
-                stated: Stated::Question {
-                    answers: asked.answers.iter().map(|one| one.id.clone()).collect(),
-                    stands: asked.standing().map(|answer| answer.id.clone()),
-                    summary: asked.summary,
-                    asks: asked.question,
-                    meetings,
-                },
-                id: asked.id,
-            })),
+            } => {
+                let (handed_over, answers): (Vec<&questions::Answer>, Vec<_>) =
+                    (asked.answers.iter()).partition(|one| one.form.for_the_owner().is_some());
+                let [handed_over, answers] = [handed_over, answers]
+                    .map(|of| of.into_iter().map(|one| one.id.clone()).collect());
+                RowView::Stated(Box::new(StatedView {
+                    place,
+                    from: match is_agents {
+                        true => serde_json::json!(messages::Sender::Agent),
+                        false => TERMINAL.into(),
+                    },
+                    agent: is_agents.then(|| {
+                        let [run, role, piece] =
+                            [&asked.run, &by, &asked.piece].map(Option::as_deref);
+                        messages::agent_view(run, role, piece)
+                    }),
+                    by,
+                    at: utc(asked.at),
+                    stated: Stated::Question {
+                        stands: asked.standing().map(|answer| answer.id.clone()),
+                        the_owners_since: asked.the_owners_since().map(utc),
+                        answers,
+                        handed_over,
+                        summary: asked.summary,
+                        asks: asked.question,
+                        meetings,
+                    },
+                    id: asked.id,
+                }))
+            }
             Spoken::Answer {
                 question,
                 answer,
@@ -2045,10 +2054,7 @@ impl From<messages::Row<'_>> for RowView {
                 agent: None,
                 by,
                 at: utc(answer.at),
-                stated: Stated::Answer {
-                    question,
-                    says: answer.words(),
-                },
+                stated: Stated::Answer(Answered::of(&question, &answer)),
                 id: answer.id,
             })),
         }
