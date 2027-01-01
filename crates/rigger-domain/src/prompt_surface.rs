@@ -293,7 +293,10 @@ pub const ROOM_DECIDER: &str = "THE MEETING ON THIS PIECE. Its reviewers and its
      What is open is each reviewer's last word that raises a point or holds one for you, and each \
      claim that waits for a verdict. Rule on what is open and on nothing else: what a reviewer let \
      go of is settled. The reviewers recorded no findings, so what they hold is in their words. A \
-     reject names what the builder must change. What was said, in the order it was recorded:";
+     reject names what the builder must change. Where the fault is in a piece of this run that has \
+     already landed, name that piece on your verdict line as \"compensate\":\"<its unit id>\": its \
+     landing is taken back and it is built again, whichever way you rule on this one. What was \
+     said, in the order it was recorded:";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` is not an object of three
 /// strings (spec 138), the decision's id in `{id}` as its `Debug` form prints it between its
