@@ -4,6 +4,11 @@
 //! terminal-but-not-integrated state. (2) A stage may set its own `max_retries`, overriding
 //! `defaults.max_retries` for the units it governs.
 //!
+//! And for spec 318, criterion 3: with no plan critique declared, a unit the planner proposes waits
+//! for the planner's own stage. The conductor's own tests enter a run from a made-up log with a stub
+//! driver; `a_run_relaunched_beside_an_unfinished_planner_starts_its_proposals_once_it_has_landed`
+//! here relaunches the compiled binary on the log a real driver and its planner's `rigger emit` left.
+//!
 //! `src/conductor.rs`'s own `mod tests` proves both rules in one process, over a hand-built
 //! config, a stub driver and an in-memory store:
 //!   - `a_stage_needing_the_fan_out_template_becomes_ready_once_every_criterion_unit_integrates`
@@ -46,7 +51,9 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::cli::{read_run_events, run_on_arms, temp_repoless_project};
+use common::cli::{
+    a_run_ended_mid_units, read_run_events, release_the_unit, run_on_arms, temp_repoless_project,
+};
 use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{stand_in_launches, RECORD_EACH_LAUNCH};
@@ -109,7 +116,12 @@ impl Run {
 /// `arms`.
 fn run_over(root: &Path, args: &[&str], arms: &str) -> Run {
     let (_held, scratch) = scratch_root();
-    let (out, err, ok, fake) = run_on_arms(root, args, &scratch, arms);
+    run_under(root, args, &scratch, arms)
+}
+
+/// [`run_over`] under the scratch root `scratch`.
+fn run_under(root: &Path, args: &[&str], scratch: &Path, arms: &str) -> Run {
+    let (out, err, ok, fake) = run_on_arms(root, args, scratch, arms);
     let on_record = fake.path().join("bin/launches");
     let launched = if on_record.exists() {
         stand_in_launches(&on_record)
@@ -199,9 +211,9 @@ stages:
 }
 
 /// The worker's arm: the planner's spawn records each of `proposals` through `rigger emit
-/// --spawn` against the store in `root`, in order; every other spawn writes its
-/// [`landed_file`] for its stage's merge to land.
-fn fan_out_arm(root: &Path, proposals: &[Proposal]) -> String {
+/// --spawn` against the store in `root`, in order, then runs the shell line `then`; every other
+/// spawn writes its [`landed_file`] for its stage's merge to land.
+fn fan_out_arm(root: &Path, proposals: &[Proposal], then: &str) -> String {
     let bin = common::rigger_bin();
     let emits: Vec<String> = proposals
         .iter()
@@ -219,15 +231,11 @@ fn fan_out_arm(root: &Path, proposals: &[Proposal]) -> String {
             )
         })
         .collect();
-    let plan = if emits.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "      plan/*) (cd '{}' && {}) >&2 ;;\n",
-            root.display(),
-            emits.join(" && ")
-        )
-    };
+    let propose: String = emits.iter().map(|emit| format!(" && {emit}")).collect();
+    let plan = format!(
+        "      plan/*) (cd '{}'{propose}) >&2\n        {then} ;;\n",
+        root.display()
+    );
     format!(
         r#"  *"Do the unit."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
@@ -278,7 +286,11 @@ fn a_run_over_a_fan_out(
     .unwrap();
 
     commit_definitions(root);
-    let run = run_over(root, &["run", "spec.md"], &fan_out_arm(root, proposals));
+    let run = run_over(
+        root,
+        &["run", "spec.md"],
+        &fan_out_arm(root, proposals, ":"),
+    );
     let events = read_run_events(root);
     let dump = || {
         format!(
@@ -440,6 +452,88 @@ rigger::test_cases! {
             &[],
             &["auth-v1"],
         );
+}
+
+/// Given a workflow with no plan critique and a driver that died once its planner had proposed two
+/// units, one of them given again under its id, and before the planner ended, when `rigger run` is
+/// given again, then the planner is started again alone, and each proposed unit starts only once the
+/// planner's stage has integrated, recorded as needing that stage, and lands.
+#[test]
+fn a_run_relaunched_beside_an_unfinished_planner_starts_its_proposals_once_it_has_landed() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_fan_out_workflow(root, true, "ok");
+    std::fs::write(
+        root.join("spec.md"),
+        format!("# Spec\n\n## Done when\n\n- [ ] {SPLIT_CRITERION}\n"),
+    )
+    .unwrap();
+    let (_held, scratch) = scratch_root();
+    let units = ["split-a-1", "split-a-2"];
+    let proposals = [units[0], units[1], units[1]].map(|unit| (Episode::Own, unit, "ok"));
+    let unfinished = r#": > "$here/started"
+        while [ ! -e "$here/release" ]; do sleep 0.05; done
+        exit 1"#;
+
+    let died = a_run_ended_mid_units(
+        root,
+        &["run", "spec.md"],
+        &scratch,
+        &[],
+        &fan_out_arm(root, &proposals, unfinished),
+        &["started"],
+        common::fixtures::cleanup,
+    );
+    release_the_unit(died.fake.path());
+    let left = read_run_events(root);
+    let proposed = left.iter().filter(|e| e.type_ == "UnitProposed").count();
+    assert_eq!(
+        (proposed, position_of(&left, "UnitIntegrated", "plan")),
+        (3, None),
+        "premise: the dead driver left each proposal and an unfinished planner"
+    );
+
+    // The planner is a second at its work, so a unit started beside it is on the log before it ends.
+    let run = run_under(
+        root,
+        &["run", "spec.md"],
+        &scratch,
+        &fan_out_arm(root, &[], "sleep 1"),
+    );
+
+    let dump = format!("stdout:\n{}\nstderr:\n{}", run.out, run.err);
+    assert!(run.ok, "the relaunched run ends cleanly; {dump}");
+    assert_eq!(
+        run.launched,
+        [
+            "checkin/implementer#0",
+            "plan/implementer#0",
+            "split-a-1/implementer#0",
+            "split-a-2/implementer#0",
+        ],
+        "the spawns the relaunch starts; {dump}"
+    );
+    let events = read_run_events(root);
+    let landed = position_of(&events, "UnitIntegrated", "plan").expect("the planner integrates");
+    let mut starts: Vec<(String, bool, serde_json::Value)> = events
+        .iter()
+        .filter(|e| e.type_ == "UnitStarted")
+        .map(|e| (e.position, serde_json::from_slice(&e.data).unwrap()))
+        .map(|(at, start): (u64, serde_json::Value)| {
+            let unit = start["id"].as_str().unwrap().to_string();
+            (unit, at > landed, start["needs"].clone())
+        })
+        .filter(|(unit, ..)| units.contains(&unit.as_str()))
+        .collect();
+    starts.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        starts,
+        units.map(|unit| (unit.to_string(), true, serde_json::json!(["plan"]))),
+        "each proposed unit's one start: whether it followed the planner's landing, and its needs"
+    );
+    for unit in units {
+        assert!(run.shows(unit, "integrated"), "{unit} integrates; {dump}");
+    }
 }
 
 /// A planner supersede of a fan-out baseline, through the crate's public `run`/`AgentDriver` API
