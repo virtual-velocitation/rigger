@@ -8,7 +8,8 @@
 //! ([`Meetings`]). A piece's, of its reviewers and its builder (spec 234): who sits in it
 //! ([`PieceRoom`]) and, read from the run's record, who is asked next, whether it has settled and what a
 //! seat and the decider are given ([`PieceMeeting`]). Who is asked is one rule for both, the differences
-//! its inputs ([`OnText`]).
+//! its inputs ([`OnText`]), and so is what is read and shown of the turns ([`turns_in`],
+//! [`Turns::entries`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -401,7 +402,7 @@ pub struct Turn {
     pub hash: String,
     /// The log position the turn was started at: what was recorded before it, its seat was handed.
     pub started: Position,
-    /// The log position its words were recorded at.
+    /// The log position its words were recorded at, or of its request where they stand ahead of it.
     pub recorded: Position,
     pub words: String,
 }
@@ -511,7 +512,7 @@ impl Turns {
     ) -> Vec<Entry> {
         let said = self.said.iter().map(|turn| {
             let mut started = self.started.iter();
-            let on = started.rfind(|start| start.at < turn.recorded);
+            let on = started.rfind(|start| start.at <= turn.recorded);
             let is_earlier = on.is_some_and(|start| start.hash != turn.hash);
             let is_late = |end: &Position| turn.started < *end && *end < turn.recorded;
             let of = EntryOf::Turn {
@@ -563,9 +564,10 @@ pub fn critiqued_hash(id: &str) -> Option<&str> {
 /// THE ONE READING OF A MEETING'S TURNS, of either kind (specs 229 and 234), among `log`, in log order:
 /// those said, the sessions lost, and the seats asked and not heard yet. Where the two kinds differ, the
 /// difference is given: `starts` names the seat and the text of the turn a request starts, `None` for a
-/// request that starts none of that meeting's, and `ends` whether a result ends its turn. Words that stand
-/// ahead of their request, as each do where a run is driven again over its recorded results, are said where
-/// the turn is first requested.
+/// request that starts none of that meeting's, and `ends` whether a result ends its turn. A result that
+/// stands ahead of its request, as each does where a run is driven again over its recorded results, ends
+/// its turn where that is first requested: with the last words recorded ahead, or, where there are none,
+/// with the last loss.
 fn turns_in(
     log: &[Event],
     starts: impl Fn(&SpawnRequest) -> Option<(String, String)>,
@@ -584,8 +586,8 @@ fn turns_in(
         Some((request.id, request.reviews, turn))
     };
     let mut first: BTreeMap<String, Turn> = BTreeMap::new();
-    // The words recorded with no request before them, by spawn id.
-    let mut ahead: BTreeMap<String, String> = BTreeMap::new();
+    // The words, or why there are none, recorded with no request before them, by spawn id.
+    let mut ahead: BTreeMap<String, Result<String, String>> = BTreeMap::new();
     // The last request of each seat, and the spawns that ended.
     let mut last: BTreeMap<String, (Position, String)> = BTreeMap::new();
     let mut ended: BTreeSet<String> = BTreeSet::new();
@@ -607,7 +609,7 @@ fn turns_in(
                 let words = ahead.remove(&id);
                 let turn = &*first.entry(id).or_insert(turn);
                 if let Some(words) = words {
-                    turns.end(turn, turn.started, Ok(words));
+                    turns.end(turn, turn.started, words);
                 }
             }
         } else if event.type_ == TYPE_SPAWN_RESULT {
@@ -617,10 +619,10 @@ fn turns_in(
             };
             let id = result.id.clone();
             let words = result.words();
+            ended.insert(id.clone());
             if let Some(turn) = first.get(&id) {
                 turns.end(turn, event.position, words);
-                ended.insert(id);
-            } else if let Ok(words) = words {
+            } else if words.is_ok() || !matches!(ahead.get(&id), Some(Ok(_))) {
                 ahead.insert(id, words);
             }
         }
@@ -1890,7 +1892,8 @@ impl MeetingRecord {
     /// where the meeting ended; and each orchestrator's message about the spec sent while the meeting was
     /// in progress ([`Self::messages`]), which no seat was given. While it is open, a seat whose last
     /// request has no result stands where it was asked; a request a later one of its seat's replaced is not
-    /// shown. A record made after the end that is no turn is not of the meeting, unless a turn was asked for
+    /// shown. What a turn came to stands at its request where its result was recorded ahead of that. A record
+    /// made after the end that is no turn is not of the meeting, unless a turn was asked for
     /// later. Nothing where no turn was ever asked for.
     pub fn transcript(&self) -> Vec<Entry> {
         let Some(last) = self.turns.started.last() else {
@@ -5128,7 +5131,7 @@ mod tests {
     /// stands: every turn in the order recorded, told apart by what it says; a session that was lost,
     /// with why; the author's requests and decisions, the questions about the spec and their answers;
     /// where the text changed and where the meeting ended; and, while it is open, each seat whose last
-    /// request came to nothing yet.
+    /// request came to nothing yet. What is recorded of a turn ahead of its request is told once, there.
     #[test]
     fn a_meetings_transcript_holds_all_the_meeting_heard_in_order_and_where_it_ended() {
         const TWO: &[&str] = &["critic", "builder"];
