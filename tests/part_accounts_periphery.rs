@@ -1315,6 +1315,61 @@ stages:
     assert_eq!(read(root, "work.rs"), stands);
 }
 
+/// GIVEN a file with an account on the main line, WHEN `rigger run` drives a piece whose writer makes three
+/// commits to it and answers `holds`, and a person takes the run's branch by a squash, a merge or a
+/// fast-forward and then changes the file, THEN what the driver itself recorded reads as one change with an
+/// answer, and the person's as one with none.
+#[test]
+fn the_commits_of_a_real_runs_piece_are_one_change_with_an_answer() {
+    const WORKFLOW: &str = r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+"#;
+    const ARMS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    for line in two three four; do
+      echo "$line" >> rates.dat
+      git -c user.name=w -c user.email=w@example.com commit -q -a -m "$line" >&2
+    done
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"More rates.","account":{"of":"piece","unit":"solo","not_done":"","files":[{"path":"rates.dat","holds":true}]}}' >&2
+    ;;
+"#;
+    for way in WAYS {
+        let project = project_of_agents(&[("worker", "Do the unit.")], WORKFLOW);
+        let root = project.path();
+        git_ok_with_identity(root, &["branch", "-M", "main"]);
+        commits(root, "main", || put(root, RATES, &rates(&[])));
+        let first = Run::of(root, "first");
+        let says = ("account", json!("The rates."));
+        first.writes("u", says, &[rates(&[(1, "one")])]);
+        first.reaches_main();
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), ARMS);
+        assert!(ok, "the piece lands: {out}\n{err}");
+        let made = [
+            "rev-list",
+            "--count",
+            &format!("main..{NO_SPEC_ITEM}"),
+            "--",
+            RATES,
+        ];
+        assert_eq!(git_out(root, &made), "3", "premise: its commits are kept");
+        assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{way}");
+
+        takes(root, way, NO_SPEC_ITEM);
+        assert_eq!(changed(root, RATES), [changes([1, 0, 0])], "{way}");
+        commits(root, "main", || put(root, RATES, "anew\n"));
+        assert_eq!(changed(root, RATES), [changes([1, 1, 0])], "{way}");
+    }
+}
+
 /// GIVEN a file whose account landed, which a run that answered `holds` then changed by one piece of three
 /// commits, a person by one commit and a run from before accounts by two, WHEN each reached the main line
 /// by a squash, a merge or a fast-forward, THEN the account says one change with an answer and two with
@@ -1348,6 +1403,41 @@ fn an_account_says_how_many_changes_reached_its_file_since_it_landed() {
         assert_eq!(changed(root, RATES), [changes([0, 0, 0])], "{way}");
         commits(root, "main", || put(root, RATES, &rates(&[(1, "nine")])));
         assert_eq!(changed(root, RATES), [changes([0, 1, 0])], "{way}");
+    }
+}
+
+/// GIVEN a file with an account on the main line and two runs of two pieces that each changed it, one piece
+/// of the first having answered `holds` and none of the second anything, WHEN each run reached the main line
+/// by a squash, by one for each piece, by a merge or by a fast-forward, THEN each run is one change.
+#[test]
+fn the_pieces_of_a_run_are_one_change_together() {
+    for way in [&WAYS[..], &["a squash a piece"]].concat() {
+        let (dir, _) = project_with_rates();
+        let root = dir.path();
+        let reaches = |run: &Run, pieces: [String; 2]| match way {
+            "a squash a piece" => {
+                for piece in pieces {
+                    git_ok_with_identity(root, &["cherry-pick", &piece]);
+                }
+            }
+            _ => drop(takes(root, way, &run.item())),
+        };
+        let run = Run::of(root, "r");
+        run.writes(
+            "u",
+            ("holds", json!(true)),
+            &[rates(&[(1, "one"), (9, "u")])],
+        );
+        let u = git_out(root, &["rev-parse", &run.item()]);
+        let v = run.lands_writing("v", &[rates(&[(1, "one"), (9, "u"), (20, "v")])]);
+        reaches(&run, [u, v]);
+        assert_eq!(changed(root, RATES), [changes([1, 0, 0])], "{way}");
+
+        let silent = Run::of(root, "silent");
+        let u = silent.lands_writing("u", &[rates(&[(1, "one"), (9, "x"), (20, "v")])]);
+        let v = silent.lands_writing("v", &[rates(&[(1, "one"), (9, "x"), (20, "y")])]);
+        reaches(&silent, [u, v]);
+        assert_eq!(changed(root, RATES), [changes([1, 1, 0])], "{way}");
     }
 }
 
@@ -1493,6 +1583,36 @@ fn an_account_follows_its_file_to_a_new_path_and_outlasts_it() {
         commits(root, "main", || git(&["rm", "-q", MOVED]));
         let gone = [stands([1, 2, 0], &confirmed), vec![PART_GONE.to_string()]].concat();
         assert_eq!(read(root, MOVED), gone, "{case}");
+    }
+}
+
+/// GIVEN a run that changed a file and answered `holds` under the path it had then, WHEN a person renames
+/// the file on the main line before that run reaches it, THEN under the new path, which git quotes, the
+/// answer confirms the account and the run's change has an answer, whatever the clone's git is set to show.
+#[test]
+fn an_answer_under_the_path_a_file_had_counts_once_the_main_line_renamed_it() {
+    const MOVED: &str = "data/r\u{e4}tes [1] \"new\".dat";
+    for way in ["a squash", "a merge"] {
+        let (dir, told) = project_with_rates();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        let text = rates(&[(1, "one"), (9, "nine")]);
+        let held = run.writes("u", ("holds", json!(true)), &[text]);
+        commits(root, "main", || {
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            git_ok_with_identity(root, &["mv", RATES, MOVED]);
+        });
+        assert_eq!(changed(root, MOVED), [changes([0, 1, 0])], "{way}");
+
+        takes(root, way, &run.item());
+        let more = [approved(), said(PART_CONFIRMED, &held, "")];
+        let stands = account(PART_STANDS, PART_WHOLE, "The rates.", &told, &more);
+        let expected = counted(stands, changes([1, 1, 0]));
+        assert_eq!(read(root, MOVED), expected, "{way}");
+        for (key, value) in [("diff.renames", "false"), ("log.showSignature", "true")] {
+            git_ok_with_identity(root, &["config", key, value]);
+        }
+        assert_eq!(read(root, MOVED), expected, "{way}, set otherwise");
     }
 }
 
