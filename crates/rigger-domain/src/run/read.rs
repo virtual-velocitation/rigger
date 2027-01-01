@@ -45,6 +45,9 @@ use super::{
     BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
+/// The types a read of a run takes: every one but the perception types.
+const OF_A_RUN: TypeSelection<'static> = TypeSelection::Except(&PERCEPTION_TYPES);
+
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
 /// whole stream, however many runs came before.
@@ -167,9 +170,8 @@ const BATCH: usize = 500;
 impl Held {
     /// THE FIRST READ: the run from its boundary, and the questions of every run.
     fn first(store: &dyn EventStore, stream: &str) -> Result<Self, Error> {
-        let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
         let carried = || store.read_question_records(stream);
-        let (log, last) = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+        let (log, last) = read_from_boundary(store, stream, store.whose(), OF_A_RUN, carried)?;
         Ok(Held::of(log, last, store.whose()))
     }
 
@@ -203,9 +205,7 @@ impl Held {
             return Ok(false);
         }
         let from = self.last.as_ref().map(|last| last.position);
-        since.retain(|event| {
-            Some(event.position) > from && !PERCEPTION_TYPES.contains(&event.type_.as_str())
-        });
+        since.retain(|event| Some(event.position) > from && OF_A_RUN.admits(&event.type_));
         // What a first read took past that record was read again now, and is held only as it stands now.
         let held = self.run.iter().chain(&self.starts);
         let held: Vec<_> = held.filter(|e| Some(e.position) <= from).collect();
@@ -255,9 +255,8 @@ pub fn read_run_at_head(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, Option<Revision>), Error> {
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
     let carried = || store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES));
-    let (read, _) = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+    let (read, _) = read_from_boundary(store, stream, store.whose(), OF_A_RUN, carried)?;
     let head = read.iter().map(|e| e.revision).max();
     Ok((own_and_carried(read, store.whose(), is_carried), head))
 }
@@ -292,12 +291,7 @@ pub fn read_current_run(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, String), Error> {
-    let run = read_own(
-        store,
-        stream,
-        store.whose(),
-        TypeSelection::Except(&PERCEPTION_TYPES),
-    )?;
+    let run = read_own(store, stream, store.whose(), OF_A_RUN)?;
     let id = super::current_run_id(&run).unwrap_or_default();
     Ok((run, id))
 }
@@ -346,8 +340,7 @@ pub fn read_live_run_of(
     stream: &str,
     clone: &Stamp,
 ) -> Result<Option<String>, Error> {
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    let (since, _) = read_from_boundary(store, stream, Some(clone), of_a_run, || Ok(Vec::new()))?;
+    let (since, _) = read_from_boundary(store, stream, Some(clone), OF_A_RUN, || Ok(Vec::new()))?;
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
     Ok(own.and_then(started_run))
@@ -503,8 +496,7 @@ pub fn read_standing_runs(
     let Some(first) = standing.into_iter().find(|start| asked(start)) else {
         return Ok(Vec::new());
     };
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    store.read_stream_typed(stream, first.revision, of_a_run)
+    store.read_stream_typed(stream, first.revision, OF_A_RUN)
 }
 
 /// Read into `runs`, what [`read_standing_runs`] answered when the record held every revision below
@@ -516,8 +508,7 @@ pub fn read_on(
     from: Revision,
 ) -> Result<(), Error> {
     let from = runs.last().map_or(from, |last| last.revision + 1);
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    runs.extend(store.read_stream_typed(stream, from, of_a_run)?);
+    runs.extend(store.read_stream_typed(stream, from, OF_A_RUN)?);
     Ok(())
 }
 
@@ -529,8 +520,7 @@ pub fn read_own_run(
     stream: &str,
     clone: &Stamp,
 ) -> Result<Vec<Event>, Error> {
-    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    read_own(store, stream, Some(clone), of_a_run)
+    read_own(store, stream, Some(clone), OF_A_RUN)
 }
 
 /// The events of `selection` alone of the own run of whoever `whose` names: the read the current-run
