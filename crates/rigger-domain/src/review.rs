@@ -2510,7 +2510,7 @@ mod tests {
                 lost(10, "the session ended"),
                 lost(12, "its session ended with no words"),
             ],
-            // The critic's last request ended, and the builder's.
+            // Each seat's last request has a result; the critic's with none is an earlier one.
             unanswered: Vec::new(),
         };
         let root = Path::new("/work/repo");
@@ -4350,6 +4350,107 @@ mod tests {
             let meeting = room.meeting(positioned(log.clone()));
             assert_eq!(meeting.asks(&[]), named(asked), "after {requested:?}");
             assert_eq!(meeting.is_settled(), settled, "after {requested:?}");
+        }
+    }
+
+    /// WHAT IS TOLD OF THE TURNS OF A PIECE'S MEETING (spec 239), by the rule a spec's is told by: a
+    /// remark, words held for the decider, the builder's answer, a session lost and asked again, and a seat
+    /// not heard yet. A result ahead of its request is told once, at the request. A session its host found
+    /// silent is not lost by that, and its seat is still to be heard.
+    #[test]
+    fn the_turns_of_a_pieces_room_are_told_as_a_specs_are_but_for_what_differs() {
+        const DECIDER: &str = "For the decider: it drops the last row";
+        let of = |seat, n| spawn_turn_id("u", seat, 1, n);
+        let said = |seat, n, words| vec![saying(&of(seat, n), words)];
+        let asked = |seat, n| asked_in_the_room(&[seat], n);
+        let lost = |seat, n| {
+            let failed = SpawnResult::failed(of(seat, n), "it ended");
+            vec![failed.to_event().unwrap()]
+        };
+        let silent = |seat, n| {
+            let fault = SpawnResult::liveness_fault(of(seat, n), "it went silent", "hang");
+            vec![fault.to_event().unwrap()]
+        };
+        // (the case, the record in order, what is told)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str]);
+        let rows: [Row; 5] = [
+            (
+                "a whole meeting, and a seat asked again",
+                vec![
+                    exchange(1, &[("lens:a", REMARK), ("lens:b", DECIDER)]),
+                    exchange(1, &[(BUILDER, "it stands")]),
+                    exchange(2, &[("lens:a", ASKS_THE_AUTHOR), ("lens:b", NOTHING)]),
+                    asked(BUILDER, 2),
+                ],
+                &[
+                    "3 lens:a Remark: What is a turn?",
+                    "4 lens:b ForTheAuthor: For the decider: it drops the last row",
+                    "6 implementer Remark: it stands",
+                    "9 lens:a Remark: For the author: what is a turn?",
+                    "10 lens:b Nothing: Nothing to add.",
+                    "11 implementer asked, no answer yet",
+                ],
+            ),
+            (
+                "a session lost and asked again",
+                vec![
+                    asked("lens:a", 1),
+                    lost("lens:a", 1),
+                    exchange(2, &[("lens:a", NOTHING)]),
+                ],
+                &[
+                    "2 lens:a lost: it ended",
+                    "4 lens:a Nothing: Nothing to add.",
+                ],
+            ),
+            (
+                "a session found silent, one that spoke after all, and one that was lost after all",
+                vec![
+                    asked_in_the_room(&["lens:a", "lens:b", "adversary"], 1),
+                    silent("lens:a", 1),
+                    silent("lens:b", 1),
+                    said("lens:b", 1, NOTHING),
+                    silent("adversary", 1),
+                    lost("adversary", 1),
+                ],
+                &[
+                    "1 lens:a asked, no answer yet",
+                    "6 lens:b Nothing: Nothing to add.",
+                    "8 adversary lost: it ended",
+                ],
+            ),
+            (
+                "words and a loss ahead of their requests",
+                vec![
+                    said("lens:a", 1, REMARK),
+                    lost("lens:b", 1),
+                    asked_in_the_room(&["lens:a", "lens:b"], 1),
+                ],
+                &[
+                    "3 lens:a Remark: What is a turn?",
+                    "4 lens:b lost: it ended",
+                ],
+            ),
+            (
+                "a silence found ahead of its request",
+                vec![silent("lens:a", 1), asked("lens:a", 1)],
+                &["2 lens:a asked, no answer yet"],
+            ),
+        ];
+        let room = room_of(&[]);
+        let seats = named(&["lens:a", "lens:b", "adversary", BUILDER]);
+        let entry = |at, by, of| Entry {
+            at,
+            when: SystemTime::UNIX_EPOCH,
+            by,
+            of,
+        };
+        for (case, log, told) in rows {
+            let turns = room.meeting(positioned(log.concat())).turns;
+            let mut entries = turns.entries(FOR_THE_DECIDER, &seats, &[], |_| true, entry);
+            entries.sort_by_key(|entry| entry.at);
+            let lines: Vec<String> = entries.iter().map(as_a_line).collect();
+            assert_eq!(lines, told, "{case}");
         }
     }
 
