@@ -99,7 +99,7 @@ use common::cli::NOTHING_TO_DELETE_LINE;
 use common::cli::REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW;
 use common::cli::SPAWN;
 use common::cli::{
-    emit_folded_line, EMIT_FOLDED_ENDING, LOST_FOLD_REBUILD_LINE, REBUILT_LINE,
+    emit_folded_ending, emit_folded_line, LOST_FOLD_REBUILD_LINE, REBUILT_LINE,
     SEEDING_SKIPPED_LINE,
 };
 use common::cli::{pruned_from_the_rebuilt_graph, rebuilt_through_the_head};
@@ -3209,11 +3209,11 @@ fn emit_held_until<W, R>(
 }
 
 /// Emit the decision `id` in `root` ([`emit_decision`]), which must succeed and fold it into
-/// `graph.db` ([`EMIT_FOLDED_ENDING`]).
+/// `graph.db` ([`emit_folded_ending`]).
 fn emit_folding(root: &Path, id: &str) {
     let (out, err, ok) = emit_decision(root, id);
     assert!(
-        ok && out.ends_with(EMIT_FOLDED_ENDING),
+        ok && out.ends_with(&emit_folded_ending()),
         "the emit of {id} folds into graph.db; stdout: {out} stderr: {err}"
     );
 }
@@ -4144,7 +4144,7 @@ fn setup_rebuilds_a_graph_db_missing_an_event_another_writer_appended_to_the_ser
             &server,
         );
         assert!(
-            ok && out.ends_with(EMIT_FOLDED_ENDING),
+            ok && out.ends_with(&emit_folded_ending()),
             "the emit appends to the server and folds into the local graph.db; stdout: {out} \
              stderr: {err}"
         );
@@ -5242,7 +5242,7 @@ fn a_setup_stopped_in_its_tail_is_finished_by_the_next_setup_folding_exactly_the
             stopped_ok,
             after_rebuilt(&stopped),
             swapped_cursor,
-            emit_ok && emitted.ends_with(EMIT_FOLDED_ENDING),
+            emit_ok && emitted.ends_with(&emit_folded_ending()),
             before,
             finished,
             again_ok && !again.contains("graph.db"),

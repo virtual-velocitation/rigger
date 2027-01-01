@@ -116,6 +116,8 @@ mod passed_over;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod plan_critique;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod progress_frames;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod sqlite;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod store;
@@ -145,6 +147,8 @@ pub use ledger::*;
 pub use passed_over::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use plan_critique::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use progress_frames::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use sqlite::*;
 #[cfg(any(feature = "store", not(feature = "core")))]

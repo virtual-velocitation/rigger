@@ -4,13 +4,18 @@
 //! states and the words of it a prompt is searched for, the whole DAG
 //! critique prompt, the disjoint and unknown overlap texts, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
-//! from, what is said of a re-planner's file changes, the adjudicator's reject line and the
-//! records a spec-defect stop appends (spec 112, criterion 5).
+//! from, what is said of a re-planner's file changes, the adjudicator's reject line, the
+//! records a spec-defect stop appends (spec 112, criterion 5), and the text a run's task shows the
+//! way to raise a question about its spec with (spec 201), which is the conductor's own.
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_ESCALATED;
+use rigger_conductor::prompt_surface::QUESTION_ASK;
+use rigger_domain::prompt_surface::fill;
+
+use super::QUESTION_DATA;
 
 /// The one unit a scripted planner proposes.
 pub const WIDGET_UNIT: &str = "u-widget";
@@ -281,4 +286,20 @@ pub fn keyed_index(events: &[Event], key: &str) -> usize {
 /// The payload of the event recorded under replay `key` in `events`.
 pub fn keyed_payload(events: &[Event], key: &str) -> serde_json::Value {
     serde_json::from_slice(&events[keyed_index(events, key)].data).unwrap()
+}
+
+/// The whole text a task of a run started from `spec`, a plain relative path, shows its agent the
+/// one way to raise a question about it with (spec 201).
+pub fn question_ask_about(spec: &str) -> String {
+    let spec = serde_json::Value::from(spec).to_string();
+    fill(QUESTION_ASK, &[("spec", &spec)])
+}
+
+/// How often `task` holds the whole way to ask about `spec` ([`question_ask_about`]), and how
+/// often it shows the data of any question.
+pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
+    (
+        task.matches(&question_ask_about(spec)).count(),
+        task.matches(QUESTION_DATA).count(),
+    )
 }

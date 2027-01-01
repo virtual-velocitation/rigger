@@ -269,10 +269,8 @@ pub fn directory_refusal(path: impl std::fmt::Display) -> String {
 /// What SQLite answers when the file a connection opens holds no database.
 pub const NOT_A_DATABASE: &str = "file is not a database";
 
-/// The clause a report line spells for events the graph did not fold, for `why`.
-pub fn not_folded(why: &str) -> String {
-    ["not folded into the context graph: ", why].concat()
-}
+/// The clause a report line spells for events the graph did not fold, for why.
+pub use rigger::contextgraph::not_folded;
 
 /// The suffix a report line ends with when the graph did not fold the event it reports, for
 /// `why`: the [`not_folded`] clause after a `; `.

@@ -12413,7 +12413,7 @@ fn cli_launch() -> (String, String) {
 #[cfg(unix)]
 #[test]
 fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
-    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, DRIVER_SEPARATOR};
+    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, driver_separator};
     let hosts: [(&str, HostLaunch, String); 2] = [
         (
             "the headless host",
@@ -12435,7 +12435,7 @@ fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
             "{host}: the frame closes the task: {task:?}"
         );
         assert_eq!(
-            task.matches(DRIVER_SEPARATOR).count(),
+            task.matches(&driver_separator()).count(),
             1,
             "{host}: the task is framed once: {task:?}"
         );
