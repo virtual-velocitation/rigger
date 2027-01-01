@@ -1450,27 +1450,38 @@ impl Watch {
 
 /// The events of some types on one stream, kept by a reader that asks for them again and again: each
 /// asking reads what was recorded since the one before it and no more, and nothing where its [`Watch`]es
-/// saw nothing new. The stream is one that loses no event of those types.
+/// saw nothing new. Of what it reads it keeps the events its reader has a use for. The stream is one that
+/// loses no event of those types.
 pub struct Kept {
     stream: &'static str,
     types: &'static [&'static str],
     /// One for each of `types`, in their order.
     watches: Vec<Watch>,
+    /// Whether an event read is kept.
+    keeps: fn(&Event) -> bool,
     events: Vec<Event>,
+    /// The revision the next read begins at: the one after the last event read, kept or not.
+    next: Revision,
 }
 
 impl Kept {
-    /// The events of `types` on `stream`, none of them read yet.
-    pub fn new(stream: &'static str, types: &'static [&'static str]) -> Self {
+    /// The events of `types` on `stream` that `keeps` says to keep, none of them read yet.
+    pub fn new(
+        stream: &'static str,
+        types: &'static [&'static str],
+        keeps: fn(&Event) -> bool,
+    ) -> Self {
         Kept {
             stream,
             types,
             watches: vec![Watch::default(); types.len()],
+            keeps,
             events: Vec::new(),
+            next: 0,
         }
     }
 
-    /// Every event read so far, in log order.
+    /// Every event kept so far, in log order.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -1484,10 +1495,10 @@ impl Kept {
             has_moved |= watch.moved(store, self.stream, event_type)?;
         }
         if has_moved {
-            let from = self.events.last().map_or(0, |last| last.revision + 1);
-            let since = TypeSelection::Only(self.types);
-            let since = store.read_stream_typed(self.stream, from, since)?;
-            self.events.extend(since);
+            let types = TypeSelection::Only(self.types);
+            let since = store.read_stream_typed(self.stream, self.next, types)?;
+            self.next = since.last().map_or(self.next, |last| last.revision + 1);
+            self.events.extend(since.into_iter().filter(self.keeps));
         }
         self.watches = watches;
         Ok(())
@@ -1538,7 +1549,7 @@ mod watch_tests {
                 .map(|type_| ev_value(type_, serde_json::json!({})));
             HandBuiltLog::new("run", events.collect())
         };
-        let mut kept = Kept::new("run", &["A", "B"]);
+        let mut kept = Kept::new("run", &["A", "B"], |_| true);
         // (the log, the calls answered before one fails, the places kept, what was read: from, how many)
         type Row<'a> = (
             &'a [&'a str],

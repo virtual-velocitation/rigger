@@ -18,9 +18,9 @@ use crate::ledger::{
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
-use crate::questions::{stamp, stamped_by};
+use crate::questions::{recorded_by, stamp};
 use crate::retention::{class_of, Class};
-use crate::run::stamp::{riggers_own, RIGGER};
+use crate::run::stamp::RIGGER;
 use crate::run::{
     HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
     TYPE_RUN_STARTED,
@@ -214,14 +214,13 @@ fn verdict_scope(e: &Event) -> Option<&str> {
     Some(if of_the_run { THE_RUN } else { scope })
 }
 
-/// Who made the record `e` of a type an agent or a person may write: the agent its stamps name
-/// ([`stamped_by`]), else `by`, the name its body gives, else rigger where it is rigger's own
-/// ([`riggers_own`]), as the entry of what a session was told always is.
+/// Who made the record `e` of a type an agent or a person may write, `by` the name its body gives
+/// ([`recorded_by`]): rigger always, where it is the entry of what a session was told.
 fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     if is_a_telling(e) {
         return Some(RIGGER);
     }
-    stamped_by(e).or(by).or_else(|| riggers_own(e))
+    recorded_by(e, by)
 }
 
 /// The text `body` holds under `name`, `None` when it is empty or no text.

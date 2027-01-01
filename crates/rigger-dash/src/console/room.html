@@ -227,7 +227,9 @@ view("room", function (page) {
     page.sayAt("roomSpec", spec);
     page.sayAt("roomStands", meeting ? STANDS[meeting.stands] : "");
     var entries = meeting ? meeting.entries : [];
-    var decisions = entries.filter(decides);
+    var decisions = entries.filter(function (entry) {
+      return entry.decides;
+    });
     document.getElementById("roomDecided").hidden = !meeting;
     document.getElementById("roomUndecided").hidden = decisions.length > 0;
     drawDecisions(decisions, spec);
@@ -279,12 +281,6 @@ view("room", function (page) {
     li.appendChild(textEl("div", "", STANDS[one.stands]));
     li.appendChild(textEl("div", "hint", "last word " + page.whenText(one.last)));
     return li;
-  }
-
-  // Whether `entry` is in the list of decisions: one, a request and a close among them, or an answer that
-  // says something.
-  function decides(entry) {
-    return entry.kind === "decision" || (entry.kind === "answer" && entry.answers.says !== null);
   }
 
   // One entry of the list of decisions, which leads to its message in the meeting on `spec`.
@@ -351,7 +347,7 @@ view("room", function (page) {
   }
 
   function kindText(entry) {
-    var to = entry.answers && entry.answers.question && "answer to " + entry.answers.question;
+    var to = entry.answers && "answer to " + entry.answers.question;
     switch (entry.kind) {
       case "turn":
         return SAYS[entry.says];
@@ -364,7 +360,7 @@ view("room", function (page) {
       case "question":
         return "question " + entry.id;
       case "message":
-        return "orchestrator's " + entry.id + (entry.answers ? ", answering " + entry.answers : "");
+        return "orchestrator's " + entry.id + (entry.reply_to ? ", answering " + entry.reply_to : "");
       default:
         var is = entry.closes ? "close " : entry.request ? "request " : "decision ";
         return is + entry.id + (to ? ", and " + to : "");

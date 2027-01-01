@@ -1849,13 +1849,14 @@ pub struct MeetingView {
     pub entries: Vec<EntryView>,
 }
 
-/// One [`Entry`] of a meeting, `at` its place on the record, which names it in an address, and `when`
-/// in Unix seconds.
+/// One [`Entry`] of a meeting, `at` its place on the record, which names it in an address, `when` in Unix
+/// seconds, and whether it `decides` something ([`EntryOf::decides`]), and so is in the list beside.
 #[derive(Debug, Serialize)]
 pub struct EntryView {
     pub at: Position,
     pub when: u64,
     pub by: Option<String>,
+    pub decides: bool,
     #[serde(flatten)]
     pub of: EntryOf,
 }
@@ -1906,6 +1907,7 @@ impl From<Entry> for EntryView {
             at: entry.at,
             when: unix_seconds(entry.when),
             by: entry.by,
+            decides: entry.of.decides(),
             of: entry.of,
         }
     }
