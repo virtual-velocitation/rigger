@@ -5412,6 +5412,7 @@ mod tests {
         let passes = Act::Passes(Passed {
             line: "row-1".to_string(),
             at: at(1),
+            answers: None,
         });
         let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
         let answer = sent(Act::Answers(id(&ask)), &[], "answer");
@@ -5983,6 +5984,7 @@ mod tests {
         let passed = Passed {
             line: "row-1".to_string(),
             at: at(1),
+            answers: None,
         };
         let recorded = [
             (starting(&critique_pass_id(), SPEC, &[]), false),

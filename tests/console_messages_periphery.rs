@@ -321,6 +321,7 @@ fn said_by_each(root: &Path) -> String {
     let passed = Passed {
         line: "row-1".to_string(),
         at: UNIX_EPOCH + Duration::from_secs(60),
+        answers: None,
     };
     seed_on_the_run(root, riggers_own(root, &["spec:9"], "rigger's own"));
     let passes = Act::Passes(passed);

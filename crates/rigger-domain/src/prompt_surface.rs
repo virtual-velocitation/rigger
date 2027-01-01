@@ -559,6 +559,11 @@ pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
 /// when in `{at}`, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
 pub const ANSWER_LINE: &str = "; {id} answered by {by} at {at}: \"{says}\"{replaced}";
 
+/// FRAMING: when an answer was given, in the `{at}` of its line, where the owner typed it in a session
+/// and an orchestrator passed it on (spec 241): when he typed it in `{at}`, and the clone he typed it
+/// in, by its path in `{clone}` and its machine in `{host}`.
+pub const ANSWER_TYPED_IN: &str = "{at}, typed in {clone} on {host}";
+
 /// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer a later one replaced
 /// (spec 201).
 pub const ANSWER_REPLACED: &str = " (replaced)";
@@ -789,6 +794,10 @@ pub const WAITING_OTHERS: &str = "; handed back for another reason: {pieces}";
 /// FRAMING: who asked, answered or claimed, for a record made at the terminal with no name (spec
 /// 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
+
+/// FRAMING: who a question's line says answered it where the answer is the owner's (spec 241), however
+/// his name was spelled.
+pub const QUESTION_OWNER: &str = "the owner";
 
 /// FRAMING: an open question where what is owed is listed (spec 201), its age in whole seconds in
 /// `{age}` and its [`QUESTION_LINE`], on one line, in `{question}`.
@@ -1102,10 +1111,12 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_PIECE,
             QUESTION_CHOICE,
             QUESTION_NO_NAME,
+            QUESTION_OWNER,
             QUESTION_THE_OWNERS,
             QUESTION_THE_ORCHESTRATORS,
             ANY_ANSWER_DOES,
             ANSWER_LINE,
+            ANSWER_TYPED_IN,
             ANSWER_REPLACED,
             ANSWER_UNKNOWN_LINE,
             ANSWER_HANDED_LINE,

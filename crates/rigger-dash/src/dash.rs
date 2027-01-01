@@ -7111,6 +7111,27 @@ mod tests {
         assert_eq!(v["recorded_at"], 1_700_000_000);
     }
 
+    /// `console_event_wire` carries, of a decision, the nanoseconds past that second (spec 241), by which the
+    /// page's fold tells whether the owner typed an "I don't know" before a handing over or after it, as
+    /// `rigger status` does; no other record is sent them.
+    #[test]
+    fn console_event_wire_carries_a_decisions_nanoseconds_alone() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 7);
+        for (type_, nanos) in [
+            (
+                crate::contextgraph::TYPE_DECISION_MADE,
+                Some(serde_json::json!(7)),
+            ),
+            ("UnitIntegrated", None),
+        ] {
+            let mut e = ev(type_, r#"{"id":"u1"}"#);
+            e.recorded_at = at;
+            let v = console_event_wire(&e, "");
+            let said = (v["recorded_at"].as_u64(), v.get("nanos").cloned());
+            assert_eq!(said, (Some(1_700_000_000), nanos), "{type_}");
+        }
+    }
+
     /// `console_event_wire` carries a record's spawn stamp as `spawn` (spec 202), which
     /// console-core's `WireEvent` restores so the page's fold sees the piece a claim holds, and
     /// leaves the key out of an unstamped record's wire.

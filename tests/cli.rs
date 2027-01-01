@@ -8949,18 +8949,66 @@ fn other_waits_arm() -> String {
     )
 }
 
+/// How the last open question of a run is answered.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum GivenBy {
+    /// `rigger emit`.
+    Emit,
+    /// A line of the owner's passed on by `rigger say --owner --answers` (spec 241).
+    Say,
+    /// One passed on by the `rigger_say` tool of a session's `rigger mcp`.
+    Tool,
+}
+
+#[cfg(unix)]
+impl GivenBy {
+    /// Answer q-x so in `root`, `envs` in the environment: what whoever does is told of it, and the stderr.
+    fn answers(self, root: &Path, envs: &[(&str, &str)]) -> (String, String) {
+        use common::cli::{rigger_command, typed_now, HostsRecord};
+        use common::fixtures::{answering, ANSWER_ID, QUESTION_ID};
+        let words = "keep the rows";
+        let host = HostsRecord::new();
+        host.writes("s-1", &[typed_now("l-1", words)]);
+        host.is_in("s-1");
+        let handed = [envs, &host.hands("s-1")].concat();
+        let by_command = |args: &[&str], envs: &[(&str, &str)]| {
+            let (out, err, ok) = run_rigger_envs(root, args, envs);
+            assert!(ok, "{out}{err}");
+            (out.lines().last().unwrap().to_string(), err)
+        };
+        match self {
+            GivenBy::Emit => {
+                let answer = answering(ANSWER_ID, QUESTION_ID, words).to_string();
+                by_command(&["emit", "DecisionMade", &answer], envs)
+            }
+            GivenBy::Say => by_command(&["say", "--owner", "--answers", QUESTION_ID], &handed),
+            GivenBy::Tool => {
+                let server = rigger_command(root, &["mcp"], &handed, root);
+                let mut session = common::mcp::McpSession::from_command(server);
+                let arguments = serde_json::json!({"owner": true, "answers": QUESTION_ID});
+                let reply = session.tool_call("rigger_say", arguments);
+                let told = reply["result"]["structuredContent"]["told"].as_str();
+                let told = told.unwrap_or_else(|| panic!("{reply}")).to_string();
+                let err = session.finish().stderr;
+                (told, String::from_utf8_lossy(&err).into_owned())
+            }
+        }
+    }
+}
+
 /// WHOEVER ANSWERS THE LAST OPEN QUESTION HAS NOTHING MORE TO DO (spec 202): given a run that held
 /// itself with `solo` waiting for the question q-x, or one whose driver died in the review whose lens
-/// claimed `solo`, that claim not yet decided, when the operator answers q-x, then the run comes back
-/// with no second act, what was cut off finishes, and the piece is built once more and lands, charged
-/// nothing.
+/// claimed `solo`, that claim not yet decided, when q-x is answered, by `rigger emit` or by a line of the
+/// owner's passed on by the command or the tool (spec 241), then the run comes back with no second act,
+/// what was cut off finishes, and the piece is built once more and lands, charged nothing.
 #[cfg(unix)]
 #[test]
 fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
     use common::cli::{
         run_payloads, step_lock_free, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT as WAITS,
     };
-    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let claims = |spawn: &str, then: &str| claiming_arm(spawn, &claim, then);
@@ -8973,22 +9021,32 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         "solo/lens:lens#1",
         "solo/adjudicator#1",
     ];
-    // (case, the arms of the attempt that claims, how its driver ends once a session marked
-    // `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
+    // (case, how q-x is answered, the arms of the attempt that claims, how its driver ends once a session
+    // marked `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
     type Ends = fn(&mut std::process::Child);
-    let cases: [(&str, String, Ends, &str, Vec<&str>); 2] = [
+    type Row<'a> = (&'a str, GivenBy, String, Ends, &'a str, Vec<&'a str>);
+    let held_itself = |case, by| -> Row {
+        let arms = claims(
+            "solo/implementer#0",
+            &format!(": > \"$here/started\"; {}", writes_work()),
+        );
+        let told = "solo goes on once the run does";
         (
-            "it held itself",
-            claims(
-                "solo/implementer#0",
-                &format!(": > \"$here/started\"; {}", writes_work()),
-            ),
+            case,
+            by,
+            arms,
             ends_by_itself,
-            "solo goes on once the run does",
+            told,
             vec!["solo/implementer#0"],
-        ),
+        )
+    };
+    let cases: [Row; 4] = [
+        held_itself("it held itself", GivenBy::Emit),
+        held_itself("it held itself, answered by his line", GivenBy::Say),
+        held_itself("it held itself, answered by the tool", GivenBy::Tool),
         (
             "its driver died before the claim was decided",
+            GivenBy::Emit,
             claims("solo/lens:lens#0", &format!("{WAITS}    echo reviewed"))
                 + &shown_arm("solo/adjudicator#0", approve),
             common::fixtures::cleanup,
@@ -9001,7 +9059,7 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ],
         ),
     ];
-    for (case, arms, ends, told, mut spawns) in cases {
+    for (case, by, arms, ends, told, mut spawns) in cases {
         let project = reviewed_solo_project(1, "true");
         let root = project.path();
         let after = [
@@ -9021,13 +9079,11 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         );
         common::cli::release_the_unit(ended.fake.path());
 
-        let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
-        let argv = ["emit", "DecisionMade", &answer];
-        let (out, err, ok) = run_rigger_envs(root, &argv, &real_relaunch_envs(&ended));
+        let (answered, err) = by.answers(root, &real_relaunch_envs(&ended));
         let said = format!("the answer to q-x is taken: {told}; the answer brings the run back");
         assert_eq!(
-            (ok, out.lines().last(), err.matches(RELAUNCHED).count()),
-            (true, Some(&*said), 1),
+            (answered, err.matches(RELAUNCHED).count()),
+            (said, 1),
             "{case}: {err}"
         );
         let over = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {

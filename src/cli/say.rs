@@ -182,7 +182,7 @@ pub(super) fn pass_on<L: TypedLines>(
     let line = typed_here().typed();
     let line = line.and_then(|lines| messages::chosen(lines, at));
     let line = line.map_err(|why| format!("say: {why}"))?;
-    let id = said(&Saying::passing_on(line.clone()), None)?;
+    let id = said(&Saying::passing_on(line.clone(), None), None)?;
     let TypedLine {
         text, at, clock, ..
     } = line;

@@ -2432,6 +2432,7 @@ mod tests {
             by: by.to_string(),
             at: at(secs),
             position: secs,
+            his: None,
         };
         let nameless = "no name given";
         let restated = (raising(QUESTION_ID, "wait longer?", &a_question()), None);
@@ -2562,12 +2563,58 @@ mod tests {
         assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");
     }
 
-    /// WHOSE AN OPEN QUESTION IS (spec 241), and since when: the owner's since it was raised where rigger
-    /// marked its first record and no spawn stamped it, else since it was first handed over, whatever is
-    /// said to it or stated again since; the orchestrator's until then; and nobody's once an answer stands.
+    /// WHICH ANSWERS ARE THE OWNER'S (spec 241): one given at a terminal whose `by` reads "owner" or "the
+    /// owner", in any case of letters, typed when it was recorded, whether it settles the question or is an "I
+    /// don't know", and read as given by the owner; and none under another name or none.
     #[test]
-    fn an_open_question_is_the_owners_since_it_was_raised_or_first_handed_over() {
+    fn an_answer_is_the_owners_by_his_name_alone_however_its_letters_are_cased() {
+        let his = Typed {
+            at: at(2),
+            clone: None,
+        };
+        for (name, is_his) in [
+            ("owner", true),
+            ("the owner", true),
+            ("The owner", true),
+            ("THE OWNER", true),
+            (" Owner ", true),
+            ("owners", false),
+            ("theowner", false),
+            ("the owner's seat", false),
+            ("lead", false),
+            (" ", false),
+        ] {
+            for payload in [
+                answering("a-1", QUESTION_ID, "wait"),
+                not_knowing("a-1", QUESTION_ID),
+            ] {
+                let read = asked(&answered_log(&[(named(payload.clone(), name), None)]));
+                let answer = &read[0].answers[0];
+                let by = match name {
+                    _ if is_his => "the owner",
+                    " " => QUESTION_NO_NAME,
+                    name => name,
+                };
+                assert_eq!(answer.his, is_his.then(|| his.clone()), "{name:?}");
+                assert_eq!(answer.by, by, "{name:?}");
+            }
+        }
+    }
+
+    /// WHOSE AN OPEN QUESTION IS (spec 241), and since when: the owner's since it was raised where rigger
+    /// marked its first record and no spawn stamped it, else since it was first handed over, whatever
+    /// another says to it or states again since; the orchestrator's until then, and again once the owner does
+    /// not know, where he typed that no earlier than the question last became his; the owner's since it was
+    /// handed over after that; and nobody's once an answer stands.
+    #[test]
+    fn an_open_question_is_the_owners_since_it_was_raised_or_handed_over_until_he_does_not_know() {
         let agent = Some("u1/implementer#0");
+        let he_is_unsure = |id: &str| (named(not_knowing(id, QUESTION_ID), "the owner"), None);
+        let typed_unsure_at = |secs: u64| {
+            let mut passed = answering("m-1", QUESTION_ID, "I don't know");
+            passed["message"] = json!({"passes": {"line": "l-1", "at": at(secs)}});
+            (passed, None)
+        };
         let hands = |id: &str| (handing_over(id, QUESTION_ID, "only he knows"), None);
         let unsure = (not_knowing("a-1", QUESTION_ID), None);
         let says = (answering("a-2", QUESTION_ID, "wait"), None);
@@ -2625,6 +2672,67 @@ mod tests {
                 true,
                 None,
                 vec![hands("h-1"), says.clone()],
+                None,
+            ),
+            (
+                "raised at a terminal and not known to him",
+                true,
+                None,
+                vec![he_is_unsure("a-3")],
+                None,
+            ),
+            (
+                "handed over and not known to him",
+                false,
+                agent,
+                vec![hands("h-1"), he_is_unsure("a-3")],
+                None,
+            ),
+            (
+                "not known to him before it was handed over",
+                false,
+                agent,
+                vec![he_is_unsure("a-3"), hands("h-1")],
+                Some(3),
+            ),
+            (
+                "handed over again once he did not know",
+                true,
+                None,
+                vec![
+                    hands("h-1"),
+                    he_is_unsure("a-3"),
+                    hands("h-2"),
+                    hands("h-3"),
+                ],
+                Some(4),
+            ),
+            (
+                "his I don't know typed before the second handing over and passed on after it",
+                false,
+                agent,
+                vec![hands("h-1"), hands("h-2"), typed_unsure_at(2)],
+                Some(2),
+            ),
+            (
+                "one typed as it was handed over the second time",
+                false,
+                agent,
+                vec![hands("h-1"), hands("h-2"), typed_unsure_at(3)],
+                None,
+            ),
+            (
+                "one typed before a question raised at a terminal was handed over",
+                true,
+                None,
+                vec![hands("h-1"), typed_unsure_at(1)],
+                Some(1),
+            ),
+            (
+                "one typed as it was raised at a terminal",
+                true,
+                None,
+                vec![typed_unsure_at(1)],
                 None,
             ),
             (

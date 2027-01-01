@@ -436,7 +436,7 @@ mod tests {
         about: BTreeSet<Label>,
     ) -> Result<String, Error> {
         match say_to(store, text, about, Act::Tells)? {
-            Said::Sent(id) => Ok(id),
+            Said::Sent(id, _) => Ok(id),
             other => panic!("a message that answers nothing is sent: {other:?}"),
         }
     }
@@ -544,7 +544,7 @@ mod tests {
         say(&of(&backend, "a"), "first").unwrap();
         records(&backend, "b");
         let about = BTreeSet::new();
-        let Said::Sent(ask) = say_to(&of(&backend, "a"), "may I?", about, Act::Asks).unwrap()
+        let Said::Sent(ask, _) = say_to(&of(&backend, "a"), "may I?", about, Act::Asks).unwrap()
         else {
             panic!("an ask is sent");
         };
@@ -763,7 +763,7 @@ mod tests {
         let backend = memory();
         let about = || BTreeSet::from(["tag:nobodys".parse().unwrap()]);
         let ask = say_to(&of(&backend, "a"), "may I?", about(), Act::Asks);
-        let Said::Sent(ask) = ask.unwrap() else {
+        let Said::Sent(ask, _) = ask.unwrap() else {
             panic!("an ask is sent");
         };
         let told = say(&of(&backend, "a"), "hi").unwrap();
@@ -853,16 +853,114 @@ mod tests {
         }
     }
 
+    /// PASS ON, as `store` appends, the line `line` the owner typed at `at`, as the answer to `answers` where
+    /// that names a question.
+    fn pass_on_at(
+        store: &dyn EventStore,
+        line: &str,
+        at: std::time::SystemTime,
+        answers: Option<&str>,
+    ) -> Said {
+        let passed = Passed {
+            line: line.to_string(),
+            at,
+            answers: answers.map(String::from),
+        };
+        say_to(store, "go", BTreeSet::new(), Act::Passes(passed)).unwrap()
+    }
+
+    /// A LINE ANSWERS EACH QUESTION ONCE (spec 241): passed on plainly or as the answer to one question, it is
+    /// taken for each question it has not answered yet, by the clone that passed it on or another, and for none
+    /// twice; passed on in any way it is not sent plainly again, and another line answers the same question.
+    #[test]
+    fn a_line_of_the_owners_is_passed_on_once_for_each_question_it_answers() {
+        let backend = memory();
+        for id in ["q-1", "q-2"] {
+            let asks = raising(id, "wait?", &a_question());
+            append_decisions(&of(&backend, "b"), STREAM, [asks]);
+        }
+        let now = std::time::SystemTime::now();
+        let mut sent = Vec::new();
+        // (the clone, the line, the question, which of those sent before it repeats)
+        for (name, line, answers, repeats) in [
+            ("a", "l-1", None, None),
+            ("a", "l-1", Some("q-1"), None),
+            ("a", "l-1", Some("q-1"), Some(1)),
+            ("b", "l-1", Some("q-1"), Some(1)),
+            ("b", "l-1", Some("q-2"), None),
+            ("a", "l-1", Some("q-2"), Some(2)),
+            ("a", "l-1", None, Some(0)),
+            ("a", "l-2", Some("q-1"), None),
+            ("a", "l-2", None, Some(3)),
+        ] {
+            let case = format!("{line} for {answers:?} by {name}");
+            match (pass_on_at(&of(&backend, name), line, now, answers), repeats) {
+                (Said::Sent(id, _), None) => sent.push(id),
+                (said, Some(first)) => {
+                    assert_eq!(said, Said::Already(sent[first].clone()), "{case}");
+                }
+                (said, None) => panic!("{case} is sent: {said:?}"),
+            }
+        }
+        let messages = messages(&of(&backend, "a")).unwrap();
+        let ids: Vec<String> = messages.into_iter().map(|message| message.id).collect();
+        assert_eq!(ids, sent);
+    }
+
+    /// WHAT A LINE ANSWERS (spec 241): a question on the record, whoever asked it, where the line was typed no
+    /// earlier than that was first raised, its stating again counting for nothing. For an id no question has, a
+    /// decision's, an answer's or an ask's among them, and for a line from before the question, nothing is sent;
+    /// and what is sent says where on the log it landed.
+    #[test]
+    fn a_line_answers_a_question_on_the_record_raised_by_when_it_was_typed() {
+        let backend = memory();
+        let ask = say_to(&of(&backend, "b"), "may I?", BTreeSet::new(), Act::Asks);
+        let Said::Sent(ask, _) = ask.unwrap() else {
+            panic!("an ask is sent");
+        };
+        let asks = || raising("q-1", "wait?", &a_question());
+        append_decisions(&of(&backend, "b"), STREAM, [asks()]);
+        let others = [
+            json!({"id": "d-1", "summary": "s"}),
+            answering("a-1", "q-1", "go"),
+            raising("q-2", "wait?", &a_question()),
+        ];
+        append_decisions(&of(&backend, "b"), STREAM, others);
+        append_decisions(&of(&backend, "b"), STREAM, [asks()]);
+        let log = |store: &Store| of(store, "a").read_stream(STREAM, 0, Direction::Forward);
+        let before = log(&backend).unwrap();
+        let raised = before[1].recorded_at;
+        let (later, instant) = (
+            std::time::SystemTime::now(),
+            std::time::Duration::from_nanos(1),
+        );
+        for (answers, at, said) in [
+            ("q-none", later, Said::NoQuestion),
+            ("", later, Said::NoQuestion),
+            ("d-1", later, Said::NoQuestion),
+            ("a-1", later, Said::NoQuestion),
+            (&*ask, later, Said::NoQuestion),
+            ("q-1", raised - instant, Said::TypedBefore(raised)),
+        ] {
+            let refused = pass_on_at(&of(&backend, "a"), "l-1", at, Some(answers));
+            assert_eq!(refused, said, "{answers:?}");
+        }
+        assert_eq!(log(&backend).unwrap().len(), before.len(), "nothing landed");
+        for (line, at) in [("l-1", raised), ("l-2", raised + instant)] {
+            let said = pass_on_at(&of(&backend, "a"), line, at, Some("q-1"));
+            let landed = log(&backend).unwrap().pop().unwrap();
+            let id = rigger_domain::run::graph_node_id(&landed).unwrap();
+            assert_eq!(said, Said::Sent(id, landed.position), "{line}");
+        }
+    }
+
     /// A LINE OF THE OWNER'S IS PASSED ON ONCE (spec 227), known by its host's id for it: asked for again, by
     /// the clone that did or another, it is not sent and the first message is named; and so where another
     /// sends it between any two reads of this one's. The same words typed again are another line.
     #[test]
     fn a_line_of_the_owners_is_passed_on_once_however_two_sends_interleave() {
         let pass_on = |store: &dyn EventStore, line: &str| {
-            let at = std::time::SystemTime::UNIX_EPOCH;
-            let line = line.to_string();
-            let act = Act::Passes(Passed { line, at });
-            say_to(store, "go", BTreeSet::new(), act).unwrap()
+            pass_on_at(store, line, std::time::SystemTime::UNIX_EPOCH, None)
         };
         let sent = |store: &dyn EventStore| -> Vec<String> {
             let sent = messages(&of(store, "a")).unwrap().into_iter();
@@ -871,7 +969,7 @@ mod tests {
         let alone = memory();
         records(&alone, "b");
         let counted = ReadCountingStore::new(&alone);
-        let Said::Sent(first) = pass_on(&of(&counted, "a"), "l-1") else {
+        let Said::Sent(first, _) = pass_on(&of(&counted, "a"), "l-1") else {
             panic!("the first is sent");
         };
         let reads = counted.reads().len();
@@ -880,7 +978,7 @@ mod tests {
             assert_eq!(again, Said::Already(first.clone()), "{name}");
         }
         assert_eq!(sent(&alone), std::slice::from_ref(&first));
-        let Said::Sent(second) = pass_on(&of(&alone, "a"), "l-2") else {
+        let Said::Sent(second, _) = pass_on(&of(&alone, "a"), "l-2") else {
             panic!("another line is sent");
         };
         assert_eq!(sent(&alone), [first, second]);
@@ -894,7 +992,7 @@ mod tests {
                 tell.send(pass_on(&of(inner, "b"), "l-1")).unwrap();
             });
             let said = pass_on(&of(&counted, "a"), "l-1");
-            let Ok(Said::Sent(others)) = told.try_recv() else {
+            let Ok(Said::Sent(others, _)) = told.try_recv() else {
                 panic!("the other is sent behind read {at}");
             };
             assert_eq!(said, Said::Already(others.clone()), "behind read {at}");
@@ -990,7 +1088,7 @@ mod tests {
                 records(inner, "b");
                 overtaken.store(true, std::sync::atomic::Ordering::SeqCst);
             });
-            let Said::Sent(id) = says(&driver(&counted, "a"), spawn) else {
+            let Said::Sent(id, _) = says(&driver(&counted, "a"), spawn) else {
                 panic!("{spawn}: sent");
             };
             assert!(

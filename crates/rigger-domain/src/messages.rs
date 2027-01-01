@@ -96,11 +96,14 @@ pub enum Act {
 }
 
 /// Which line of the owner's a message passes on (spec 227): the id its session's host recorded it under,
-/// and when he typed it.
+/// when he typed it, and the id of the question it answers, where it answers one (spec 241).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Passed {
     pub line: String,
     pub at: SystemTime,
+    /// Held by the record's own `answer`, which is read as any answer is.
+    #[serde(skip)]
+    pub answers: Option<String>,
 }
 
 impl Act {
@@ -290,13 +293,17 @@ pub fn chosen(lines: Vec<TypedLine>, at: Option<&ClockTime>) -> Result<TypedLine
 
 impl Saying {
     /// THE OWNER'S WORD (spec 227): `line`, which he typed in a session of the sender's clone, for every
-    /// clone, so about nothing.
-    pub fn passing_on(line: TypedLine) -> Self {
+    /// clone, so about nothing, and his answer to the question `answers` where that is one (spec 241).
+    pub fn passing_on(line: TypedLine, answers: Option<String>) -> Self {
         let TypedLine { id, text, at, .. } = line;
         Saying {
             text,
             about: BTreeSet::new(),
-            act: Act::Passes(Passed { line: id, at }),
+            act: Act::Passes(Passed {
+                line: id,
+                at,
+                answers,
+            }),
         }
     }
 }
@@ -984,6 +991,30 @@ impl Conversation {
     }
 }
 
+/// How `rigger say` is given.
+pub const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
+                             \"<text>\" | rigger say [--json] --owner [<time>] [--answers <question>] | \
+                             rigger say --read [--json]";
+
+/// Why `rigger say --owner` refuses what stands beside it, in `{given}`.
+pub const OWNER_TAKES: &str = "--owner takes a time of day, HH:MM or HH:MM:SS, or nothing, \
+                               --answers with the id of a question, and no words: its words are the \
+                               line a person typed, not {given}";
+
+/// Why `rigger say --owner` refuses `--answers` with no id, or given twice (spec 241).
+pub const ANSWERS_ONE_QUESTION: &str = "--answers beside --owner takes the id of one question";
+
+/// Why a line of the owner's is not passed on as the answer to `{question}`, an id no question has (spec 241).
+pub const ANSWERS_NO_QUESTION: &str =
+    "say: no question on the project's record has the id {question}, so nothing was sent; `rigger owed` \
+     lists each question still open with its id";
+
+/// Why a line of the owner's, typed at `{typed}`, is not passed on as the answer to `{question}`, which was
+/// raised after that, at `{raised}` (spec 241).
+pub const ANSWERS_A_LATER_QUESTION: &str =
+    "say: the line was typed at {typed}, before the question {question} was raised, at {raised}, so it \
+     answers nothing and nothing was sent; the owner's answer is a line he typed since";
+
 /// What a session does by the tools of `rigger mcp` (spec 223), the orchestrator's at this clone's terminal
 /// or an agent's of a run (spec 225), each act the one its command does, refused as that is.
 pub trait Talk {
@@ -1029,6 +1060,7 @@ pub fn refuse_emit(event: &Event) -> Result<(), String> {
 pub(crate) mod tests {
     use super::*;
     use crate::obligations::{open, Obligation};
+    use crate::prompt_surface::{ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE};
     use crate::run::stamp::META_CLONE;
     use crate::test_support::{
         a_question, answering, decision, named, not_knowing, raising, QUESTION_ID,
@@ -1104,6 +1136,7 @@ pub(crate) mod tests {
         let passed = Passed {
             line: "row-1".to_string(),
             at: SystemTime::UNIX_EPOCH,
+            answers: None,
         };
         let piece = |unit: &str| Piece {
             run: "r-1".to_string(),
@@ -1558,37 +1591,91 @@ pub(crate) mod tests {
         }
     }
 
-    /// THE OWNER'S WORD (spec 227): its summary says it is his and where and when he typed it, ahead of his
-    /// words untouched; it reads back whole, for every clone that had recorded but its sender's; and it is about
-    /// nothing, owed by nobody and not rigger's own.
+    /// THE OWNER'S WORD (spec 227): its summary says it is his and where and when he typed it, and the
+    /// question it answers where it answers one (spec 241), ahead of his words untouched; it reads back whole,
+    /// for every clone that had recorded but its sender's; it says to a program which question it answers; and
+    /// it is about nothing, owed by nobody and not rigger's own.
     #[test]
     fn an_owners_word_is_marked_his_and_reads_back_as_he_typed_it() {
         let words = " one\n\n  two | three ";
-        let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", words);
-        let Saying { text, about, act } = Saying::passing_on(typed);
-        assert_eq!(about, labels(&[]));
-        let event = said_to(act, None, &[], &text);
-        let opens = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
-        let summary = event.decode::<Value>().unwrap()["summary"].take();
-        assert_eq!(summary, format!("{opens}{words}"));
-        let read = message(&event).unwrap();
-        let passed = Passed {
-            line: "l-1".to_string(),
-            at: SystemTime::UNIX_EPOCH + Duration::from_secs(61),
-        };
-        assert_eq!(
-            (&*read.text, &read.act, &read.about),
-            (words, &Act::Passes(passed), &labels(&[]))
-        );
-        let given = ["a", "b", "c"].map(|name| read.is_for(&clone(name)));
-        assert_eq!(given, [false, true, false]);
-        assert_eq!(riggers_own(&event), None);
-        assert_eq!(open(&[event], SystemTime::UNIX_EPOCH), []);
-        let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
-        assert_eq!(
-            line(&read),
-            format!("message {} | {sent} | {opens}one two | three", read.id)
-        );
+        for (answers, named) in [(None, ""), (Some("q-1".to_string()), "answers q-1 | ")] {
+            let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", words);
+            let Saying { text, about, act } = Saying::passing_on(typed, answers.clone());
+            assert_eq!(about, labels(&[]));
+            let event = said_to(act, None, &[], &text);
+            let mark = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
+            let opens = format!("{mark}{named}");
+            let data = event.decode::<Value>().unwrap();
+            assert_eq!(data["summary"], format!("{opens}{words}"));
+            let answer = (answers.as_ref()).map(|id| json!({"question": id, "says": words}));
+            assert_eq!(data["answer"], json!(answer));
+            let read = message(&event).unwrap();
+            let passed = Passed {
+                line: "l-1".to_string(),
+                at: SystemTime::UNIX_EPOCH + Duration::from_secs(61),
+                answers: answers.clone(),
+            };
+            assert_eq!(
+                (&*read.text, &read.act, &read.about),
+                (words, &Act::Passes(passed), &labels(&[]))
+            );
+            assert_eq!(view(&read)["answers"], json!(answers));
+            let given = ["a", "b", "c"].map(|name| read.is_for(&clone(name)));
+            assert_eq!(given, [false, true, false]);
+            assert_eq!(riggers_own(&event), None);
+            assert_eq!(open(&[event], SystemTime::UNIX_EPOCH), []);
+            let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
+            assert_eq!(
+                line(&read),
+                format!("message {} | {sent} | {opens}one two | three", read.id)
+            );
+        }
+    }
+
+    /// A WORD OF THE OWNER'S THAT ANSWERS IS HIS ANSWER (spec 241): passed on for a question, it is read as
+    /// said by him when he typed it, in the clone he typed it in, whenever it was recorded, and it settles the
+    /// question, or is an "I don't know" where that is what he typed; a word of his that answers nothing is no
+    /// answer.
+    #[test]
+    fn a_word_of_the_owners_that_answers_is_read_as_his_answer_typed_when_he_typed_it() {
+        let asked = raising("q-1", "wait?", &a_question()).to_string();
+        let mut asked = Event::new(TYPE_DECISION_MADE, asked.into_bytes());
+        (asked.recorded_at, asked.position) = (SystemTime::UNIX_EPOCH, 1);
+        let typed_in = [
+            ("at", "1970-01-01T00:01:01Z"),
+            ("clone", "/work/a"),
+            ("host", "host"),
+        ];
+        let at = fill(ANSWER_TYPED_IN, &typed_in);
+        for (answers, text, template) in [
+            (None, "wait", None),
+            (Some("q-1"), "wait", Some(ANSWER_LINE)),
+            (Some("q-1"), "I don't know.", Some(ANSWER_UNKNOWN_LINE)),
+        ] {
+            let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", text);
+            let Saying { text, act, .. } = Saying::passing_on(typed, answers.map(str::to_string));
+            let mut word = said_to(act, None, &[], &text);
+            word.position = 2;
+            word.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_secs(600);
+            let id = graph_node_id(&word).unwrap();
+            let question = &questions::asked(&[asked.clone(), word])[0];
+            let expected = template.map(|template| {
+                let slots = [
+                    ("id", &*id),
+                    ("by", "the owner"),
+                    ("at", &at),
+                    ("says", &text),
+                    ("replaced", ""),
+                ];
+                fill(template, &slots)
+            });
+            let shown = questions::line(question);
+            match &expected {
+                Some(answered) => assert!(shown.ends_with(answered.as_str()), "{text}: {shown}"),
+                None => assert_eq!(question.answers, [], "a word that answers nothing"),
+            }
+            assert_eq!(question.is_open(), template != Some(ANSWER_LINE), "{text}");
+        }
     }
 
     /// A MESSAGE IS ONE LINE whatever its sender is named: line breaks in the orchestrator's name or in its
@@ -1611,7 +1698,7 @@ pub(crate) mod tests {
         let his_words = format!(" one\n\n  two {} ", "x".repeat(481));
         let typed = |id: &str, text: &str| {
             let line = typed_line(id, 61, "1970-01-01 05:31:01", text);
-            let Saying { text, act, .. } = Saying::passing_on(line);
+            let Saying { text, act, .. } = Saying::passing_on(line, None);
             message(&said_to(act, None, &[], &text)).unwrap()
         };
         let mark = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
@@ -2256,6 +2343,7 @@ pub(crate) mod tests {
         let passed = Passed {
             line: "row-1".to_string(),
             at: SystemTime::UNIX_EPOCH,
+            answers: None,
         };
         for (agent, act, sender) in [
             (None, Act::Tells, Sender::Orchestrator),

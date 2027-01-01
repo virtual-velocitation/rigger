@@ -896,6 +896,7 @@ fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
     let passed = Passed {
         line: "row-1".to_string(),
         at: UNIX_EPOCH,
+        answers: None,
     };
     for (act, text) in [
         (Act::Meets([piece("u1"), piece("u2")]), "rigger's own"),

@@ -705,6 +705,37 @@ mod tests {
         assert_eq!(words(&[]), "");
     }
 
+    /// WHAT IS LISTED OF A QUESTION'S RECORDS (spec 241): a word of the owner's, whether it answers a question or
+    /// nothing, since that it is his word wins; and no other answer, his own by `rigger emit` included, no
+    /// question and no claim.
+    #[test]
+    fn of_a_questions_records_a_word_of_the_owners_alone_is_listed() {
+        let passes = |answers: Option<&str>| {
+            let line = messages::TypedLine {
+                id: "l-1".to_string(),
+                text: "go on".to_string(),
+                at: std::time::SystemTime::UNIX_EPOCH,
+                clock: String::new(),
+            };
+            let saying = Saying::passing_on(line, answers.map(str::to_string));
+            let by = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
+            by.mark(sent(&saying, &by, None, None, &Named::new(), &[].into()).1)
+        };
+        let mut by_the_owner = answering("a", "q", "wait");
+        by_the_owner["by"] = json!("the owner");
+        let claim = json!({"id": "c", "claim": {"question": "q", "ground": "harm", "harm": "h"}});
+        for (case, event, listed) in [
+            ("a word that answers nothing", passes(None), true),
+            ("a word that answers", passes(Some("q")), true),
+            ("his answer by emit", recorded(6, by_the_owner), false),
+            ("an answer", recorded(6, answering("a", "q", "wait")), false),
+            ("a question", recorded(6, asking_about("q", "x.md")), false),
+            ("a claim", recorded(6, claim), false),
+        ] {
+            assert_eq!(is_listed(&event), listed, "{case}");
+        }
+    }
+
     /// Only an entry of a spawn, for the session at work or one it continues, says a record was
     /// told: the same data unstamped, the entry of another session, and one of the record's id at
     /// another position leave it due.

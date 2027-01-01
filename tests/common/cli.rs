@@ -1931,6 +1931,71 @@ pub fn say_with(
         .to_string()
 }
 
+/// What a host that records who began each turn keeps of its sessions, as Claude Code lays it out, in a
+/// directory of its own.
+pub struct HostsRecord(pub tempfile::TempDir);
+
+impl HostsRecord {
+    pub fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    /// Have the host write `rows` at the end of its log of `session`.
+    pub fn writes(&self, session: &str, rows: &[serde_json::Value]) {
+        let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        self.writes_text(session, &rows);
+    }
+
+    /// [`HostsRecord::writes`], of `text` as it stands.
+    pub fn writes_text(&self, session: &str, text: &str) {
+        let project = self.0.path().join("projects/-work-a");
+        std::fs::create_dir_all(&project).unwrap();
+        let log = project.join(format!("{session}.jsonl"));
+        let mut log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
+    }
+
+    /// Have the host say that this process, which starts the servers of a test, is in `session` now.
+    pub fn is_in(&self, session: &str) {
+        let sessions = self.0.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let of_this_process = sessions.join(format!("{}.json", std::process::id()));
+        let says = serde_json::json!({"pid": std::process::id(), "sessionId": session});
+        std::fs::write(of_this_process, says.to_string()).unwrap();
+    }
+
+    /// What the host hands a command of the orchestrator `engine`'s in `session`, on a machine whose clock
+    /// stands five and a half hours ahead of UTC.
+    pub fn hands<'a>(&'a self, session: &'a str) -> [(&'a str, &'a str); 4] {
+        [
+            (ORCHESTRATOR, "engine"),
+            ("CLAUDE_CONFIG_DIR", self.0.path().to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", session),
+            ("TZ", "IST-5:30"),
+        ]
+    }
+}
+
+/// The row by which the host records that a person typed `content` as `id` at `at`, beginning a turn.
+pub fn typed(id: &str, at: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user", "uuid": id, "timestamp": at, "origin": {"kind": "human"},
+        "turnOrigin": "human", "message": {"role": "user", "content": content.into()},
+    })
+}
+
+/// [`typed`], at this moment, to the millisecond.
+pub fn typed_now(id: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut row = typed(id, &rigger::eventstore::utc(UNIX_EPOCH + now), content);
+    row["sentAtMs"] = serde_json::json!(now.as_millis() as u64);
+    row
+}
+
 /// How the message `id`, sent `at` by `who` from `clone` on `host`, is told, `text` being what is told of its
 /// words.
 pub fn message_line(

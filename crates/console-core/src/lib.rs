@@ -1036,6 +1036,38 @@ mod dispatch_tests {
         assert_eq!(v["blockers"], serde_json::json!([]), "{v:?}");
     }
 
+    /// The page's fold orders the owner's "I don't know" against a handing over to the nanosecond (spec 241),
+    /// as the record does: typed in the second the question was handed to him, it gives it back only where it
+    /// was typed no earlier; and a record sent with its second alone is read at that second's start.
+    #[test]
+    fn the_owners_i_dont_know_is_ordered_within_a_second_as_on_the_record() {
+        use serde_json::json;
+        let wire = |position: u64, secs: u64, data: serde_json::Value| json!({"type": "DecisionMade", "position": position, "recorded_at": secs, "data": data});
+        let is_the_owners = |nanos: Option<u32>, typed: u32| {
+            let choices = json!([{"choice": "a", "leads_to": "b"}]);
+            let question =
+                json!({"spec": "x.md", "quote": "q", "choices": choices, "recommends": "a"});
+            let asks = wire(1, 90, json!({"id": "q-1", "question": question}));
+            let why = json!({"question": "q-1", "for_the_owner": "only he knows"});
+            let mut hands = wire(2, 100, json!({"id": "h-1", "answer": why}));
+            hands["nanos"] = json!(nanos);
+            let at = json!({"secs_since_epoch": 100, "nanos_since_epoch": typed});
+            let unsure = json!({
+                "id": "m-1", "answer": {"question": "q-1", "says": "I don't know"},
+                "message": {"passes": {"line": "l-1", "at": at}},
+            });
+            let read = [asks, hands, wire(3, 101, unsure)].map(|sent| {
+                let sent: WireEvent = serde_json::from_str(&sent.to_string()).unwrap();
+                sent.into_event()
+            });
+            let asked = rigger_domain::questions::asked(&read);
+            asked[0].the_owners_since().is_some()
+        };
+        for (nanos, typed, is_his) in [(Some(7), 6, true), (Some(7), 7, false), (None, 0, false)] {
+            assert_eq!(is_the_owners(nanos, typed), is_his, "{nanos:?} {typed}");
+        }
+    }
+
     /// `fold_push` appends ONE event onto whatever `fold_reset` already loaded, and answers
     /// the RECOMPUTED fold over the whole accumulated stream - not just the pushed event.
     #[test]

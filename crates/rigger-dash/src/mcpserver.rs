@@ -923,8 +923,8 @@ enum Owner {
 }
 
 /// Why `rigger_say` refuses `owner` beside another argument.
-const OWNER_BESIDE_ANOTHER: &str =
-    "`owner` stands beside no other argument: its words are the line a person typed";
+pub const OWNER_BESIDE_ANOTHER: &str =
+    "`owner` stands beside no other argument but `answers`: its words are the line a person typed";
 
 /// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with
 /// `stop`, to end that. A `null` is an argument left out.
