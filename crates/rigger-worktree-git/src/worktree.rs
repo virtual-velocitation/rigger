@@ -12667,6 +12667,24 @@ mod tests {
                 Landed,
             ),
             (
+                "that squash, where the base then used the old name again",
+                "base o=1; item f=a.b.c.d.e; merge f- g=a.b.c.d.e; item f=a.b.C.d.e; squash; \
+                 base f=z",
+                Landed,
+            ),
+            (
+                "that one, where the base then took a later state of the item too",
+                "base o=1; item f=a.b.c.d.e; item; merge 1 f- g=a.b.c.d.e; \
+                 item f=a.b.C.d.e; squash; base f=z; merge 2",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed once item and base had each merged the other",
+                "item; base f=a.b.c.d.e; item a=1; sync; merge 2; base f- g=a.b.c.d.e; \
+                 item f=a.b.C.d.e; squash",
+                Landed,
+            ),
+            (
                 "a squash onto a renamed file whose name git quotes",
                 "base é\"=a.b.c.d.e; item é\"=a.b.C.d.e; base é\"- ü\\=a.b.c.d.e; squash",
                 Landed,
