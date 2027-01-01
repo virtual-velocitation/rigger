@@ -1206,6 +1206,21 @@ fn put_back(root: &Path, from: &Path) {
     std::fs::rename(&next, &db).unwrap();
 }
 
+/// What a dash over `root` started now gives a page, which each of `dashes` must give too.
+fn given_as_by_a_dash_started_now(
+    root: &Path,
+    state: &Path,
+    dashes: &[(ReapedChild, String)],
+    case: &str,
+) -> (Value, Vec<String>, Value) {
+    let (_dash, now) = quick_dash(root, state);
+    let now = page_at(&now);
+    for (dash, (_, served)) in dashes.iter().enumerate() {
+        assert_eq!(page_at(served), now, "dash {dash}, {case}");
+    }
+    now
+}
+
 /// A PAGE IS GIVEN WHAT A DASH STARTED THEN GIVES: given a log of two clones and an older rigger, a
 /// question another clone asked before the run and its answer since among its records, that grows a
 /// record at a time, when a dash of the clone that began the first run, asked from the beginning, and
@@ -1224,13 +1239,8 @@ fn at_each_step_of_a_growing_log_a_page_is_given_what_a_dash_started_then_gives(
         let copy = state.path().join("copy");
         let mut dashes = Vec::new();
         let given_as_now = |dashes: &[(ReapedChild, String)], case: &str| {
-            let (_dash, now) = quick_dash(root, state.path());
-            let now = page_at(&now);
-            for (dash, (_, served)) in dashes.iter().enumerate() {
-                let case = format!("dash {dash}, {case}, grouped: {grouped}");
-                assert_eq!(page_at(served), now, "{case}");
-            }
-            now
+            let case = format!("{case}, grouped: {grouped}");
+            given_as_by_a_dash_started_now(root, state.path(), dashes, &case)
         };
         for length in 0..=log.len() {
             if let Some(last) = length.checked_sub(1) {
@@ -1406,5 +1416,53 @@ fn requests_that_find_nothing_new_have_a_server_read_fewer_records_than_landed_b
             read < LANDED as u64,
             "50 requests had the server read {read} records"
         );
+    });
+}
+
+/// OVER A SERVER TOO A PAGE IS GIVEN WHAT A DASH STARTED THEN GIVES: given the log of two clones and an older
+/// rigger on a server, where positions leave gaps and another project's records stand between, when a dash
+/// asked from the beginning is asked at each step, then its snapshot, stream and list of agents are those
+/// of a dash started then. So they are after requests that failed while the server was out of reach, with
+/// what landed meanwhile. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn at_each_step_of_a_log_on_a_server_a_page_is_given_what_a_dash_started_then_gives() {
+    with_kurrentdb(|conn| {
+        let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+        let root = project.path();
+        write_store_conn(root, conn);
+        let identity = run_stream_identity(root);
+        let server = Server::open(conn).unwrap();
+        let record = |project: &str, event: &Event| {
+            let log = Namespaced::new(&server, project);
+            log.append(STREAM, ExpectedRevision::Any, std::slice::from_ref(event))
+                .unwrap();
+        };
+        let land = |event: &Event| {
+            record("another", &ev("RunNote", "{}"));
+            match event.type_ == TYPE_GENERATION_INGESTED {
+                true => perceive_on_a_server(conn, &identity, 1),
+                false => record(&identity, event),
+            }
+        };
+        let log = a_shared_log([&clone_at(root).0, "/work/b"], &this_host(), true);
+        let (grows, missed) = log.split_at(log.len() - 2);
+        let dashes = [quick_dash(root, state.path())];
+        let given_as_now =
+            |case: &str| given_as_by_a_dash_started_now(root, state.path(), &dashes, case);
+        let (_, streamed, _) = given_as_now("no record");
+        assert_eq!(streamed, [""; 0], "premise");
+        for (before, event) in grows.iter().enumerate() {
+            land(event);
+            let (_, streamed, _) = given_as_now(&format!("{} records", before + 1));
+            assert!(!streamed.is_empty(), "premise: {before} records before");
+        }
+
+        write_store_conn(root, "kurrentdb://127.0.0.1:1?tls=false");
+        let answer = http_answer(&dashes[0].1, "/api/console/snapshot").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+        missed.iter().for_each(land);
+        write_store_conn(root, conn);
+        given_as_now("after a request that failed");
     });
 }
