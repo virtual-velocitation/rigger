@@ -17,7 +17,10 @@ use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
 use super::fixtures::{dated_ago, run_held_event, OwnedChild, NOTHING, STAMPS};
-use super::served::{http_answer, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
+use super::served::{
+    body_of, http_answer, http_probe, served_ok_json, started_dash, started_dash_saying,
+    EPHEMERAL_DASH,
+};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -2254,6 +2257,28 @@ pub fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
     let ready = state.get("release_ready")?;
     let named = ready.get("open_questions");
     Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
+}
+
+/// The built binary's dash over `root`, with the `host:port` it serves at.
+pub fn dash_over(root: &Path, state: &Path) -> (rigger::dash::ReapedChild, String) {
+    dash_with(root, state, &[])
+}
+
+/// [`dash_over`] with `envs` set.
+pub fn dash_with(
+    root: &Path,
+    state: &Path,
+    envs: &[(&str, &str)],
+) -> (rigger::dash::ReapedChild, String) {
+    let mut dash = rigger_command(root, &EPHEMERAL_DASH, envs, state);
+    dash.env_remove("RIGGER_NO_DASH");
+    started_dash(dash)
+}
+
+/// The JSON the dash at `served` answers the request `target` with.
+pub fn json_at(served: &str, target: &str) -> serde_json::Value {
+    let answer = http_probe(served, target).expect("the dash answers");
+    serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
 }
 
 /// The run snapshot a `rigger dash` started in `dir` serves of its own project.
