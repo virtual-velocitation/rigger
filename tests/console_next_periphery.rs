@@ -1,6 +1,7 @@
 //! Periphery for spec 323, WHAT IS NEXT IN A RUN: what `console::next` answers, in the form the page
 //! and a brief are sent, of the log a real `rigger run` leaves, read up to one record after another as
-//! the slider reads it, in the stages the built dash answers of the project's own workflow. And what
+//! the slider reads it, in the stages the built dash answers of the project's own workflow, and what the
+//! page answers of the same log by the records that dash sends and the core it serves. And what
 //! the console's rail draws of that answer: the served page's own script is run under node, over the
 //! stand-in browser of `console_page`, for a run the built dash sends, folded by the core it serves, and
 //! for each form of the answer.
@@ -10,7 +11,7 @@
 //! (`console_theater_periphery`).
 
 use crate::common;
-use crate::console_page::{drive_page, over_the_served_core};
+use crate::console_page::{drive_page, drive_this_page, over_the_served_core, with_a_script_in};
 
 use common::cli::{
     dash_over, emit_unit_proposed, handed_over, json_at, read_run_events, rigger_file,
@@ -21,6 +22,7 @@ use common::fixtures::{
     commit_definitions, critique_reject, ended_unmerged, ev_value, of_unit, requested_spawn,
     temp_git_project_with_commit, unit_status,
 };
+use common::served::served_console_body;
 use rigger::console::next::{next, Entry, Next, State, Tally};
 use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
@@ -78,7 +80,9 @@ fn after(events: &[Event], moment: &str) -> usize {
 /// released while the second is built, a closing stage and a gate at the run's end, when the log is
 /// read up to each step, then `next` answers that step: who is at work and at which attempt, the
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
-/// the merge, the gate to pass, and the hold and the end of the run as its state.
+/// the merge, the gate to pass, and the hold and the end of the run as its state; AND a console open on
+/// the run, sent each record as it comes, answers and lists the same at each step, and again at each
+/// once the slider is stepped back to it.
 #[test]
 fn next_answers_each_step_of_a_run_rigger_drove() {
     let agent = |id: &str| {
@@ -239,12 +243,12 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     ];
     let events = read_run_events(root);
     let answered = |read: &[Event]| json!(next(read, 3, declared.clone()).expect("the log folds"));
+    // (the position the slider is at, the step it is, what is next there)
+    let mut steps: Vec<(u64, &str, Value)> = Vec::new();
     for (moment, want) in rows {
-        assert_eq!(
-            answered(&events[..after(&events, moment)]),
-            want,
-            "{moment}"
-        );
+        let read = &events[..after(&events, moment)];
+        assert_eq!(answered(read), want, "{moment}");
+        steps.push((read[read.len() - 1].position, moment, want));
     }
 
     // The piece approved at its second attempt, the record of its merge not there yet.
@@ -255,10 +259,49 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         of_two(0)
     ]));
     assert_eq!(answered(&events[..merged]), approved, "before its merge");
+    steps.push((events[merged - 1].position, "before its merge", approved));
 
     let done =
         json!({"states": [{"state": "done"}], "entries": [], "at_hand": null, "standing": []});
     assert_eq!(answered(&events), done, "the whole run");
+    steps.push((events[events.len() - 1].position, "the whole run", done));
+
+    steps.sort_by_key(|(position, ..)| *position);
+    for (_, _, want) in &mut steps {
+        want["run"] = json!("started");
+    }
+    let drive = format!(
+        r#"{RAIL}
+        await answerWorkflow({workflow});
+        const STEPS = {steps};
+        const stands = function(want, when){{
+          same(window.page.runNow("next"), want, when);
+          same(drawn()[1].map(function(line){{ return [line[1], line[3]]; }}),
+            want.entries.map(function(entry, at){{ return [entry.kind, at === want.at_hand]; }}), when + ": the rail"); }};
+        for (const [position, step, want] of STEPS) {{
+          while (coming.length && coming[0].position <= position) source.on.event({{ data: JSON.stringify(coming.shift()) }});
+          stands(want, "as it comes, " + step);
+        }}
+        same(coming, [], "every record came");
+        for (const [position, step, want] of STEPS.reverse()) {{ slide(position); stands(want, "stepped back, " + step); }}
+        "#,
+        workflow = json_at(&served, "/api/console/workflow"),
+        steps = json!(steps),
+    );
+    // A prompt of the run holds backticks, which the harness's own text cannot, so node reads a file.
+    let snapshot = state.path().join("snapshot.json");
+    let sent = json_at(&served, "/api/console/snapshot").to_string();
+    std::fs::write(&snapshot, sent).unwrap();
+    let drive = format!(
+        r#"Object.assign(SNAPSHOT, JSON.parse(process.mainModule.require("fs").readFileSync({}, "utf8")));
+        const coming = SNAPSHOT.events.splice(1); SNAPSHOT.head = SNAPSHOT.events[0].position;
+        {}"#,
+        json!(snapshot),
+        over_the_served_core(state.path(), &drive)
+    );
+    let page = with_a_script_in(&served_console_body(), &["map"], "window.page = page;");
+    let claim = "the page says what is next at each step of a run as rigger reads it";
+    drive_this_page(&page, "", "UTC", true, &drive, claim);
 }
 
 /// The driver's `drawn`, what the rail's Next block holds, beside every view, as four lists: each state
