@@ -22,7 +22,7 @@
 //! for have come ([`answered`]),
 //! what a piece waits on for its questions or went on with ([`waiting`]), what a run with
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
-//! questions are open ([`open`]), who recorded a question or an answer as a person is shown it
+//! questions are open ([`open`]), whose a question or an answer is as a person is shown it
 //! ([`recorder_of`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]) and for a person to answer ([`open_for_a_person`]), the one read of the log the fold needs
 //! ([`read_log`]), the one renderer of a question with its answers ([`line`]), whose texts
@@ -1867,10 +1867,15 @@ pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&
     stamped_by(event).or(by).or_else(|| riggers_own(event))
 }
 
-/// Who recorded `event` ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
+/// Whose the decision `event` is: the owner's where it is an answer of his ([`read_answer`]), whoever passed it
+/// on, else who recorded it ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
 /// nothing says.
 pub(crate) fn recorder_of(event: &Event) -> Option<String> {
-    let body: Option<Value> = event.decode();
+    let body = payload(event);
+    let answer = body.as_ref().and_then(|body| read_answer(event, body));
+    if let Some((_, answer)) = answer.filter(|(_, answer)| answer.his.is_some()) {
+        return Some(answer.by);
+    }
     let named = body.and_then(|body| said(&body, "by"));
     let by = recorded_by(event, named.as_deref()).map(str::to_string);
     by.or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))

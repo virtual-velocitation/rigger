@@ -1623,8 +1623,8 @@ impl MeetingRecord {
     /// it and however a request spells the path: one for each spec a turn was asked on. `critiques` holds
     /// every request and result of the critique's own stream and `log` every decision of the project's
     /// record, each in log order; a record holds of them the requests and results on its spec's texts, the
-    /// decisions and questions its meeting hears, and the messages the room may show of it
-    /// ([`is_of_the_room`]), whenever each was sent.
+    /// decisions, questions and answers its meeting hears, one the owner gave in a word passed on among them,
+    /// and the messages the room may show of it ([`is_of_the_room`]), whenever each was sent.
     fn each(critiques: &[Event], log: &[Event], root: &Path) -> Vec<Self> {
         let asked = questions::asked(log);
 
@@ -1674,8 +1674,9 @@ impl MeetingRecord {
         }
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for event in log {
-            // A message governs nothing and asks nothing.
-            if let Some(message) = messages::message(event) {
+            let asked = hearing.remove(&event.position);
+            // A message governs nothing and asks nothing, and one that answers is the owner's, heard as an answer.
+            if let Some(message) = messages::message(event).filter(|_| asked.is_none()) {
                 for (spec, meeting) in &mut meetings {
                     let shown = messages.entry(spec.clone()).or_default();
                     if is_of_the_room(&message, spec, shown) {
@@ -1689,7 +1690,7 @@ impl MeetingRecord {
             let governed = ruling
                 .iter()
                 .flat_map(|ruling| governed_specs(ruling, root));
-            let asked = hearing.remove(&event.position).into_iter().flatten();
+            let asked = asked.into_iter().flatten();
             for spec in governed.chain(asked).collect::<BTreeSet<_>>() {
                 if let Some(meeting) = meetings.get_mut(&spec) {
                     meeting.decisions.push(event.clone());
@@ -2113,14 +2114,17 @@ fn is_of_a_turn(event: &Event) -> bool {
 }
 
 /// Whether `event`, a decision, is one the room may show of a meeting, on whichever spec and begun
-/// whenever: an orchestrator's own message, a question or an answer, or one a terminal made that governs
-/// something.
+/// whenever: a question or an answer, a word of the owner's that answers one included, an orchestrator's own
+/// message, or one a terminal made that governs something.
 fn may_be_heard(event: &Event) -> bool {
+    if questions::question_on(event).is_some() {
+        return true;
+    }
     if let Some(message) = messages::message(event) {
         return is_own_words(&message);
     }
     let governs = |ruling: Value| string_entries(&ruling["governs"]).next().is_some();
-    questions::question_on(event).is_some() || made_at_a_terminal(event).is_some_and(governs)
+    made_at_a_terminal(event).is_some_and(governs)
 }
 
 /// THE MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 236): what was read of the two streams they are

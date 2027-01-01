@@ -605,7 +605,9 @@ The transcript holds, in the order they were recorded, each turn with its seat, 
 and each request, decision, question and answer the seats are given, with who recorded it or that this is not
 recorded. A question that is open says whose it is to answer, the owner's with since when or the
 orchestrator's, by all that was recorded by the moment shown, also after the meeting ended; a settled one is
-nobody's. One handed over to the owner is told where that was recorded, with the reason. Between them stand
+nobody's. One handed over to the owner is told where that was recorded, with the reason. An answer of the
+owner's is told as his, whether an orchestrator passed on a line he typed or it was recorded under his name.
+Between them stand
 where the text changed and where the meeting ended. A turn made on an earlier text, or asked for before an end
 and recorded after it, says so. A lost session stands as its error, before the turn its seat was asked for
 again. A session its call ended, or whose call was killed, was not lost and leaves nothing to draw, and nor
@@ -621,8 +623,8 @@ them.
 A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
 number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
 from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
-seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
-drawn.
+seats were not given it. An agent's message, rigger's own and a word of the owner's that
+answers no question are not drawn.
 
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
 it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
@@ -886,7 +888,8 @@ spec leads to its place in the Conference room, in each meeting it stands in.
 Every question asked and each answer to one is a row among them. A question that is open says so, and whose it
 is to answer, the owner's with since when or the orchestrator's; it leads to its answers, the one that stands
 first, and to each record that handed it over to the owner. Such a record is a row of its own, which says that it
-hands the question over and why, and leads to it.
+hands the question over and why, and leads to it. A word of the owner's that answers a question is one row, drawn
+as his word is, which says that it is an answer and leads to its question.
 
 `#/messages/<id>` is a message's address and opens the view with the reader on it, a fold it stands in
 opened; where no message on record has that id, the view says so and names it. With none named the reader is

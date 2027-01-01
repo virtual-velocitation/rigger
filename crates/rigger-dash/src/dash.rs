@@ -1991,7 +1991,8 @@ pub enum Stated {
         the_owners_since: Option<String>,
         meetings: Stands,
     },
-    /// An answer, as the Conference room has it.
+    /// An answer that is no message, as the Conference room has it. One in a word of the owner's is a
+    /// [`MessageView`].
     Answer(Answered),
 }
 

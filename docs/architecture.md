@@ -1100,7 +1100,8 @@ recorded. `message_store::say` sends none for a line a message on the record pas
 lands, as it asks for a pair of pieces that meet. With `--answers` the same record also carries `answer`, his
 line whole, so `questions::asked` reads it as it reads any answer, his (`questions::Answer`'s `his`) by when
 he typed it; that line is then sent once for each question, and never for an id that is no question's or for
-a question raised after he typed it. An answer recorded by `rigger emit` is his by its `by` alone, and is no
+a question raised after he typed it. The console takes that record once: the Conference room tells it as an
+answer of his and shows no other word of his, and the Messages view has one row for it. An answer recorded by `rigger emit` is his by its `by` alone, and is no
 message. Whichever way an answer lands, `relaunch::take_answer` says which piece goes on and brings the run
 back. `messages::words`, what a session is told however it
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own

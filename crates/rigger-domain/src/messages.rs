@@ -786,7 +786,7 @@ pub enum Spoken<'a> {
         by: Option<String>,
         is_agents: bool,
     },
-    /// An answer to the question of this id, and who gave it ([`recorder_of`]).
+    /// An answer to the question of this id that is no message, and who gave it ([`recorder_of`]).
     Answer {
         question: String,
         answer: Answer,
@@ -812,7 +812,8 @@ pub enum ClosedBy {
 
 /// EVERY MESSAGE ON THE RECORD (spec 321), in the order sent, with what closed each ask by the fold
 /// `rigger owed` lists what is open by ([`Ledger`]), and among them every question and each answer to one, as
-/// [`questions::asked`] reads them.
+/// [`questions::asked`] reads them. A word of the owner's that is an answer too (spec 241) is one row, the
+/// message's.
 #[derive(Default)]
 pub struct Conversation {
     messages: Vec<(Position, Message)>,
@@ -858,7 +859,8 @@ impl Conversation {
             self.ledger.read(event);
             if let Some(message) = message(event) {
                 self.messages.push((event.position, message));
-            } else if question_on(event).is_some() {
+            }
+            if question_on(event).is_some() {
                 let by = (recorder_of(event), stamped_by(event).is_some());
                 self.stated_by.insert(event.position, by);
                 self.stated.push(event.clone());
@@ -875,8 +877,9 @@ impl Conversation {
             let answers = asked.answers.iter().enumerate();
             first.chain(answers.map(move |(m, answer)| (answer.position, Held::Answer(n, m))))
         });
-        self.held = messages.chain(questions).collect();
-        self.held.sort_unstable_by_key(|(place, _)| *place);
+        // Of a record that is both, the message, which comes last, takes the place.
+        let held: BTreeMap<Position, Held> = questions.chain(messages).collect();
+        self.held = held.into_iter().collect();
     }
 
     /// THE PAGE `sought`, of at most [`MESSAGES_PAGE`] rows, as the record stood once what was recorded at

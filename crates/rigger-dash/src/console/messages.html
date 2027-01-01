@@ -41,10 +41,12 @@ view("messages", function (page) {
 
   // THE MESSAGES (spec 321): what agents and orchestrators say to each other, as the server reads each from
   // the record, the newest last, and among them every question and each answer to one, which are counted,
-  // named and drawn as messages are. An address names a message by its id, `#/messages/<id>`; with none the
-  // newest are drawn. Live, it asks again by itself after each answer for what came after the last row, which
-  // joins the rows once the newest were drawn. At a moment it shows what was recorded by then, asked for once.
+  // named and drawn as messages are, an answer in a word of the owner's being his message alone. An address
+  // names a message by its id, `#/messages/<id>`; with none the newest are drawn. Live, it asks again by itself
+  // after each answer for what came after the last row, which joins the rows once the newest were drawn. At a
+  // moment it shows what was recorded by then, asked for once.
   var MESSAGES = "/api/console/messages";
+  var IN_ANSWER = "In answer to the question";
 
   var textEl = page.textEl;
   var place = document.getElementById("messages"); // what a reader scrolls
@@ -291,11 +293,16 @@ view("messages", function (page) {
     return [row.answer ? page.answerWords(row.answer) : row.text];
   }
 
-  // What became of a message that asks, the ask it answers, and the meetings it was said in.
+  // Whether the message of `row` is a word of the owner's that answers a question.
+  function isHisAnswer(row) {
+    return row.from === "owner" && row.answers !== null;
+  }
+
+  // What became of a message that asks, the ask or the question it answers, and the meetings it was said in.
   function messageLines(row) {
     return [
       row.asks && askLine(row.closed),
-      row.answers && line("In reply to", leadsTo([row.answers])),
+      row.answers && line(isHisAnswer(row) ? IN_ANSWER : "In reply to", leadsTo([row.answers])),
       row.meetings.length &&
         meetingsLine(
           "Said in the meeting on",
@@ -326,7 +333,7 @@ view("messages", function (page) {
   }
 
   function answerLines(answer) {
-    var words = answer.for_the_owner ? "Hands to the owner the question" : "In answer to the question";
+    var words = answer.for_the_owner ? "Hands to the owner the question" : IN_ANSWER;
     return [line(words, leadsTo([answer.question]))];
   }
 
@@ -356,7 +363,7 @@ view("messages", function (page) {
   // What tells a question, an answer to one and a handing over of one to the owner from a message.
   function statesText(row) {
     if (row.question) return "question, ";
-    if (!row.answer) return "";
+    if (!row.answer) return isHisAnswer(row) ? "answer, " : "";
     return row.answer.for_the_owner ? "handing over to the owner, " : "answer, ";
   }
 
