@@ -51,12 +51,12 @@ use common::fixtures::{
 };
 use common::repo::{
     assert_carries_spawn_hooks, bound_grant, collect_files, critique_stub_argv, critique_stub_dies,
-    critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_seat,
-    critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
-    end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
-    hold_critique_stub, hold_critique_turns, hook_words, stub_path, words_in,
-    write_critique_stub_reporting, StubEnds, StubHold, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
-    SILENT_PAST_THE_POLL,
+    critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_refused,
+    critique_stub_seat, critique_stub_sessions, critique_stub_spawns, critique_stub_task,
+    critique_stub_writes, end_critique_stub_after_each_turn, flag_value,
+    handed_helpers_agents_json, hold_critique_refusal, hold_critique_seat, hold_critique_stub,
+    hold_critique_turns, hook_words, stub_path, words_in, write_critique_stub_reporting, StubEnds,
+    StubHold, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
 };
 use common::workflow_probe::{rigger_dir, write_workflow};
 use rigger::conductor::strip_failure_marker;
@@ -3233,6 +3233,72 @@ fn a_seat_stopped_as_another_is_lost_twice_is_on_the_record_and_one_still_at_wor
         session_seats(work.path()),
         ["builder", "builder", "critic", "lens", "tester"]
     );
+    assert_eq!(session_files(&scratch).len(), 0, "nothing is left");
+}
+
+/// Why the turn of `spawn`, a session the API refused with `rate_limit`, is lost.
+fn refused(spawn: &str) -> String {
+    let failure = no_result_failure(spawn, "rate_limit", "");
+    strip_failure_marker(&rigger::conductor::Error(failure))
+}
+
+/// A START THE API REFUSES ONCE (spec 238): given a seat whose first session the API refuses, when its meeting
+/// is held, then that turn is on record as failed with the reason the call printed, the seat is started again,
+/// and the text is settled with its turn.
+#[test]
+fn a_seat_the_api_refuses_once_is_on_the_record_and_the_meeting_goes_on() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_refused(work.path(), "critic", &[0]);
+    let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+
+    assert!(ok, "the seat is started again; stderr:\n{err}");
+    assert_settled_by_the_critic(&out);
+    assert_eq!(critique_stub_spawns(work.path()), 2);
+    let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
+    assert_eq!(losses_told(&err, "critic"), [why.clone()], "{err}");
+    assert_eq!(came_to(root, "critic"), [Some(why), None]);
+}
+
+/// A SEAT THE API HAD REFUSED AS ANOTHER'S SECOND LOSS ENDS THE CALL (spec 238): given a session that has
+/// printed its error result and does not exit, when another seat's session dies twice running, then the call
+/// ends, that session with it, and its turn is on record as failed once, with the API's own reason, which the
+/// call printed, its launch closed under that class.
+#[test]
+fn a_seat_refused_but_not_yet_over_as_another_is_lost_twice_is_on_the_record() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    let scratch = root.join("scratch");
+    let (work, path) = stub(&[NOTHING]);
+    critique_stub_dies(work.path(), "builder", &[0, 0]);
+    critique_stub_refused(work.path(), "critic", &[0]);
+    let refusal = hold_critique_refusal(work.path(), "critic");
+    let builder = hold_critique_turns(work.path(), Some("builder"));
+    let call = live_critique(root, &path, &scratch);
+    refusal.await_held();
+    builder.await_held();
+    builder.release();
+    let (_, err, ok) = call.ended();
+
+    let of_the_builder = losses_told(&err, "builder");
+    assert_eq!(of_the_builder.len(), 2, "{err}");
+    let second = format!(
+        "{}no turn of builder was recorded - {}",
+        verb_head(SPEC_HASH),
+        of_the_builder[1]
+    );
+    assert_eq!(failure_line(ok, &err), Some(refusal_line(&second)), "{err}");
+    let why = refused(&turn_spawn_id(SPEC_HASH, "critic", 0));
+    assert_eq!(losses_told(&err, "critic"), [why.clone()], "{err}");
+    // On a slow machine the refused seat may be started again before the builder is lost twice.
+    let came = came_to(root, "critic").into_iter().flatten();
+    assert_eq!(came.collect::<Vec<_>>(), [why]);
+    let fault = (0, "fault".to_string(), Some("rate_limit".to_string()));
+    let closes = critique_closes(root, SPEC_HASH);
+    assert!(closes.contains(&fault), "{closes:?}");
     assert_eq!(session_files(&scratch).len(), 0, "nothing is left");
 }
 

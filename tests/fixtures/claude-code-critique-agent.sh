@@ -20,7 +20,10 @@
 #
 # While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
 # the message of, that session takes the line out and dies there, in failure and with nothing printed:
-# the turn is not answered, so the seat's next session is given the same one.
+# the turn is not answered, so the seat's next session is given the same one. A `refused-<seat>` file is read
+# so too, and the session then prints what the real one does of a start the API refuses, an assistant line of
+# the class `rate_limit` and an `is_error` result, and exits in failure: at once, or, while a
+# `hold-refused-<seat>` file stands, held there as a turn is below.
 #
 # The first session of all to read a message - one claims it, whichever seat's - records its argv
 # (one NUL-terminated field per argument), the system prompt its `--system-prompt-file` names
@@ -61,6 +64,13 @@ held_by() {
     done
 }
 
+# Whether the file `$1` names this turn on its first line, which is then taken out.
+is_due() {
+    [ -s "$1" ] && [ "$(head -n 1 "$1")" = "$turn" ] || return 1
+    tail -n +2 "$1" > "$1.left"
+    mv "$1.left" "$1"
+}
+
 # The transcript `$1`, as the session this launch runs as prints it.
 replayed() {
     sed "s/\"session_id\":\"[^\"]*\"/\"session_id\":\"$sid\"/" "$1"
@@ -94,10 +104,14 @@ while IFS= read -r line; do
     [ ! -d "$here/leaves/$seat/$turn" ] || cp -R "$here/leaves/$seat/$turn/." .
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
-    dies="$here/dies-$seat"
-    if [ -s "$dies" ] && [ "$(head -n 1 "$dies")" = "$turn" ]; then
-        tail -n +2 "$dies" > "$dies.left"
-        mv "$dies.left" "$dies"
+    if is_due "$here/dies-$seat"; then
+        exit 1
+    fi
+    if is_due "$here/refused-$seat"; then
+        replayed "$transcript" | head -n 1
+        echo '{"type":"assistant","message":{"content":[]},"error":"rate_limit"}'
+        echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Refused"}'
+        held_by "$here/hold-refused-$seat" "$here/held-refused-$seat"
         exit 1
     fi
     echo "$turn" >> "$here/turns/$seat"

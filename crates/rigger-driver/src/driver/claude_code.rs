@@ -4887,7 +4887,7 @@ mod tests {
                 bound: None,
                 ends_after: None,
                 room: vec![turn(1, "stay silent")],
-                ends_at_work: Some(3),
+                ends_at_work: Some(4),
                 answer: Err(ended_at_work),
                 results: vec![said(0)],
                 given: &["stay silent"],
@@ -5013,6 +5013,32 @@ mod tests {
                 "{name}: whether the session saw its input close"
             );
         }
+    }
+
+    /// A session that is over before the first wake has had its room asked all the same, so a room that is
+    /// over later knows that it did not end that session (spec 238).
+    #[test]
+    fn a_session_over_ahead_of_its_first_wake_has_asked_its_room() {
+        let room = ScriptedRoom {
+            idle: std::sync::Mutex::default(),
+            ends_at_work: None,
+            asked_at_work: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let progress_store = Store::open(":memory:").unwrap();
+        let run_store = Store::open(":memory:").unwrap();
+        let driver = Driver {
+            host: fixture_script("claude-code-exits-before-init-agent.sh").into(),
+            progress_store: &progress_store,
+            run_store: &run_store,
+            ..Driver::default()
+        };
+        let o = opts("critique-0123456789abcdef/seat:builder#0");
+
+        let ended = driver.converse(&AgentDef::default(), "do the thing", &o, &room);
+
+        let class = rigger_domain::agent::failure_class(&ended.unwrap_err());
+        assert_eq!(class, Some(AgentFailure::Unknown));
+        assert_ne!(room.asked_at_work.into_inner(), 0);
     }
 
     #[test]
