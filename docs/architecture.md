@@ -42,7 +42,7 @@
 >   deterministic intent layer into an agent's prompt and serves the large reference bulk on
 >   demand through a real graph query tool, removing a measured push-truncation defect.
 > - [Mission Control](architecture-addendum-mission-control.md) - the console a person keeps
->   open while rigger runs: seven views folded from the event log at any position in time, the
+>   open while rigger runs: eight views folded from the event log at any position in time, the
 >   fold and the graph engine running in the page as WebAssembly built from the library's own
 >   projection code, a fleet board for every project on the machine, and two guarded actions;
 >   it is the page the dashboard serves (section 7), and its Knowledge tab takes the graph

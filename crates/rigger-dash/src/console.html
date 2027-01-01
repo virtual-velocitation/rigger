@@ -9,10 +9,10 @@
    header, tab bar, health strip, view, dock, scrubber and statusline regions, the
    mock's class names, and the CSS custom properties verbatim for both themes (light
    on :root, dark under both the system media query and an explicit [data-theme]
-   override so a person's own choice always wins over the system default). The seven
+   override so a person's own choice always wins over the system default). The eight
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
-   page is served as one document with the seven in their place, an open part of the code
+   page is served as one document with the eight in their place, an open part of the code
    (`console/part.html`), its records (`console/part-records.html`), the project's memory
    (`console/memory.html`) and an open record of it (`console/record.html`) inside the
    Knowledge view. A run saved as one file (spec 305) is this same page with that run, the
@@ -227,6 +227,7 @@ function view(name, start) {
     <button data-view="theater">Theater</button>
     <button data-view="agents">Agents</button>
     <button data-view="room">Conference room</button>
+    <button data-view="messages">Messages</button>
     <button data-view="map">Knowledge</button>
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
@@ -530,7 +531,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     playTimer: null,
     loaded: false, // whether the run is loaded, and so whether the address follows the page
     shown: HOME, // the view a person sees
-    view: null, // the view the address names, which may be none of the seven
+    view: null, // the view the address names, which may be none of the eight
     selection: [],
   };
 
@@ -878,13 +879,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         });
       },
       // A set of links to places within this view, whose addresses follow the slider while the view is
-      // shown. `lead` makes the element `a` one, to `selection`, and gives it back; `renew` lets go of
+      // shown. `lead` makes the element `a` one, to `selection`, in `view` where that is given and is
+      // another, and gives it back; `renew` lets go of
       // those made before, when what holds them is drawn anew, and `prune` of those no longer in the page,
       // where only some of it is.
       links: function () {
         var made = [];
         function address(link) {
-          link.a.setAttribute("href", addressOf(name, link.selection));
+          link.a.setAttribute("href", addressOf(link.view, link.selection));
         }
         function follow() {
           made.forEach(address);
@@ -892,8 +894,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         on("shown")(follow);
         on("moved")(follow);
         return {
-          lead: function (a, selection) {
-            var link = { a: a, selection: selection };
+          lead: function (a, selection, view) {
+            var link = { a: a, view: view || name, selection: selection };
             made.push(link);
             address(link);
             return a;
@@ -1274,7 +1276,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Show `view` with `selection`: its tab, the palette or the address opened it. A `view` that is
-  // none of the seven leaves the one shown standing, and is said by name.
+  // none of the eight leaves the one shown standing, and is said by name.
   function openView(view, selection) {
     if (view === STATE.view) {
       select(selection);
@@ -1833,8 +1835,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         stepEvent(1);
       } else if (e.key === "End") {
         jumpToLive();
-      } else if (/^[0-6]$/.test(e.key)) {
-        // Design §6.9 / "THE PALETTE AND KEYS": "the digits 0-6 switch views" - the
+      } else if (/^[0-7]$/.test(e.key)) {
+        // Design §6.9 / "THE PALETTE AND KEYS": "the digits 0-7 switch views" - the
         // SAME left-to-right tab order the palette's own view entries list.
         var tabs = document.querySelectorAll("nav.tabs button[data-view]");
         var idx = parseInt(e.key, 10);

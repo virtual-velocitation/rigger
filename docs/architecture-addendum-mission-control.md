@@ -60,14 +60,14 @@ lacks, stand between that record and the four questions a person asks while a ru
 
 ## The console
 
-### 1. One page, seven views
+### 1. One page, eight views
 
 ```
   +---------------------------------------------------------------------------------------+
   | * Rigger Mission Control   [project v]   run 0f85a1f5 . spec 90 - hermetic ...  [Theme] [^K] |
   +---------------------------------------------------------------------------------------+
-  | Fleet  Theater  Agents  Conference room  Knowledge  Plan  Briefing  o heartbeats 2 live   |
-  |                                                                  o frontier step#12      |
+  | Fleet  Theater  Agents  Conference room  Messages  Knowledge  Plan  Briefing              |
+  |                                              o heartbeats 2 live   o frontier step#12      |
   |                                                    budget 1,284k tok  o no churn o dash o store|
   +---------------------------------------------------------------------+-----------------+
   |                                                                     | NEXT            |
@@ -97,6 +97,7 @@ what needs me" on every view.
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
 | Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
 | Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions, orchestrators' messages about the spec |
+| Messages   | What do agents and orchestrators say to each other?       | every message on record, and what closed each ask |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
 | Plan       | How far along is the run, and how fast is it going?       | the unit DAG, gates, durations, rounds, tokens |
 | Briefing   | Tell me where things stand, in prose, and what ran before. | the whole fold, rendered as sentences; every run's own records |
@@ -129,7 +130,8 @@ one fact, never three folds.
 ```
 
 The Conference room stands apart from that fold: a meeting on a spec belongs to no run, so the server
-reads the meetings, and answers them as they stood at the moment the slider is at.
+reads the meetings, and answers them as they stood at the moment the slider is at. The messages stand
+apart from it too, and the server reads them: most are an orchestrator's, which belongs to no run.
 
 Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
 `UnitProposed`, `UnitStarted`, `UnitStatus`, `UnitIntegrated`, `UnitFailed`, `UnitEscalated`,
@@ -448,7 +450,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                they could not be read. With `at`, a place on the
                                                log, all of it is as it stood there. The dash keeps
                                                what it read, and an asking reads what was recorded
-                                               since. No log is made by the asking
+                                               since. No log is made by the asking. Asked for
+                                               when the Messages view is opened, and for a page
+                                               more where the reader asks for one
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -815,7 +819,7 @@ event; `LIVE` shows at the head with the head time and position, and a replay po
 carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
 (`Ctrl/Cmd-K`) jumps to a view or an agent, to live, or to a
-replay from the start; the digits 0-6 switch views.
+replay from the start; the digits 0-7 switch views.
 
 After the commands that match, the palette lists the parts of the code the typed words name, under
 each word in the order `rigger graph --lookup` lists them, each with its kind and where it is defined;
@@ -832,6 +836,48 @@ for the project by its folder's name, and the day; cancelling, by its button or 
 nothing, and so does opening another run while a run's file is asked about. Saving a run needs one
 open and says so with none; the understanding is saved with or without. In a saved copy the palette
 says that saving needs the dashboard, and a run's copy offers to save the run alone.
+
+#### 6.10 Messages
+
+Its tab stands after the Conference room's.
+
+```
+   200 of 450 messages are shown: 250 are older and 0 newer.
+                               ( Show more of the 250 older )
+   docs         orchestrator    tag:dash   14:02
+                May I take dash.rs for the next hour?
+                Asks. Answered by message-41c...
+   implementer  agent of run 0f85a1f5, on piece u90c2   file:src/cli/dashboard.rs   14:03
+                The provider there has a new name.
+ > 3 messages of rigger's own
+   engine       orchestrator    14:05
+                Yes, until the landing.
+                In reply to message-7b0...
+                Said in the meeting on specs/236-the-conference-room-....md
+   the owner    typed 14:04, passed on by the orchestrator docs   14:06
+                Show my own word too.
+```
+
+Every message on the project's record, in whichever clone it was sent, in the order recorded and the newest
+last, each one row: who sent it, its labels, when, and its words whole. An orchestrator's says its name; an
+agent's its role, its run and its piece, or that it works on none; rigger's own that it is; and the owner's
+word that it is his, when he typed it and which orchestrator passed it on. Rigger's own that follow one
+another are one row, which says how many they are and opens to each.
+
+An ask leads to the message that answered it or by which its asker withdrew it, names the decision that
+closed it where that is no message, and otherwise says that it has no answer yet: the first record that
+closed it counts, as for `rigger owed`. An answer leads to its ask. A message that stands in the meeting on a
+spec leads to its place in the Conference room, in each meeting it stands in.
+
+`#/messages/<id>` is a message's address and opens the view with the reader on it, a fold it stands in
+opened; where no message on record has that id, the view says so and names it. With none named the reader is
+at the newest. The view draws a page of at most 200 messages; while the record holds more it says how many of
+how many it shows, how many are older and how many newer, and a page more of either is drawn at that end when
+asked for. With no message on record it says so and names the command that sends one, and a read that fails
+says why.
+
+It is drawn when it is opened, and holds what was recorded by then, whatever moment the slider is at. It is
+read only. In a saved copy it needs the dashboard.
 
 ### 7. Guarded actions
 

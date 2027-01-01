@@ -337,6 +337,14 @@ asking.
   meetings as they stood then and nothing later. Each meeting and each
   message has an address I can keep. Where it is not on record who made a message, the room says so, and
   it says that a meeting from before turns were recorded is not listed.
+- The Messages view is where I read what agents and orchestrators say to each other outside a meeting, and
+  in one. Every message on the record is there in the order it was sent, whole, with who sent it, what it
+  is about and when. I can tell an orchestrator's, an agent's, rigger's own and my own word that was passed
+  on apart without reading what they say, and what rigger said several times over takes one row until I
+  open it. From an ask I get to its answer and back, and one that nobody answered, that was withdrawn or
+  that a decision closed says so. One that was said in a spec's meeting leads to its place there. Each has
+  an address I can keep. Where there are more than are shown, I am told how many lie on either side and can
+  go on to them.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, what the piece cost, and what each agent put on record: what it was asked, what it

@@ -156,13 +156,14 @@ const LIVENESS_ROUTE: &str = "/liveness";
 /// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
 const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
 
-/// The seven views, in the order of the tabs, each one file holding its own markup, style and
+/// The eight views, in the order of the tabs, each one file holding its own markup, style and
 /// script (spec 300).
-const CONSOLE_VIEWS: [&str; 7] = [
+const CONSOLE_VIEWS: [&str; 8] = [
     include_str!("console/fleet.html"),
     include_str!("console/theater.html"),
     include_str!("console/agents.html"),
     include_str!("console/room.html"),
+    include_str!("console/messages.html"),
     CONSOLE_MAP,
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),

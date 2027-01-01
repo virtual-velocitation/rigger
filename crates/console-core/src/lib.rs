@@ -1941,7 +1941,7 @@ mod dispatch_tests {
     /// `palette_commands` degrades on a malformed `SpawnRequested` in the session's own
     /// accumulated log - CONSTRAINTS WALK: "An older run lacking a field - the fold
     /// renders the blank, never fails" - so the reply stays a real, non-empty
-    /// `{"commands": [...]}` with the seven views/live/replay entries intact and only the
+    /// `{"commands": [...]}` with the eight views/live/replay entries intact and only the
     /// bad spawn's own agent row missing, never an `{"error": ...}` reply.
     #[test]
     fn palette_commands_omits_only_a_malformed_recorded_spawns_agent_row() {
