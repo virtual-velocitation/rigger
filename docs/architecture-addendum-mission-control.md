@@ -889,7 +889,8 @@ Every question asked and each answer to one is a row among them. A question that
 is to answer, the owner's with since when or the orchestrator's; it leads to its answers, the one that stands
 first, and to each record that handed it over to the owner. Such a record is a row of its own, which says that it
 hands the question over and why, and leads to it. A word of the owner's that answers a question is one row, drawn
-as his word is, which says that it is an answer and leads to its question.
+as his word is, which says that it is an answer and leads to its question, and to the meeting that answer is told
+in.
 
 `#/messages/<id>` is a message's address and opens the view with the reader on it, a fold it stands in
 opened; where no message on record has that id, the view says so and names it. With none named the reader is

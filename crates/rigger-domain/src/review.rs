@@ -1704,6 +1704,12 @@ impl MeetingRecord {
         read.collect()
     }
 
+    /// Whether the decision recorded at `at` is a message.
+    fn holds_a_message(&self, at: Position) -> bool {
+        let decision = self.decisions.iter().find(|event| event.position == at);
+        decision.and_then(messages::message).is_some()
+    }
+
     /// Whether nothing of the record was recorded after the place `at`.
     fn ends_by(&self, at: Position) -> bool {
         let lasts = [&self.critiques, &self.decisions].map(|events| events.last());
@@ -2094,15 +2100,20 @@ impl MeetingShown {
 }
 
 /// THE MEETINGS EACH MESSAGE AND EACH QUESTION STANDS IN (spec 321): each that `meetings` show, by its id, with
-/// its place in every one that shows it, a question's the place of its newest statement there.
+/// its place in every one that shows it, a question's the place of its newest statement there. A word of the
+/// owner's that answers a question is a message that a meeting shows as that answer; any other answer stands in
+/// none.
 fn standing_in<'a>(meetings: impl IntoIterator<Item = &'a MeetingShown>) -> Standing {
     let mut standing = Standing::new();
     for meeting in meetings {
         for entry in &meeting.entries {
-            if let EntryOf::Message { id, .. } | EntryOf::Question { id, .. } = &entry.of {
-                let stands = standing.entry(id.clone()).or_default();
-                stands.insert(meeting.spec().to_string(), entry.at);
-            }
+            let id = match &entry.of {
+                EntryOf::Message { id, .. } | EntryOf::Question { id, .. } => id,
+                EntryOf::Answer { id, .. } if meeting.record.holds_a_message(entry.at) => id,
+                _ => continue,
+            };
+            let stands = standing.entry(id.clone()).or_default();
+            stands.insert(meeting.spec().to_string(), entry.at);
         }
     }
     standing
