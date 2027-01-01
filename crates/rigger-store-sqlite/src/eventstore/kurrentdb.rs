@@ -1713,37 +1713,63 @@ mod tests {
             store.links_after = 1;
             wait_ready(&store);
             crate::eventstore::contract::assert_contract(&store);
-            a_read_of_links_passes_over_few_from_before_its_revision(&store, conn);
+            a_read_from_a_later_revision_passes_over_next_to_nothing_in_vain(&store, conn);
+            a_link_the_server_refuses_is_an_error_and_the_others_land(&store);
             a_damaged_start_is_linked_and_fails_the_reads_that_reach_it_alone(&store, conn);
         });
     }
 
-    /// A READ OF LINKS ENDS SOON AFTER THE REVISION ASKED (spec 243): of a type with 500 links, a read
-    /// from each of these revisions hands back every record of it from there on, whole, and has the server
-    /// pass over fewer than 100 records, and their links, from before it.
-    fn a_read_of_links_passes_over_few_from_before_its_revision(store: &Store, conn: &str) {
+    /// A READ FROM A LATER REVISION costs what it hands back, however many types it names (spec 243): on a
+    /// linked log of 15 types, by the server's own count, every read of one, three, ten or all of them
+    /// hands back what the stream holds of them from there on, whole, and passes over those records, their
+    /// links and two more at most, where the criterion allows fewer than 100 in vain.
+    fn a_read_from_a_later_revision_passes_over_next_to_nothing_in_vain(store: &Store, conn: &str) {
         use crate::test_support::{ev, records_the_server_read};
-        let stream = "k-many-links";
-        let events: Vec<Event> = (0..1_000)
-            .map(|n| ev(if n % 2 == 1 { "KOften" } else { "KWork" }, "{}"))
-            .collect();
-        store
-            .append(stream, ExpectedRevision::Any, &events)
-            .unwrap();
+        let stream = "k-many-types";
+        let types: Vec<String> = (0..15).map(|n| format!("KType{n}")).collect();
+        let types: Vec<&str> = types.iter().map(String::as_str).collect();
+        let mut events: Vec<Event> = (0..1_000).map(|n| ev(types[n % 15], "{}")).collect();
+        events.extend((0..250).map(|_| ev("KWork", "{}")));
+        for batch in events.chunks(1_000) {
+            store.append(stream, ExpectedRevision::Any, batch).unwrap();
+        }
         let whole = store.read_stream(stream, 0, Direction::Forward).unwrap();
-        let only = TypeSelection::Only(&["KOften"]);
-        assert_eq!(store.read_stream_typed(stream, 0, only).unwrap().len(), 500);
-        // The newest 1, 32, 33, 96, 97, 192, 193 and 300 of them, and all.
-        for from in [999, 937, 935, 809, 807, 617, 615, 401, 1, 0] {
-            let before = records_the_server_read(conn);
-            let read = store.read_stream_typed(stream, from, only).unwrap();
-            let passed = records_the_server_read(conn) - before;
-            let asked = |e: &&Event| e.type_ == "KOften" && e.revision >= from;
-            let cut: Vec<Event> = whole.iter().filter(asked).cloned().collect();
-            assert_eq!(read, cut, "from {from}");
-            // The mark, and each record handed back with its link.
-            let in_vain = passed - 1 - 2 * read.len() as u64;
-            assert!(in_vain < 2 * 100, "from {from}: {in_vain} in vain");
+        let read = |from, types| {
+            let only = TypeSelection::Only(types);
+            store.read_stream_typed(stream, from, only).unwrap()
+        };
+        assert_eq!(read(0, &["KWork"]).len(), 250, "the read that links them");
+        for asked in [&types[..1], &types[..3], &types[..10], &types] {
+            // Among the newest, past the last of these types, at their last, and at the edges of a page.
+            for from in [1_249, 1_210, 1_000, 999, 900, 899, 850, 1, 0] {
+                let case = format!("{} types from {from}", asked.len());
+                let before = records_the_server_read(conn);
+                let read = read(from, asked);
+                let passed = records_the_server_read(conn) - before;
+                let wanted = |e: &&Event| e.revision >= from && asked.contains(&&e.type_[..]);
+                let cut: Vec<Event> = whole.iter().filter(wanted).cloned().collect();
+                assert_eq!(read, cut, "{case}");
+                let in_vain = passed - 2 * read.len() as u64;
+                assert!(in_vain <= 2, "{case}: {in_vain} in vain");
+            }
+        }
+    }
+
+    /// A LINK THE SERVER REFUSES is an error of the appends made at once with it, naming what it met, and
+    /// each other one lands (spec 243): the mark moves only where there is none.
+    fn a_link_the_server_refuses_is_an_error_and_the_others_land(store: &Store) {
+        let link = |stream: &str| {
+            let link = Event::new("$>", b"0@k-refused".to_vec());
+            (stream.to_string(), ExpectedRevision::NoStream, vec![link])
+        };
+        store.append_each(vec![link("k-held")]).unwrap();
+        let ended = store.append_each(vec![link("k-held"), link("k-free")]);
+        assert!(
+            matches!(&ended, Err(Error::Conflict { stream, actual: 0, .. }) if stream == "k-held"),
+            "{ended:?}"
+        );
+        for stream in ["k-held", "k-free"] {
+            assert_eq!(store.last_revision(stream).unwrap(), 0, "{stream}");
         }
     }
 
