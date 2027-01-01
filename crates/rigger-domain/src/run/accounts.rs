@@ -594,7 +594,7 @@ mod tests {
     };
     use crate::run::workflow::RecordedStage;
     use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
-    use crate::spawn::META_SPAWN;
+    use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
         ended_unmerged as ended, ev_value, requested_spawn as requested, unit_status as status,
     };
@@ -1209,6 +1209,10 @@ mod tests {
     fn a_closing_account_names_who_checked_or_refused_it_or_that_nobody_did() {
         let mine = |n: u32| closes(&format!("checkin/implementer#{n}"), "All");
         let judge = |n: u32| requested(&format!("checkin/adjudicator#{n}"));
+        let ruling = |n: u32| {
+            let ruled = SpawnResult::ok(&format!("checkin/adjudicator#{n}"), "no");
+            ruled.to_event().unwrap()
+        };
         let rejected = || failed("checkin", CAUSE_REJECT);
         let approved = || status("checkin", "reviewed");
         let by = |agent: &str| Checked::By(agent.to_string());
@@ -1236,6 +1240,16 @@ mod tests {
                 "sent back",
                 vec![mine(0), judge(0), rejected()],
                 refused("inspector"),
+            ),
+            (
+                "sent back, its adjudicator's request gone to the archive and its ruling kept",
+                vec![mine(0), ruling(0), rejected()],
+                refused("inspector"),
+            ),
+            (
+                "sent back in another lane, by the ruling kept",
+                vec![mine(1), ruling(0), rejected()],
+                Checked::Nobody,
             ),
             (
                 "sent back and handed back to the operator",
