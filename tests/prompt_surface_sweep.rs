@@ -533,6 +533,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "  first-pass yield   {:.1}% ({}/{} units clean on the first",
             "  escalation rate    {:.1}% ({}/{} units escalated to a huma",
             "  review             {} approved / {} rejected",
+            "  meetings           {} held: {} settled ({} changed by the ",
             "  gates              (no gate runs recorded)",
             "    {gate:<16} {} pass / {} fail / {} total",
             "  spawn timing       (no recorded spawns)",
