@@ -5120,6 +5120,29 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
     Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
 }
 
+/// What git shows of an item on its base ([`item_on_base`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBase {
+    /// The base's history holds the item's tip, or a commit of it is the item and the base holds
+    /// nothing the item took back.
+    Landed,
+    /// No commit of the base made after the item's tip is the item.
+    NoCommitIsIt,
+    /// A commit of the base is the item, and the base holds work the item took back.
+    TookBack,
+    /// A commit of the base is the item, and git cannot tell whether the base holds work the item
+    /// took back.
+    CannotTell,
+}
+
+/// What git shows of the item at commit `tip` on `base` in the repository at `dir`.
+pub fn item_on_base(dir: &str, tip: &str, base: &str) -> Result<OnBase, Error> {
+    Ok(match on_the_base(dir, tip, base)? {
+        true => OnBase::Landed,
+        false => OnBase::NoCommitIsIt,
+    })
+}
+
 /// Whether a commit came onto local branch `branch` of the repository at `dir`, whose tip is `tip`,
 /// in the second of `at` or later. Git keeps whole seconds, so a move in that very second counts:
 /// the caller deletes the branch on a no. The branch's own log of its moves tells, whenever the
@@ -6131,8 +6154,10 @@ mod tests {
     use crate::test_support::assert_teardown_reaps_what_is_rooted_inside;
     use crate::test_support::commit_at_fixed_date;
     use crate::test_support::git_commit_all;
+    use crate::test_support::git_ok_at;
     use crate::test_support::run_log;
     use crate::test_support::sleeper_in;
+    use crate::test_support::trimmed_stdout;
     use crate::test_support::wait_until;
     use crate::test_support::OwnedChild;
 
@@ -12117,6 +12142,426 @@ mod tests {
                 normalize_ws(&refusal.0)
             )]
         );
+    }
+
+    /// The item and its base as `history` makes them, in a repository of its own: the repository,
+    /// the item's tip and the base's. The steps are parted by `; `, and each makes one commit, ten
+    /// seconds after the last, or as many as an `@<seconds> ` before it says:
+    ///
+    /// - `base` and `item`: a commit of its own on the base, or on the item, cut at the base as it
+    ///   stands at its first one; `orphan`: the first commit of an item with no history of the base's.
+    /// - `squash` and `merge`: the base takes the item in one commit, or by a merge commit; with a
+    ///   number, as the item's commit of that number left it, counted from 1.
+    /// - `sync`: the item merges its base.
+    /// - `aside`: a commit on another's branch, cut as the item is; `take`: the base merges that.
+    /// - `follow`: no commit; git's merges here follow a renamed directory with no conflict.
+    ///
+    /// The words after a step are the files its commit also changes: `f=a.b` holds the lines `a` and
+    /// `b`, and `f-` is taken out.
+    fn item_history(history: &str) -> (tempfile::TempDir, String, String) {
+        let repo = init_repo();
+        let p = repo.path().to_str().unwrap();
+        let made = run_git(p, &["log", "-1", "--format=%ct"]).unwrap();
+        let now = std::cell::Cell::new(made.trim().parse::<i64>().unwrap());
+        let git = |args: &[&str]| {
+            let date = format!("@{} +0000", now.get());
+            trimmed_stdout(&git_ok_at(p, &date, args))
+        };
+        git(&["checkout", "-q", "-b", "base"]);
+        // The item's commits, in the order it made them.
+        let mut states: Vec<String> = Vec::new();
+        for step in history.split("; ") {
+            let mut words = step.split(' ').peekable();
+            let after = words.next_if(|word| word.starts_with('@'));
+            let after = after.map_or(10, |seconds| seconds[1..].parse().unwrap());
+            now.set(now.get() + after);
+            let verb = words.next().unwrap();
+            let state = words.next_if(|word| word.bytes().all(|b| b.is_ascii_digit()));
+            let state = state.map_or(states.len(), |n| n.parse().unwrap());
+            let on = match verb {
+                "item" | "sync" | "orphan" => "item",
+                "aside" => "aside",
+                _ => "base",
+            };
+            match run_git(p, &["rev-parse", "--verify", "-q", on]) {
+                Err(_) if verb == "orphan" => {
+                    git(&["checkout", "-q", "--orphan", on]);
+                    git(&["rm", "-r", "-q", "-f", "--ignore-unmatch", "."]);
+                }
+                Err(_) => drop(git(&["checkout", "-q", "-b", on, "base"])),
+                Ok(_) => drop(git(&["checkout", "-q", on])),
+            }
+            let merge = |how: &str, from: &str| {
+                git(&[
+                    "merge",
+                    "-q",
+                    "--no-commit",
+                    "--allow-unrelated-histories",
+                    how,
+                    from,
+                ]);
+            };
+            match verb {
+                "squash" => merge("--squash", &states[state - 1]),
+                "merge" => merge("--no-ff", &states[state - 1]),
+                "sync" => merge("--no-ff", "base"),
+                "take" => merge("--no-ff", "aside"),
+                "follow" => {
+                    git(&["config", "merge.directoryRenames", "true"]);
+                    continue;
+                }
+                _ => assert!(
+                    ["base", "item", "orphan", "aside"].contains(&verb),
+                    "{step}"
+                ),
+            }
+            for file in words {
+                let (file, lines) = file.split_once('=').unwrap_or((file, ""));
+                let path = repo.path().join(file.trim_end_matches('-'));
+                if lines.is_empty() {
+                    std::fs::remove_file(&path).unwrap();
+                } else {
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, lines.replace('.', "\n") + "\n").unwrap();
+                }
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--allow-empty", "-m", step]);
+            if on == "item" {
+                states.push(git(&["rev-parse", "HEAD"]));
+            }
+        }
+        let (tip, base) = (git(&["rev-parse", "item"]), git(&["rev-parse", "base"]));
+        (repo, tip, base)
+    }
+
+    /// AN ITEM IS ON ITS BASE WHERE A COMMIT OF THE BASE MADE AFTER ITS TIP IS THE ITEM, AND THE BASE
+    /// HOLDS NOTHING THE ITEM TOOK BACK: whatever the base did to the landed lines since, and not where
+    /// the item only undid, after its landing, work the base took. Each row is a history
+    /// ([`item_history`]), its commits dated in the order they happen.
+    #[test]
+    fn an_item_is_judged_by_the_commit_of_its_base_it_is_and_by_what_it_took_back() {
+        use OnBase::{CannotTell, Landed, NoCommitIsIt, TookBack};
+        let rows = [
+            // The base's history holds the tip.
+            ("a merge commit", "item a=1; base o=1; merge; base a=2", Landed),
+            // A commit of the base is the item.
+            ("a squash", "item a=1; squash", Landed),
+            (
+                "a squash whose lines the base then rewrote",
+                "base f=a.b.c; item f=a.B.c; squash; base f=a.X.c",
+                Landed,
+            ),
+            (
+                "a squash made after the base moved past the item's last merge of it",
+                "item a=1; base o=1; sync; item b=1; base o=2; squash",
+                Landed,
+            ),
+            (
+                "a squash carrying a fix committed on the item at its landing",
+                "item a=1; base o=1; item a=2 b=1; squash",
+                Landed,
+            ),
+            (
+                "a squash the base made among other commits at the item's file",
+                "base f=a.b.c.d.e; item f=a.b.c.d.E; base f=A.b.c.d.e; squash; base f=A.b.c.d.X",
+                Landed,
+            ),
+            (
+                "a rebase of several commits that touch separate files",
+                "item a=1; item b=1; item c=1; base a=1; base b=1; base c=1",
+                Landed,
+            ),
+            (
+                "the second of two squashes of one item",
+                "item a=1; squash; item b=1; squash",
+                Landed,
+            ),
+            (
+                "a second squash after a merge of the base, carrying a drop with other work",
+                "item a=1 d=1; squash; sync; item d- b=1; squash",
+                Landed,
+            ),
+            (
+                "a second squash after a merge of the base, carrying a drop alone",
+                "item a=1 d=1; squash; sync; item d-; squash",
+                Landed,
+            ),
+            (
+                "a file added, dropped and added again before the only squash, then deleted",
+                "item a=1; item a-; item a=1; squash; base a-",
+                Landed,
+            ),
+            (
+                "a file added and dropped before the only squash",
+                "item a=1 d=1; item d-; squash",
+                Landed,
+            ),
+            (
+                "a line rewritten twice before the only squash",
+                "base f=a.b.c; item f=a.B.c; item f=a.C.c; squash",
+                Landed,
+            ),
+            (
+                "that line once the base rewrote it too",
+                "base f=a.b.c; item f=a.B.c; item f=a.C.c; squash; base f=a.X.c",
+                Landed,
+            ),
+            (
+                "a file of the base edited and then deleted before the only squash",
+                "base f=a.b.c; item f=a.B.c a=1; item f-; squash",
+                Landed,
+            ),
+            (
+                "a drop the base made by its own hand after the second squash",
+                "item a=1 d=1; squash; item d-; item b=1; squash; base d-",
+                Landed,
+            ),
+            (
+                "a second squash that takes out alone a file the item left out of a merge of its base",
+                "item a=1; squash; base r=1; sync r-; squash",
+                Landed,
+            ),
+            // A commit of the base is the item at another path.
+            (
+                "a squash onto a file the base had renamed",
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed before the item's last commit",
+                "base f=a.b.c.d.e; item x=1; base f- g=a.b.c.d.e; item f=a.b.C.d.e x-; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed by a merge commit",
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; aside f- g=a.b.c.d.e; take; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed in two commits",
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base g=a.b.c.d.e; base f-; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a file the base renamed, then gave the lines of to another",
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; \
+                 base g=v.w.x.y.z h=a.b.c.d.e; squash",
+                Landed,
+            ),
+            (
+                "a squash of a new file into a directory the base had renamed",
+                "follow; base d/f=a.b.c d/g=d.e.f; item d/new=1; \
+                 base d/f- d/g- e/f=a.b.c e/g=d.e.f; squash",
+                Landed,
+            ),
+            (
+                "a squash onto a renamed file whose name git quotes",
+                "base é\"=a.b.c.d.e; item é\"=a.b.C.d.e; base é\"- ü\\=a.b.c.d.e; squash",
+                Landed,
+            ),
+            // No commit of the base made after the tip is the item.
+            (
+                "a commit made after the squash that deletes a file it added",
+                "item a=1 d=1; squash; item d-; base a=2",
+                NoCommitIsIt,
+            ),
+            (
+                "a commit made after the squash that restores a line",
+                "base f=a.b.c; item f=a.B.c a=1; squash; item f=a.b.c; base a=2",
+                NoCommitIsIt,
+            ),
+            (
+                "a commit made after the squash that undoes all of it",
+                "base f=a.b.c; item f=a.B.c a=1; squash; item f=a.b.c a-; base o=1",
+                NoCommitIsIt,
+            ),
+            (
+                "a third run that undoes only the second of two squashed runs",
+                "item a=1; squash; item b=1; squash; item b-; base a=2",
+                NoCommitIsIt,
+            ),
+            (
+                "a file added again after its deletion landed",
+                "item a=1; squash; item a-; base a-; item a=1; base o=1",
+                NoCommitIsIt,
+            ),
+            (
+                "an item whose work never reached the base",
+                "item a=1; base a=2; base o=1",
+                NoCommitIsIt,
+            ),
+            (
+                "an item with no change beside an empty commit of the base",
+                "item; base",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash carrying a fix the item never held",
+                "item a=1; squash z=1",
+                NoCommitIsIt,
+            ),
+            (
+                "a commit git's merge of the item gives only with a conflict",
+                "base f=a.b.c; item f=a.B.c; base f-; base f=a.B.c",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash on another's branch, which the base merged with more",
+                "item a=1; aside a=1; aside o=1; take",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash the item has since merged, dated after that merge",
+                "item a=1; @100 squash; @-50 sync",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash dated one second before the tip",
+                "item a=1; @-1 squash",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash dated in the tip's own second",
+                "item a=1; @0 squash",
+                NoCommitIsIt,
+            ),
+            (
+                "a squash dated one second after the tip",
+                "item a=1; @1 squash",
+                Landed,
+            ),
+            // The base holds work the item took back.
+            (
+                "a deletion followed by a second squash of later work",
+                "item a=1 d=1; squash; item d-; item b=1; squash",
+                TookBack,
+            ),
+            (
+                "one commit adding two files, the base dropping one and the item both",
+                "item d=1 e=1; squash; base d-; item d- e-; item b=1; squash",
+                TookBack,
+            ),
+            (
+                "that shape with a rewritten line in place of the dropped file",
+                "base f=a.b.c; item f=a.B.c e=1; squash; base f=a.b.c; item f=a.C.c e-; \
+                 item b=1; squash",
+                TookBack,
+            ),
+            (
+                "two pull requests squashed after the item dropped what the second brought",
+                "item a=1; item b=1; item b-; squash 1; squash 2",
+                TookBack,
+            ),
+            (
+                "those two, the second taken by a merge commit",
+                "item a=1; item b=1; item b-; squash 1; merge 2",
+                TookBack,
+            ),
+            (
+                "three states made before the base took the first two by merge commits",
+                "item a=1; item b=1; item b-; merge 1; merge 2",
+                TookBack,
+            ),
+            (
+                "work taken back after a line git cannot tell of",
+                "base f=a.b.c; item f=a.B.c x=1; item f=a.b.c; item b=1; item b-; \
+                 squash; squash 3; base f=a.X.c",
+                TookBack,
+            ),
+            (
+                "work taken back before a line git cannot tell of",
+                "base f=a.b.c; item x=1 b=1; item b-; item f=a.B.c; item f=a.b.c; \
+                 squash; squash 1; base f=a.X.c",
+                TookBack,
+            ),
+            // Git cannot tell whether it does.
+            (
+                "a line changed and put back before the only squash, which the base then rewrote",
+                "base f=a.b.c; item f=a.B.c x=1; item f=a.b.c; squash; base f=a.X.c",
+                CannotTell,
+            ),
+            (
+                "an item whose own line never meets the base's, which a commit of the base is",
+                "base o=1; orphan a=1; sync; squash",
+                CannotTell,
+            ),
+        ];
+        for (row, history, answer) in rows {
+            let (repo, tip, base) = item_history(history);
+            // A project below the top of its repository reads the same.
+            let below = repo.path().join("below");
+            std::fs::create_dir(&below).unwrap();
+            for dir in [repo.path(), &below] {
+                let judged = item_on_base(dir.to_str().unwrap(), &tip, &base).map_err(|e| e.0);
+                assert_eq!(judged, Ok(answer), "{row}: {history}");
+            }
+        }
+    }
+
+    /// WHERE GIT GIVES NO ANSWER THE ITEM IS JUDGED BY NONE: an object the repository lacks, and a
+    /// merge git refuses, of an item whose history is no part of the base's, are errors in git's words.
+    #[test]
+    fn an_item_git_cannot_judge_is_an_error_in_gits_words() {
+        let (repo, tip, base) = item_history("base o=1; orphan a=1; base a=2");
+        let p = repo.path().to_str().unwrap();
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        let rows = [
+            (
+                missing,
+                git_failed(
+                    &["merge-base", "--is-ancestor", missing, &base],
+                    format!("fatal: Not a valid commit name {missing}"),
+                ),
+            ),
+            (
+                &tip,
+                git_failed(
+                    &["merge-tree", "--write-tree", &format!("{base}^"), &tip],
+                    "fatal: refusing to merge unrelated histories",
+                ),
+            ),
+        ];
+        for (tip, refused) in rows {
+            let judged = item_on_base(p, tip, &base).map_err(|e| e.0);
+            assert_eq!(judged, Err(refused.0));
+        }
+        // A commit with no parent is asked of by no merge: here the base is one, at the item's file.
+        let (repo, root, on_it) = item_history("base a=1; orphan a=2");
+        let judged = item_on_base(repo.path().to_str().unwrap(), &on_it, &root);
+        assert_eq!(judged.map_err(|e| e.0), Ok(OnBase::NoCommitIsIt));
+    }
+
+    /// NO COMMIT MADE ELSEWHERE IS MERGED: git is asked for no merge, which would leave the tree it
+    /// writes among the repository's objects, over a base that gained commits at none of the item's
+    /// paths, also once it renamed a file of the item's; and is asked for one where a commit changed
+    /// a path of the item's, an earlier commit's of its own included, or the file under its new name.
+    #[test]
+    fn judging_an_item_merges_no_commit_of_the_base_made_elsewhere() {
+        // Each row: the history, and whether git merges the item into a commit of it.
+        let rows = [
+            ("item a=1; base o=1; base o=2; base p=1; base o-", false),
+            (
+                "base f=a.b.c.d.e k=1; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base o=1; base k=2",
+                false,
+            ),
+            ("item a=1; base o=1; base d/a=1", false),
+            ("item a=1; base o=1; base a=2", true),
+            ("item a=1 b=1; squash; item b- c=1; base b=2", true),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base g=A.b.c.d.e",
+                true,
+            ),
+        ];
+        for (history, merges) in rows {
+            let (repo, tip, base) = item_history(history);
+            let p = repo.path().to_str().unwrap();
+            let objects = || git(p, &["count-objects"]).unwrap();
+            let before = objects();
+            let judged = item_on_base(p, &tip, &base).map_err(|e| e.0);
+            assert_eq!(judged, Ok(OnBase::NoCommitIsIt), "{history}");
+            assert_eq!(objects() != before, merges, "{history}");
+        }
     }
 
     /// ON THE BASE, AND EVER LANDED ON IT: an item's tip is on a base whose history holds it (a

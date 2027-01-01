@@ -13169,11 +13169,12 @@ mod tests {
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
-    /// base resolves and names no item, where that base holds the item's work or the run's landing
-    /// was recorded by hand and the item gained no commit since; every other arm answers why the
-    /// item is kept, in git's words where git refused.
+    /// base resolves and names no item, where git shows the item on that base (spec 317) or the run's
+    /// landing was recorded by hand and the item gained no commit since; every other arm answers why
+    /// the item is kept, in git's words where git refused.
     #[test]
     fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
+        use crate::test_support::{git_ok_at, git_out, no_commit_is_the_item};
         let repo = tempfile::tempdir().unwrap();
         let desk = repo.path().to_str().unwrap();
         init_committed_repo(repo.path(), "a.txt", "a\n");
@@ -13181,18 +13182,48 @@ mod tests {
             git_ok(repo.path(), args);
         };
         git(&["branch", "-M", "main"]);
+        // A commit on the branch checked out that writes `body` to `file`, or takes it out where that
+        // is empty, made this many seconds after the fixture's first.
+        let first = git_out(repo.path(), &["log", "-1", "--format=%ct"]);
+        let first: u64 = first.parse().unwrap();
+        let commit = |after: u64, file: &str, body: &str| {
+            let path = repo.path().join(file);
+            match body {
+                "" => std::fs::remove_file(&path).unwrap(),
+                _ => write_file(&path, body.as_bytes()),
+            }
+            git(&["add", "-A"]);
+            let date = format!("@{} +0000", first + after);
+            let made = ["commit", "-q", "-m", file];
+            git_ok_at(repo.path(), &date, &made);
+        };
+        // An item with a commit of its own, the base never taking it.
+        git(&["checkout", "-q", "-b", "rigger/item/off"]);
+        commit(0, "off.txt", "off\n");
+        // An item that took back a file its base then took, and one that put back a line its base
+        // then rewrote, each on a base of its own that first takes the rest of it.
+        git(&["checkout", "-q", "-b", "rigger/item/back", "main"]);
+        commit(1, "kept.txt", "kept\n");
+        commit(2, "back.txt", "back\n");
+        commit(3, "back.txt", "");
+        git(&["checkout", "-q", "-b", "back-base", "main"]);
+        commit(4, "kept.txt", "kept\n");
+        commit(5, "back.txt", "back\n");
+        git(&["checkout", "-q", "-b", "rigger/item/line", "main"]);
+        commit(1, "kept.txt", "kept\n");
+        commit(2, "a.txt", "b\n");
+        commit(3, "a.txt", "a\n");
+        git(&["checkout", "-q", "-b", "line-base", "main"]);
+        commit(4, "kept.txt", "kept\n");
+        commit(5, "a.txt", "c\n");
+        // An item of a history unrelated to the base's, which writes the item's file since.
+        git(&["checkout", "-q", "--orphan", "rigger/item/orphan", "main"]);
+        commit(1, "on.txt", "orphan\n");
+        git(&["checkout", "-q", "main"]);
+        commit(2, "on.txt", "on\n");
         for item in ["rigger/item/landed", "rigger/item/-no-spec"] {
             git(&["branch", item]);
         }
-        // An item with a commit of its own, the base never taking it.
-        git(&["checkout", "-q", "-b", "rigger/item/off"]);
-        write_file(&repo.path().join("off.txt"), b"off\n");
-        git(&["add", "off.txt"]);
-        git(&["commit", "-q", "-m", "off"]);
-        // An item of a history unrelated to the base's.
-        git(&["checkout", "-q", "--orphan", "rigger/item/orphan"]);
-        git(&["commit", "-q", "-m", "orphan"]);
-        git(&["checkout", "-q", "main"]);
         let tip = |item: &str| rigger::worktree::branch_tip(desk, item).unwrap();
         let main = tip("main");
         let plain = tempfile::tempdir().unwrap();
@@ -13289,6 +13320,7 @@ mod tests {
         };
         let off = || run("specs/off.md", "main");
         let later_commits = || Err(crate::test_support::HOLDS_LATER_COMMITS.to_string());
+        let off_main = || Err(no_commit_is_the_item("main"));
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13403,7 +13435,7 @@ mod tests {
                 "rigger/item/orphan",
                 run("specs/orphan.md", "main"),
                 refused(
-                    rigger::worktree::on_the_base(desk, &tip("rigger/item/orphan"), &main)
+                    rigger::worktree::item_on_base(desk, &tip("rigger/item/orphan"), &main)
                         .unwrap_err(),
                 ),
             ),
@@ -13412,7 +13444,39 @@ mod tests {
                 desk,
                 "rigger/item/off",
                 run("specs/off.md", "main"),
-                Err("not on main".into()),
+                off_main(),
+            ),
+            (
+                "a done run whose item a commit of its base is",
+                desk,
+                "rigger/item/back",
+                run("specs/back.md", "back-base^"),
+                Ok(tip("rigger/item/back")),
+            ),
+            (
+                "a done run whose base holds work its item took back",
+                desk,
+                "rigger/item/back",
+                run("specs/back.md", "back-base"),
+                Err("the base back-base holds work the item took back".into()),
+            ),
+            (
+                "a done run whose base rewrote a line its item put back",
+                desk,
+                "rigger/item/line",
+                run("specs/line.md", "line-base"),
+                Err(
+                    "git cannot tell whether the base line-base holds work the item took back"
+                        .into(),
+                ),
+            ),
+            (
+                "an item whose base holds work it took back, commits made since its landing was \
+                 recorded by hand",
+                desk,
+                "rigger/item/back",
+                with(run("specs/back.md", "back-base"), vec![by_hand(before)]),
+                later_commits(),
             ),
             (
                 "a done run whose item is on its base",
@@ -13482,14 +13546,14 @@ mod tests {
                 desk,
                 "rigger/item/off",
                 with(off(), vec![by_rigger(after)]),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "a landing recorded by hand after rigger found it, the first being the run's",
                 desk,
                 "rigger/item/off",
                 with(off(), vec![by_rigger(after), by_hand(after)]),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "an item off its base, the landing of an earlier run of it recorded by hand",
@@ -13499,7 +13563,7 @@ mod tests {
                     with(off(), vec![by_hand(after)]),
                     crate::test_support::item_run("r2", "specs/off.md", "main", true),
                 ),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "a landing recorded by hand of a run that is not done",

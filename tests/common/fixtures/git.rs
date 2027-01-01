@@ -214,10 +214,15 @@ pub fn commit_at_fixed_date(dir: impl AsRef<Path>, message: &str) -> Output {
 /// [`git_ok`] made at that fixed, old date: what git writes of the time, a commit's dates and a
 /// branch's log of its moves alike, says it was then.
 pub fn git_ok_long_ago(dir: impl AsRef<Path>, args: &[&str]) -> Output {
+    git_ok_at(dir, "2000-01-01T00:00:00", args)
+}
+
+/// [`git_ok`] made at `date`, in any form git reads one.
+pub fn git_ok_at(dir: impl AsRef<Path>, date: &str, args: &[&str]) -> Output {
     let mut command = git_command(dir.as_ref(), args);
     command
-        .env("GIT_AUTHOR_DATE", "2000-01-01T00:00:00")
-        .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00");
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date);
     succeeded(output_of(command, args), args)
 }
 
