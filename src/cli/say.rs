@@ -15,19 +15,15 @@ use super::*;
 use rigger::claude_typed::TypedInSession;
 use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Said};
-use rigger::messages::{
-    self, Act, ClockTime, Message, Saying, TypedLine, TypedLines, ANSWERS_A_LATER_QUESTION,
-    ANSWERS_NO_QUESTION, ANSWERS_ONE_QUESTION, OWNER_TAKES, SAY_USAGE,
-};
+use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
+use rigger::operator_lines::{self, ANSWERS_ONE_QUESTION, SAY_USAGE};
 use rigger::questions;
-use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::one_line;
 use rigger_domain::telling;
 use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
-use std::time::SystemTime;
 
 /// What `rigger say` is asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,7 +82,7 @@ fn to_pass_on(args: &[String]) -> Result<Asked, String> {
                 _ => return Err(ANSWERS_ONE_QUESTION.to_string()),
             },
             Ok(time) if at.is_none() => at = Some(time),
-            _ => return Err(fill(OWNER_TAKES, &[("given", &format!("{arg:?}"))])),
+            _ => return Err(operator_lines::owner_takes(arg)),
         }
     }
     Ok(Asked::PassOn { at, answers, json })
@@ -229,10 +225,11 @@ fn said(
     saying: &Saying,
     agent: Option<&str>,
 ) -> Result<(String, Option<String>), Box<dyn std::error::Error>> {
+    let question = saying.act.answers_question();
     on_the_run(|loc, store| {
         match message_store::say(store, saying, agent)? {
         Said::Sent(id, at) => {
-            let told = saying.act.answers_question().and_then(|question| {
+            let told = question.and_then(|question| {
                 let answer = questions::answer_saying(question, &saying.text);
                 let record = json!({ questions::ANSWER_KEY: answer });
                 relaunch::take_answer(store, &loc.dir, &record, at)
@@ -241,9 +238,13 @@ fn said(
         }
         Said::NoRun => Err(OF_NO_RUN.into()),
         Said::NoAsk => Err(no_ask(saying.act.answers().unwrap_or_default()).into()),
-        Said::NoQuestion => Err(answers_nothing(ANSWERS_NO_QUESTION, saying, None).into()),
+        Said::NoQuestion => {
+            Err(operator_lines::answers_no_question(question.unwrap_or_default()).into())
+        }
         Said::TypedBefore(raised) => {
-            Err(answers_nothing(ANSWERS_A_LATER_QUESTION, saying, Some(raised)).into())
+            let (id, typed) = (question.unwrap_or_default(), saying.act.passes());
+            let typed = typed.map(|line| utc(line.at)).unwrap_or_default();
+            Err(operator_lines::answers_a_later_question(id, &typed, &utc(raised)).into())
         }
         Said::Already(first) => Err(format!(
             "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph \
@@ -252,22 +253,6 @@ fn said(
         .into()),
     }
     })
-}
-
-/// Why `saying`, a line of the owner's passed on for a question, is refused, by `why`, its question `raised`
-/// then where there is one.
-fn answers_nothing(why: &str, saying: &Saying, raised: Option<SystemTime>) -> String {
-    let question = format!("{:?}", saying.act.answers_question().unwrap_or_default());
-    let typed = (saying.act.passes())
-        .map(|line| utc(line.at))
-        .unwrap_or_default();
-    let raised = raised.map(utc).unwrap_or_default();
-    let slots = [
-        ("question", &*question),
-        ("typed", &typed),
-        ("raised", &raised),
-    ];
-    fill(why, &slots)
 }
 
 /// Why an answer to `id` is refused where no ask has that id.

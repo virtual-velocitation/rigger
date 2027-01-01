@@ -59,8 +59,8 @@ use std::time::{Duration, Instant, SystemTime};
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::utc;
 use rigger::mcpserver::OWNER_BESIDE_ANOTHER;
-use rigger::messages::{
-    ANSWERS_A_LATER_QUESTION, ANSWERS_NO_QUESTION, ANSWERS_ONE_QUESTION, OWNER_TAKES,
+use rigger::operator_lines::{
+    answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
 };
 use rigger_domain::prompt_surface::{
     fill, ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS,
@@ -76,7 +76,7 @@ const HEARD: &str = rigger_domain::prompt_surface::MESSAGES;
 const HEARD_OF_THE_OWNER: &str = rigger_domain::prompt_surface::OWNERS_WORDS;
 
 /// How `rigger say` says it is given.
-const USAGE: &str = rigger::messages::SAY_USAGE;
+const USAGE: &str = rigger::operator_lines::SAY_USAGE;
 
 /// Why nothing is sent from a gate, or from a session a run started for no agent.
 const SENT_FROM_NOWHERE: &str =
@@ -3588,10 +3588,7 @@ fn what_is_no_new_line_of_the_owners_is_refused_and_recorded_nowhere() {
     let first = serde_json::from_str::<Value>(&first).unwrap()["id"].take();
     let first = first.as_str().unwrap();
 
-    let took = |got: &str| {
-        let why = fill(OWNER_TAKES, &[("given", &format!("{got:?}"))]);
-        format!("say: {why}: {USAGE}")
-    };
+    let took = |got: &str| format!("say: {}: {USAGE}", owner_takes(got));
     let not_known =
         "say: rigger finds no record by this session's host of who began each turn, so it \
                      knows no line in it as a person's; it reads the one Claude Code keeps";
@@ -3757,11 +3754,6 @@ fn hours_ago(hours: u64) -> String {
     utc(SystemTime::now() - Duration::from_secs(hours * 3600))
 }
 
-/// Why a line of the owner's is not passed on as the answer to `id`, which no question has.
-fn answers_no_question(id: &str) -> String {
-    fill(ANSWERS_NO_QUESTION, &[("question", &format!("{id:?}"))])
-}
-
 /// What a question's line says, through `template`, of the answer `id` the owner typed at `at` in a session of
 /// the clone `seat`, `says` its words.
 fn typed_answer(template: &str, seat: &Path, id: &str, at: &str, says: &str) -> String {
@@ -3881,15 +3873,7 @@ fn a_line_of_the_owners_answers_no_question_raised_after_he_typed_it_and_no_othe
             |e: &rigger::eventstore::Event| rigger::run::graph_node_id(e).as_deref() == Some(id);
         utc(events.iter().find(|e| asked(e)).unwrap().recorded_at)
     };
-    let too_early = |id: &str, typed: &str| {
-        let (question, raised) = (format!("{id:?}"), raised(id));
-        let slots = [
-            ("question", &*question),
-            ("typed", typed),
-            ("raised", &*raised),
-        ];
-        fill(ANSWERS_A_LATER_QUESTION, &slots)
-    };
+    let too_early = |id: &str, typed: &str| answers_a_later_question(id, typed, &raised(id));
     let usage = |why: &str| format!("say: {why}: {USAGE}");
     let rows: [(&[&str], String); 7] = [
         (&["--answers", "q-none"], answers_no_question("q-none")),

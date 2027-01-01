@@ -1009,30 +1009,6 @@ impl Conversation {
     }
 }
 
-/// How `rigger say` is given.
-pub const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
-                             \"<text>\" | rigger say [--json] --owner [<time>] [--answers <question>] | \
-                             rigger say --read [--json]";
-
-/// Why `rigger say --owner` refuses what stands beside it, in `{given}`.
-pub const OWNER_TAKES: &str = "--owner takes a time of day, HH:MM or HH:MM:SS, or nothing, \
-                               --answers with the id of a question, and no words: its words are the \
-                               line a person typed, not {given}";
-
-/// Why `rigger say --owner` refuses `--answers` with no id, or given twice (spec 241).
-pub const ANSWERS_ONE_QUESTION: &str = "--answers beside --owner takes the id of one question";
-
-/// Why a line of the owner's is not passed on as the answer to `{question}`, an id no question has (spec 241).
-pub const ANSWERS_NO_QUESTION: &str =
-    "say: no question on the project's record has the id {question}, so nothing was sent; `rigger owed` \
-     lists each question still open with its id";
-
-/// Why a line of the owner's, typed at `{typed}`, is not passed on as the answer to `{question}`, which was
-/// raised after that, at `{raised}` (spec 241).
-pub const ANSWERS_A_LATER_QUESTION: &str =
-    "say: the line was typed at {typed}, before the question {question} was raised, at {raised}, so it \
-     answers nothing and nothing was sent; the owner's answer is a line he typed since";
-
 /// What a session does by the tools of `rigger mcp` (spec 223), the orchestrator's at this clone's terminal
 /// or an agent's of a run (spec 225), each act the one its command does, refused as that is.
 pub trait Talk {
