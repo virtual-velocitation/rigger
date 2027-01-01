@@ -23,8 +23,8 @@ use crate::eventstore::Event;
 use crate::hold_probe;
 use crate::ledger::{
     self, HandOver, Hold, ReleaseReady, RunState, Status, STATUS_CHECKS_START,
-    STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED,
-    TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::liveness;
 use crate::run::TYPE_RUN_STARTED;
@@ -260,15 +260,15 @@ impl Reading<'_> {
             || (self.is_settled(state) && state.gates_to_pass().is_empty())
     }
 
-    /// Whether a piece is paused for a person's review: its review is asked for, and no agent was
-    /// asked for it since.
+    /// Whether a piece is paused for a person's review: no agent was asked for it since its own latest
+    /// pause, whenever another piece paused.
     fn is_paused(&self, state: &RunState) -> bool {
-        let asked = |event: &Event| event.type_ == TYPE_MANUAL_REVIEW;
-        let Some(asked) = self.events.iter().rposition(asked) else {
-            return false;
+        let went_on = |piece: &String| {
+            let pauses = |event: &Event| ledger::paused_unit(event).as_ref() == Some(piece);
+            let since = self.events.rsplit(pauses).next().unwrap_or_default();
+            let asked = spawn::recorded_lenient(since);
+            asked.into_values().any(|agent| agent.unit == *piece)
         };
-        let since = spawn::recorded_lenient(&self.events[asked..]);
-        let went_on = |piece: &String| since.values().any(|agent| agent.unit == *piece);
         !state.manual_review.iter().all(went_on)
     }
 
@@ -355,7 +355,8 @@ fn in_hand(since: SystemTime, driver: Option<SystemTime>) -> (Who, Length, Syste
 /// The agents at work in the run whose records are `events`, which fold to `state`, by spawn id: each
 /// request with no result ([`spawn::step_result`]), but one a later request replaced, one from before
 /// its unit last failed, landed or escalated, and one of a unit the latest plan does not name. A
-/// session stopped for its silence records no result, so without these it would be at work for good.
+/// request whose driver died before its answer may never have a result, so without these it would be at
+/// work for good.
 fn at_work(events: &[Event], state: &RunState) -> Result<Vec<String>, serde_json::Error> {
     let is_planned = |unit: &str| state.owed.is_empty() || state.owed.contains(unit);
     let wave = spawn::step_result(events)?.wave.into_iter();

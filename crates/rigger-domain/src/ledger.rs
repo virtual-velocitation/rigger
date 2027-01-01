@@ -1111,6 +1111,21 @@ struct ManualReview {
     id: String,
 }
 
+/// The unit the [`TYPE_MANUAL_REVIEW`] event `e` pauses: `None` of any other event, and of one that
+/// cannot be read or names no unit.
+pub fn paused_unit(e: &Event) -> Option<String> {
+    if e.type_ != TYPE_MANUAL_REVIEW {
+        return None;
+    }
+    let paused: ManualReview = e.decode()?;
+    let unit = if paused.unit.is_empty() {
+        paused.id
+    } else {
+        paused.unit
+    };
+    (!unit.is_empty()).then_some(unit)
+}
+
 impl RunState {
     pub fn new() -> Self {
         RunState::default()
@@ -1470,23 +1485,12 @@ impl RunState {
     /// This is a SECOND pass over the events, run once by [`project`] after the per-event
     /// fold, because the terminal exclusion needs the FINAL state: a unit that is
     /// manual-reviewed and later integrated (or escalated) must leave the inbox, and event
-    /// order does not guarantee the terminal transition follows the pause. The candidate id
-    /// is the event's `unit` field, falling back to `id`; empties are skipped; the result is
-    /// deduped and lexically ordered (via [`BTreeSet`]) for a stable render.
+    /// order does not guarantee the terminal transition follows the pause. Each event's unit is
+    /// [`paused_unit`]'s; the result is deduped and lexically ordered (via [`BTreeSet`]) for a
+    /// stable render.
     fn fold_manual_review_inbox(&mut self, events: &[Event]) {
-        let mut inbox: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for e in events {
-            if e.type_ != TYPE_MANUAL_REVIEW {
-                continue;
-            }
-            let Ok(p) = serde_json::from_slice::<ManualReview>(&e.data) else {
-                continue;
-            };
-            let id = if p.unit.is_empty() { p.id } else { p.unit };
-            if !id.is_empty() && !self.is_terminal(&id) {
-                inbox.insert(id);
-            }
-        }
+        let paused = events.iter().filter_map(paused_unit);
+        let inbox: BTreeSet<String> = paused.filter(|unit| !self.is_terminal(unit)).collect();
         self.manual_review = inbox.into_iter().collect();
     }
 }
