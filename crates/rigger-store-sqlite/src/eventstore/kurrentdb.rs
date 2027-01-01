@@ -9,6 +9,12 @@
 //! ([`Store::append_as_recorded`]) keeps the time it was recorded there in the envelope too, and every
 //! read hands it back with that time.
 //!
+//! An agent's start ([`TYPE_SPAWN_REQUESTED`]) is nearly all of what a record grows by, so its data is
+//! stored as one zstd frame ([`super::framed`]), which the envelope says. Every read opens it
+//! ([`to_event`]), so a caller is handed the data as it was appended, and a frame that does not open
+//! fails the read, naming the record. A start whose envelope says no frame, as an older rigger wrote
+//! it, is handed over as it stands.
+//!
 //! This backend implements NO content-identity suppression - it has no index over
 //! event metadata to seek - so it appends every event through, which is the fail-safe
 //! direction; it owns the interface's HONESTY obligation in full, and reports positions the
@@ -51,6 +57,7 @@ use kurrentdb::{
     SubscriptionFilter,
 };
 use rigger_domain::run::stamp::Stamp;
+use rigger_domain::spawn::TYPE_SPAWN_REQUESTED;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -61,8 +68,9 @@ use super::{
 };
 
 /// The envelope carrying Rigger's metadata and valid-time in KurrentDB's custom
-/// event metadata, and the time a record copied from another store was recorded there: KurrentDB owns
-/// the id, and the recorded time of every other record.
+/// event metadata, the time a record copied from another store was recorded there, and whether the
+/// record's data is stored as a zstd frame: KurrentDB owns the id, and the recorded time of every other
+/// record.
 #[derive(Serialize, Deserialize, Default)]
 struct Envelope {
     #[serde(default)]
@@ -71,6 +79,8 @@ struct Envelope {
     valid_from_nanos: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recorded_at_nanos: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    zstd: bool,
 }
 
 /// Which time a write gives the records it appends.
@@ -288,23 +298,44 @@ fn delivered(stream: &str, event_type: &str, filter: &Filter) -> bool {
             .is_none_or(|p| stream.starts_with(p.as_str()))
 }
 
-/// Convert a recorded event, skipping every record [`delivered`] refuses.
-fn to_event<'a>(rec: impl Into<Record<'a>>, filter: &Filter) -> Option<Event> {
+/// Convert a recorded event, skipping every record [`delivered`] refuses. Data stored as a frame is
+/// opened, and one that does not open is an error naming the record: the client's own for a record it
+/// cannot read, so each read reports it as it does a failed pull.
+fn to_event<'a>(
+    rec: impl Into<Record<'a>>,
+    filter: &Filter,
+) -> Result<Option<Event>, kurrentdb::Error> {
     let rec = rec.into();
-    delivered(rec.stream, rec.event_type, filter).then(|| {
-        let env = envelope(rec.custom_metadata);
-        Event {
-            id: rec.id.to_string(),
-            stream: rec.stream.to_string(),
-            type_: rec.event_type.to_string(),
-            data: rec.data.to_vec(),
-            meta: env.meta,
-            valid_from: from_nanos(env.valid_from_nanos),
-            recorded_at: env.recorded_at_nanos.map_or(rec.created, from_nanos),
-            position: rec.commit as Position,
-            revision: rec.revision as Revision,
-        }
-    })
+    if !delivered(rec.stream, rec.event_type, filter) {
+        return Ok(None);
+    }
+    let env = envelope(rec.custom_metadata);
+    let data = if env.zstd {
+        super::opened(rec.data).map_err(|e| {
+            kurrentdb::Error::InternalParsingError(format!(
+                "the {} {} at revision {} of {:?} does not open: {e}",
+                rec.event_type, rec.id, rec.revision, rec.stream
+            ))
+        })?
+    } else {
+        rec.data.to_vec()
+    };
+    Ok(Some(Event {
+        id: rec.id.to_string(),
+        stream: rec.stream.to_string(),
+        type_: rec.event_type.to_string(),
+        data,
+        meta: env.meta,
+        valid_from: from_nanos(env.valid_from_nanos),
+        recorded_at: env.recorded_at_nanos.map_or(rec.created, from_nanos),
+        position: rec.commit as Position,
+        revision: rec.revision as Revision,
+    }))
+}
+
+/// The event a pulled record is to a caller under `filter` ([`to_event`]), if it is one.
+fn event_of(ev: &ResolvedEvent, filter: &Filter) -> Result<Option<Event>, kurrentdb::Error> {
+    original(ev).map_or(Ok(None), |rec| to_event(rec, filter))
 }
 
 /// The server-side `$all` event-type filter a typed read hands the server (spec 101): `Only`
@@ -346,18 +377,17 @@ fn typed_read_start(
 
 /// The events of `stream` among a typed read's `(stream id, record)` pulls, in pull order: a
 /// record of another stream is refused on its stream id BEFORE `decode` ever sees it, and a pull
-/// the server failed ends the read in that failure.
+/// the server failed, or a record that does not decode, ends the read in that failure.
 fn records_of<R>(
     pulls: impl IntoIterator<Item = Result<(String, R), kurrentdb::Error>>,
     stream: &str,
-    decode: impl Fn(&R) -> Option<Event>,
+    decode: impl Fn(&R) -> Result<Option<Event>, kurrentdb::Error>,
 ) -> Result<Vec<Event>, Error> {
     let mut out = Vec::new();
     for pull in pulls {
-        let (id, record) =
-            pull.map_err(|e| Error::Backend(format!("kurrentdb: read typed: {e}")))?;
+        let (id, record) = pull.map_err(|e| failed("read typed", e))?;
         if id == stream {
-            out.extend(decode(&record));
+            out.extend(decode(&record).map_err(|e| failed("read typed", e))?);
         }
     }
     Ok(out)
@@ -478,26 +508,27 @@ fn first_picked<X, T>(
 }
 
 /// THE PAGE over a forward `$all` pull that starts at `from` (the server's start is inclusive),
-/// each record as its commit position and the event it delivers, if any: the delivered events of
-/// the records [`past`] `from`, up to `max` of them. The pull stops at the record that ends the
-/// page, the one record it reads past it. A failed pull ends the page in an error naming the
-/// read, never a short page.
-fn page_of(
-    records: impl IntoIterator<Item = Result<(Position, Option<Event>), kurrentdb::Error>>,
+/// each record beside its commit position, which `decode` makes the event it delivers of, if any: the
+/// delivered events of the records [`past`] `from`, up to `max` of them. The pull stops at the record
+/// that ends the page, the one record it reads past it, and no record outside the page is decoded. A
+/// failed pull, or a record that does not decode, ends the page in an error naming the read, never a
+/// short page.
+fn page_of<R>(
+    records: impl IntoIterator<Item = Result<(Position, R), kurrentdb::Error>>,
     from: Position,
     max: usize,
+    decode: impl Fn(&R) -> Result<Option<Event>, kurrentdb::Error>,
 ) -> Result<Vec<Event>, Error> {
     let mut page: Vec<Event> = Vec::new();
     for record in records {
-        let (commit, event) =
-            record.map_err(|e| Error::Backend(format!("kurrentdb: read all page: {e}")))?;
+        let (commit, record) = record.map_err(|e| failed("read all page", e))?;
         if !past(from, commit) {
             continue;
         }
         if page.len() >= max {
             break;
         }
-        page.extend(event);
+        page.extend(decode(&record).map_err(|e| failed("read all page", e))?);
     }
     Ok(page)
 }
@@ -633,13 +664,14 @@ impl Store {
     ) -> impl Iterator<Item = Result<GroupLink, kurrentdb::Error>> + '_ {
         self.newest_first(&group_stream(stream, group))
             .map(|pulled| {
-                pulled.map(|ev| {
+                pulled.and_then(|ev| {
                     let linked = ev.link.as_ref();
                     let held = ev.event.as_ref();
-                    (
+                    let held = held.map(|rec| to_event(rec, &Filter::default()));
+                    Ok((
                         linked.and_then(|link| linked_id(&link.custom_metadata)),
-                        held.and_then(|rec| to_event(rec, &Filter::default())),
-                    )
+                        held.transpose()?.flatten(),
+                    ))
                 })
             })
     }
@@ -673,9 +705,7 @@ impl Store {
         )
         .map_while(|pulled| match pulled {
             Err(kurrentdb::Error::ResourceNotFound) => None,
-            pulled => {
-                Some(pulled.map_err(|e| Error::Backend(format!("kurrentdb: read stream: {e}"))))
-            }
+            pulled => Some(pulled.map_err(|e| failed("read stream", e))),
         })
     }
 
@@ -691,12 +721,11 @@ impl Store {
     ) -> impl Iterator<Item = Result<Event, Error>> + '_ {
         self.forward_records(stream, from)
             .filter_map(move |pulled| {
-                pulled
-                    .map(|ev| {
-                        original(&ev)
-                            .and_then(|rec| to_event(rec, &Filter::default()))
-                            .filter(|e| e.revision >= from)
-                    })
+                let event = pulled.and_then(|ev| {
+                    event_of(&ev, &Filter::default()).map_err(|e| failed("read stream", e))
+                });
+                event
+                    .map(|event| event.filter(|e| e.revision >= from))
                     .transpose()
             })
     }
@@ -861,9 +890,9 @@ impl Store {
         }
     }
 
-    /// Write `events` to `stream` under `expected` exactly as handed, at the time `recorded` says,
-    /// reporting the positions the server issued: the one write every append - and every group link -
-    /// goes through.
+    /// Write `events` to `stream` under `expected`, at the time `recorded` says, each with the data it
+    /// was handed with, a start's as a frame ([`super::framed`]), reporting the positions the server
+    /// issued: the one write every append - and every group link - goes through.
     fn append_raw(
         &self,
         stream: &str,
@@ -874,22 +903,30 @@ impl Store {
         if events.is_empty() {
             return Ok(Appended::default());
         }
-        let data: Vec<EventData> = events
+        let data = events
             .iter()
             .map(|e| {
                 let id = event_id(&e.id);
+                let zstd = e.type_ == TYPE_SPAWN_REQUESTED;
+                let data = if zstd {
+                    super::framed(&e.data)?
+                } else {
+                    e.data.clone()
+                };
                 let env = Envelope {
                     meta: e.meta.clone(),
                     valid_from_nanos: to_nanos(e.valid_from),
                     recorded_at_nanos: (recorded == RecordedAt::AsItWas)
                         .then(|| to_nanos(e.recorded_at)),
+                    zstd,
                 };
                 let meta_bytes = serde_json::to_vec(&env).unwrap_or_default();
-                EventData::binary(e.type_.clone(), e.data.clone().into())
+                Ok(EventData::binary(e.type_.clone(), data.into())
                     .id(id)
-                    .metadata(meta_bytes.into())
+                    .metadata(meta_bytes.into()))
             })
-            .collect();
+            .collect::<std::io::Result<Vec<EventData>>>()
+            .map_err(|e| Error::Backend(format!("kurrentdb: append: compress a start: {e}")))?;
         let opts = AppendToStreamOptions::default().stream_state(to_stream_state(expected));
         match self
             .rt
@@ -992,11 +1029,9 @@ impl EventStore for Store {
             .forwards();
         let mut out = Vec::new();
         for pulled in self.pull_all(&opts) {
-            let ev = pulled.map_err(|e| Error::Backend(format!("kurrentdb: read all: {e}")))?;
-            if let Some(e) = original(&ev).and_then(|rec| to_event(rec, filter)) {
-                if past(from, e.position) {
-                    out.push(e);
-                }
+            let ev = pulled.map_err(|e| failed("read all", e))?;
+            if let Some(rec) = original(&ev).filter(|rec| past(from, rec.position.commit)) {
+                out.extend(to_event(rec, filter).map_err(|e| failed("read all", e))?);
             }
         }
         if matches!(dir, Direction::Backward) {
@@ -1021,10 +1056,14 @@ impl EventStore for Store {
             .filter(all_filter(filter));
         let records = self.pull_all(&opts).filter_map(|pulled| {
             pulled
-                .map(|ev| original(&ev).map(|rec| (rec.position.commit, to_event(rec, filter))))
+                .map(|ev| {
+                    original(&ev)
+                        .map(|rec| rec.position.commit)
+                        .map(|commit| (commit, ev))
+                })
                 .transpose()
         });
-        page_of(records, from, max)
+        page_of(records, from, max, |ev| event_of(ev, filter))
     }
 
     fn log_head(&self) -> Result<Option<Position>, Error> {
@@ -1126,9 +1165,7 @@ impl EventStore for Store {
                 })
                 .transpose()
         });
-        records_of(pulls, stream, |ev| {
-            original(ev).and_then(|rec| to_event(rec, &Filter::default()))
-        })
+        records_of(pulls, stream, |ev| event_of(ev, &Filter::default()))
     }
 
     /// The forward read of the whole stream ([`Store::forward_records`]), each record reduced to
@@ -1233,7 +1270,8 @@ fn current_thread_rt(err: &Arc<Mutex<Option<String>>>) -> Option<tokio::runtime:
     }
 }
 
-/// Drive a KurrentDB subscription until stopped, converting and forwarding events.
+/// Drive a KurrentDB subscription until stopped, converting and forwarding events. A record that does
+/// not convert ends it in that error, as a failed pull does.
 async fn forward_loop(
     sub: &mut kurrentdb::Subscription,
     stop: &Arc<AtomicBool>,
@@ -1242,16 +1280,14 @@ async fn forward_loop(
     filter: &Filter,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        match tokio::time::timeout(Duration::from_millis(200), sub.next()).await {
-            Ok(Ok(ev)) => {
-                if let Some(rec) = original(&ev) {
-                    if let Some(e) = to_event(rec, filter) {
-                        if tx.send(e).is_err() {
-                            return;
-                        }
-                    }
+        let pulled = tokio::time::timeout(Duration::from_millis(200), sub.next()).await;
+        match pulled.map(|pulled| pulled.and_then(|ev| event_of(&ev, filter))) {
+            Ok(Ok(Some(e))) => {
+                if tx.send(e).is_err() {
+                    return;
                 }
             }
+            Ok(Ok(None)) => {}
             Ok(Err(e)) => {
                 *err.lock().unwrap() = Some(e.to_string());
                 return;
@@ -1382,9 +1418,9 @@ mod typed_filter {
         let pull = |stream: &str, n: u8| -> Result<(String, u8), kurrentdb::Error> {
             Ok((stream.to_string(), n))
         };
-        let decode = |n: &u8| -> Option<Event> {
+        let decode = |n: &u8| -> Result<Option<Event>, kurrentdb::Error> {
             assert_ne!(*n, 9, "another stream's record reached the decoder");
-            Some(Event::new("E", vec![*n]))
+            Ok(Some(Event::new("E", vec![*n])))
         };
         let kept = records_of(
             vec![
@@ -1868,11 +1904,12 @@ mod tests {
         for (log, from, max, page, pulls) in rows {
             let pulled = std::cell::Cell::new(0);
             let read = oldest_first(log).inspect(|_| pulled.set(pulled.get() + 1));
-            let got: Vec<(String, Position)> = page_of(read, *from, *max)
-                .unwrap()
-                .into_iter()
-                .map(|e| (e.type_, e.position))
-                .collect();
+            let got: Vec<(String, Position)> =
+                page_of(read, *from, *max, |event| Ok(event.clone()))
+                    .unwrap()
+                    .into_iter()
+                    .map(|e| (e.type_, e.position))
+                    .collect();
             let want: Vec<(String, Position)> =
                 page.iter().map(|(t, p)| (t.to_string(), *p)).collect();
             assert_eq!(
@@ -1887,7 +1924,7 @@ mod tests {
     #[test]
     fn a_page_whose_read_fails_is_an_error_naming_the_read() {
         let failed = oldest_first(&[(10, Some("A"))]).chain([Err(kurrentdb::Error::AccessDenied)]);
-        match page_of(failed, 0, 4) {
+        match page_of(failed, 0, 4, |event| Ok(event.clone())) {
             Err(Error::Backend(msg)) => {
                 assert_eq!(msg, "kurrentdb: read all page: Access denied error")
             }
@@ -2303,12 +2340,14 @@ mod group_links {
             meta: BTreeMap::from([(META_GROUP.to_string(), "gc/a.rs".to_string())]),
             valid_from_nanos: 7_000,
             recorded_at_nanos: None,
+            zstd: false,
         })
         .unwrap();
         let event = to_event(
             record("proj-a-rigger", "Work", &envelope),
             &Filter::default(),
         )
+        .unwrap()
         .expect("an ordinary record is delivered");
         assert_eq!(
             (
@@ -2335,22 +2374,72 @@ mod group_links {
                 record("proj-a-rigger", "Work", b"not json"),
                 &Filter::default()
             )
+            .unwrap()
             .is_some_and(|e| e.meta.is_empty()),
             "an unreadable envelope decodes to no metadata, never to a dropped event"
         );
         let scoped = Filter {
             stream_prefix: Some("proj-a-".into()),
         };
-        assert!(to_event(record("proj-a-rigger", "Work", b""), &scoped).is_some());
+        assert!(to_event(record("proj-a-rigger", "Work", b""), &scoped)
+            .unwrap()
+            .is_some());
         for (stream, type_, filter) in [
             ("rigger-group/s/gc/a.rs", "$>", &Filter::default()),
             ("$stats", "Work", &Filter::default()),
             ("proj-b-rigger", "Work", &scoped),
         ] {
             assert!(
-                to_event(record(stream, type_, b""), filter).is_none(),
+                to_event(record(stream, type_, b""), filter)
+                    .unwrap()
+                    .is_none(),
                 "{type_} on {stream} never reaches a caller"
             );
+        }
+    }
+
+    /// A FRAME NEVER READS AS OTHER DATA (spec 237): with any one byte of it inverted, or cut short
+    /// anywhere, reading it is an error naming the record; of a stream the read does not admit it is
+    /// not opened. A few single bits of a frame change nothing it says, so with one bit changed it is
+    /// that error or the data it was made of.
+    #[test]
+    fn a_damaged_frame_is_an_error_naming_the_record_and_never_other_data() {
+        let data = crate::test_support::prose(1).into_bytes();
+        let frame = crate::eventstore::framed(&data).unwrap();
+        let read = |frame: &[u8], filter: &Filter| {
+            let envelope = br#"{"meta":{},"valid_from_nanos":7000,"zstd":true}"#;
+            let record = Record {
+                data: frame,
+                ..record("proj-a-run", TYPE_SPAWN_REQUESTED, envelope)
+            };
+            to_event(record, filter).map(|event| event.map(|e| e.data))
+        };
+        let all = Filter::default();
+        assert_eq!(read(&frame, &all).unwrap().as_ref(), Some(&data));
+        let with = |at: usize, bits: u8| {
+            let mut frame = frame.clone();
+            frame[at] ^= bits;
+            frame
+        };
+        let other = Filter {
+            stream_prefix: Some("proj-b-".into()),
+        };
+        let named = format!(
+            "Internal parsing error: the SpawnRequested {A1} at revision 3 of \"proj-a-run\" does \
+             not open: "
+        );
+        for at in 0..frame.len() {
+            for (damage, frame) in [("inverted", with(at, 0xff)), ("cut", frame[..at].to_vec())] {
+                let said = read(&frame, &all).map(|_| ()).unwrap_err().to_string();
+                assert!(said.starts_with(&named), "{damage} at {at}: {said}");
+                assert_eq!(read(&frame, &other).unwrap(), None, "{damage} at {at}");
+            }
+            for bit in 0..8 {
+                match read(&with(at, 1 << bit), &all) {
+                    Ok(read) => assert!(read.as_ref() == Some(&data), "bit {bit} of byte {at}"),
+                    Err(e) => assert!(e.to_string().starts_with(&named), "{e}"),
+                }
+            }
         }
     }
 
@@ -2376,7 +2465,7 @@ mod group_links {
             ("", written),
         ] {
             let record = record("proj-a-run", "Work", envelope.as_bytes());
-            let event = to_event(record, &Filter::default()).unwrap();
+            let event = to_event(record, &Filter::default()).unwrap().unwrap();
             assert_eq!(event.recorded_at, recorded_at, "{envelope}");
         }
     }

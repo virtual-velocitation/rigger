@@ -52,6 +52,21 @@ fn in_batches<T>(
     }
 }
 
+/// `data` as one zstd frame of its own: level 3, with its size and the frame's checksum.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn framed(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut compressor = zstd::bulk::Compressor::new(3)?;
+    compressor.include_checksum(true)?;
+    compressor.compress(data)
+}
+
+/// The data [`framed`] made `frame` of, or an error where the frame is cut short or its checksum
+/// does not hold.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn opened(frame: &[u8]) -> std::io::Result<Vec<u8>> {
+    zstd::stream::decode_all(frame)
+}
+
 /// Whether `event` is of a derived type ([`crate::retention::class_of`]): one no store takes in an
 /// append, and so one a move of a record leaves out.
 #[cfg(any(feature = "store", not(feature = "core")))]
