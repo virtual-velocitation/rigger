@@ -451,8 +451,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                log, all of it is as it stood there. The dash keeps
                                                what it read, and an asking reads what was recorded
                                                since. No log is made by the asking. Asked for
-                                               when the Messages view is opened, and for a page
-                                               more where the reader asks for one
+                                               when the Messages view is opened, again 3 seconds
+                                               after each answer while it shows the present, for a
+                                               moment the slider is moved to, and for a page more
+                                               where the reader asks for one
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -873,11 +875,22 @@ spec leads to its place in the Conference room, in each meeting it stands in.
 opened; where no message on record has that id, the view says so and names it. With none named the reader is
 at the newest. The view draws a page of at most 200 messages; while the record holds more it says how many of
 how many it shows, how many are older and how many newer, and a page more of either is drawn at that end when
-asked for. With no message on record it says so and names the command that sends one, and a read that fails
-says why.
+asked for. With no message on record it says so and names the command that sends one.
 
-It is drawn when it is opened, and holds what was recorded by then, whatever moment the slider is at. It is
-read only. In a saved copy it needs the dashboard.
+Live, the view asks again 3 seconds after each answer for what came after the last message it shows. While it
+shows the newest, what is said next appears with no reload, all of it where that is more than a page: a reader
+whose last message is in sight is kept at the last, and one further up is not moved and is told that more was
+said below. Opened at an older message's address it appends nothing and leaves the reader there, while its count
+of the newer follows the record; once the reader has gone on to the newest it is live as above. An ask it shows
+changes its row when it is closed, also where no message was recorded. Rigger's own join the row of those before
+them, which stays open or closed as it stood, and one that stood alone in sight stays in sight. A read that
+fails leaves what is shown and says since when and why, and the next that succeeds shows all that was recorded
+meanwhile.
+
+With the slider back at a moment the view shows what was recorded by then and nothing later, each ask as it
+stood: the newest page of then where it showed the newest, and otherwise the page of its address. What lands
+meanwhile changes nothing shown. An address whose message was not recorded by that moment says so, over what had
+been said by then. It is read only. In a saved copy it needs the dashboard.
 
 ### 7. Guarded actions
 

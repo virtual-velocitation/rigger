@@ -78,6 +78,7 @@ view("room", function (page) {
   var textEl = page.textEl;
   var place = document.getElementById("room"); // what a reader scrolls
   var more = document.getElementById("roomMore");
+  var last = page.atTheLast(place, document.getElementById("roomTranscript"), more);
 
   // What the address names: the `spec`, "" where it names none, the place `at` of a message of its
   // meeting, null where it names none, and whether it `strays`, naming something that is neither.
@@ -109,15 +110,6 @@ view("room", function (page) {
     message.scrollIntoView({ block: "center" });
   }
 
-  // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in
-  // the address, which the slider then takes.
-  function moment() {
-    var now = page.position();
-    if (!now.live) return now.at;
-    var written = now.at === 0 && location.hash.match(/[?&]at=(\d+)/);
-    return written ? Number(written[1]) : null;
-  }
-
   var askedAt = null; // the moment last asked for
   var hasRead = false; // whether an answer was ever drawn
   var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
@@ -128,7 +120,7 @@ view("room", function (page) {
   var room = page.asker(
     function () {
       if (isPast) return "";
-      askedAt = moment();
+      askedAt = page.moment();
       var spec = named().spec;
       var asks = [spec && "spec=" + encodeURIComponent(spec), askedAt !== null && "at=" + askedAt];
       asks = asks.filter(Boolean).join("&");
@@ -138,11 +130,7 @@ view("room", function (page) {
     function (err) {
       failing = failing || Date.now() / 1000;
       if (!hasRead) page.sayAt("roomNone", "");
-      page.sayAt(
-        "roomFailed",
-        "The meetings could not be read since " + page.whenText(failing) + ": " + err.message + "." +
-          (hasRead ? " What is shown was read before." : "")
-      );
+      page.sayAt("roomFailed", page.unreadText("The meetings", failing, err, hasRead));
     },
     page.askAgainMs
   );
@@ -169,12 +157,7 @@ view("room", function (page) {
         drawn.set(said, (spec === of && stood.get(said)) || make(item, spec, links));
       });
       var elements = Array.from(drawn.values());
-      stood.forEach(function (element) {
-        if (elements.indexOf(element) === -1) element.remove();
-      });
-      elements.forEach(function (element, n) {
-        if (list.children[n] !== element) list.insertBefore(element, list.children[n] || null);
-      });
+      page.arrange(list, elements);
       links.prune();
       of = spec;
       stood = drawn;
@@ -186,22 +169,12 @@ view("room", function (page) {
   var drawDecisions = rows("roomDecisions", decided);
   var drawTranscript = rows("roomTranscript", drawn);
 
-  // Whether the end of the last message drawn is in sight.
-  function isAtTheLast() {
-    var last = document.getElementById("roomTranscript").lastElementChild;
-    return !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
-  }
-
-  function goToTheLast() {
-    document.getElementById("roomTranscript").lastElementChild.scrollIntoView({ block: "end" });
-  }
-
   function draw(answer) {
     if (place.hidden) return; // it is asked for again once the room is shown
     failing = null;
     page.sayAt("roomFailed", "");
     // The slider went back while this was awaited, and what it shows then is asked for next.
-    var now = moment();
+    var now = page.moment();
     if (now !== null && (askedAt === null || askedAt > now)) return;
     hasRead = true;
     isPast = now !== null && askedAt === now;
@@ -213,7 +186,7 @@ view("room", function (page) {
               " A meeting held before turns were recorded is not listed."
       );
     }
-    var wasAtTheLast = isAtTheLast();
+    var wasAtTheLast = last.isThere();
     var asked = named();
     var meeting = asked.strays ? null : answer.meeting;
     var spec = meeting ? meeting.spec : "";
@@ -249,15 +222,15 @@ view("room", function (page) {
       if (message === found) message.setAttribute("aria-current", "true");
       else message.removeAttribute("aria-current");
     });
-    var last = entries.length ? entries[entries.length - 1].at : 0;
+    var end = entries.length ? entries[entries.length - 1].at : 0;
     var isSame = spec === upTo.spec;
-    var isMore = isSame && last > upTo.at;
+    var isMore = isSame && end > upTo.at;
     if (found && arriving) bringIntoView(found);
-    else if (isMore && wasAtTheLast) goToTheLast();
+    else if (isMore && wasAtTheLast) last.go();
     // A reader further up is told of what is new until they reach it, or step back to before it.
-    if (wasAtTheLast || !isSame || last < upTo.at) more.hidden = true;
+    if (wasAtTheLast || !isSame || end < upTo.at) more.hidden = true;
     else if (isMore) more.hidden = false;
-    upTo = { spec: spec, at: last };
+    upTo = { spec: spec, at: end };
     arriving = false;
     if (!asked.spec && !asked.strays) name(spec);
   }
@@ -414,13 +387,9 @@ view("room", function (page) {
   // A moment that differs from the one last asked for is asked for, one request at a time. The slider also
   // moves with each record while it is live, which the asking by itself sees.
   page.onMoved(function () {
-    if (moment() === askedAt) return;
+    if (page.moment() === askedAt) return;
     isPast = false;
     return room.askAfter();
   });
-  place.addEventListener("scroll", function () {
-    if (isAtTheLast()) more.hidden = true;
-  });
-  more.addEventListener("click", goToTheLast);
 });
     </script>

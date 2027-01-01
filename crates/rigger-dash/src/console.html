@@ -805,6 +805,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       position: function () {
         return { at: STATE.cursor, live: STATE.live };
       },
+      // The moment the slider is at, null while that is live (moment, below).
+      moment: moment,
       // What the address names within this view, `["u1", "implementer#0"]` for
       // `#/agents/u1/implementer#0`, however it was opened: joined by "/" again, the id it names. A
       // view changes it as a link does, by setting the address.
@@ -910,6 +912,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           },
         };
       },
+      // What a view that is read again by itself owes the reader of its list: each row that reads as it did
+      // stands (arrange, below), one at the last is kept there and one further up told of more (atTheLast,
+      // below), and a read that fails says since when and why (unreadText, below).
+      arrange: arrange,
+      atTheLast: atTheLast,
+      unreadText: unreadText,
       // A list as a table, and one cell of one (table and cell, below).
       table: table,
       cell: cell,
@@ -1008,6 +1016,60 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return table;
   }
 
+  // Make `elements`, in order, what stands in `list`. One that stood there already is not moved unless its
+  // order changed, so a reader loses no place, focus or selection in it.
+  function arrange(list, elements) {
+    Array.from(list.children).forEach(function (stood) {
+      if (elements.indexOf(stood) === -1) stood.remove();
+    });
+    elements.forEach(function (element, n) {
+      if (list.children[n] !== element) list.insertBefore(element, list.children[n] || null);
+    });
+  }
+
+  // THE READER OF A LIST THAT GROWS AT ITS END: `list`, which `place` scrolls, and the button `more`, which
+  // says that there is more below, goes to the last on a click, and is hidden once that is reached. `isThere`
+  // says whether the end of the last is in sight, and `go` brings it there. The last moves with nobody
+  // scrolling where `place` is made smaller, as by the status line once it has words, and where the page's
+  // fonts come after the first rows that use them: a reader who was there is then brought there again.
+  function atTheLast(place, list, more) {
+    var stays = false; // whether the reader came to the last and did not scroll up since
+    var top = 0; // how far down the reader was then, or has gone since
+    function isThere() {
+      var last = list.lastElementChild;
+      return !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
+    }
+    function go() {
+      list.lastElementChild.scrollIntoView({ block: "end" });
+      stays = true;
+      top = place.scrollTop;
+    }
+    place.addEventListener("scroll", function () {
+      if (isThere()) {
+        stays = true;
+        more.hidden = true;
+      } else if (place.scrollTop < top) {
+        stays = false;
+      }
+      top = place.scrollTop;
+    });
+    function keep() {
+      if (place.hidden) stays = false;
+      else if (stays && list.lastElementChild) go();
+    }
+    document.fonts.addEventListener("loadingdone", keep);
+    new ResizeObserver(keep).observe(place);
+    more.addEventListener("click", go);
+    return { isThere: isThere, go: go };
+  }
+
+  // That `what` could not be read since the moment `since`, in seconds, and why: `err`. Where `isRead`, what
+  // is shown stands from a read before.
+  function unreadText(what, since, err, isRead) {
+    return what + " could not be read since " + whenText(since) + ": " + err.message + "." +
+      (isRead ? " What is shown was read before." : "");
+  }
+
   // What is said after the count of a list cut to its first `shown` of `total`, "" for a whole one.
   function cutText(shown, total) {
     return shown === total ? "" : " The first " + shown + " of " + total + " are listed.";
@@ -1079,6 +1141,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       dateStyle: "medium",
       timeStyle: "short",
     });
+  }
+
+  // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in
+  // the address, which the slider then takes.
+  function moment() {
+    if (!STATE.loaded) return parseHash().at;
+    return STATE.live ? null : STATE.cursor;
   }
 
   // A saved copy holds no moments, so nothing moves it.

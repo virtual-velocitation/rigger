@@ -344,7 +344,11 @@ asking.
   open it. From an ask I get to its answer and back, and one that nobody answered, that was withdrawn or
   that a decision closed says so. One that was said in a spec's meeting leads to its place there. Each has
   an address I can keep. Where there are more than are shown, I am told how many lie on either side and can
-  go on to them.
+  go on to them. What is said while I read the newest appears by itself: at the last message I am kept there,
+  and further up I am not moved and am told that there is more. At an older message I opened by its address I
+  am left alone, and only the count of newer ones grows. An ask I can see changes as it is answered, withdrawn
+  or closed. When the record cannot be read, what I was reading stays, with since when and why. Stepped back to
+  a moment, the view shows what had been said by then and nothing later.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, what the piece cost, and what each agent put on record: what it was asked, what it
