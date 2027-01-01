@@ -2,24 +2,33 @@
 //! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review
 //! rosters, and the two kinds of meeting. A spec's (specs 229 and 232): the record of a seat's turn on
 //! the critique stream ([`turns`]), where the meeting stands on one text ([`meeting`]), and who is asked
-//! next and what a seat is handed or given ([`MeetingRecord`]). A piece's, of its reviewers and its
-//! builder (spec 234): who sits in it ([`PieceRoom`]) and, read from the run's record, who is asked
-//! next, whether it has settled and what a seat and the decider are given ([`PieceMeeting`]). Who is
-//! asked is one rule for both, the differences its inputs ([`OnText`]).
+//! next and what a seat is handed or given, the meetings there are and what the console's room shows of
+//! one, its decisions with the words each was made over and the orchestrators' messages among it
+//! ([`MeetingRecord`]), and those meetings as a room asked for again and again holds them
+//! ([`Meetings`]). A piece's, of its reviewers and its builder (spec 234): who sits in it
+//! ([`PieceRoom`]) and, read from the run's record, who is asked next, whether it has settled and what a
+//! seat and the decider are given ([`PieceMeeting`]). Who is asked is one rule for both, the differences
+//! its inputs ([`OnText`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use serde_json::Value;
+use serde::{Serialize, Serializer};
+use serde_json::{json, Value};
 
 use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
-use crate::contextgraph::{superseded, TYPE_REVIEW_FINDING};
-use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
+use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
+use crate::eventstore::{
+    record_id_of, Error as StoreError, Event, EventStore, Kept, Position, TypeSelection,
+};
 use crate::glob::glob_matches;
+use crate::labels::{Kind, Label};
 use crate::ledger;
+use crate::messages::{self, Message};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CHANGED, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS,
@@ -28,8 +37,9 @@ use crate::prompt_surface::{
     SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER,
     SEAT_SPEC, SEAT_TURN,
 };
-use crate::questions::{self, is_about, made_at_a_terminal, said, Asked};
+use crate::questions::{self, is_about, made_at_a_terminal, said, Asked, Choice};
 use crate::reply::unbroken;
+use crate::run::stamp::orchestrator_of;
 use crate::spawn::{
     attempt_of, has_ended_lenient, latest_results_lenient, recorded_lenient, requests,
     review_step_role, spawn_id, spawn_role, spawn_turn_id, turn_of, unit_of, Adjudication,
@@ -339,6 +349,13 @@ fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
         .any(|governed| is_one_spec(referenced_id(governed), spec, root))
 }
 
+/// The name ([`spec_name`]) of each spec the `DecisionMade` data `decision` governs as [`governs_spec`]
+/// tells it, among those of whatever else it governs, in the project at `root`.
+fn governed_specs<'a>(decision: &'a Value, root: &'a Path) -> impl Iterator<Item = String> + 'a {
+    let governed = string_entries(&decision["governs"]);
+    governed.map(|governed| spec_name(root, referenced_id(governed)))
+}
+
 /// The words of a turn of a seat that has nothing to say on what its meeting is about.
 const NOTHING_TO_ADD: &str = "Nothing to add.";
 
@@ -365,6 +382,16 @@ pub fn turn_spawn_id(hash: &str, seat: &str, attempt: u32) -> String {
     spawn_id(&critique_unit(hash), &role, attempt)
 }
 
+/// The hash of the text and the persona id of the seat the spawn `id` is a turn of, as [`turn_spawn_id`]
+/// names it, `None` where it is none.
+fn seat_turn_of(id: &str) -> Option<(&str, &str)> {
+    let seat = spawn_role(id).strip_prefix(SEAT_ROLE_PREFIX)?;
+    Some((critiqued_hash(id)?, seat))
+}
+
+/// The types of the records a turn is made of ([`turns`]): its request and its result.
+const TURN_RECORDS: &[&str] = &[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT];
+
 /// One turn of a meeting: the words of one seat on one text of a spec (spec 229), or on one attempt of
 /// a piece (spec 234).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,7 +408,8 @@ pub struct Turn {
 }
 
 /// What a turn says (spec 232), told apart by its words in [`Turn::kind`] alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnKind {
     /// Nothing of its seat's is open, whatever that seat said before.
     Nothing,
@@ -448,8 +476,7 @@ pub struct Turns {
 pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Turns {
     let spec = spec_name(root, spec);
     turns_in(critiques, |request| {
-        let hash = critiqued_hash(&request.id)?;
-        let seat = spawn_role(&request.id).strip_prefix(SEAT_ROLE_PREFIX)?;
+        let (hash, seat) = seat_turn_of(&request.id)?;
         let is_of_it = spec_name(root, &request.title) == spec;
         is_of_it.then(|| (seat.to_string(), hash.to_string()))
     })
@@ -927,7 +954,8 @@ fn listed(head: &str, rows: impl IntoIterator<Item = String>) -> String {
 }
 
 /// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
-/// and what a seat is handed.
+/// and what a seat is handed. One of those [`Meetings`] shows holds of each stream what is of
+/// its own spec, the orchestrators' messages about it among its decisions.
 pub struct MeetingRecord {
     /// Every request and result on the critique's own stream, in log order.
     critiques: Vec<Event>,
@@ -950,7 +978,7 @@ impl MeetingRecord {
         spec: &str,
         root: &Path,
     ) -> Result<Self, StoreError> {
-        let spawns = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT]);
+        let spawns = TypeSelection::Only(TURN_RECORDS);
         let critiques = critiques.read_stream_typed(crate::run::STREAM, 0, spawns)?;
         let decisions = questions::read_log(project, crate::run::STREAM)?;
         Ok(Self {
@@ -1016,8 +1044,22 @@ impl MeetingRecord {
     /// The author's last decision: one a terminal recorded that governs the spec
     /// ([`terminal_ruling`]), `None` where there is none.
     pub fn last_ruling(&self) -> Option<&Event> {
-        let governs = |event: &&Event| terminal_ruling(event, &self.spec, &self.root).is_some();
-        self.decisions.iter().rfind(governs)
+        self.rulings().next_back().map(|(event, _)| event)
+    }
+
+    /// WHAT THE MEETING HEARS OF ITS AUTHOR, in log order, each record beside its data: every decision a
+    /// terminal recorded that governs the spec ([`terminal_ruling`]). With [`Self::asked_about_it`] it is
+    /// all that a seat is told ([`Self::rows`]) and the room shows ([`Self::transcript`]) beside the turns
+    /// and the messages.
+    fn rulings(&self) -> impl DoubleEndedIterator<Item = (&Event, Value)> {
+        let ruling = |event| Some((event, terminal_ruling(event, &self.spec, &self.root)?));
+        self.decisions.iter().filter_map(ruling)
+    }
+
+    /// What it hears of questions: each asked about the spec ([`is_about`]), with its answers.
+    fn asked_about_it(&self) -> impl Iterator<Item = &Asked> {
+        let is_about_it = |asked: &&Asked| is_about(asked, &self.spec, &self.root);
+        self.asked.iter().filter(is_about_it)
     }
 
     /// Whether the next turn of `seat`, one of `seats`, on the text of `hash` is a cold read
@@ -1050,7 +1092,6 @@ impl MeetingRecord {
     /// whatever has superseded it, and every question asked about it, where it was first asked, with
     /// the answer that stands.
     fn rows(&self, seat: &str) -> Vec<Row> {
-        let (spec, root) = (&self.spec, &self.root);
         let mut rows: Vec<Row> = Vec::new();
         rows.extend(self.turns.said.iter().map(|turn| {
             let words = indented(&turn.words);
@@ -1063,25 +1104,17 @@ impl MeetingRecord {
             Row::at(turn.recorded, RowOf::Turn { own }, fill(SEAT_TURN, &slots))
         }));
         let requests = self.standing_requests();
-        rows.extend(self.decisions.iter().filter_map(|event| {
-            let ruling = terminal_ruling(event, spec, root)?.to_string();
+        rows.extend(self.rulings().map(|(event, ruling)| {
+            let ruling = ruling.to_string();
             let stands = requests.iter().any(|(at, _)| *at == event.position);
             let (of, told) = if stands {
                 (RowOf::Request, SEAT_REQUEST)
             } else {
                 (RowOf::Other, SEAT_DECISION)
             };
-            Some(Row::at(
-                event.position,
-                of,
-                fill(told, &[("ruling", &ruling)]),
-            ))
+            Row::at(event.position, of, fill(told, &[("ruling", &ruling)]))
         }));
-        let about_it = self
-            .asked
-            .iter()
-            .filter(|asked| is_about(asked, spec, root));
-        rows.extend(about_it.map(|asked| {
+        rows.extend(self.asked_about_it().map(|asked| {
             let stated = asked.stated.iter().map(|stated| stated.position);
             let answered = asked.answers.iter().map(|answer| answer.position);
             Row {
@@ -1431,6 +1464,702 @@ impl PieceMeeting<'_> {
 /// meeting of them name them.
 const ROOM_WORDS: [(&str, &str); 2] = [("nothing", NOTHING_TO_ADD), ("decider", FOR_THE_DECIDER)];
 
+/// One thing the room shows of a spec's meeting (spec 236): where and when its record was made, and by
+/// whom, a turn's seat among them, `None` where nothing says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub at: Position,
+    pub when: SystemTime,
+    pub by: Option<String>,
+    pub of: EntryOf,
+}
+
+/// What an [`Entry`] is: a message of the meeting, or a mark between them, [`EntryOf::TextChanged`] and
+/// [`EntryOf::Ended`], which nobody recorded as one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryOf {
+    /// A seat's turn, its words whole.
+    Turn {
+        says: TurnKind,
+        words: String,
+        /// The hash of its text, where the meeting was on another by the time it was recorded.
+        earlier_text: Option<String>,
+        /// Whether it was asked for before an end of the meeting and recorded after it.
+        after_the_end: bool,
+    },
+    /// The session of a seat's turn ended with none, and `why`.
+    Lost { why: String },
+    /// A seat was asked for a turn, and no answer is recorded yet.
+    Asked,
+    /// A decision of the author's; `request` holds the words of one that is a request, `answers`
+    /// what it answers where it is an answer too, `closes` whether the meeting ended by it, and `open`
+    /// the last words that held the text open when it was made, in seat order.
+    Decision {
+        id: String,
+        summary: String,
+        request: Option<String>,
+        answers: Option<Answered>,
+        closes: bool,
+        open: Vec<OpenWord>,
+    },
+    /// An answer, `open` as a decision's, and empty for one that is not known, which decides nothing.
+    Answer {
+        id: String,
+        answers: Answered,
+        open: Vec<OpenWord>,
+    },
+    /// What an orchestrator said to the others about the spec, `reply_to` the id of the message it
+    /// answers. No seat was given it.
+    Message {
+        id: String,
+        text: String,
+        reply_to: Option<String>,
+    },
+    /// A question about the spec, as this record states it.
+    Question {
+        id: String,
+        summary: String,
+        quote: String,
+        #[serde(serialize_with = "each_choice")]
+        choices: Vec<Choice>,
+        recommends: String,
+    },
+    /// From here turns were asked for on another text, both named by their hashes.
+    TextChanged { from: String, to: String },
+    /// The meeting ended here: its text was settled, or closed by its author while the seats `owed`
+    /// owed a turn.
+    Ended { owed: Option<Vec<String>> },
+}
+
+impl EntryOf {
+    /// Whether it is in the list of what was decided: a decision, a request and a close among them, or an
+    /// answer that settles its question.
+    pub fn decides(&self) -> bool {
+        match self {
+            EntryOf::Decision { .. } => true,
+            EntryOf::Answer { answers, .. } => answers.settles,
+            _ => false,
+        }
+    }
+}
+
+/// The last word of `seat` when a decision was made, where it held the text open then: `at` is the place
+/// of its turn. The record does not say that the decision answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenWord {
+    pub at: Position,
+    pub seat: String,
+}
+
+/// Serializes `choices`, each with what it leads to.
+fn each_choice<S: Serializer>(choices: &[Choice], to: S) -> Result<S::Ok, S::Error> {
+    let told = |c: &Choice| json!({"choice": c.choice, "leads_to": c.leads_to});
+    to.collect_seq(choices.iter().map(told))
+}
+
+/// What an answer says to the question whose id is `question`, `None` where it says that it is not
+/// known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Answered {
+    pub question: String,
+    pub says: Option<String>,
+    /// Whether it settles the question ([`questions::Answer::settles`]).
+    #[serde(skip)]
+    settles: bool,
+}
+
+/// The persona id of the seat the spawn `id` is a turn of ([`seat_turn_of`]), `None` where it is none.
+fn seat_of(id: &str) -> Option<&str> {
+    seat_turn_of(id).map(|(_, seat)| seat)
+}
+
+/// Who recorded `event` ([`questions::recorded_by`]), else the orchestrator whose terminal it was made at.
+fn recorder_of(event: &Event) -> Option<String> {
+    let body: Option<Value> = event.decode();
+    let named = body.and_then(|body| said(&body, "by"));
+    let by = questions::recorded_by(event, named.as_deref()).map(str::to_string);
+    by.or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))
+}
+
+/// Whether `message` is an orchestrator's own words, and none of an agent's, rigger's or the owner's.
+fn is_own_words(message: &Message) -> bool {
+    message.is_an_orchestrators() && !message.is_the_owners()
+}
+
+/// Whether `message` is one the room shows of the meeting on `spec` when it was sent in mid meeting: an
+/// orchestrator's own words, whose labels name the spec by its number or its file, or which answer one of
+/// `shown`, the ids of those shown before it.
+fn is_of_the_room(message: &Message, spec: &str, shown: &BTreeSet<String>) -> bool {
+    let by_file = Label::new(Kind::File, spec);
+    let mut names = Label::of_spec(spec).into_iter().chain([by_file]);
+    let answers = message.act.answers();
+    is_own_words(message)
+        && (names.any(|name| message.about.contains(&name))
+            || answers.is_some_and(|ask| shown.contains(ask)))
+}
+
+/// A stretch of a meeting held on one text with the same seats: the first request `start` of it, and where
+/// and how its text ended ([`MeetingRecord::end_of`]), `None` while it is open.
+struct Span<'a> {
+    start: &'a Start,
+    end: Option<(Position, Meeting)>,
+}
+
+/// The one of `spans` a record made at `at` was made in, `None` where the meeting was not in progress then:
+/// before its first request, or after the end of the text a turn had last been asked on. The record an end
+/// was made by is still in it.
+fn in_progress<'a, 'b>(spans: &'b [Span<'a>], at: Position) -> Option<&'b Span<'a>> {
+    let last = spans.iter().rfind(|span| span.start.at < at);
+    last.filter(|span| span.end.as_ref().is_none_or(|(end, _)| at <= *end))
+}
+
+/// THE ROOM'S READING (spec 236) of what a seat is handed: the meetings there are, and one of them whole.
+impl MeetingRecord {
+    /// Every meeting on record, by its spec's place in the project at `root`, whichever clone's call held
+    /// it and however a request spells the path: one for each spec a turn was asked on. `critiques` holds
+    /// every request and result of the critique's own stream and `log` every decision of the project's
+    /// record, each in log order; a record holds of them the requests and results on its spec's texts, the
+    /// decisions and questions its meeting hears, and the messages the room may show of it
+    /// ([`is_of_the_room`]), whenever each was sent.
+    fn each(critiques: &[Event], log: &[Event], root: &Path) -> Vec<Self> {
+        let asked = questions::asked(log);
+
+        // The specs met on each text, which is one critique run whatever path holds it.
+        let mut met: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for event in critiques.iter().filter(|e| e.type_ == TYPE_SPAWN_REQUESTED) {
+            let Ok(request) = SpawnRequest::from_event(event) else {
+                continue;
+            };
+            if let (Some(_), Some(text)) = (seat_of(&request.id), unit_of(&request.id)) {
+                let specs = met.entry(text.to_string()).or_default();
+                specs.insert(spec_name(root, &request.title));
+            }
+        }
+        let mut meetings: BTreeMap<String, Self> = BTreeMap::new();
+        for spec in met.values().flatten() {
+            let of_it = |stated: &questions::Stated| is_one_spec(&stated.spec, spec, root);
+            let about_it = asked.iter().filter(|asked| asked.stated.iter().any(of_it));
+            let record = || Self {
+                critiques: Vec::new(),
+                turns: turns(&[], spec, root),
+                decisions: Vec::new(),
+                asked: about_it.cloned().collect(),
+                spec: spec.clone(),
+                root: root.to_path_buf(),
+            };
+            meetings.entry(spec.clone()).or_insert_with(record);
+        }
+
+        for event in critiques {
+            let spawn = record_id_of(&event.data);
+            let on = spawn.and_then(|spawn| met.get(unit_of(&spawn)?));
+            for spec in on.into_iter().flatten() {
+                let meeting = meetings.get_mut(spec).expect("each spec met has a record");
+                meeting.critiques.push(event.clone());
+            }
+        }
+        let mut hearing: BTreeMap<Position, Vec<String>> = BTreeMap::new();
+        for (spec, meeting) in &meetings {
+            for asked in &meeting.asked {
+                let stated = asked.stated.iter().map(|stated| stated.position);
+                let answered = asked.answers.iter().map(|answer| answer.position);
+                for at in stated.chain(answered) {
+                    hearing.entry(at).or_default().push(spec.clone());
+                }
+            }
+        }
+        let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for event in log {
+            // A message governs nothing and asks nothing.
+            if let Some(message) = messages::message(event) {
+                for (spec, meeting) in &mut meetings {
+                    let shown = messages.entry(spec.clone()).or_default();
+                    if is_of_the_room(&message, spec, shown) {
+                        shown.insert(message.id.clone());
+                        meeting.decisions.push(event.clone());
+                    }
+                }
+                continue;
+            }
+            let ruling = made_at_a_terminal(event);
+            let governed = ruling
+                .iter()
+                .flat_map(|ruling| governed_specs(ruling, root));
+            let asked = hearing.remove(&event.position).into_iter().flatten();
+            for spec in governed.chain(asked).collect::<BTreeSet<_>>() {
+                if let Some(meeting) = meetings.get_mut(&spec) {
+                    meeting.decisions.push(event.clone());
+                }
+            }
+        }
+        let read = meetings.into_values().map(|mut meeting| {
+            meeting.turns = turns(&meeting.critiques, &meeting.spec, root);
+            meeting
+        });
+        read.collect()
+    }
+
+    /// The record as it stood once what was recorded at `at` was: what of it was recorded by then.
+    fn by(&self, at: Position) -> Self {
+        let by_then = |events: &[Event]| -> Vec<Event> {
+            let by_then = events.iter().filter(|event| event.position <= at);
+            by_then.cloned().collect()
+        };
+        let (critiques, decisions) = (by_then(&self.critiques), by_then(&self.decisions));
+        Self {
+            turns: turns(&critiques, &self.spec, &self.root),
+            asked: questions::asked(&decisions),
+            critiques,
+            decisions,
+            spec: self.spec.clone(),
+            root: self.root.clone(),
+        }
+    }
+
+    /// Where the meeting stands ([`Self::stands`]): on the last text a turn was asked on, with the seats
+    /// that request names, whichever the workflow names now. `None` where no turn was ever asked for.
+    pub fn standing(&self) -> Option<Meeting> {
+        let last = self.turns.started.last()?;
+        Some(self.stands(&self.seats_at(last), &last.hash))
+    }
+
+    /// The seats the meeting was held with when `start` was requested; one that names none was held
+    /// with the seat it is for.
+    fn seats_at(&self, start: &Start) -> Vec<String> {
+        if !start.seats.is_empty() {
+            return start.seats.clone();
+        }
+        let request = self.critiques.iter().find(|e| e.position == start.at);
+        let id = request.and_then(|event| record_id_of(&event.data));
+        id.iter()
+            .filter_map(|id| seat_of(id))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// THE MOMENT THE TEXT OF `start` ENDED, held with the seats that request names, and how; `None`
+    /// while it is open. [`meeting`] decides: it is asked of the record as it stood at each turn and each
+    /// decision, the moments that can end a text, and since nothing recorded later undoes an end, the
+    /// first of them it names one at is that moment.
+    fn end_of(&self, start: &Start) -> Option<(Position, Meeting)> {
+        let seats = self.seats_at(start);
+        let stood = |until: Position| {
+            let mut turns = self.turns.clone();
+            turns.said.retain(|turn| turn.recorded <= until);
+            let by_then = self
+                .decisions
+                .iter()
+                .filter(|event| event.position <= until);
+            let decisions: Vec<Event> = by_then.cloned().collect();
+            let (spec, root) = (&self.spec, &self.root);
+            meeting(
+                &seats,
+                &turns,
+                &decisions,
+                &self.asked,
+                spec,
+                root,
+                &start.hash,
+            )
+        };
+        let on_it = self
+            .turns
+            .said
+            .iter()
+            .filter(|turn| turn.hash == start.hash);
+        let decided = self.decisions.iter().map(|event| event.position);
+        let mut moments: Vec<Position> = on_it.map(|turn| turn.recorded).chain(decided).collect();
+        moments.sort_unstable();
+        let ended = moments.partition_point(|at| stood(*at).is_owing());
+        moments.get(ended).map(|at| (*at, stood(*at)))
+    }
+
+    /// The meeting's spans, in order. A turn asked for on another text or with other seats begins one, and
+    /// so opens again a meeting that had ended.
+    fn spans(&self) -> Vec<Span<'_>> {
+        let held_as_one =
+            |one: &Start, next: &Start| one.hash == next.hash && one.seats == next.seats;
+        let held = self.turns.started.chunk_by(held_as_one);
+        held.map(|held| Span {
+            start: &held[0],
+            end: self.end_of(&held[0]),
+        })
+        .collect()
+    }
+
+    /// The last words that held the text open when the record at `at` was made, in seat order: those of the
+    /// text the meeting was held on then ([`in_progress`]).
+    fn open_at(&self, spans: &[Span], at: Position) -> Vec<OpenWord> {
+        let Some(Span { start, .. }) = in_progress(spans, at) else {
+            return Vec::new();
+        };
+        let seats = self.seats_at(start);
+        let on = self.on_text(&seats, &start.hash);
+        let last = seats.iter().filter_map(|seat| on.last_turn(seat, at));
+        let open = last.filter(|turn| turn.kind() != TurnKind::Nothing);
+        open.map(|turn| OpenWord {
+            at: turn.recorded,
+            seat: turn.seat.clone(),
+        })
+        .collect()
+    }
+
+    /// WHAT THE ROOM SHOWS OF THE MEETING, in the order it was recorded: every turn on any text of the
+    /// spec, each session lost in mid turn, and every request, other decision, question and answer a seat
+    /// is handed ([`Self::rows`]), each where it was recorded; between them where the text changed and
+    /// where the meeting ended; and each orchestrator's message about the spec sent while the meeting was
+    /// in progress ([`Self::messages`]), which no seat was given. While it is open, a seat whose last
+    /// request has no result stands where it was asked; a request a later one of its seat's replaced is not
+    /// shown. A record made after the end that is no turn is not of the meeting, unless a turn was asked for
+    /// later. Nothing where no turn was ever asked for.
+    pub fn transcript(&self) -> Vec<Entry> {
+        let Some(last) = self.turns.started.last() else {
+            return Vec::new();
+        };
+        let events = self.critiques.iter().chain(&self.decisions);
+        let events: BTreeMap<Position, &Event> = events.map(|e| (e.position, e)).collect();
+        let entry = |at: Position, by: Option<String>, of: EntryOf| Entry {
+            at,
+            when: events[&at].recorded_at,
+            by,
+            of,
+        };
+        let spans = self.spans();
+        // An end reached once a turn was asked for in the next span ended nothing.
+        let next = spans.iter().skip(1).map(|span| span.start.at);
+        let next = next.map(Some).chain([None]);
+        let ends = spans.iter().zip(next).filter_map(|(span, next)| {
+            let end = span.end.clone();
+            end.filter(|(at, _)| next.is_none_or(|next| *at < next))
+        });
+        let ends: Vec<(Position, Meeting)> = ends.collect();
+        let end = spans.last().and_then(|span| span.end.as_ref());
+        let end = end.map(|(at, _)| *at);
+        let is_heard = |at: Position| end.is_none_or(|end| at <= end) || at < last.at;
+
+        let mut shown: Vec<Entry> = Vec::new();
+        for pair in self.turns.started.windows(2) {
+            let [from, to] = [&pair[0], &pair[1]].map(|start| start.hash.clone());
+            if from != to {
+                shown.push(entry(pair[1].at, None, EntryOf::TextChanged { from, to }));
+            }
+        }
+        shown.extend(self.turns.said.iter().map(|turn| {
+            let mut started = self.turns.started.iter();
+            let on = started.rfind(|start| start.at < turn.recorded);
+            let is_earlier = on.is_some_and(|start| start.hash != turn.hash);
+            let is_late = |end: &(Position, Meeting)| turn.started < end.0 && end.0 < turn.recorded;
+            let of = EntryOf::Turn {
+                says: turn.kind(),
+                words: turn.words.clone(),
+                earlier_text: is_earlier.then(|| turn.hash.clone()),
+                after_the_end: ends.iter().any(is_late),
+            };
+            entry(turn.recorded, Some(turn.seat.clone()), of)
+        }));
+        shown.extend(self.without_words(end.is_none(), &events, is_heard, entry));
+        let heard = self.heard_of_the_author_and_questions(&spans, &ends);
+        let heard = heard
+            .into_iter()
+            .filter(|(event, _)| is_heard(event.position))
+            .chain(self.messages(&spans));
+        shown.extend(heard.map(|(event, of)| entry(event.position, recorder_of(event), of)));
+        shown.extend(ends.into_iter().map(|(at, stands)| {
+            let owed = match stands {
+                Meeting::Closed { owed } => Some(owed),
+                Meeting::Settled | Meeting::Owing { .. } => None,
+            };
+            entry(at, None, EntryOf::Ended { owed })
+        }));
+        // An end stands after the record that made it, and a change of text before what was asked there.
+        shown.sort_by_key(|entry| {
+            let rank = match entry.of {
+                EntryOf::TextChanged { .. } => 0,
+                EntryOf::Ended { .. } => 2,
+                _ => 1,
+            };
+            (entry.at, rank)
+        });
+        shown
+    }
+
+    /// The requests of turns that came to no words: each session lost that `is_heard`, and, where the
+    /// meeting `is_open`, each of its seats whose last request has no result. `entry` makes one, of
+    /// `events` by their places.
+    fn without_words(
+        &self,
+        is_open: bool,
+        events: &BTreeMap<Position, &Event>,
+        is_heard: impl Fn(Position) -> bool,
+        entry: impl Fn(Position, Option<String>, EntryOf) -> Entry,
+    ) -> Vec<Entry> {
+        let started = self.turns.started.iter();
+        let requested = started.filter_map(|start| {
+            let id = record_id_of(&events[&start.at].data)?;
+            Some((id, start.at))
+        });
+        let requested: Vec<(String, Position)> = requested.collect();
+        let mut answered: BTreeSet<String> = BTreeSet::new();
+        let mut shown = Vec::new();
+        for event in self
+            .critiques
+            .iter()
+            .filter(|e| e.type_ == TYPE_SPAWN_RESULT)
+        {
+            let Ok(result) = SpawnResult::from_event(event) else {
+                continue;
+            };
+            let is_its_own =
+                |(id, at): &(String, Position)| *id == result.id && *at < event.position;
+            if !requested.iter().any(is_its_own) {
+                continue;
+            }
+            let id = result.id.clone();
+            if let Err(why) = result.words() {
+                let seat = seat_of(&id).map(str::to_string);
+                let lost = entry(event.position, seat, EntryOf::Lost { why });
+                shown.extend(Some(lost).filter(|_| is_heard(event.position)));
+            }
+            answered.insert(id);
+        }
+        let last = self.turns.started.last().filter(|_| is_open);
+        for seat in last.into_iter().flat_map(|last| self.seats_at(last)) {
+            let of_it = |(id, _): &&(String, Position)| seat_of(id) == Some(&*seat);
+            if let Some((id, at)) = requested.iter().rfind(of_it) {
+                let asked = entry(*at, Some(seat.clone()), EntryOf::Asked);
+                shown.extend(Some(asked).filter(|_| !answered.contains(id)));
+            }
+        }
+        shown
+    }
+
+    /// Each record of the author's and of the questions about the spec that a seat is told of
+    /// ([`Self::rows`]), as the room shows it: each of [`Self::rulings`], each statement of a question
+    /// about it ([`Self::asked_about_it`]) as that record states it, and each answer to one. A record that
+    /// is two of them is shown once. `spans` say which last words were open when each was made
+    /// ([`Self::open_at`]), and `ends` which of them closed the meeting.
+    fn heard_of_the_author_and_questions(
+        &self,
+        spans: &[Span],
+        ends: &[(Position, Meeting)],
+    ) -> Vec<(&Event, EntryOf)> {
+        let (spec, root) = (&self.spec, &self.root);
+        let mut stated: BTreeSet<Position> = BTreeSet::new();
+        let mut answers: BTreeMap<Position, (&str, Answered)> = BTreeMap::new();
+        for asked in self.asked_about_it() {
+            let of_it = asked
+                .stated
+                .iter()
+                .filter(|stated| is_one_spec(&stated.spec, spec, root));
+            stated.extend(of_it.map(|stated| stated.position));
+            answers.extend(asked.answers.iter().map(|answer| {
+                let answered = Answered {
+                    question: asked.id.clone(),
+                    says: answer.says.clone(),
+                    settles: answer.settles(),
+                };
+                (answer.position, (&*answer.id, answered))
+            }));
+        }
+        let mut rulings: BTreeMap<Position, Value> = (self.rulings())
+            .map(|(event, ruling)| (event.position, ruling))
+            .collect();
+        let shown = self.decisions.iter().filter_map(|event| {
+            if stated.contains(&event.position) {
+                let asked = questions::asked(std::slice::from_ref(event)).pop()?;
+                let question = asked.question;
+                let of = EntryOf::Question {
+                    id: asked.id,
+                    summary: asked.summary,
+                    quote: question.quote,
+                    choices: question.choices,
+                    recommends: question.recommends,
+                };
+                return Some((event, of));
+            }
+            let answer = answers.remove(&event.position);
+            let Some(ruling) = rulings.remove(&event.position) else {
+                let (id, answers) = answer?;
+                let of = EntryOf::Answer {
+                    id: id.to_string(),
+                    open: if answers.settles {
+                        self.open_at(spans, event.position)
+                    } else {
+                        Vec::new()
+                    },
+                    answers,
+                };
+                return Some((event, of));
+            };
+            let of = EntryOf::Decision {
+                id: said(&ruling, "id").unwrap_or_default(),
+                summary: said(&ruling, "summary").unwrap_or_default(),
+                request: said(&ruling, "request"),
+                answers: answer.map(|(_, answers)| answers),
+                closes: ends.iter().any(|(at, _)| *at == event.position),
+                open: self.open_at(spans, event.position),
+            };
+            Some((event, of))
+        });
+        shown.collect()
+    }
+
+    /// Each message the room shows of the meeting ([`is_of_the_room`]), sent while it was in progress by its
+    /// `spans` ([`in_progress`]).
+    fn messages(&self, spans: &[Span]) -> Vec<(&Event, EntryOf)> {
+        let mut shown = BTreeSet::new();
+        let in_mid_meeting = self
+            .decisions
+            .iter()
+            .filter(|event| in_progress(spans, event.position).is_some());
+        let said = in_mid_meeting.filter_map(|event| {
+            let message = messages::message(event)?;
+            if !is_of_the_room(&message, &self.spec, &shown) {
+                return None;
+            }
+            shown.insert(message.id.clone());
+            let of = EntryOf::Message {
+                reply_to: message.act.answers().map(str::to_string),
+                id: message.id,
+                text: message.text,
+            };
+            Some((event, of))
+        });
+        said.collect()
+    }
+}
+
+/// A meeting as the room shows it: where it stands ([`MeetingRecord::standing`]) and its `entries`
+/// ([`MeetingRecord::transcript`]), never none, since a turn was asked for.
+pub struct MeetingShown {
+    record: MeetingRecord,
+    pub stands: Meeting,
+    pub entries: Vec<Entry>,
+}
+
+impl MeetingShown {
+    /// The meeting of `record`, `None` where no turn was ever asked for.
+    fn of(record: MeetingRecord) -> Option<Self> {
+        Some(MeetingShown {
+            stands: record.standing()?,
+            entries: record.transcript(),
+            record,
+        })
+    }
+
+    /// The spec whose meeting this is, by its place in the project.
+    pub fn spec(&self) -> &str {
+        &self.record.spec
+    }
+
+    /// Whether `event`, a decision recorded since the meeting was read, changes what is shown of it: one
+    /// the meeting hears, or a message the room shows of it, while it is open, and whenever it comes a
+    /// question of its own stated again, which may now be about another spec. Until a turn is asked for,
+    /// which reads the meeting again, nothing else recorded after its end is of it.
+    fn is_changed_by(&self, event: &Event) -> bool {
+        let MeetingRecord {
+            asked, spec, root, ..
+        } = &self.record;
+        let question = questions::question_on(event);
+        let (is_its_own, states) = question.map_or((false, None), |(id, states)| {
+            (asked.iter().any(|asked| asked.id == id), states)
+        });
+        if is_its_own && states.is_some() {
+            return true;
+        }
+        if !self.stands.is_owing() {
+            return false;
+        }
+        if let Some(message) = messages::message(event) {
+            let said = self.entries.iter().filter_map(|entry| match &entry.of {
+                EntryOf::Message { id, .. } => Some(id.clone()),
+                _ => None,
+            });
+            return is_of_the_room(&message, spec, &said.collect());
+        }
+        is_its_own
+            || states.is_some_and(|about| is_one_spec(&about, spec, root))
+            || terminal_ruling(event, spec, root).is_some()
+    }
+}
+
+/// Whether `event`, a request or a result of the critique's stream, is of a seat's turn.
+fn is_of_a_turn(event: &Event) -> bool {
+    record_id_of(&event.data).is_some_and(|id| seat_of(&id).is_some())
+}
+
+/// Whether `event`, a decision, is one the room may show of a meeting, on whichever spec and begun
+/// whenever: an orchestrator's own message, a question or an answer, or one a terminal made that governs
+/// something.
+fn may_be_heard(event: &Event) -> bool {
+    if let Some(message) = messages::message(event) {
+        return is_own_words(&message);
+    }
+    let governs = |ruling: Value| string_entries(&ruling["governs"]).next().is_some();
+    questions::question_on(event).is_some() || made_at_a_terminal(event).is_some_and(governs)
+}
+
+/// THE MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 236): what was read of the two streams they are
+/// on, kept between one asking and the next, and each meeting as it was last read from that.
+pub struct Meetings {
+    /// Every request and result of a turn on the critique's own stream ([`is_of_a_turn`]).
+    critiques: Kept,
+    /// Every decision of the project's record a meeting may hear ([`may_be_heard`]): no record of another
+    /// type, since the room shows nothing of what a claim holds.
+    decisions: Kept,
+    /// How many of each `shown` was read from.
+    read_from: (usize, usize),
+    shown: Vec<MeetingShown>,
+}
+
+impl Default for Meetings {
+    /// None read yet.
+    fn default() -> Self {
+        let (stream, decisions) = (crate::run::STREAM, &[TYPE_DECISION_MADE]);
+        Meetings {
+            critiques: Kept::new(stream, TURN_RECORDS, is_of_a_turn),
+            decisions: Kept::new(stream, decisions, may_be_heard),
+            read_from: (0, 0),
+            shown: Vec::new(),
+        }
+    }
+}
+
+impl Meetings {
+    /// Every meeting on a spec of the project at `root` as the record stands now: `critiques` is the
+    /// critique's own store, read first, and `project` the project's, as [`MeetingRecord::read`] takes them.
+    /// Only what was recorded since the last asking is read, and the meetings are read again from what is
+    /// kept only where that holds a turn, or a decision that changes what one shows
+    /// ([`MeetingShown::is_changed_by`]). One that fails leaves what was shown, and the next shows what it
+    /// missed.
+    pub fn read(
+        &mut self,
+        critiques: &dyn EventStore,
+        project: &dyn EventStore,
+        root: &Path,
+    ) -> Result<&[MeetingShown], StoreError> {
+        self.critiques.read(critiques)?;
+        self.decisions.read(project)?;
+        let (spawns, log) = (self.critiques.events(), self.decisions.events());
+        let (spawns_then, log_then) = self.read_from;
+        let is_changed = |event: &Event| self.shown.iter().any(|one| one.is_changed_by(event));
+        if spawns.len() > spawns_then || log[log_then..].iter().any(is_changed) {
+            let each = MeetingRecord::each(spawns, log, root).into_iter();
+            self.shown = each.filter_map(MeetingShown::of).collect();
+        }
+        self.read_from = (spawns.len(), log.len());
+        Ok(&self.shown)
+    }
+
+    /// The meetings last read, as they stood once what was recorded at `at` was: those begun by then, and of
+    /// each nothing later.
+    pub fn at(&self, at: Position) -> Vec<MeetingShown> {
+        let by_then = self.shown.iter().map(|one| one.record.by(at));
+        by_then.filter_map(MeetingShown::of).collect()
+    }
+}
+
 /// One upheld review finding a workflow's check-in stage fixes, once its gates have run on the merged
 /// tree (spec 310): the finding's id, the locations it is about (a path, or a path and line) and its
 /// text.
@@ -1493,7 +2222,11 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
-    use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
+    use crate::event_fixtures::{
+        at, ev_at, ev_value, CountedRead, HandBuiltLog, ReadCountingStore,
+    };
+    use crate::messages::{tests::said_by, Act, Agent, Passed};
+    use crate::run::live::Piece;
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -4149,5 +4882,926 @@ mod tests {
             .filter(|t| !CRITIC_DENIED_TOOLS.contains(t))
             .collect();
         assert_eq!(allowed, Vec::<&str>::new());
+    }
+
+    /// One entry of a meeting's transcript as a line: its place, who recorded it, what it is, its
+    /// words, and what is said beside them.
+    fn as_a_line(entry: &Entry) -> String {
+        let by = entry.by.as_deref().unwrap_or("?");
+        let answering = |answered: &Answered| {
+            let says = answered.says.as_deref().unwrap_or("not known");
+            format!("to {}: {says}", answered.question)
+        };
+        let told = match &entry.of {
+            EntryOf::Turn {
+                says,
+                words,
+                earlier_text,
+                after_the_end,
+            } => {
+                let earlier = earlier_text.as_ref();
+                let on = earlier.map_or(String::new(), |hash| format!(" [on {hash}]"));
+                let late = if *after_the_end {
+                    " [after the end]"
+                } else {
+                    ""
+                };
+                format!("{by} {says:?}: {}{on}{late}", words.trim())
+            }
+            EntryOf::Lost { why } => format!("{by} lost: {why}"),
+            EntryOf::Asked => format!("{by} asked, no answer yet"),
+            EntryOf::Decision {
+                id,
+                summary,
+                request,
+                answers,
+                ..
+            } => {
+                let request = request.as_ref().map(|words| format!(" asks {words}"));
+                let answers = answers
+                    .as_ref()
+                    .map(|to| format!(" answers {}", answering(to)));
+                let more = [request, answers].map(Option::unwrap_or_default).concat();
+                format!("{by} decision {id}: {summary}{more}")
+            }
+            EntryOf::Answer { id, answers, .. } => {
+                format!("{by} answer {id} {}", answering(answers))
+            }
+            EntryOf::Message { text, reply_to, .. } => match reply_to {
+                Some(ask) => format!("{by} says {text}, answering {ask}"),
+                None => format!("{by} says {text}"),
+            },
+            EntryOf::Question {
+                id,
+                summary,
+                quote,
+                choices,
+                recommends,
+            } => {
+                let choices = choices
+                    .iter()
+                    .map(|c| format!("{} -> {}", c.choice, c.leads_to));
+                let choices: Vec<String> = choices.collect();
+                let choices = choices.join("; ");
+                format!("{by} question {id}: {summary} | {quote} | {choices} | {recommends}")
+            }
+            EntryOf::TextChanged { from, to } => format!("text {from} -> {to}"),
+            EntryOf::Ended { owed: None } => "settled".to_string(),
+            EntryOf::Ended { owed: Some(owed) } => format!("closed, owed by {owed:?}"),
+        };
+        format!("{} {told}", entry.at)
+    }
+
+    /// WHAT THE ROOM SHOWS OF A MEETING (spec 236), read whole from its record, and where the meeting
+    /// stands: every turn in the order recorded, told apart by what it says; a session that was lost,
+    /// with why; the author's requests and decisions, the questions about the spec and their answers;
+    /// where the text changed and where the meeting ended; and, while it is open, each seat whose last
+    /// request came to nothing yet.
+    #[test]
+    fn a_meetings_transcript_holds_all_the_meeting_heard_in_order_and_where_it_ended() {
+        const TWO: &[&str] = &["critic", "builder"];
+        let id = |seat, n| turn_spawn_id(HASH, seat, n);
+        let turn = |seat, words| turn_on(HASH, TWO, seat, words);
+        let start = |seat, n| vec![starting(&id(seat, n), SPEC, TWO)];
+        let said = |seat, n, words| vec![saying(&id(seat, n), words)];
+        let on_the_other = |seat, words| turn_on(OTHER_TEXT, TWO, seat, words);
+        let lost = |seat, n| {
+            let failed = SpawnResult::failed(id(seat, n), "the session ended");
+            vec![failed.to_event().unwrap()]
+        };
+        let asks = |of| vec![by_a_spawn(ruled(asking_about(of, SPEC)))];
+        let decided = |id| vec![ruling(id, SPEC, &[])];
+        let this_text = critique_unit(HASH);
+        let close = || vec![ruling("close", SPEC, &[&this_text])];
+        let both_add_nothing =
+            || [turn(("critic", 0), NOTHING), turn(("builder", 0), NOTHING)].concat();
+        let asked_q1 = "implementer question q-1: wait? | holds\nno work | \
+                        wait -> the piece stops; go on -> the piece lands | go on";
+        const OPEN: &str = "open";
+
+        // (the case, the record in order, what the room shows, where the meeting stands)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>, &'a str);
+        let question_at_7 = format!("7 {asked_q1}");
+        let question_at_1 = format!("1 {asked_q1}");
+        let rows: Vec<Row> =
+            vec![
+            (
+                "all that a meeting hears, on two texts",
+                vec![
+                    vec![ruled(json!({"id": "r-1", "summary": "The request",
+                        "governs": [SPEC], "request": "make it clear"}))],
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                    decided("d-1"),
+                    asks("q-1"),
+                    vec![ruled(answering("a-1", "q-1", "go on"))],
+                    on_the_other(("critic", 0), NOTHING),
+                    on_the_other(("builder", 0), NOTHING),
+                ],
+                vec![
+                    "1 ? decision r-1: The request asks make it clear",
+                    "3 critic Remark: What is a turn?",
+                    "5 builder ForTheAuthor: For the author: what is a turn?",
+                    "6 ? decision d-1: s",
+                    &question_at_7,
+                    "8 ? answer a-1 to q-1: go on",
+                    "9 text 0123456789abcdef -> fedcba9876543210",
+                    "10 critic Nothing: Nothing to add.",
+                    "12 builder Nothing: Nothing to add.",
+                    "12 settled",
+                ],
+                "settled",
+            ),
+            (
+                "a seat lost in mid turn and started again",
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    start("builder", 0),
+                    lost("builder", 0),
+                    turn(("builder", 1), NOTHING),
+                ],
+                vec![
+                    "2 critic Nothing: Nothing to add.",
+                    "4 builder lost: the session ended",
+                    "6 builder Nothing: Nothing to add.",
+                    "6 settled",
+                ],
+                "settled",
+            ),
+            (
+                "a session that ended with no words",
+                vec![start("critic", 0), said("critic", 0, " \n")],
+                vec!["2 critic lost: its session ended with no words"],
+                OPEN,
+            ),
+            (
+                "a request a later one replaced, and the last of a seat with no answer",
+                vec![
+                    start("critic", 0),
+                    start("builder", 0),
+                    turn(("critic", 1), REMARK),
+                ],
+                vec![
+                    "2 builder asked, no answer yet",
+                    "4 critic Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "a close, a turn asked for before it, and what was recorded after the end",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), REMARK),
+                    start("critic", 1),
+                    start("builder", 1),
+                    close(),
+                    said("critic", 1, NOTHING),
+                    lost("builder", 1),
+                    decided("landed"),
+                    asks("q-1"),
+                ],
+                vec![
+                    "2 critic Remark: What is a turn?",
+                    "4 builder Remark: What is a turn?",
+                    "7 ? decision close: s",
+                    "7 closed, owed by [\"critic\", \"builder\"]",
+                    "8 critic Nothing: Nothing to add. [after the end]",
+                ],
+                "closed",
+            ),
+            (
+                "a close that does not count is a decision",
+                vec![turn(("critic", 0), NOTHING), close()],
+                vec!["2 critic Nothing: Nothing to add.", "3 ? decision close: s"],
+                OPEN,
+            ),
+            (
+                "a text settled before the next was asked on, and a decision between them",
+                vec![
+                    both_add_nothing(),
+                    decided("d-1"),
+                    on_the_other(("critic", 0), REMARK),
+                ],
+                vec![
+                    "2 critic Nothing: Nothing to add.",
+                    "4 builder Nothing: Nothing to add.",
+                    "4 settled",
+                    "5 ? decision d-1: s",
+                    "6 text 0123456789abcdef -> fedcba9876543210",
+                    "7 critic Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "a turn that ends on the text before, which it settles too late to end the meeting",
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    start("builder", 0),
+                    on_the_other(("critic", 0), NOTHING),
+                    said("builder", 0, NOTHING),
+                ],
+                vec![
+                    "2 critic Nothing: Nothing to add.",
+                    "4 text 0123456789abcdef -> fedcba9876543210",
+                    "5 critic Nothing: Nothing to add.",
+                    "6 builder Nothing: Nothing to add. [on 0123456789abcdef]",
+                ],
+                OPEN,
+            ),
+            (
+                "a seat asked for a turn on the text once it was settled without it",
+                vec![
+                    both_add_nothing(),
+                    decided("d-1"),
+                    turn_on(HASH, &["critic", "builder", "tester"], ("tester", 0), NOTHING),
+                ],
+                vec![
+                    "2 critic Nothing: Nothing to add.",
+                    "4 builder Nothing: Nothing to add.",
+                    "4 settled",
+                    "5 ? decision d-1: s",
+                    "7 tester Nothing: Nothing to add.",
+                ],
+                OPEN,
+            ),
+            (
+                "an answer that is not known, and one that is a decision too, drawn once",
+                vec![
+                    asks("q-1"),
+                    vec![ruled(not_knowing("a-1", "q-1"))],
+                    vec![ruled(json!({"id": "a-2", "summary": "It goes on.", "governs": [SPEC],
+                        "answer": {"question": "q-1", "says": "go on"}}))],
+                    turn(("critic", 0), REMARK),
+                ],
+                vec![
+                    &question_at_1,
+                    "2 ? answer a-1 to q-1: not known",
+                    "3 ? decision a-2: It goes on. answers to q-1: go on",
+                    "5 critic Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "what the meeting does not hear",
+                vec![
+                    vec![by_a_spawn(ruling("d-1", SPEC, &[]))],
+                    vec![ruling("d-2", "specs/y.md", &[])],
+                    vec![ruled(asking_about("q-2", "specs/y.md"))],
+                    vec![ruled(answering("a-1", "q-2", "go on"))],
+                    turn(("critic", 0), REMARK),
+                ],
+                vec!["6 critic Remark: What is a turn?"],
+                OPEN,
+            ),
+            (
+                "a request that names no seat is of the seat it is for alone",
+                vec![turn_on(HASH, &[], ("critic", 0), NOTHING)],
+                vec!["2 critic Nothing: Nothing to add.", "2 settled"],
+                "settled",
+            ),
+        ];
+        for (case, log, shown, stands) in rows {
+            let record = recorded(log.concat());
+            let lines: Vec<String> = record.transcript().iter().map(as_a_line).collect();
+            assert_eq!(lines, shown, "{case}");
+            let standing = record.standing().map(|standing| match standing {
+                Meeting::Settled => "settled",
+                Meeting::Closed { .. } => "closed",
+                Meeting::Owing { .. } => OPEN,
+            });
+            assert_eq!(standing, Some(stands), "{case}");
+        }
+        let nobody_met = recorded(decided("d-1"));
+        assert_eq!(nobody_met.transcript(), [], "a spec no turn was asked on");
+        assert_eq!(nobody_met.standing(), None);
+    }
+
+    /// WHAT A DECISION WAS MADE OVER (spec 236): each entry that is one, a request, a close and an answer
+    /// that says something among them, names every seat whose last word held the text open at that moment,
+    /// in seat order and by the place of those words, on the text the meeting was then on, and nobody once
+    /// that text had ended; and the close that ended the meeting is told as one.
+    #[test]
+    fn a_decision_names_the_last_words_open_when_it_was_made() {
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        let turn = |seat, words| turn_on(HASH, THREE, seat, words);
+        let on_the_other = |seat, words| turn_on(OTHER_TEXT, THREE, seat, words);
+        let start = |hash, seat, n| vec![starting(&turn_spawn_id(hash, seat, n), SPEC, THREE)];
+        let said = |hash, seat, n, words| vec![saying(&turn_spawn_id(hash, seat, n), words)];
+        let decided = |id| vec![ruling(id, SPEC, &[])];
+        let close = || vec![ruling("close", SPEC, &[&critique_unit(HASH)])];
+        let answered = |data| vec![ruled(data)];
+        let as_a_line = |entry: Entry| {
+            let (id, ends, open) = match entry.of {
+                EntryOf::Decision {
+                    id, closes, open, ..
+                } => (id, closes, open),
+                EntryOf::Answer { id, open, .. } => (id, false, open),
+                _ => return None,
+            };
+            let ends = if ends { " ends it" } else { "" };
+            let open = open
+                .iter()
+                .map(|word| format!(" {}@{}", word.seat, word.at));
+            Some(format!(
+                "{} {id}{ends}{}",
+                entry.at,
+                open.collect::<String>()
+            ))
+        };
+
+        // (the case, the record in order, each decision and answer with whose words were open)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str]);
+        let rows: [Row; 10] = [
+            (
+                "two seats address the author or remark, a third adds nothing, and all are then content",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    turn(("builder", 0), REMARK),
+                    turn(("tester", 0), NOTHING),
+                    decided("d-1"),
+                    turn(("critic", 1), NOTHING),
+                    turn(("builder", 1), NOTHING),
+                    decided("d-2"),
+                ],
+                &["7 d-1 critic@2 builder@4", "12 d-2"],
+            ),
+            (
+                "before the first turn",
+                vec![
+                    vec![ruled(json!({"id": "r-1", "summary": "s", "governs": [SPEC],
+                        "request": "make it clear"}))],
+                    turn(("critic", 0), REMARK),
+                ],
+                &["1 r-1"],
+            ),
+            (
+                "a seat's last word by then, and none of a turn still under way",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    turn(("critic", 1), REMARK),
+                    start(HASH, "builder", 0),
+                    decided("d-1"),
+                    said(HASH, "builder", 0, REMARK),
+                ],
+                &["6 d-1 critic@4"],
+            ),
+            (
+                "on the text the meeting was then on",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    decided("d-1"),
+                    start(OTHER_TEXT, "critic", 0),
+                    decided("d-2"),
+                    said(OTHER_TEXT, "critic", 0, REMARK),
+                    decided("d-3"),
+                ],
+                &["3 d-1 critic@2", "5 d-2", "7 d-3 critic@6"],
+            ),
+            (
+                "a word said late on the text before",
+                vec![
+                    start(HASH, "builder", 0),
+                    on_the_other(("critic", 0), NOTHING),
+                    said(HASH, "builder", 0, REMARK),
+                    decided("d-1"),
+                ],
+                &["5 d-1"],
+            ),
+            (
+                "a close, and a decision after it that a later turn makes the meeting's",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                    turn(("tester", 0), NOTHING),
+                    close(),
+                    decided("d-1"),
+                    on_the_other(("critic", 0), NOTHING),
+                ],
+                &["7 close ends it critic@2 builder@4", "8 d-1"],
+            ),
+            (
+                "a close that does not count",
+                vec![turn(("critic", 0), REMARK), close()],
+                &["3 close critic@2"],
+            ),
+            (
+                "a remark that came after its text was settled",
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    start(HASH, "critic", 1),
+                    turn(("builder", 0), NOTHING),
+                    turn(("tester", 0), NOTHING),
+                    said(HASH, "critic", 1, REMARK),
+                    decided("d-1"),
+                    on_the_other(("critic", 0), NOTHING),
+                ],
+                &["9 d-1"],
+            ),
+            (
+                "an answer, and one that is not known, which decides nothing",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    answered(asking_about("q-1", SPEC)),
+                    answered(not_knowing("a-1", "q-1")),
+                    answered(answering("a-2", "q-1", "go on")),
+                ],
+                &["4 a-1", "5 a-2 critic@2"],
+            ),
+            (
+                "one record that is a decision and an answer",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    answered(asking_about("q-1", SPEC)),
+                    answered(json!({"id": "a-1", "summary": "It goes on.", "governs": [SPEC],
+                        "answer": {"question": "q-1", "says": "go on"}})),
+                ],
+                &["4 a-1 critic@2"],
+            ),
+        ];
+        for (case, log, told) in rows {
+            let entries = recorded(log.concat()).transcript().into_iter();
+            let lines: Vec<String> = entries.filter_map(as_a_line).collect();
+            assert_eq!(lines, told, "{case}");
+        }
+    }
+
+    /// WHICH MESSAGES THE ROOM SHOWS (spec 236): an orchestrator's that its labels say is about the spec, by
+    /// its number or its file, or that answers one shown, sent while the meeting was in progress: from its
+    /// first turn's request to the end of the last text a turn had been asked on by then, and again from
+    /// a request that opens it anew. None of an agent, of rigger itself or of the owner's word. Read with
+    /// every other meeting, the record shows the same.
+    #[test]
+    fn a_message_about_the_spec_is_shown_where_an_orchestrator_sent_it_in_mid_meeting() {
+        const TWO: &[&str] = &["critic", "builder"];
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        const SPEC: &str = "specs/7-x.md";
+        const ABOUT_IT: &[&str] = &["spec:7"];
+        let on = |hash, seats, (seat, n), words| {
+            let id = turn_spawn_id(hash, seat, n);
+            vec![starting(&id, SPEC, seats), saying(&id, words)]
+        };
+        let turn = |seat, words| on(HASH, TWO, seat, words);
+        let on_the_other = |seat, words| on(OTHER_TEXT, TWO, seat, words);
+        let sent = |act, about: &[&str], text| vec![said_by(None, act, None, about, text)];
+        let says = |about, text| sent(Act::Tells, about, text);
+        let id = |message: &[Event]| messages::message(&message[0]).unwrap().id;
+        let agent = Agent {
+            run: "r".to_string(),
+            spawn: "u1/implementer#0".to_string(),
+            piece: None,
+        };
+        let an_agents = said_by(Some(&agent), Act::Tells, None, ABOUT_IT, "an agent's");
+        let piece = |unit: &str| Piece {
+            run: "r".to_string(),
+            unit: unit.to_string(),
+            orchestrator: "engine".to_string(),
+        };
+        let meets = Act::Meets([piece("u1"), piece("u2")]);
+        let passes = Act::Passes(Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+        });
+        let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
+        let answer = sent(Act::Answers(id(&ask)), &[], "answer");
+        let again = sent(Act::Answers(id(&answer)), &["spec:8"], "again");
+        let shown_answers = [
+            format!("4 engine says answer, answering {}", id(&ask)),
+            format!("5 engine says again, answering {}", id(&answer)),
+        ];
+        let both_add_nothing =
+            || [turn(("critic", 0), NOTHING), turn(("builder", 0), NOTHING)].concat();
+
+        // (the case, the record in order, the messages shown)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>);
+        let rows: [Row; 7] = [
+            (
+                "by the spec's number and by its file, from the first turn's request on",
+                vec![
+                    says(ABOUT_IT, "before"),
+                    turn(("critic", 0), REMARK)[..1].to_vec(),
+                    says(&["spec:007"], "by number"),
+                    turn(("critic", 0), REMARK)[1..].to_vec(),
+                    says(&["tag:a", "file:./specs/7-x.md:3-9"], "by file"),
+                ],
+                vec!["3 engine says by number", "5 engine says by file"],
+            ),
+            (
+                "an answer to one that is shown, whatever its labels",
+                vec![turn(("critic", 0), REMARK), ask.clone(), answer, again],
+                vec!["3 engine says ask", &shown_answers[0], &shown_answers[1]],
+            ),
+            (
+                "an answer to one sent before the meeting",
+                vec![
+                    early.clone(),
+                    turn(("critic", 0), REMARK),
+                    sent(Act::Answers(id(&early)), &[], "late"),
+                ],
+                vec![],
+            ),
+            (
+                "about something else, about nothing, and from no orchestrator",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    says(
+                        &["spec:8", "file:specs/8-y.md", "tag:7", "topic:7"],
+                        "another",
+                    ),
+                    says(&[], "no label"),
+                    vec![an_agents],
+                    sent(meets, ABOUT_IT, "rigger's own"),
+                    sent(passes, ABOUT_IT, "the owner's word"),
+                ],
+                vec![],
+            ),
+            (
+                "between two texts, and after the settlement of the second",
+                vec![
+                    both_add_nothing(),
+                    says(ABOUT_IT, "the first is settled"),
+                    on_the_other(("critic", 0), NOTHING),
+                    says(ABOUT_IT, "on the second"),
+                    on_the_other(("builder", 0), NOTHING),
+                    says(ABOUT_IT, "the second is settled"),
+                ],
+                vec!["8 engine says on the second"],
+            ),
+            (
+                "a text changed with no end, and a close",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    says(ABOUT_IT, "on the first"),
+                    on_the_other(("critic", 0), NOTHING),
+                    on_the_other(("builder", 0), REMARK),
+                    says(ABOUT_IT, "on the second"),
+                    vec![ruling("close", SPEC, &[&critique_unit(OTHER_TEXT)])],
+                    says(ABOUT_IT, "closed"),
+                ],
+                vec!["3 engine says on the first", "8 engine says on the second"],
+            ),
+            (
+                "a seat added after the end opens the text again until it has spoken",
+                vec![
+                    both_add_nothing(),
+                    says(ABOUT_IT, "settled"),
+                    on(HASH, THREE, ("tester", 0), REMARK),
+                    says(ABOUT_IT, "opened again"),
+                    on(HASH, THREE, ("tester", 1), NOTHING),
+                    on(HASH, THREE, ("critic", 1), NOTHING),
+                    on(HASH, THREE, ("builder", 1), NOTHING),
+                    says(ABOUT_IT, "settled again"),
+                ],
+                vec!["8 engine says opened again"],
+            ),
+        ];
+        let root = Path::new("/work/repo");
+        for (case, log, shown) in rows {
+            let log = HandBuiltLog::new(crate::run::STREAM, log.concat());
+            let alone = MeetingRecord::read(&log, &log, SPEC, root).unwrap();
+            let mut each = Meetings::default();
+            let each = each.read(&log, &log, root).unwrap();
+            for entries in [alone.transcript(), each[0].entries.clone()] {
+                let messages = entries
+                    .iter()
+                    .filter(|e| matches!(e.of, EntryOf::Message { .. }));
+                let lines: Vec<String> = messages.map(as_a_line).collect();
+                assert_eq!(lines, shown, "{case}");
+            }
+        }
+    }
+
+    /// WHO AND WHEN: each entry says when its record was made, and who made it: a turn's seat, else the
+    /// agent its stamps name, else the name it gives, else rigger for its own, else the orchestrator
+    /// whose terminal it was made at, else nobody.
+    #[test]
+    fn an_entry_says_who_recorded_it_and_when() {
+        use crate::run::stamp::{made_by_rigger, META_CLONE, META_ORCHESTRATOR};
+        let decided = || ruling("d", SPEC, &[]);
+        let named = || ruled(json!({"id": "d", "summary": "s", "governs": [SPEC], "by": "Mia"}));
+        let at_a_terminal = |event: Event| {
+            let of_the_clone = event.with_meta(META_CLONE, "/work/repo");
+            of_the_clone.with_meta(META_ORCHESTRATOR, "rigger3")
+        };
+        let mut log = vec![
+            decided(),
+            named(),
+            at_a_terminal(decided()),
+            at_a_terminal(named()),
+            at_a_terminal(made_by_rigger(decided())),
+            by_a_spawn(at_a_terminal(ruled(asking_about("q", SPEC)))),
+        ];
+        log.extend(turn_on(HASH, &["critic"], ("critic", 0), REMARK));
+        for (seconds, event) in (100..).zip(&mut log) {
+            event.recorded_at = at(seconds);
+        }
+        let entries = recorded(log).transcript();
+        let who: Vec<_> = entries.iter().map(|e| (e.by.as_deref(), e.when)).collect();
+        assert_eq!(
+            who,
+            [
+                (None, at(100)),
+                (Some("Mia"), at(101)),
+                (Some("rigger3"), at(102)),
+                (Some("Mia"), at(103)),
+                (Some("rigger"), at(104)),
+                (Some("implementer"), at(105)),
+                (Some("critic"), at(107)),
+            ]
+        );
+    }
+
+    /// THE MEETINGS THERE ARE (spec 236): one for each spec a turn was asked on, by its place in the
+    /// project however a request spells it, each read as [`MeetingRecord::read`] reads it alone, two
+    /// specs of one text included. A critique held before there were turns is none.
+    #[test]
+    fn each_spec_a_turn_was_asked_on_is_one_meeting_read_as_it_is_read_alone() {
+        const TWO: &[&str] = &["critic", "builder"];
+        const Y: &str = "specs/y.md";
+        let turn = |n, spec, seat, words: &str| {
+            let id = turn_spawn_id(HASH, seat, n);
+            vec![starting(&id, spec, TWO), saying(&id, words)]
+        };
+        let log = HandBuiltLog::new(
+            crate::run::STREAM,
+            [
+                vec![starting(&critique_pass_id(), "specs/z.md", &[])],
+                vec![ruling("d-x", "./specs/x.md", &[]), ruling("d-y", Y, &[])],
+                vec![ruled(asking_about("q-y", Y))],
+                turn(0, SPEC, "critic", REMARK),
+                turn(1, Y, "critic", NOTHING),
+                turn(0, "/work/repo/specs/x.md", "builder", NOTHING),
+                turn(1, Y, "builder", NOTHING),
+                turn_on(OTHER_TEXT, TWO, ("critic", 0), REMARK),
+                vec![ruled(answering("a-y", "q-y", "go on"))],
+            ]
+            .concat(),
+        );
+        let root = Path::new("/work/repo");
+        let mut each = Meetings::default();
+        let each = each.read(&log, &log, root).unwrap();
+        let read: Vec<_> = each.iter().map(MeetingShown::spec).collect();
+        assert_eq!(read, [SPEC, Y]);
+        for meeting in each {
+            let of = meeting.spec();
+            let alone = MeetingRecord::read(&log, &log, of, root).unwrap();
+            assert_eq!(meeting.entries, alone.transcript(), "{of}");
+            assert_eq!(Some(&meeting.stands), alone.standing().as_ref(), "{of}");
+        }
+        let lines: Vec<String> = each[1].entries.iter().map(as_a_line).collect();
+        assert_eq!(lines[0], "3 ? decision d-y: s");
+        assert_eq!(lines.last().unwrap(), "12 settled");
+    }
+
+    /// What `meetings` show, each as its spec, whether its text is still open and its entries as lines.
+    fn shown(meetings: &[MeetingShown]) -> Vec<(String, bool, Vec<String>)> {
+        let one = |meeting: &MeetingShown| {
+            let lines = meeting.entries.iter().map(as_a_line).collect();
+            (meeting.spec().to_string(), meeting.stands.is_owing(), lines)
+        };
+        meetings.iter().map(one).collect()
+    }
+
+    /// What is recorded in turn of two meetings, and of much that neither shows, each with whether the
+    /// meetings are read again for it: whether it is a turn of a seat, or a record an open meeting shows or
+    /// one that changes what it shows.
+    fn recorded_in_turn() -> Vec<(&'static str, Event, bool)> {
+        const Y: &str = "specs/7-y.md";
+        let turn = |hash, seat, n| turn_spawn_id(hash, seat, n);
+        let (x0, x1) = (turn(HASH, "critic", 0), turn(OTHER_TEXT, "critic", 0));
+        let y0 = turn("00000000000000aa", "critic", 0);
+        let said = |act, about: &[&str], text| said_by(None, act, None, about, text);
+        let ask = said(Act::Asks, &["spec:7"], "ask");
+        let asked = messages::message(&ask).unwrap().id;
+        let agents = || by_a_spawn(ruled(asking_about("q-2", SPEC)));
+        vec![
+            (
+                "a decision before any meeting",
+                ruling("d-0", SPEC, &[]),
+                false,
+            ),
+            ("a request", starting(&x0, SPEC, &["critic"]), true),
+            ("a turn", saying(&x0, REMARK), true),
+            (
+                "one about something else",
+                ruling("d-1", "specs/z.md", &[]),
+                false,
+            ),
+            (
+                "an agent's that governs the spec",
+                by_a_spawn(ruling("d-2", SPEC, &[])),
+                false,
+            ),
+            ("a decision", ruling("d-3", "./specs/x.md", &[]), true),
+            (
+                "a question about it",
+                ruled(asking_about("q-1", SPEC)),
+                true,
+            ),
+            ("an agent's question about it", agents(), true),
+            ("its answer", ruled(answering("a-1", "q-1", "go on")), true),
+            (
+                "a question about another",
+                ruled(asking_about("q-3", Y)),
+                false,
+            ),
+            (
+                "its answer, met on by nobody",
+                ruled(answering("a-3", "q-3", "go on")),
+                false,
+            ),
+            (
+                "a question restated about another",
+                ruled(asking_about("q-2", Y)),
+                true,
+            ),
+            (
+                "a message about a spec not met on",
+                said(Act::Tells, &["spec:7"], "early"),
+                false,
+            ),
+            ("another meeting", starting(&y0, Y, &["critic"]), true),
+            (
+                "a message with no label",
+                said(Act::Tells, &[], "nothing"),
+                false,
+            ),
+            ("a message about it", ask, true),
+            (
+                "an answer to that",
+                said(Act::Answers(asked), &[], "yes"),
+                true,
+            ),
+            (
+                "a close",
+                ruling("close", SPEC, &[&critique_unit(HASH)]),
+                true,
+            ),
+            ("a decision after the end", ruling("d-4", SPEC, &[]), false),
+            (
+                "a question after the end",
+                ruled(asking_about("q-4", SPEC)),
+                false,
+            ),
+            (
+                "its answer after the end",
+                ruled(answering("a-4", "q-4", "go on")),
+                false,
+            ),
+            (
+                "a turn that opens it again",
+                starting(&x1, SPEC, &["critic"]),
+                true,
+            ),
+            ("a turn that settles it", saying(&x1, NOTHING), true),
+            ("the other's", saying(&y0, NOTHING), true),
+            (
+                "a message after that end",
+                said(Act::Tells, &["spec:7"], "late"),
+                false,
+            ),
+        ]
+    }
+
+    /// ASKED AGAIN AND AGAIN, the meetings held show after each record what a first reading of the whole
+    /// record shows, and are read again only for what an open one shows. An asking looks up the newest of
+    /// each type and reads the one record that is new, and nothing where there is none: no turn is read for a
+    /// decision. At each place by then they show what a reading of the record as it stood there did.
+    #[test]
+    fn each_asking_reads_what_is_new_and_shows_what_a_first_reading_would() {
+        let root = Path::new("/work/repo");
+        let (cases, events): (Vec<_>, Vec<Event>) = (recorded_in_turn().into_iter())
+            .map(|(case, event, is_read)| ((case, is_read), event))
+            .unzip();
+        let mut meetings = Meetings::default();
+        let mut stood: Vec<Vec<(String, bool, Vec<String>)>> = vec![Vec::new()];
+        for (n, (case, is_read)) in (1..).zip(cases) {
+            let log = HandBuiltLog::new(crate::run::STREAM, events[..n].to_vec());
+            let before = meetings.shown.as_ptr();
+            let store = ReadCountingStore::new(&log);
+            meetings.read(&store, &store, root).unwrap();
+            let is_anew = !std::ptr::eq(before, meetings.shown.as_ptr());
+            assert_eq!(
+                is_anew, is_read,
+                "{case}: whether the meetings are read again"
+            );
+            let is_spawn = events[n - 1].type_ != TYPE_DECISION_MADE;
+            let read: Vec<_> = (store.reads().into_iter())
+                .filter_map(|read| match read {
+                    CountedRead::Typed {
+                        types,
+                        materialized,
+                        ..
+                    } => Some((
+                        types.contains(&TYPE_DECISION_MADE.to_string()),
+                        materialized,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(read, [(!is_spawn, 1)], "{case}: what is read");
+
+            let store = ReadCountingStore::new(&log);
+            let again = shown(meetings.read(&store, &store, root).unwrap());
+            let looked = |read: &CountedRead| matches!(read, CountedRead::LastPosition { .. });
+            assert_eq!(store.reads().len(), 3, "{case}: nothing is new");
+            assert!(store.reads().iter().all(looked), "{case}: nothing is new");
+            let mut first = Meetings::default();
+            let first = shown(first.read(&log, &log, root).unwrap());
+            assert_eq!(again, first, "{case}");
+            stood.push(first);
+
+            for (at, then) in (0..).zip(&stood) {
+                assert_eq!(
+                    &shown(&meetings.at(at)),
+                    then,
+                    "{case}: as it stood at {at}"
+                );
+            }
+        }
+    }
+
+    /// A READ THAT FAILS, at whichever of its calls, loses nothing: what was shown is kept, and the next asking
+    /// shows the turn and the decision recorded before it failed.
+    #[test]
+    fn a_read_that_fails_keeps_what_was_shown_and_the_next_shows_all() {
+        let root = Path::new("/work/repo");
+        let id = turn_spawn_id(HASH, "critic", 0);
+        let events = [
+            starting(&id, SPEC, &["critic"]),
+            saying(&id, REMARK),
+            ruling("d-1", SPEC, &[]),
+        ];
+        let log = |n: usize| HandBuiltLog::new(crate::run::STREAM, events[..n].to_vec());
+        let (one, all) = (log(1), log(3));
+        let asked = ["1 critic asked, no answer yet"];
+        let whole = ["2 critic Remark: ", "3 ? decision d-1: s"];
+        let lines = |meetings: &[MeetingShown]| shown(meetings).remove(0).2;
+        for calls in 0..5 {
+            let mut meetings = Meetings::default();
+            assert_eq!(lines(meetings.read(&one, &one, root).unwrap()), asked);
+            let store = ReadCountingStore::new(&all).capped(calls);
+            assert!(meetings.read(&store, &store, root).is_err(), "call {calls}");
+            assert_eq!(lines(&meetings.shown), asked, "after call {calls} failed");
+            let read = lines(meetings.read(&all, &all, root).unwrap());
+            assert_eq!(
+                read,
+                [&format!("{}{REMARK}", whole[0]), whole[1]],
+                "{calls}"
+            );
+        }
+    }
+
+    /// WHAT NO MEETING CAN HEAR IS NOT KEPT between askings, and is not read again either: of the critique's
+    /// stream each request and result of a seat's turn is, and of the decisions each question and answer,
+    /// each that a terminal made and that governs something, and each orchestrator's own message, whichever
+    /// spec they are about, since a meeting on it may begin later.
+    #[test]
+    fn of_what_is_read_only_what_a_meeting_can_hear_is_kept() {
+        let root = Path::new("/work/repo");
+        let turn = turn_spawn_id(HASH, "critic", 0);
+        let agent = Agent {
+            spawn: "u1/implementer#0".to_string(),
+            run: "r-1".to_string(),
+            piece: None,
+        };
+        let says = |agent, act| said_by(agent, act, None, &["spec:7"], "words");
+        let passed = Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+        };
+        let recorded = [
+            (starting(&critique_pass_id(), SPEC, &[]), false),
+            (saying(&critique_pass_id(), REMARK), false),
+            (starting(&turn, SPEC, &["critic"]), true),
+            (saying(&turn, REMARK), true),
+            (by_a_spawn(ruling("an agent's", SPEC, &[])), false),
+            (ruled(json!({"id": "of nothing", "summary": "s"})), false),
+            (ruling("of another", "specs/z.md", &[]), true),
+            (by_a_spawn(ruled(asking_about("q", "specs/z.md"))), true),
+            (ruled(answering("a", "q", "go on")), true),
+            (says(Some(&agent), Act::Tells), false),
+            (says(None, Act::Passes(passed)), false),
+            (says(None, Act::Tells), true),
+        ];
+        let (events, is_kept): (Vec<Event>, Vec<bool>) = recorded.into_iter().unzip();
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let mut meetings = Meetings::default();
+        meetings.read(&log, &log, root).unwrap();
+        let Meetings {
+            critiques,
+            decisions,
+            ..
+        } = &meetings;
+        let kept: Vec<Position> = (critiques.events().iter().chain(decisions.events()))
+            .map(|event| event.position)
+            .collect();
+        let expected = (1..).zip(is_kept).filter(|(_, is_kept)| *is_kept);
+        let expected: Vec<Position> = expected.map(|(at, _)| at).collect();
+        assert_eq!(kept, expected);
+
+        let store = ReadCountingStore::new(&log);
+        meetings.read(&store, &store, root).unwrap();
+        let looked = |read: &CountedRead| matches!(read, CountedRead::LastPosition { .. });
+        assert!(store.reads().iter().all(looked), "nothing is read again");
     }
 }

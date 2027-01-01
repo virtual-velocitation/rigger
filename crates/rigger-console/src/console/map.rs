@@ -1214,7 +1214,7 @@ pub fn legend() -> Vec<LegendEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contextgraph::{CommunityAssigned, Edge, Node, REL_IN_COMMUNITY, TIER_EXTRACTED};
+    use crate::contextgraph::{Edge, Node, REL_IN_COMMUNITY, TIER_EXTRACTED};
     use crate::eventstore::Position;
     use crate::test_support::ONE_COMMUNITY;
 
@@ -1672,20 +1672,6 @@ mod tests {
         let model = build(&Graph::default());
         assert!(model.entities.is_empty());
         assert!(model.districts.is_empty());
-    }
-
-    #[test]
-    fn build_never_uses_communityassigned_events_directly_only_the_folded_edge() {
-        // Sanity: the fixture's membership is expressed as a folded IN_COMMUNITY edge, exactly
-        // what the always-compiled projector fold produces from a `CommunityAssigned` event -
-        // never a raw event this pure module would have to parse itself.
-        let _ = CommunityAssigned {
-            node: "x".to_string(),
-            community: ONE_COMMUNITY.to_string(),
-            resolution: 1.0,
-            hash: String::new(),
-            fresh: true,
-        };
     }
 
     // ---- frame: the labelled-map invariant, budget, monotonic zoom ---------------------------

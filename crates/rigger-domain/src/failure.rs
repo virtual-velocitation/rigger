@@ -12,7 +12,7 @@
 //! The shipped [`Taxonomy::default`] preserves spec-07 semantics: recognised transient
 //! infrastructure faults classify `infra` (rerun, never a product defect) and every
 //! other failure falls through to the `product` catch-all (a real defect that charges a
-//! remediation attempt and, at a gate, demotes the autonomy ratchet).
+//! remediation attempt).
 
 use std::time::Duration;
 
@@ -25,17 +25,15 @@ pub enum FailureClass {
     /// NOT the unit's code. Spec-07 semantics: it never charges the unit a remediation
     /// attempt - a unit's implement lifecycle (implement, gates, review, integrate) that
     /// fails on infrastructure reruns at the same attempt, up to [`Taxonomy::infra_limit`]
-    /// times, and then halts the step - and a persistent infra fault at a gate must not
-    /// demote the ratchet (an outage should never destroy a gate's earned autonomy).
+    /// times, and then halts the step.
     Infra,
     /// A genuine product defect: the unit's own code / gates / review failed. It charges
-    /// a remediation attempt and, at a gate, demotes the autonomy ratchet - the exact
-    /// hand-coded behavior before this taxonomy.
+    /// a remediation attempt.
     Product,
     /// A flaky failure: non-deterministic, may pass on rerun. A gate whose failure is
     /// flaky reruns up to the rule's [`FailureRule::limit`]; a MIXED result (it passed
-    /// on a rerun) is a pass-with-warning that never demotes the ratchet, while a
-    /// consistent all-rerun failure is a real defect (demote + remediate).
+    /// on a rerun) is a pass-with-warning, while a consistent all-rerun failure is a real
+    /// defect that is remediated.
     Flaky,
 }
 
@@ -66,15 +64,6 @@ impl FailureClass {
     /// `infra` and `flaky` failures are transient and rerun up to the rule's limit.
     pub fn reruns(&self) -> bool {
         !matches!(self, FailureClass::Product)
-    }
-
-    /// Whether a PERSISTENT failure of this class (one that stayed red across every
-    /// rerun) demotes the autonomy ratchet at a gate. A `product` or `flaky` gate that
-    /// consistently fails is a real defect and demotes exactly as a gate failure did
-    /// before; an `infra` fault never demotes - an outage must not cost a gate its
-    /// earned autonomy.
-    pub fn demotes_on_persistent_failure(&self) -> bool {
-        !matches!(self, FailureClass::Infra)
     }
 }
 
@@ -224,7 +213,7 @@ impl Taxonomy {
 
     /// Classify a signal by the FIRST matching rule. `None` when no rule matches, which
     /// the caller treats as its own default (a gate treats an unmatched failure as a
-    /// plain product defect: no rerun, demote + remediate).
+    /// plain product defect: remediated, never rerun).
     pub fn classify(&self, sig: &Signal) -> Option<&FailureRule> {
         self.rules.iter().find(|r| r.matcher.matches(sig))
     }
@@ -308,17 +297,13 @@ mod tests {
     }
 
     #[test]
-    fn class_governs_rerun_and_demotion() {
-        // product: deterministic - never rerun, demotes on failure (today's behavior).
+    fn class_governs_rerun() {
+        // product: deterministic - never rerun.
         assert!(!FailureClass::Product.reruns());
-        assert!(FailureClass::Product.demotes_on_persistent_failure());
-        // flaky: rerun, but a consistent all-rerun failure is a real defect (demotes).
+        // flaky: rerun before it is believed.
         assert!(FailureClass::Flaky.reruns());
-        assert!(FailureClass::Flaky.demotes_on_persistent_failure());
-        // infra: rerun, and never demotes even when persistent (an outage must not cost
-        // the gate its earned autonomy).
+        // infra: rerun before it is believed.
         assert!(FailureClass::Infra.reruns());
-        assert!(!FailureClass::Infra.demotes_on_persistent_failure());
     }
 
     #[test]

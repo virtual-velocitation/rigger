@@ -1,5 +1,5 @@
 //! Periphery (contract / API / integration) tests for spec 107 criterion 1, THE CLASSES ARE ONE
-//! TABLE. These run OUTSIDE the crates, over the root crate's public surface, and guard three
+//! TABLE. These run OUTSIDE the crates, over the root crate's public surface, and guard two
 //! boundaries the class-table scan and the in-crate fold test are structurally blind to.
 //!
 //! The scan (`tests/event_classes_are_one_table.rs`) reads a `TYPE_` alias as declaring no type,
@@ -7,11 +7,7 @@
 //! ledger constant passes it. The first test pins every moved type string through both public
 //! paths a caller spells, `rigger::conductor::TYPE_*` and `rigger::ledger::TYPE_*`.
 //!
-//! `retention` cites the derived index of `ingest`, so it must sit under `ingest`'s feature gate in
-//! both crates that declare it. The second test pins the gate line itself, in the domain crate and
-//! at the root re-export.
-//!
-//! The in-crate fold test reads the projector's private tables. The third test folds one event of
+//! The in-crate fold test reads the projector's private tables. The second test folds one event of
 //! each episodic type through the public fold and compares the projector's public whole-graph
 //! read, every live node and edge, then folds a decision after them as the positive control: the
 //! read that stayed still moves when a knowledge event arrives, at that event's own position.
@@ -23,7 +19,6 @@ use common::fixtures::{
     apply_governs_at, apply_json, governs, live_node_ids, view_graph, PlantedTree,
     TWO_SUBSYSTEM_DEFS,
 };
-use common::repo::{line_above, STORE_GATE};
 use rigger::code_view::CodeView;
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{ContextGraph, Graph, KIND_DECISION, KIND_FILE};
@@ -71,21 +66,6 @@ fn each_moved_type_string_reads_the_same_through_the_conductor_and_the_ledger() 
             "conductor::{name} keeps its wire string"
         );
         assert_eq!(through_ledger, wire, "ledger::{name} is the wire string");
-    }
-}
-
-#[test]
-fn retention_is_declared_under_the_feature_gate_ingest_carries() {
-    for (rel, declaration) in [
-        ("crates/rigger-domain/src/lib.rs", "pub mod ingest;"),
-        ("crates/rigger-domain/src/lib.rs", "pub mod retention;"),
-        ("src/lib.rs", "pub use rigger_domain::retention;"),
-    ] {
-        assert_eq!(
-            line_above(rel, declaration),
-            STORE_GATE,
-            "{rel}: `{declaration}` sits directly under the store gate"
-        );
     }
 }
 

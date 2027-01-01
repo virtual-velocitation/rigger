@@ -1001,10 +1001,10 @@ reached.
 
 ### 6.4 Read cost
 
-`tests/read_budgets.rs` holds each budget: run with `RIGGER_READ_BUDGETS=1`, it clones HEAD,
-builds the release binary, builds the graph, starts the dash on an ephemeral port and takes the
-median of five runs after one warm-up. The gates do not run it. The measured column is that
-median on this repository's tree when the code half was settled (section 4.5).
+`tests/read_budgets.rs` holds each budget: run by hand on a quiet machine with
+`cargo test --test read_budgets -- --ignored --nocapture`, it clones HEAD, builds the release
+binary, builds the graph, starts the dash on an ephemeral port and takes the median of five runs
+after one warm-up. No gate or CI job runs it. The measured column is that median on this repository's tree when the code half was settled (section 4.5).
 
 | Query | Work | Budget (through the binary) | Measured |
 |---|---|---|---|

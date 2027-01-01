@@ -38,11 +38,12 @@ use common::cli::{
     run_rigger_without, seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
-    closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
-    item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
-    registry_entries, review_tree_named, seed_registry, stamped, temp_git_project_with_commit,
-    unnamed_dir_kept_line, unnamed_dir_removed_line, unreadable_archive, waiting_shell, OwnedChild,
-    GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, NOT_A_DATABASE, NOT_A_DATABASE_BYTES, STEP_LOCK_REASON,
+    closed_unit_line, git_answer, git_ok, git_ok_at, git_ok_long_ago, git_ok_with_identity,
+    git_out, item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree,
+    no_commit_is_the_item, physical, registry_entries, review_tree_named, seed_registry, stamped,
+    temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
+    unreadable_archive, waiting_shell, OwnedChild, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS,
+    NOT_A_DATABASE, NOT_A_DATABASE_BYTES, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -1212,6 +1213,7 @@ fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained
         Hand,
         AnotherClonesHand,
     }
+    let off_base = no_commit_is_the_item("rigger-run");
     // (row, who recorded the landing, the item gains a commit then, its base then takes the item,
     // why the item is kept, none where it goes)
     let rows = [
@@ -1220,14 +1222,14 @@ fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained
             By::Nobody,
             false,
             false,
-            Some("not on rigger-run"),
+            Some(off_base.as_str()),
         ),
         (
             "found by rigger",
             By::Rigger,
             false,
             false,
-            Some("not on rigger-run"),
+            Some(off_base.as_str()),
         ),
         ("recorded by hand", By::Hand, false, false, None),
         (
@@ -1298,7 +1300,11 @@ fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained
         }
         if taken {
             git_ok(root, &["merge", "-q", "--squash", ITEM]);
-            git_ok(root, &["commit", "-q", "-m", "squash"]);
+            let made: u64 = git_out(&tree, &["log", "-1", "--format=%ct"])
+                .parse()
+                .unwrap();
+            let after = format!("@{} +0000", made + 1);
+            git_ok_at(root, &after, &["commit", "-q", "-m", "squash"]);
         }
         let tip = git_out(root, &["rev-parse", ITEM]);
 
@@ -1316,6 +1322,106 @@ fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained
             None => item_deleted_line(ITEM, &tip),
         };
         let stays = kept.is_some();
+        assert_eq!(
+            (reap_lines(&out), item_and_tree(root)),
+            (vec![line], (stays, stays)),
+            "{row}; stdout:\n{out}"
+        );
+    }
+}
+
+/// A RESET LETS GO THE ITEM A COMMIT OF ITS BASE IS (spec 317): given a done run with no landing on
+/// record, when `rigger reset --runs` runs, then its item goes with its tree where the base took it in
+/// one squash made after its tip, whatever the base did to its lines since; it stays, with the
+/// reason, where the item holds a commit made after that squash: one that only undoes the squashed
+/// work, or one of a later run the log does not hold.
+#[test]
+fn reset_runs_deletes_an_item_squashed_onto_its_base_and_keeps_one_holding_a_later_commit() {
+    /// A commit that writes the file named, or takes it out where there is no text.
+    #[derive(Clone, Copy)]
+    enum Step {
+        Item(&'static str, Option<&'static str>),
+        Base(&'static str, Option<&'static str>),
+        /// The base takes the item as it stands in one commit.
+        Squash,
+    }
+    use Step::{Base, Item, Squash};
+    let (work, other) = ("work.rs", "other.rs");
+    let (one, two) = (Some("fn one() {}\n"), Some("fn two() {}\n"));
+    // (row, the commits made, a second apart, whether the item stays)
+    let rows: [(&str, &[Step], bool); 3] = [
+        (
+            "squashed onto a base that then rewrote its lines",
+            &[Item(work, one), Squash, Base(work, two)],
+            false,
+        ),
+        (
+            "holding an undo made after its squash",
+            &[
+                Item(work, one),
+                Item(other, one),
+                Squash,
+                Item(other, None),
+                Base("far.rs", one),
+            ],
+            true,
+        ),
+        (
+            "holding a commit of a later run the log lacks",
+            &[Item(work, one), Squash, Item(other, one), Base(work, two)],
+            true,
+        ),
+    ];
+    for (row, steps, stays) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        let done = ItemRun {
+            base: "rigger-run",
+            done: true,
+        };
+        stand_up_item(root, scratch.path().to_str().unwrap(), done);
+        let tree = scratch
+            .path()
+            .join(rigger::spawn::item_tree_name(&physical(root), ITEM));
+        let first: u64 = git_out(root, &["log", "-1", "--format=%ct"])
+            .parse()
+            .unwrap();
+        for (step, second) in steps.iter().zip(first + 1..) {
+            let (at, file, text) = match *step {
+                Item(file, text) => (tree.as_path(), file, text),
+                Base(file, text) => (root, file, text),
+                Squash => {
+                    git_ok(root, &["merge", "-q", "--squash", ITEM]);
+                    (root, work, one)
+                }
+            };
+            match text {
+                Some(text) => std::fs::write(at.join(file), text).unwrap(),
+                None => std::fs::remove_file(at.join(file)).unwrap(),
+            }
+            git_ok(at, &["add", "-A", "--", file]);
+            let date = format!("@{second} +0000");
+            git_ok_at(at, &date, &["commit", "-q", "-m", "a step"]);
+        }
+        let tip = git_out(root, &["rev-parse", ITEM]);
+
+        let (_, _, out) = reset_runs_over(
+            root,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                ..QUIET
+            },
+        );
+
+        let line = if stays {
+            item_kept_line(ITEM, &no_commit_is_the_item("rigger-run"))
+        } else {
+            item_deleted_line(ITEM, &tip)
+        };
         assert_eq!(
             (reap_lines(&out), item_and_tree(root)),
             (vec![line], (stays, stays)),

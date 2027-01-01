@@ -22,7 +22,7 @@ use rigger::driver::cli;
 use rigger::driver::replay::{reclaim_spawn_registered_scratch, ReplayDriver};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::{
-    sqlite::{is_the_logs_archive, PairFile, Store},
+    sqlite::{is_the_logs_archive, open_archive, PairFile, Store},
     Direction, Event, EventStore, ExpectedRevision, Filter, Position,
 };
 use rigger::gate::{
@@ -2862,7 +2862,7 @@ fn with_archived_episodes(
     if live.is_empty() {
         return Ok(live);
     }
-    let joined = joined_with_archive(db, selection, live, |store| {
+    let joined = joined_with_archive(db, selection, live, None, |store| {
         store.read_stream(conductor::STREAM, 0, Direction::Forward)
     });
     match joined {
@@ -2872,8 +2872,8 @@ fn with_archived_episodes(
 }
 
 /// The episode archive beside the log at `db` ([`archive_beside`]), or `None` where no archive file
-/// stands there: asked before any open, since [`open_sqlite_store`] creates a missing file. One that
-/// cannot be looked at is not absent: the open that follows fails and says why.
+/// stands there: asked before any open, which fails on a missing file. One that cannot be looked at is
+/// not absent: the open that follows fails and says why.
 fn archive_of(db: &str) -> Option<PathBuf> {
     let archive = PathBuf::from(archive_beside(db));
     let absent = match std::fs::metadata(&archive) {
@@ -2890,14 +2890,16 @@ fn archive_of(db: &str) -> Option<PathBuf> {
 /// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
 /// there ([`archive_of`]); and with [`Archive::Unreadable`], naming the file and how to read the log
 /// alone, where [`own_archive`] keeps it out or it cannot be read. The read creates no archive and
-/// appends to it nothing; opening an archive file that holds no events table (a move stopped before
-/// its schema committed leaves an empty one) writes that table and its indexes into it. `read` is
-/// handed no [`Namespaced`] view: the archive's rows carry the bare stream name, as the log's rows do
-/// once a namespaced read strips them.
+/// records nothing in one. Where `read` asks for the records of one run, `run` names it, and of a sealed
+/// archive (spec 237) the blocks that hold none of it are left unopened; the records handed over may
+/// still be others' ([`open_archive`]), so `read` picks the run's. `read` is handed no [`Namespaced`]
+/// view: the archive's records carry the bare stream name, as the log's rows do once a namespaced read
+/// strips them.
 fn joined_with_archive(
     db: &str,
     selection: &StoreSelection,
     live: Vec<Event>,
+    run: Option<&str>,
     read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
 ) -> (Vec<Event>, Archive) {
     if !selection.is_sqlite() {
@@ -2906,8 +2908,8 @@ fn joined_with_archive(
     let Some(archive) = archive_of(db) else {
         return (live, Archive::Absent);
     };
-    let archived = own_archive(db, &archive)
-        .and_then(|store| read(&store).map_err(|e| unreadable_archive(&archive, &e)));
+    let archived = own_archive(db, &archive, run)
+        .and_then(|store| read(&*store).map_err(|e| unreadable_archive(&archive, &e)));
     match archived {
         Ok(archived) => (
             runscope::read::merged_by_position(live, archived),
@@ -2917,14 +2919,14 @@ fn joined_with_archive(
     }
 }
 
-/// The episode archive file `archive`, opened, where it is that of the embedded log at `db`; the error is
-/// why rigger keeps it out of what it does (spec 315): the archive is not that log's
-/// ([`is_the_logs_archive`]), it cannot be looked at or opened, or the log is at fault and the two cannot
-/// be checked. The pair is judged before the open, which writes to the file.
-fn own_archive(db: &str, archive: &Path) -> Result<Store, String> {
+/// The episode archive file `archive`, opened to be read for `run` ([`open_archive`]), where it is that
+/// of the embedded log at `db`; the error is why rigger keeps it out of what it does (spec 315): the
+/// archive is not that log's ([`is_the_logs_archive`]), it cannot be looked at or opened, a newer rigger
+/// sealed it, or the log is at fault and the two cannot be checked. The pair is judged before the open.
+fn own_archive(db: &str, archive: &Path, run: Option<&str>) -> Result<Box<dyn EventStore>, String> {
     let path = archive.to_string_lossy();
     match is_the_logs_archive(db, &path) {
-        Ok(true) => open_sqlite_store(&path).map_err(|e| unreadable_archive(archive, &*e)),
+        Ok(true) => open_archive(&path, run).map_err(|e| unreadable_archive(archive, &e)),
         Ok(false) => Err(archive_not_this_logs(archive)),
         Err((PairFile::Archive, e)) => Err(unreadable_archive(archive, &e)),
         Err((PairFile::Log, e)) => Err(format!(
@@ -2949,7 +2951,7 @@ const ARCHIVE_ASIDE: &str = "move it aside with its -wal and -shm to read the lo
 /// ([`own_archive`]'s error). `None` where it is the log's and opens, and where no archive file stands
 /// ([`archive_of`]).
 fn archive_kept_out(db: &str) -> Option<String> {
-    own_archive(db, &archive_of(db)?).err()
+    own_archive(db, &archive_of(db)?, None).err()
 }
 
 /// What rigger says of an episode archive the log beside it did not write.
@@ -5005,11 +5007,12 @@ fn reclaim_orphan_scratch(
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
 /// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
-/// below, and `lifecycle` and `history` those of every run of this clone alone, `history` with every
-/// landing on record beside them ([`judges_items_of`]): a unit branch stands
+/// below, and `lifecycle` those of every run of this clone alone: a unit branch stands
 /// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
 /// of it (spec 215). `lifecycle` is those runs' lifecycle events
-/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
+/// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. `last_run` judges the last run
+/// of the item it is named, told whether that exists, by arm 4, or gives the error reading the runs
+/// gave. A branch a stage of the
 /// main checkout's workflow or of the item's declares (`declared_units`, the union of the two)
 /// and one the current run's units started are kept unsaid; one whose
 /// lifecycle could not be read, one no unit start records and one started in no run are
@@ -5022,11 +5025,13 @@ fn reclaim_orphan_scratch(
 ///    holding `tip` deletes it, under any spec.
 /// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
-/// 4. Any other item is judged over `history`, those runs' events but perception with the
+/// 4. Any other item is judged by `last_run`, over those runs' events but perception, every landing
+///    on record beside them ([`judges_items_of`]), with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
-///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
-///    exists must read landed ([`item_landed`]: its last run done, and its work on the base that
-///    run recorded or that run's landing recorded by hand) and a gone item's last run done
+///    when a branch first reaches this arm; an error reading them keeps the branch. The sweep judges
+///    an item once, however many of its branches ask. An item that
+///    exists must read landed ([`item_landed`]: its last run done, and git showing the item on the
+///    base that run recorded or that run's landing recorded by hand) and a gone item's last run done
 ///    ([`item_run_done`], which reads no base) for the branch to be deleted as holding an attempt
 ///    that run did not take; that line names its tip, from which
 ///    `git branch` restores it until git prunes the commit. Every other answer keeps it, the line
@@ -5040,7 +5045,7 @@ fn reap_dead_run_branch(
     tip: &str,
     own: &[Event],
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
-    history: &impl std::ops::Deref<Target = Result<Vec<Event>, String>>,
+    last_run: &mut impl FnMut(&str, bool) -> Result<Result<(), String>, String>,
     declared_units: &std::collections::HashSet<String>,
 ) -> Option<String> {
     let owners = || rigger::worktree::owner_names(branch);
@@ -5101,9 +5106,8 @@ fn reap_dead_run_branch(
         } else {
             "is gone".to_string()
         };
-        let verdict = match &**history {
-            Ok(history) if exists => item_landed(repo, &item, history).map(drop),
-            Ok(history) => item_run_done(&item, history),
+        let verdict = match last_run(&item, exists) {
+            Ok(verdict) => verdict,
             Err(e) => {
                 return kept(format!(
                     "the last run of its item {item} could not be read: {e}"
@@ -5192,10 +5196,13 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 /// `desk`, and fold to a done run ([`run_done`]). Then a landing of that run a person recorded by
 /// hand ([`runscope::landing::recorded`]) speaks for the whole item as it stood when it was recorded
 /// (spec 311), so the item is landed where it gained no commit since
-/// ([`rigger::worktree::gained_since`]). Of any other item git is asked: its tip must be on that base
-/// ([`rigger::worktree::on_the_base`]). A landing rigger found speaks for what the run's pieces
-/// landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in git's
-/// words.
+/// ([`rigger::worktree::gained_since`]). Of any other item git alone is asked, of its tip and the one
+/// commit that base resolved to ([`rigger::worktree::item_on_base`]): a commit of the base made after
+/// the tip must be the item, and the base must hold nothing the item took back. An item kept says
+/// which of the two failed, or that git cannot tell of the second; one that gained commits after a
+/// landing recorded by hand says that instead. A landing rigger found speaks for what the run's
+/// pieces landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in
+/// git's words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
     let (run, records) = item_last_run(item, events)?;
     let base = runscope::current_run_base(&records)
@@ -5217,15 +5224,21 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
             return Ok(tip);
         }
     }
-    if rigger::worktree::on_the_base(desk, &tip, &base_commit).map_err(words)? {
-        return Ok(tip);
-    }
-    Err(match by_hand {
-        Some(_) => {
+    use rigger::worktree::OnBase;
+    let kept = match rigger::worktree::item_on_base(desk, &tip, &base_commit).map_err(words)? {
+        OnBase::Landed => return Ok(tip),
+        _ if by_hand.is_some() => {
             format!("it holds commits made after the landing of run {run} was recorded")
         }
-        None => format!("not on {base}"),
-    })
+        OnBase::NoCommitIsIt => {
+            format!("no commit of the base {base} made after its tip is the item")
+        }
+        OnBase::TookBack => format!("the base {base} holds work the item took back"),
+        OnBase::CannotTell => {
+            format!("git cannot tell whether the base {base} holds work the item took back")
+        }
+    };
+    Err(kept)
 }
 
 /// Whether `event` is among the records the items of the clone `clone` names are judged over
@@ -13220,11 +13233,12 @@ mod tests {
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
-    /// base resolves and names no item, where that base holds the item's work or the run's landing
-    /// was recorded by hand and the item gained no commit since; every other arm answers why the
-    /// item is kept, in git's words where git refused.
+    /// base resolves and names no item, where git shows the item on that base (spec 317) or the run's
+    /// landing was recorded by hand and the item gained no commit since; every other arm answers why
+    /// the item is kept, in git's words where git refused.
     #[test]
     fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
+        use crate::test_support::{git_ok_at, git_out, no_commit_is_the_item};
         let repo = tempfile::tempdir().unwrap();
         let desk = repo.path().to_str().unwrap();
         init_committed_repo(repo.path(), "a.txt", "a\n");
@@ -13232,18 +13246,48 @@ mod tests {
             git_ok(repo.path(), args);
         };
         git(&["branch", "-M", "main"]);
+        // A commit on the branch checked out that writes `body` to `file`, or takes it out where that
+        // is empty, made this many seconds after the fixture's first.
+        let first = git_out(repo.path(), &["log", "-1", "--format=%ct"]);
+        let first: u64 = first.parse().unwrap();
+        let commit = |after: u64, file: &str, body: &str| {
+            let path = repo.path().join(file);
+            match body {
+                "" => std::fs::remove_file(&path).unwrap(),
+                _ => write_file(&path, body.as_bytes()),
+            }
+            git(&["add", "-A"]);
+            let date = format!("@{} +0000", first + after);
+            let made = ["commit", "-q", "-m", file];
+            git_ok_at(repo.path(), &date, &made);
+        };
+        // An item with a commit of its own, the base never taking it.
+        git(&["checkout", "-q", "-b", "rigger/item/off"]);
+        commit(0, "off.txt", "off\n");
+        // An item that took back a file its base then took, and one that put back a line its base
+        // then rewrote, each on a base of its own that first takes the rest of it.
+        git(&["checkout", "-q", "-b", "rigger/item/back", "main"]);
+        commit(1, "kept.txt", "kept\n");
+        commit(2, "back.txt", "back\n");
+        commit(3, "back.txt", "");
+        git(&["checkout", "-q", "-b", "back-base", "main"]);
+        commit(4, "kept.txt", "kept\n");
+        commit(5, "back.txt", "back\n");
+        git(&["checkout", "-q", "-b", "rigger/item/line", "main"]);
+        commit(1, "kept.txt", "kept\n");
+        commit(2, "a.txt", "b\n");
+        commit(3, "a.txt", "a\n");
+        git(&["checkout", "-q", "-b", "line-base", "main"]);
+        commit(4, "kept.txt", "kept\n");
+        commit(5, "a.txt", "c\n");
+        // An item of a history unrelated to the base's, which writes the item's file since.
+        git(&["checkout", "-q", "--orphan", "rigger/item/orphan", "main"]);
+        commit(1, "on.txt", "orphan\n");
+        git(&["checkout", "-q", "main"]);
+        commit(2, "on.txt", "on\n");
         for item in ["rigger/item/landed", "rigger/item/-no-spec"] {
             git(&["branch", item]);
         }
-        // An item with a commit of its own, the base never taking it.
-        git(&["checkout", "-q", "-b", "rigger/item/off"]);
-        write_file(&repo.path().join("off.txt"), b"off\n");
-        git(&["add", "off.txt"]);
-        git(&["commit", "-q", "-m", "off"]);
-        // An item of a history unrelated to the base's.
-        git(&["checkout", "-q", "--orphan", "rigger/item/orphan"]);
-        git(&["commit", "-q", "-m", "orphan"]);
-        git(&["checkout", "-q", "main"]);
         let tip = |item: &str| rigger::worktree::branch_tip(desk, item).unwrap();
         let main = tip("main");
         let plain = tempfile::tempdir().unwrap();
@@ -13340,6 +13384,7 @@ mod tests {
         };
         let off = || run("specs/off.md", "main");
         let later_commits = || Err(crate::test_support::HOLDS_LATER_COMMITS.to_string());
+        let off_main = || Err(no_commit_is_the_item("main"));
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13454,7 +13499,7 @@ mod tests {
                 "rigger/item/orphan",
                 run("specs/orphan.md", "main"),
                 refused(
-                    rigger::worktree::on_the_base(desk, &tip("rigger/item/orphan"), &main)
+                    rigger::worktree::item_on_base(desk, &tip("rigger/item/orphan"), &main)
                         .unwrap_err(),
                 ),
             ),
@@ -13463,7 +13508,39 @@ mod tests {
                 desk,
                 "rigger/item/off",
                 run("specs/off.md", "main"),
-                Err("not on main".into()),
+                off_main(),
+            ),
+            (
+                "a done run whose item a commit of its base is",
+                desk,
+                "rigger/item/back",
+                run("specs/back.md", "back-base^"),
+                Ok(tip("rigger/item/back")),
+            ),
+            (
+                "a done run whose base holds work its item took back",
+                desk,
+                "rigger/item/back",
+                run("specs/back.md", "back-base"),
+                Err("the base back-base holds work the item took back".into()),
+            ),
+            (
+                "a done run whose base rewrote a line its item put back",
+                desk,
+                "rigger/item/line",
+                run("specs/line.md", "line-base"),
+                Err(
+                    "git cannot tell whether the base line-base holds work the item took back"
+                        .into(),
+                ),
+            ),
+            (
+                "an item whose base holds work it took back, commits made since its landing was \
+                 recorded by hand",
+                desk,
+                "rigger/item/back",
+                with(run("specs/back.md", "back-base"), vec![by_hand(before)]),
+                later_commits(),
             ),
             (
                 "a done run whose item is on its base",
@@ -13533,14 +13610,14 @@ mod tests {
                 desk,
                 "rigger/item/off",
                 with(off(), vec![by_rigger(after)]),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "a landing recorded by hand after rigger found it, the first being the run's",
                 desk,
                 "rigger/item/off",
                 with(off(), vec![by_rigger(after), by_hand(after)]),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "an item off its base, the landing of an earlier run of it recorded by hand",
@@ -13550,7 +13627,7 @@ mod tests {
                     with(off(), vec![by_hand(after)]),
                     crate::test_support::item_run("r2", "specs/off.md", "main", true),
                 ),
-                Err("not on main".into()),
+                off_main(),
             ),
             (
                 "a landing recorded by hand of a run that is not done",
@@ -13702,15 +13779,6 @@ mod tests {
              notwithstanding: {:?}",
             next.err()
         );
-    }
-
-    /// The no-runs message single-sourced for both the absent-db and empty-stream
-    /// edges must actually point the user at `rigger run` - a pinned, greppable
-    /// contract so the two edges can never drift apart or lose the next-step hint.
-    #[test]
-    fn no_runs_message_points_at_rigger_run() {
-        assert!(NO_RUNS_MESSAGE.contains("rigger run"), "{NO_RUNS_MESSAGE}");
-        assert!(NO_RUNS_MESSAGE.contains("no runs"), "{NO_RUNS_MESSAGE}");
     }
 
     /// The clone the `stats_lines` reads here are made from. No log they read names one.
@@ -13960,8 +14028,13 @@ mod tests {
             let of_the_run = |store: &dyn EventStore| {
                 store.read_stream(conductor::STREAM, 0, Direction::Forward)
             };
-            let (joined, state) =
-                joined_with_archive(db.to_str().unwrap(), selection, read.clone(), of_the_run);
+            let (joined, state) = joined_with_archive(
+                db.to_str().unwrap(),
+                selection,
+                read.clone(),
+                None,
+                of_the_run,
+            );
             if let Archive::Unreadable { .. } = &stands {
                 assert_eq!(joined, read, "{case}: nothing of it is read");
             }

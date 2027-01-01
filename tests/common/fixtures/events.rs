@@ -12,6 +12,42 @@ pub fn at(secs: u64) -> std::time::SystemTime {
     std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)
 }
 
+/// The words of the record `n`: 1,000 characters of common English words in sentences, drawn by a
+/// pseudo-random walk of its own (xorshift), so that no two records say the same.
+pub fn prose(n: u64) -> String {
+    const WORDS: &str = "a about after again against all also an and another any are around as \
+        ask at back be because been before being below best better between both build but by call \
+        came can case change check close code come could count day did different do does done down \
+        each early end enough even every fact far few file find first follow for form found from \
+        full gave get give go good great had hand has have he held help here high him his hold how \
+        however if in into is it its just keep kind know large last later leave left less let life \
+        like line list little long look made make man many may mean might more most move much must \
+        name near need never new next no not nothing now number of off often old on once one only \
+        open or order other our out over own page part pass people place plan point put question \
+        rather read reason record right run said same say second see seem sent set shall she short \
+        should show side since small so some something state still such sure take tell test than \
+        that the their them then there these they thing think this those though three through time \
+        to together told too took turn two under until up upon us use very want was way we well \
+        went were what when where whether which while who whole why will with within without word \
+        work would write year yet you your";
+    let words: Vec<&str> = WORDS.split_whitespace().collect();
+    let mut state = (n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut said = String::new();
+    while said.len() < 1000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        said.push_str(words[state as usize % words.len()]);
+        said.push_str(if (state >> 32).is_multiple_of(12) {
+            ". "
+        } else {
+            " "
+        });
+    }
+    said.truncate(1000);
+    said
+}
+
 /// `event` dated `ago` seconds before now by its `valid_from`, as a store keeps a hand's
 /// backdated append.
 pub fn dated_ago(event: Event, ago: u64) -> Event {
@@ -891,10 +927,9 @@ impl EventStore for HandBuiltLog {
         filter: &Filter,
         max: usize,
     ) -> Result<Vec<Event>, Error> {
-        let prefix = filter.stream_prefix.as_deref().unwrap_or_default();
         // A page from 0 opens with the log's first event, which a server may hold at position 0.
         let past = (self.events.iter()).filter(|e| from == 0 || e.position > from);
-        let named = past.filter(|e| e.stream.starts_with(prefix));
+        let named = past.filter(|e| filter.admits(&e.stream));
         Ok(named.take(max).cloned().collect())
     }
     fn log_head(&self) -> Result<Option<Position>, Error> {
@@ -921,10 +956,7 @@ impl EventStore for HandBuiltLog {
             .of(stream)
             .iter()
             .filter(|e| e.revision >= from)
-            .filter(|e| match selection {
-                TypeSelection::Only(types) => types.contains(&e.type_.as_str()),
-                TypeSelection::Except(types) => !types.contains(&e.type_.as_str()),
-            })
+            .filter(|e| selection.admits(&e.type_))
             .cloned()
             .collect())
     }

@@ -1544,7 +1544,7 @@ impl Workflow {
         }
     }
 
-    /// The autonomy stage `st`'s gates start at: its own when set, else `defaults.autonomy`.
+    /// The autonomy stage `st` runs at: its own when set, else `defaults.autonomy`.
     pub fn effective_autonomy<'a>(&'a self, st: &'a Stage) -> &'a str {
         first_set(&st.autonomy, &self.defaults.autonomy)
     }

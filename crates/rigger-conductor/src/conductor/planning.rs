@@ -255,8 +255,8 @@ impl RunCtx<'_> {
 
     /// Whether a re-plan of `plan_name` at critique attempt `attempt` recorded a `UnitProposed`
     /// in the current run: the re-plan's own emits carry its [`META_SPAWN`] stamp
-    /// (`plan/replan#<attempt>`, a `~retry{n}` rerun included). A round a resume opens, or one
-    /// a later process enters after its re-plan parked unanswered, finds none.
+    /// (`plan/replan#<attempt>`, a `~retry{n}` rerun included). A round that made no re-plan, as
+    /// the one a resume of a gate stopped on a spec defect opens, finds none.
     pub(super) fn re_plan_proposed(&self, plan_name: &str, attempt: u32) -> Result<bool, Error> {
         let seat = format!("{plan_name}/{ROLE_REPLAN}");
         Ok(self.read_current_run()?.iter().any(|e| {
@@ -265,6 +265,40 @@ impl RunCtx<'_> {
                     spawn::unit_role_of(id) == seat && spawn::attempt_of(id) == attempt
                 })
         }))
+    }
+
+    /// The remediation decision a round of the plan-critique gate `gate_st` (producer `plan`)
+    /// entered from the log at attempt `s` still owes the reject it answers (spec 316), or `None`
+    /// where it owes none and so reviews the plan as it stands. The reject is the one at `s - 1`,
+    /// which put the gate at `s`; a gate never rejected is at 0. The round owes it a decision
+    /// where the log holds the request of the adjudicator that made it, which only a driver
+    /// that records its spawns leaves, unless a session of the re-plan at `s` ended
+    /// ([`spawn::ended_by`]: an error ends it, a liveness fault alone does not), a reviewer of
+    /// round `s` was requested, so what it says is said of the plan the round began with, or the
+    /// reject stopped the gate on a defect of the spec ([`spec_defect_stop_completed`]).
+    pub(super) fn logged_reject_decision(
+        &self,
+        gate_st: &Stage,
+        plan: &str,
+        s: u32,
+    ) -> Result<Option<safety::Decision>, Error> {
+        let Some(rejected) = s.checked_sub(1) else {
+            return Ok(None);
+        };
+        let gate = &gate_st.name;
+        let run = self.read_current_run()?;
+        let requested = |role: &str, attempt: u32| seat_requested(&run, gate, role, attempt);
+        let mut re_plan_ended = false;
+        for retry in review_retry_window(0) {
+            let id = spawn_retry_id(plan, ROLE_REPLAN, s, retry);
+            re_plan_ended |= spawn::ended_by(&run, &id).map_err(infra_fault)?.is_some();
+        }
+        let owed = requested(ROLE_ADJUDICATOR, rejected)
+            && !re_plan_ended
+            && !requested(ROLE_ADVERSARY, s)
+            && !requested(ROLE_ADJUDICATOR, s)
+            && !spec_defect_stop_completed(&run, gate, rejected);
+        Ok(owed.then(|| self.remediation(gate_st, rejected).decision))
     }
 
     /// Run the adversarial plan-critique gate (Unit 1, spec 10): the existing adversary +
@@ -326,11 +360,12 @@ impl RunCtx<'_> {
     /// [`failed_key`] at `k` and returns to the round head at attempt `k + 1`. The round head
     /// decides, in order (spec 112, criterion 5): the spec-defect stop
     /// ([`stopped_on_spec_defect`](Self::stopped_on_spec_defect)); else, for a reject this call
-    /// recorded, the remediation decision - escalate, or recreate the tree, re-plan at the new
-    /// attempt, harvest and recreate the tree; then the critique. Each recreate keys the tree
-    /// on `seeded`, as the wrapper did, so `dir` stays its path. On entry the attempt is
-    /// `seeded`, so a step re-entering after a crash mid-stop completes the stop without
-    /// spawning, and a round a later step enters re-plans nothing.
+    /// recorded, or one on the log that the round entered from it still owes a decision
+    /// ([`logged_reject_decision`](Self::logged_reject_decision)), the remediation decision -
+    /// escalate, or recreate the tree, re-plan at the new attempt, harvest and recreate the tree;
+    /// then the critique. Each recreate keys the tree on `seeded`, as the wrapper did, so `dir`
+    /// stays its path. On entry the attempt is `seeded`, so a step re-entering after a crash
+    /// mid-stop completes the stop without spawning.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
@@ -370,15 +405,14 @@ impl RunCtx<'_> {
             )],
         )?;
         let mut attempts = seeded;
-        // Gap 61: a round entered in a LATER process than the reject it retries (its re-plan
-        // parked across a step) opens with that reject read back from the log, exactly as the
-        // in-process retry round below does.
+        // Gap 61: a round entered in a LATER process than the reject it retries opens with that
+        // reject read back from the log, exactly as the in-process retry round below does.
         let mut prior_reason = self
             .logged_prior_failure(&gate_name, attempts)
             .review_reason;
-        // The remediation decision of a reject THIS call recorded, which the round head takes;
-        // a round entered from the log carries none, so it re-plans nothing.
-        let mut rejected: Option<safety::Decision> = None;
+        // The remediation decision the round head takes: on entry the one the log still owes the
+        // reject this round answers, then that of each reject THIS call records.
+        let mut rejected = self.logged_reject_decision(gate_st, plan_name, seeded)?;
         loop {
             // The round head: the spec-defect stop first (spec 112, criterion 5)...
             if self.stopped_on_spec_defect(&gate_name, plan_name, attempts)? {
@@ -387,7 +421,7 @@ impl RunCtx<'_> {
                 terminal.insert(gate_name.clone());
                 return Ok(GateEnd::Stopped);
             }
-            // ...else the remediation of the reject this call recorded...
+            // ...else the remediation of the reject this round answers...
             if let Some(decision) = rejected.take() {
                 if decision == safety::Decision::Escalate {
                     let why = if prior_reason.trim().is_empty() {
@@ -640,14 +674,15 @@ impl RunCtx<'_> {
         // carries below, as every baseline does. GATE INHERITANCE (spec 103, decided): a
         // proposal's own `gates` field is accepted for compatibility and UNIONED in
         // ([`union_gates`]), so a proposal can ADD a gate but never remove one the template
-        // already runs. Computed once per call (like `gate` just below): a proposal's
+        // already runs. Computed once per call (like `hold` just below): a proposal's
         // coverage never changes which fan-out it belongs to within one harvest pass.
         let template = self.template_shape();
-        // The plan-critique gate (Unit 1, spec 10) that HOLDS the fan-out until it
-        // releases, if the workflow wires one. Computed once over the static gate stage
-        // (always present) so it is stable as the loop mutates `stages`; None when no
-        // gate is wired (the historical no-gate shape, untouched).
-        let gate = critique_gate_name(stages);
+        // The stage every proposed unit waits for (spec 318): the plan-critique gate (Unit 1,
+        // spec 10), which HOLDS the fan-out until it releases, or, where the workflow wires
+        // none, the planner's own stage, as a baseline waits for it. Computed once over the
+        // static stages (always present) so it is stable as the loop mutates `stages`, and from
+        // them alone, never from a need the run recorded; None when the workflow has no planner.
+        let hold = critique_gate_name(stages).or_else(|| first_stage_named(stages, is_producer));
         // PLAN-EPISODE ordering (spec 72, STATE PLACEMENT): the ONLY authority for
         // which episode is "later" is the log itself - the order each DISTINCT episode
         // identity is FIRST seen while folding THIS SAME forward pass. Built fresh on
@@ -744,7 +779,7 @@ impl RunCtx<'_> {
             let run_at = RunAt::read_map(&u.run_at, stamp.map_or(PROPOSAL_CHOOSER, String::as_str));
             // Update-in-place on a same-id re-emit (spec 31 crit 1). A `UnitProposed`
             // whose id already names a stage is a REFINEMENT, never a second unit: FOLD
-            // its re-emitted text, `needs` (with the plan-critique gate-hold re-applied),
+            // its re-emitted text, `needs` (with the hold [`with_gate_hold`] adds re-applied),
             // `run_at` and gates into that ONE stage instead of skipping. Before this, the
             // re-emit hit the `proposed.contains` short-circuit and was dropped, so a same-id
             // refine never "took" and the planner had to mint a NEW id, ADDING a second unit
@@ -793,7 +828,7 @@ impl RunCtx<'_> {
                     && !integrated.contains(&u.id)
                     && !terminal.contains(&u.id)
                 {
-                    let refined_needs = with_gate_hold(u.needs, &u.id, gate.as_ref());
+                    let refined_needs = with_gate_hold(u.needs, &u.id, hold.as_ref());
                     let refined_text = (!u.coverage.trim().is_empty()).then(|| {
                         self.resolve_served_criterion(&u.coverage, &u.criterion_id)
                             .unwrap_or_else(|| (String::new(), u.coverage.clone()))
@@ -1041,8 +1076,10 @@ impl RunCtx<'_> {
             // terminal-but-unintegrated (escalated) or still-parked (mid-review) gate never
             // surfaces it. The single hold the baselines already carry, now uniform - and
             // the SAME `with_gate_hold` authority the same-id fold path re-applies, so a
-            // refined re-emit stays held behind the gate exactly as its first proposal was.
-            let needs = with_gate_hold(u.needs, &u.id, gate.as_ref());
+            // refined re-emit stays held exactly as its first proposal was. With no gate wired
+            // the hold is the planner's stage (spec 318): a relaunch folds the proposals of a
+            // planner that has not finished, and none of them starts until it integrates.
+            let needs = with_gate_hold(u.needs, &u.id, hold.as_ref());
             let id = u.id.clone();
             stages.insert(
                 u.id.clone(),

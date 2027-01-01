@@ -220,7 +220,8 @@ stages:
 
 /// THE FEED READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git project,
 /// whose agent recorded a decision and a progress line, whose piece landed and whose last check
-/// failed, and which an operator then held and released, WHEN the built dash is asked for its feed,
+/// failed, whose record also holds a gate's demotion as an older rigger wrote it, and which an
+/// operator then held and released, WHEN the built dash is asked for its feed,
 /// THEN each record on the log is a line of it, in order, naming the piece or the run and the agent,
 /// the operator or rigger; a lesson told outside any session names nobody; and it narrows to words of
 /// those records, a prompt's included, and holds no progress line.
@@ -248,6 +249,9 @@ fn the_feed_of_a_run_rigger_drove_names_who_recorded_each_line() {
     let scratch = common::default_scratch_root(root);
     // What the run exits with is its failed last check's to say, and not the feed's.
     let (out, err, _, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
+    // No run writes one any more; an older record holds it.
+    let demoted = r#"{"gate":"late","autonomy":"manual"}"#;
+    seed_run_events(root, &[("GateDemoted", demoted)]);
     run_rigger_ok(root, &["hold", "--reason", "lunch"]);
     run_rigger_ok(root, &["release"]);
     run_rigger_ok(
@@ -293,9 +297,9 @@ fn the_feed_of_a_run_rigger_drove_names_who_recorded_each_line() {
         json!(["FileTouched", "not recorded", "rigger"]),
         json!(["UnitIntegrated", "solo", "rigger"]),
         json!(["GateVerdict", "the run", "rigger"]),
-        json!(["GateDemoted", "the run", "rigger"]),
         json!(["LessonLearned", "the run", "rigger"]),
         json!(["DeferredGateFailed", "the run", "rigger"]),
+        json!(["GateDemoted", "the run", "rigger"]),
         json!(["RunHeld", "the run", "operator"]),
         json!(["RunReleased", "the run", "operator"]),
         json!(["LessonLearned", "the run", "not recorded"]),

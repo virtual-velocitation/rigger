@@ -68,7 +68,7 @@ use crate::prompt_surface::{
 };
 use crate::reply::unbroken;
 use crate::run::live::run_of_each;
-use crate::run::stamp::clone_of;
+use crate::run::stamp::{clone_of, riggers_own};
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
@@ -972,6 +972,16 @@ pub fn is_question(event: &Event) -> bool {
     payload(event).is_some_and(|payload| read_question(event, &payload).is_some())
 }
 
+/// The id of the question the record `event` states or answers, as [`asked`] reads it, beside the path of
+/// the spec it is about where `event` states it; `None` for a record that does neither.
+pub(crate) fn question_on(event: &Event) -> Option<(String, Option<String>)> {
+    let payload = payload(event)?;
+    match read_question(event, &payload) {
+        Some(stated) => Some((stated.id, Some(stated.question.spec))),
+        None => read_answer(event, &payload).map(|(question, _)| (question, None)),
+    }
+}
+
 /// Whether `event` is a question ([`is_question`]), an answer to one, a `DecisionMade` with an id
 /// whose `answer` is whole and which no run's spawn stamped, or a claim on one already asked, a
 /// `DecisionMade` with an id whose `claim` names the question, whatever ground it shows.
@@ -1681,6 +1691,12 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
     actor
         .filter(|actor| !actor.is_empty())
         .or_else(|| stamp(event).map(spawn_role))
+}
+
+/// Who recorded `event`: the agent its stamps name ([`stamped_by`]), else `by`, the name its body gives,
+/// else rigger where it is rigger's own ([`riggers_own`]).
+pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
+    stamped_by(event).or(by).or_else(|| riggers_own(event))
 }
 
 /// What `event` holds where it is a `DecisionMade` made at a terminal, `None` for a run's spawn's and

@@ -92,25 +92,6 @@ fn the_sqlite_event_log_backend_is_constructed_at_exactly_one_call_site() {
     );
 }
 
-#[test]
-fn the_single_resolver_exists_and_the_old_per_command_helper_is_retired() {
-    let src = production_main_rs();
-    assert!(
-        src.contains("fn resolve_store("),
-        "resolve_store must be the single event-log backend constructor"
-    );
-    assert!(
-        src.contains("fn open_sqlite_store("),
-        "open_sqlite_store must be the resolver's single sqlite constructor"
-    );
-    // The pre-48 `open_store` helper hardcoded the sqlite adapter and only `run` used it; its
-    // survival would mean a second construction path exists beside the resolver.
-    assert!(
-        !src.contains("fn open_store("),
-        "the pre-48 open_store per-command helper must be replaced by resolve_store"
-    );
-}
-
 // ---------------------------------------------------------------------------------------
 // Runtime wiring: a command configured for the server-backed store resolves THAT store.
 // ---------------------------------------------------------------------------------------

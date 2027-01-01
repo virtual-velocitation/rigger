@@ -1245,13 +1245,18 @@ pub const DRIVER_STOP_RULE: &str = "A hold (`rigger hold --reason <text>`) stops
 const EPISODE_MOVE: &str = "With no driver alive, on the embedded sqlite store, `rigger reset \
      --runs` also moves the event log's episodic rows of every ended run, each but the newest of a \
      clone that still stands (spawn requests, gate verdicts and the rest of a run's mechanics), \
-     from `events.db` to `.rigger/episodes.db` and reclaims the space they held";
+     from `events.db` to `.rigger/episodes.db`, which keeps them compressed, and reclaims the space \
+     they held";
 
-/// What the episode move costs (spec 143), the sentence both skills say after the move's. It
+/// What the episode move costs (specs 143 and 237), what both skills say after the move's. It
 /// names the derived reset by its flag alone: each skill keeps its one line naming
 /// `rigger reset --derived` for that reset's own paragraph.
-const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, \
-     for the archive and its write-ahead log, and the reclamation after it is the rewrite of \
+const EPISODE_MOVE_COST: &str = "The move needs about twice the compressed size of the moved rows \
+     free on disk, for the archive and its write-ahead log, and as much again as the archive's \
+     newest blocks, which it writes anew until each holds 128 MB uncompressed; in memory it \
+     holds the blocks it is filling or checking a few times over, however many rows move. The \
+     first move beside an archive of an older rigger compresses that whole archive too, and \
+     rewrites the file to give its space back. The reclamation after it is the rewrite of \
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
@@ -1261,8 +1266,10 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
 /// that move's cost.
 const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
      an item whose last run is done and landed, with its clean, unheld tree and any file git \
-     ignores in it, and names each item it keeps and why. The run has landed where git shows the \
-     item's work on the base it recorded, or where you recorded its landing by hand and the item \
+     ignores in it, and names each item it keeps and why. The run has landed where the base it \
+     recorded has the item's tip in its history; where a commit of that base made after the tip is \
+     the item, as git's own merge gives it, and the base holds nothing the item took back, whatever \
+     else it did to the item's lines since; or where you recorded the landing by hand and the item \
      gained no commit since. It also judges each `rigger-item-` \
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
@@ -1299,7 +1306,17 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              two files in that directory, shared by every clone that names them, and the other \
              two files are this clone's own under its `.rigger/`.",
             "- `episodes.db` - the episode archive: the mechanics of the ended runs, which \
-             `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
+             `rigger reset --runs` moved there out of `events.db`, compressed in blocks of up to \
+             128 MB; what reads them answers as it did from `events.db`. An older rigger \
+             cannot read the archive once it is compressed and fails saying that a newer rigger \
+             sealed it, so update every rigger that shares the record before the first reset; a \
+             block of a format this rigger does not know is refused in the same words, and \
+             updating this one reads it. An archive an older rigger wrote reads as it is until the \
+             next `rigger reset --runs` that may move compresses it, whether or not a row is \
+             due. Where a block is damaged, what reads that block fails and names the file, what \
+             needs other blocks alone still answers, and a reset that would add to the damaged one, \
+             or that is to remove from `events.db` a row an earlier, stopped reset compressed into \
+             it, stops and leaves it and the rows due as they were. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
              `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, \
              `rigger stats --all`, the console's list of runs and, once another clone's run has \
@@ -1398,6 +1415,15 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              string in its own `.rigger/store.conn`, readable by you alone, and a `rigger setup` \
              there; one still on the old file is set to it by the same `rigger reset --onto`, which \
              finds nothing left to copy.",
+            "- On a server each agent's start (`SpawnRequested`, which holds its prompt) is stored \
+             compressed, and every read gives it as it was recorded; one recorded there by an \
+             older rigger stays as it was and reads the same. An older rigger cannot read a \
+             compressed start, and nothing on the record can stop it from trying, so update \
+             rigger in every clone that records on the server before any of them records there \
+             with this one, `rigger reset --onto` included. A clone left behind fails at such a \
+             start or acts as if it were not there: `rigger stats` misses times, a meeting reads \
+             as if its seats had not spoken, a run finds no request for a session, and a piece is \
+             taken for one no agent was started on when its worktree is judged.",
             "- The prunes compose: `rigger reset --runs --derived` sheds both store \
              accumulations in one pass. On a server record the two together are refused and \
              nothing is done: give `rigger reset --runs` without `--derived` there. `--onto` is \

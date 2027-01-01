@@ -84,8 +84,8 @@ use rigger_store_sqlite::message_store;
 /// Re-exported so this module's own ~150 call sites are unaffected.
 pub use crate::run::STREAM;
 
-/// Gate-autonomy ratchet events: a gate's trust moving up or down. The strings live in the
-/// ledger as the single source and these are re-exports.
+/// A gate's trust moving up or down, as older records hold it: neither is emitted. The strings
+/// live in the ledger as the single source and these are re-exports.
 pub const TYPE_GATE_PROMOTED: &str = ledger::TYPE_GATE_PROMOTED;
 pub const TYPE_GATE_DEMOTED: &str = ledger::TYPE_GATE_DEMOTED;
 /// A refused proposal (anti-fragmentation, section 8): a proposed unit with no spec
@@ -422,10 +422,23 @@ fn verified_key(unit: &str, attempt: u32) -> String {
 
 /// The replay key of the gate's `UnitEscalated` a plan-critique `gate`'s spec-defect stop records
 /// for its reject at `attempt` (spec 112, criterion 5): the last of the stop's three records and
-/// its completion key, which [`spec_defect_stop`] reads to tell a completed stop from one a
-/// crash interrupted.
+/// its completion key, which [`spec_defect_stop_completed`] reads to tell a completed stop from one
+/// a crash interrupted.
 fn spec_defect_escalated_key(gate: &str, attempt: u32) -> String {
     format!("{gate}/spec-defect-escalated#{attempt}")
+}
+
+/// Whether the plan-critique `gate`'s spec-defect stop completed for its reject at `attempt`: the
+/// stop's completion key ([`spec_defect_escalated_key`]) is logged in `run`.
+fn spec_defect_stop_completed(run: &[Event], gate: &str, attempt: u32) -> bool {
+    logged_under(run, &spec_defect_escalated_key(gate, attempt)).is_some()
+}
+
+/// Whether `run` holds the request of `unit`'s `role` at `attempt`, under any id of its first
+/// round's [`review_retry_window`].
+fn seat_requested(run: &[Event], unit: &str, role: &str, attempt: u32) -> bool {
+    review_retry_window(0)
+        .any(|retry| spawn::is_recorded(run, &spawn_retry_id(unit, role, attempt, retry)))
 }
 
 /// Which gate-keyed record a [`gate_key`] names - each kind keys apart from the others at the
@@ -581,9 +594,8 @@ fn digest_address(digest: &str) -> Option<&str> {
     digest.split_once(':').map(|(_, commit)| commit)
 }
 
-/// The payload of a `GateVerdict` event, for seeding the gate-verdict replay cache and
-/// for the ratchet's evidence. `gate` and `evidence` default so a legacy verdict without
-/// them decodes.
+/// The payload of a `GateVerdict` event, for seeding the gate-verdict replay cache. `gate` and
+/// `evidence` default so a legacy verdict without them decodes.
 #[derive(Deserialize)]
 struct GateVerdictData {
     #[serde(default)]
@@ -971,13 +983,11 @@ fn classify_gate_failure(
 /// A gate that passes on its first run is a clean pass. A gate that FAILS is classified by the
 /// taxonomy (a gate site supplies the captured output; exit-status and signal matchers simply
 /// never match here). A `product` failure - the shipped default for any unrecognised gate output -
-/// fails immediately and demotes, exactly as a gate failure did before this taxonomy. A `flaky` or
-/// `infra` failure is rerun up to the matched rule's `limit` with its `backoff`: the FIRST rerun
-/// that passes makes the outcome MIXED - a `FlakyVerdict` pass-with-warning that never demotes -
-/// while a failure that stays red across every rerun is a believed-real failure that demotes
-/// (`flaky`) or holds the ratchet (`infra`).
+/// fails immediately. A `flaky` or `infra` failure is rerun up to the matched rule's `limit` with
+/// its `backoff`: the FIRST rerun that passes makes the outcome MIXED - a `FlakyVerdict`
+/// pass-with-warning - while a failure that stays red across every rerun is believed real.
 ///
-/// Returns `(recorded_pass, flaky_annotation, ratchet_effect, evidence, note)`, the note being
+/// Returns `(recorded_pass, flaky_annotation, evidence, note)`, the note being
 /// the first non-empty [`gate::GateResult::note`] across the runs, which the caller records
 /// beside the evidence and never classifies; or the
 /// [`gate::ProbeFault`] of a failed guard probe on the first run or on any rerun, which ends the
@@ -989,7 +999,7 @@ fn run_gate_with_taxonomy(
     g: &Gate,
     dir: &str,
     inputs: &GateInputs,
-) -> Result<(bool, bool, GateRatchet, String, String), gate::ProbeFault> {
+) -> Result<(bool, bool, String, String), gate::ProbeFault> {
     let run = || {
         runner.run(
             g,
@@ -1006,7 +1016,7 @@ fn run_gate_with_taxonomy(
     let res = run()?;
     let mut note = res.note;
     if res.pass {
-        return Ok((true, false, GateRatchet::CleanPass, res.evidence, note));
+        return Ok((true, false, res.evidence, note));
     }
     // Classify the failure. `FailureClass` is Copy and `Backoff` cheap to clone, so we
     // hold no borrow of the taxonomy across the rerun loop below.
@@ -1014,19 +1024,8 @@ fn run_gate_with_taxonomy(
     let first_evidence = res.evidence;
     if !class.reruns() || limit == 0 {
         // A failure that is never rerun (a `product` defect, or a rerunnable class
-        // authored with a zero/omitted limit): believed real on its first run. Its
-        // demote-vs-hold is the SAME persistent-failure decision as the rerun
-        // exhaustion below and the deferred gate - an authored `infra` rule with its
-        // limit omitted (serde default 0) HOLDS the ratchet here exactly as it does
-        // at the deferred site, never demotes by gate SITE. Routed through the single
-        // demote-vs-hold authority so the three gate sites cannot drift.
-        return Ok((
-            false,
-            false,
-            GateRatchet::for_persistent_failure(class),
-            first_evidence,
-            note,
-        ));
+        // authored with a zero/omitted limit): believed real on its first run.
+        return Ok((false, false, first_evidence, note));
     }
     for n in 0..limit {
         let delay = backoff.delay(n);
@@ -1049,15 +1048,11 @@ fn run_gate_with_taxonomy(
                 n + 1,
                 limit,
             );
-            return Ok((true, true, GateRatchet::FlakyPass, evidence, note));
+            return Ok((true, true, evidence, note));
         }
     }
-    // Stayed red across every rerun: a believed-real failure. A `flaky` class demotes
-    // (it was thought intermittent but consistently fails); an `infra` class holds the
-    // ratchet - an outage must not cost the gate its earned autonomy. Same single
-    // demote-vs-hold authority as the early-return above and the deferred gate.
-    let ratchet = GateRatchet::for_persistent_failure(class);
-    Ok((false, false, ratchet, first_evidence, note))
+    // Stayed red across every rerun: a believed-real failure.
+    Ok((false, false, first_evidence, note))
 }
 
 /// What one run of a declared gate on a committed tree found ([`gate_once`]).
@@ -1207,7 +1202,7 @@ fn tree_is_dirty(dir: &str) -> bool {
 /// Run the declared gate `gate_id` once on `dir`'s committed tree, through the gate run and the
 /// input resolution the driver uses ([`run_gate_with_taxonomy`] over [`GateInputs::resolve`]),
 /// with `run_base` as the run's `$RIGGER_RUN_BASE` and `run_branch` as its `$RIGGER_RUN_BRANCH`.
-/// Records nothing and moves no ratchet. The tree
+/// Records nothing. The tree
 /// must be clean and committed, since only a commit addresses what ran. A gate that changed the
 /// tree while it ran (left changes, or committed them) is a non-pass whatever it reported, with
 /// no digest: its evidence starts with [`WORKTREE_CHANGED`], names the changed paths
@@ -1250,11 +1245,9 @@ fn gate_once(
         run: gc.run.clone(),
         kind: gate::parse::<gate::Kind>(&gc.kind),
         autonomy: gate::Autonomy::Manual,
-        history: Vec::new(),
     };
-    let (pass, flaky, _ratchet, evidence, note) =
-        run_gate_with_taxonomy(runner, taxonomy, &g, dir, &inputs)
-            .map_err(|fault| without_halt_markers(probe_fault_halt(fault)))?;
+    let (pass, flaky, evidence, note) = run_gate_with_taxonomy(runner, taxonomy, &g, dir, &inputs)
+        .map_err(|fault| without_halt_markers(probe_fault_halt(fault)))?;
     // A result addresses the commit only if the gate left it as it found it: otherwise no one can
     // say which tree it describes, so it fails closed.
     if let Some(refusal) = worktree_changed(dir, &commit, gate_id) {
@@ -1615,42 +1608,6 @@ fn conflict_resolution_prompt(unit: &str, conflicting: &[String]) -> String {
         CONFLICT_RESOLUTION,
         &[("unit", &debug_escaped(unit)), ("paths", &paths)],
     )
-}
-
-/// The ratchet effect of a single gate run, resolved by the failure taxonomy's three-way
-/// outcome (spec 10, unit 2). `record_gate` maps each to a promote / demote / hold.
-enum GateRatchet {
-    /// A gate that passed on its first run: feeds the promotion ratchet normally.
-    CleanPass,
-    /// A gate that FAILED then PASSED on a rerun (a flaky/infra mixed result): a
-    /// pass-with-warning that never demotes and never promotes.
-    FlakyPass,
-    /// A believed-real failure (a `product` gate, or a `flaky` gate that stayed red
-    /// across every rerun): demotes the ratchet exactly as a gate failure did before.
-    FailDemote,
-    /// A persistent `infra` failure: it must NOT demote the ratchet (an outage must not cost
-    /// the gate its earned autonomy), and in a unit's implement lifecycle it charges no
-    /// remediation attempt (the stage reruns uncharged, F3).
-    FailNoDemote,
-}
-
-impl GateRatchet {
-    /// The demote-vs-hold authority for a believed-real (persistent) gate failure: the
-    /// SINGLE place every gate site folds its demote-vs-hold decision through, so one
-    /// fault earns one demotion policy regardless of gate SITE. A class that demotes on
-    /// persistent failure (`product`, `flaky`) demotes the ratchet exactly as a gate
-    /// failure did before this taxonomy; an `infra` fault HOLDS it (`FailNoDemote`) - an
-    /// outage must never cost a gate its earned autonomy. The inline early-return
-    /// (a no-rerun or zero-limit class), the inline rerun-exhaustion fall-through, and
-    /// the single-run deferred gate all resolve their persistent failure through THIS
-    /// function, so the three sites are structurally unable to drift.
-    fn for_persistent_failure(class: failure::FailureClass) -> GateRatchet {
-        if class.demotes_on_persistent_failure() {
-            GateRatchet::FailDemote
-        } else {
-            GateRatchet::FailNoDemote
-        }
-    }
 }
 
 /// The outcome of a unit's review: whether the adjudicator approved, or the unit's meeting settled with
@@ -3353,7 +3310,6 @@ fn drive(
         cfg,
         deps,
         run_id,
-        gate_tracker: Mutex::new(HashMap::new()),
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
@@ -3493,8 +3449,8 @@ fn drive(
         // ALREADY-EMITTED UnitProposed events from a PRIOR window and apply the
         // planner-supersedes-baseline dedup BEFORE the first wave can schedule anything.
         //
-        // On a RESUME run the `plan` stage is already integrated (seeded into `integrated`
-        // above), so its baselines are immediately ready - and `run_wave` would otherwise
+        // On a RESUME run whose `plan` stage already integrated (seeded into `integrated`
+        // above), its baselines are immediately ready - and `run_wave` would otherwise
         // run them in the FIRST iteration, BEFORE the bottom-of-loop `harvest_proposed`
         // folds the prior planner's proposals and supersedes the matching baselines. That
         // races a baseline to run as a DUPLICATE alongside the planner's unit for the same
@@ -3513,7 +3469,8 @@ fn drive(
         // the proposed units FIRST, then check coverage against the extended DAG.
         // A run with no planner checks coverage up front, before any agent runs.
         // The adversarial plan-critique gate (Unit 1, spec 10) releases the fan-out. A
-        // workflow with no gate leaves it released, so the wave loop runs exactly as before.
+        // workflow with no gate leaves it released: each baseline and each proposed unit then
+        // needs the planner's stage, so none starts before the planner integrates.
         let mut fan_out_released = true;
         let mut gate_stopped = false;
         if has_producer(&stages) {
@@ -3766,16 +3723,16 @@ fn spec_defect_stop(run: &[Event], gate: &str, plan: &str, s: u32) -> Option<spa
             .filter(spawn::Adjudication::is_spec_ambiguity)
     };
     let re_planned = |attempt: u32| {
-        review_retry_window(0).any(|retry| {
-            let id = spawn_retry_id(plan, ROLE_REPLAN, attempt, retry);
-            spawn::is_recorded(run, &id)
-                || matches!(spawn::result_of(run, &id), Ok(Some(_)))
-                || run.iter().any(|e| e.meta.get(META_SPAWN) == Some(&id))
-        })
+        seat_requested(run, plan, ROLE_REPLAN, attempt)
+            || review_retry_window(0).any(|retry| {
+                let id = spawn_retry_id(plan, ROLE_REPLAN, attempt, retry);
+                matches!(spawn::result_of(run, &id), Ok(Some(_)))
+                    || run.iter().any(|e| e.meta.get(META_SPAWN) == Some(&id))
+            })
     };
     spec_ambiguity(earlier)?;
     let adjudication = spec_ambiguity(stopping)?;
-    let completed = logged_under(run, &spec_defect_escalated_key(gate, stopping)).is_some();
+    let completed = spec_defect_stop_completed(run, gate, stopping);
     (re_planned(stopping) && !re_planned(s) && !completed).then_some(adjudication)
 }
 
@@ -3822,7 +3779,6 @@ struct RunCtx<'a> {
     /// spawn (via [`SpawnOpts::run_id`]) so a parked request is attributable to its run.
     /// Empty only in the pure-helper test context, where nothing is appended.
     run_id: String,
-    gate_tracker: Mutex<HashMap<String, Gate>>,
     integrate_mu: Mutex<()>,
     /// Set the moment any in-flight spawn PARKS (its driver hit an unrecorded frontier,
     /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so not every
@@ -3987,8 +3943,8 @@ struct RunCtx<'a> {
     /// conductor folds its gate-failure classification from, built once from
     /// `defaults.failure_rules` (or the shipped spec-07-preserving default when none are
     /// authored). `run_gates` classifies a gate failure through it to decide the
-    /// three-way outcome (rerun a flaky/infra failure, annotate a mixed rerun flaky and
-    /// never demote, fail a product failure exactly as before).
+    /// three-way outcome (rerun a flaky/infra failure, annotate a mixed rerun flaky, fail a
+    /// product failure at once).
     taxonomy: failure::Taxonomy,
 }
 
@@ -4003,7 +3959,6 @@ impl<'a> RunCtx<'a> {
             // The pure-helper tests append nothing that needs run scoping; an empty run
             // id makes `append_and_fold` stamp no run-id metadata.
             run_id: String::new(),
-            gate_tracker: Mutex::new(HashMap::new()),
             integrate_mu: Mutex::new(()),
             parked: std::sync::atomic::AtomicBool::new(false),
             manual_review: std::sync::atomic::AtomicBool::new(false),
@@ -4993,7 +4948,6 @@ impl RunCtx<'_> {
             run: String::new(),
             kind: gate::Kind::Core,
             autonomy: gate::parse::<gate::Autonomy>(raw),
-            history: Vec::new(),
         };
         gate::decide(&probe) == gate::Action::Pause
     }
@@ -8474,7 +8428,6 @@ impl RunCtx<'_> {
             run: run.to_string(),
             kind: gate::Kind::Core,
             autonomy: gate::Autonomy::Manual,
-            history: Vec::new(),
         };
         let res = self
             .deps
@@ -9154,18 +9107,19 @@ impl RunCtx<'_> {
     }
 }
 
-/// Re-apply the plan-critique gate-hold to a proposed unit's `needs` (spec 10 done-when
-/// 1): a PLANNER-proposed unit's `needs` name only sibling unit ids, never the gate, so
+/// Hold a proposed unit behind `hold`, the stage that lets the fan-out start: the plan-critique
+/// gate (spec 10 done-when 1), or the planner's stage where the workflow wires no gate (spec
+/// 318). A PLANNER-proposed unit's `needs` name only sibling unit ids, never that stage, so
 /// without this hold it would be scheduled the moment `plan` integrates - fanning out a
-/// decomposition three reviews may reject. Append the gate (idempotently - never twice,
-/// and never to the gate itself) so `ready_stages` holds the unit until the gate
-/// INTEGRATES. The ONE gate-hold authority shared by `harvest_proposed`'s add path and
-/// its same-id fold path (spec 31), so a refined re-emit stays held exactly as its first
-/// proposal was.
-fn with_gate_hold(mut needs: Vec<String>, id: &str, gate: Option<&String>) -> Vec<String> {
-    if let Some(g) = gate {
-        if id != g && !needs.iter().any(|n| n == g) {
-            needs.push(g.clone());
+/// decomposition three reviews may reject - or, with no gate, beside a planner still at work.
+/// Append `hold` (idempotently - never twice, and never to that stage itself) so
+/// `ready_stages` holds the unit until it INTEGRATES. The ONE hold authority shared by
+/// `harvest_proposed`'s add path and its same-id fold path (spec 31), so a refined re-emit
+/// stays held exactly as its first proposal was.
+fn with_gate_hold(mut needs: Vec<String>, id: &str, hold: Option<&String>) -> Vec<String> {
+    if let Some(stage) = hold {
+        if id != stage && !needs.contains(stage) {
+            needs.push(stage.clone());
         }
     }
     needs

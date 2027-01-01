@@ -17022,6 +17022,100 @@ fn rigger_run_judges_a_dead_runs_unit_branch_by_the_logs_own_archive_alone() {
     }
 }
 
+/// A RUN'S START JUDGES A STANDING ITEM BY THE COMMIT OF ITS BASE IT IS (spec 317), end to end: given a
+/// done earlier run with no landing on record, whose item lacks the tip of its unit's branch, when the
+/// next `rigger run` starts, then that branch is deleted where the base squashed the item and then
+/// rewrote its lines, and kept, with the reason, where the item holds an undo made after its squash.
+#[cfg(unix)]
+#[test]
+fn rigger_run_judges_a_dead_runs_unit_branch_by_the_commit_of_the_base_its_item_is() {
+    use common::cli::append_whole_events;
+    use common::fixtures::{git_ok_at, item_run, kept_branch_line, no_commit_is_the_item};
+    const ITEM: &str = "rigger/item/3-gone";
+    // (row, the item takes its file back after the squash, else the base rewrites it)
+    for (row, undone) in [
+        ("squashed onto a base that then rewrote its lines", false),
+        ("holding an undo made after its squash", true),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        git_ok(root, &["branch", NO_SPEC_ITEM]);
+        let base = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+        git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let tip = git_out(root, &["rev-parse", "HEAD"]);
+        let first: u64 = git_out(root, &["log", "-1", "--format=%ct"])
+            .parse()
+            .unwrap();
+        // One commit on the branch checked out, this many seconds after the unit's: `landed.txt`
+        // holding `text`, or gone where there is none.
+        let commit = |after: u64, text: Option<&str>| {
+            let path = root.join("landed.txt");
+            match text {
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            git_ok(root, &["add", "-A", "--", "landed.txt"]);
+            let date = format!("@{} +0000", first + after);
+            git_ok_at(root, &date, &["commit", "-q", "-m", "a step"]);
+        };
+        git_ok(root, &["checkout", "-q", "-b", ITEM, &base]);
+        commit(1, Some("one\n"));
+        git_ok(root, &["checkout", "-q", &base]);
+        git_ok(root, &["merge", "-q", "--squash", ITEM]);
+        commit(2, Some("one\n"));
+        if undone {
+            git_ok(root, &["checkout", "-q", ITEM]);
+            commit(3, None);
+            git_ok(root, &["checkout", "-q", &base]);
+        } else {
+            commit(3, Some("two\n"));
+        }
+        seed_run_events(root, &[]);
+        append_whole_events(root, &item_run("r0", "specs/3-gone.md", &base, true));
+        seed_run_events(root, &[("RunStarted", r#"{"run":"r1"}"#)]);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+
+        assert!(
+            ok,
+            "{row}: the run must succeed\nstderr: {err}\nstdout: {out}"
+        );
+        // How to restore a deleted branch follows the verdict, after a `; its tip was`.
+        let said: Vec<&str> = err
+            .lines()
+            .filter(|line| line.starts_with("rigger run: orphan sweep:"))
+            .map(|line| line.split("; its tip was").next().unwrap())
+            .collect();
+        let line = if undone {
+            let why = no_commit_is_the_item(&base);
+            kept_branch_line(
+                "rigger/u/u1",
+                &format!(
+                    "its item {ITEM} lacks its tip {tip}, and {why}; `git branch -D rigger/u/u1` \
+                     deletes it"
+                ),
+            )
+        } else {
+            format!(
+                "rigger run: orphan sweep: deleted branch rigger/u/u1 of abandoned run r0: its item \
+                 {ITEM} lacks its tip and its last run reads landed"
+            )
+        };
+        assert_eq!(
+            (
+                git_answer(root, &["rev-parse", "--verify", "-q", "rigger/u/u1"]),
+                said
+            ),
+            (undone.then_some(tip), vec![line.as_str()]),
+            "{row}: (the branch's tip, the sweep's lines)\nstderr: {err}"
+        );
+    }
+}
+
 /// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S BRANCH DELETED, end to end: given a record two clones
 /// share, on which this clone's earlier run left unit `u1` unfinished and another clone's run, of its
 /// own spec, is done, when the next `rigger run` starts here, then this clone's `rigger/u/u1` is kept

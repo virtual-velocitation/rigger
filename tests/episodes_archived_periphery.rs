@@ -21,7 +21,7 @@ use common::cli::{
     seed_run_events,
 };
 use common::episodes::{
-    masked, move_the_archive_aside, moved, seed_episodes, Episodes, LIVE, PRUNE,
+    archived, masked, move_the_archive_aside, moved, seed_episodes, Episodes, LIVE, PRUNE,
 };
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
@@ -280,16 +280,8 @@ fn reset_runs_keeps_a_server_logs_episodes() {
 
 /// The episode archive's rows as [`log_rows`] reads the log's.
 fn archive_rows(root: &std::path::Path) -> Vec<Row> {
-    let archive = rigger_db(root, EPISODE_ARCHIVE);
-    let mut rows = archive
-        .prepare("SELECT position, id, type FROM events ORDER BY position")
-        .unwrap();
-    rows.query_map([], |r| {
-        Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
-    })
-    .unwrap()
-    .map(Result::unwrap)
-    .collect()
+    let all = archived(root).into_iter();
+    all.map(|e| (e.position, e.id, e.type_)).collect()
 }
 
 /// `rigger stats --all` over the project, which succeeds and says nothing on stderr: its report.

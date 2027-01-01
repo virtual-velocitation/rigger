@@ -15,7 +15,7 @@
 use crate::common;
 
 use common::cli::{pin_identity, read_run_events, rigger_db, rigger_file, scoped_run_stream};
-use common::episodes::{seed_episodes, Episodes};
+use common::episodes::{seed_episodes, unseal, Episodes};
 use rigger::conductor::STREAM;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::{RunStarted, TYPE_RUN_STARTED};
@@ -51,8 +51,18 @@ fn reset(seeded: &Episodes) {
     assert!(ok, "the reset succeeds; stderr: {err}\n{out}");
 }
 
-/// Plant in the archive a copy of one of its run stream's rows at `position`, under a fresh id
-/// and the revision above its highest.
+/// Plant in the sealed archive the place of a record at `position`, under a fresh id.
+fn plant_sealed_record(seeded: &Episodes, position: u64) {
+    rigger_db(seeded.root(), EPISODE_ARCHIVE)
+        .execute(
+            "INSERT INTO sealed (position, id) VALUES (?1, ?2)",
+            rusqlite::params![position as i64, format!("planted-{position}")],
+        )
+        .expect("plant a sealed record");
+}
+
+/// Plant in an archive with a row for each record a copy of one of its run stream's rows at
+/// `position`, under a fresh id and the revision above its highest.
 fn plant_archive_row(seeded: &Episodes, position: u64) {
     rigger_db(seeded.root(), EPISODE_ARCHIVE)
         .execute(
@@ -69,16 +79,24 @@ fn plant_archive_row(seeded: &Episodes, position: u64) {
 enum Act {
     /// Nothing: the log as seeded, with no archive.
     Nothing,
+    /// An archive file with no table in it.
+    NoTable,
     /// The fixture's reset, moving the earlier runs' episodes to the archive.
     Reset,
     /// `pin_identity`, then a reset migrating the log to the minted identity's stream.
     PinAndReset,
-    /// A run stream row planted in the archive at the current run's first position.
-    PlantAtCurrentStart,
-    /// The archive's rows within the earlier runs' slices moved to another stream.
+    /// A sealed record planted in the archive at the current run's first position.
+    SealAtCurrentStart,
+    /// The sealed records within the earlier runs' slices taken out of the archive.
+    UnsealEarlierRuns,
+    /// A sealed record planted in the archive at the second earlier run's first position, one above
+    /// the first earlier run's slice.
+    SealAtSecondStart,
+    /// The archive held with a row for each record, as before it was sealed (spec 237).
+    Unseal,
+    /// That archive's rows within the earlier runs' slices moved to another stream.
     RelabelEarlierRuns,
-    /// A run stream row planted in the archive at the second earlier run's first position, one
-    /// above the first earlier run's slice.
+    /// A run stream row planted in that archive at the second earlier run's first position.
     PlantAtSecondStart,
 }
 
@@ -100,7 +118,8 @@ type Step = (&'static str, Act, [Answer; 3]);
 /// Given a project whose earlier runs' episodes a reset moved to the archive, when evidence is
 /// asked of each run, then an earlier run is refused by name, the current run answers the bytes
 /// it answered before the reset, and a run is refused exactly when the archive holds a row of the
-/// run stream within its bounded slice.
+/// run stream within its bounded slice, whether the archive is sealed or holds a row for each
+/// record.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -108,8 +127,13 @@ type Step = (&'static str, Act, [Answer; 3]);
 )]
 fn evaluate_refuses_an_archived_run() {
     use Answer::{Aside, Before, Refused};
-    let steps: [Step; 6] = [
+    let steps: [Step; 10] = [
         ("before the reset", Act::Nothing, [Before, Before, Before]),
+        (
+            "beside an archive with no table, which a first move stopped early leaves",
+            Act::NoTable,
+            [Before, Before, Before],
+        ),
         (
             "after the fixture's reset",
             Act::Reset,
@@ -121,17 +145,32 @@ fn evaluate_refuses_an_archived_run() {
             [Refused, Refused, Before],
         ),
         (
-            "after a run row planted in the archive at the current run's first position",
-            Act::PlantAtCurrentStart,
+            "after a record sealed in the archive at the current run's first position",
+            Act::SealAtCurrentStart,
             [Refused, Refused, Before],
         ),
         (
-            "after the archive's rows in the earlier runs' slices moved to another stream",
+            "after the records sealed in the earlier runs' slices were taken out",
+            Act::UnsealEarlierRuns,
+            [Aside, Aside, Before],
+        ),
+        (
+            "after a record sealed in the archive at the second earlier run's first position",
+            Act::SealAtSecondStart,
+            [Aside, Refused, Before],
+        ),
+        (
+            "with an archive that holds a row for each record",
+            Act::Unseal,
+            [Refused, Refused, Before],
+        ),
+        (
+            "after that archive's rows in the earlier runs' slices moved to another stream",
             Act::RelabelEarlierRuns,
             [Aside, Aside, Before],
         ),
         (
-            "after a run row planted in the archive at the second earlier run's first position",
+            "after a run row planted in it at the second earlier run's first position",
             Act::PlantAtSecondStart,
             [Aside, Refused, Before],
         ),
@@ -160,6 +199,7 @@ fn evaluate_refuses_an_archived_run() {
     for (case, act, _) in steps {
         match act {
             Act::Nothing => {}
+            Act::NoTable => std::fs::write(&archive, b"").unwrap(),
             Act::Reset => {
                 reset(&seeded);
                 let away = tempfile::tempdir().expect("a directory to move the archive aside to");
@@ -184,7 +224,15 @@ fn evaluate_refuses_an_archived_run() {
                 pin_identity(root, MINTED);
                 reset(&seeded);
             }
-            Act::PlantAtCurrentStart => plant_archive_row(&seeded, starts[2]),
+            Act::SealAtCurrentStart => plant_sealed_record(&seeded, starts[2]),
+            Act::UnsealEarlierRuns => {
+                let taken_out = "DELETE FROM sealed WHERE position >= ?1 AND position < ?2";
+                rigger_db(root, EPISODE_ARCHIVE)
+                    .execute(taken_out, [starts[0] as i64, starts[2] as i64])
+                    .expect("take the earlier runs' sealed records out");
+            }
+            Act::SealAtSecondStart => plant_sealed_record(&seeded, starts[1]),
+            Act::Unseal => unseal(root),
             Act::RelabelEarlierRuns => {
                 rigger_db(root, EPISODE_ARCHIVE)
                     .execute(

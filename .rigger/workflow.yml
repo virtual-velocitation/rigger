@@ -89,10 +89,10 @@ defaults:
   # `infra` | `product` | `flaky` - with a per-rule rerun `limit` and exponential
   # `backoff` ({duration_ms, factor, max_ms}). It replaces the infra-vs-product split the
   # conductor hand-coded across its gate/spawn sites (R1). At an inline gate the class
-  # drives the three-way outcome: a `product` failure fails immediately and demotes the
-  # autonomy ratchet (today's behavior); a `flaky`/`infra` failure is rerun up to `limit`
-  # and a MIXED result (it passed on a rerun) is a FlakyVerdict pass-with-warning that
-  # NEVER demotes; a `flaky` that stays red demotes, an `infra` that stays red does not.
+  # drives the three-way outcome: a `product` failure fails immediately; a `flaky`/`infra`
+  # failure is rerun up to `limit`, and a MIXED result (it passed on a rerun) is a
+  # FlakyVerdict pass-with-warning; one that stays red across every rerun is a failure. No
+  # outcome changes an autonomy, which is declared on a stage or in `defaults`.
   #
   # OMITTED (as here) means the shipped code default (`failure::Taxonomy::default`) is
   # used, whose rules preserve spec-07 semantics: recognised transient infra faults
@@ -115,7 +115,6 @@ defaults:
 list_files:
   - tests/all.rs
   - tests/spec_lint.rs
-  - tests/prompt_surface_sweep.rs
   - crates/rigger-domain/src/docs.rs
   - crates/rigger-domain/src/prompt_surface.rs
   - crates/rigger-conductor/src/conductor/tests.rs

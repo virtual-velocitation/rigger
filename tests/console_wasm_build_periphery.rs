@@ -14,16 +14,15 @@
 //! embedded - needs the embedded `CONSOLE_CORE_WASM` constant `crates/rigger-dash/src/dash.rs` deliberately
 //! keeps private (a `pub` accessor with no real production consumer would itself be a
 //! dead-code candidate spec 87's audit must disposition), so it lives in `crates/rigger-dash/src/dash.rs`'s
-//! own `#[cfg(test)] mod tests` instead, gated behind `RIGGER_CONSOLE_WASM_EMBED_VERIFY=1`,
-//! the same opt-in shape `RIGGER_CORE_LANE_VERIFY=1` (`tests/core_lane_purity_audit.rs`) and
-//! `RIGGER_CONSOLE_CORE_ABI_VERIFY=1` (`crates/console-core/tests/exports.rs`) already use
-//! for an identical real, permanent per-`cargo test` cross-compile cost.
+//! own `#[cfg(test)] mod tests` instead, `#[ignore]`d and run alone by the weekly `test` job of
+//! `.github/workflows/rust.yml`, as the compile checks in `tests/core_lane_purity_audit.rs` and
+//! `crates/console-core/tests/exports.rs` are for an identical real, permanent per-`cargo test`
+//! cross-compile cost.
 //!
 //! SDET addition: `build_wasm_artifact` itself - the one nested-cargo-invocation seam,
 //! and a NEW `pub fn` this unit adds - had NO always-on coverage before this: only the
-//! opt-in, expensive test above ever calls it, so a `cargo test` run without
-//! `RIGGER_CONSOLE_WASM_EMBED_VERIFY=1` (every CI run, and every gate in this loop)
-//! exercised none of its real-subprocess contract at all. That is exactly the boundary a
+//! ignored, expensive test above called it, so a plain `cargo test` (every gate in this
+//! loop) exercised none of its real-subprocess contract at all. That is exactly the boundary a
 //! real infinite-recursion bug was found in while landing this unit (`d-u93c3-cargo-
 //! feature-env-leak-fix`): `Command::new(cargo)` inherits this TEST PROCESS's own
 //! environment by default, and Cargo only ADDS `CARGO_FEATURE_<NAME>=1` for a package's
@@ -140,6 +139,32 @@ fn core_module_paths_reads_the_real_committed_audit_record() {
         assert!(
             PathBuf::from(CARGO_MANIFEST_DIR).join(p).is_file(),
             "core_modules entry {p} does not exist in the tree"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// nested_target_dir: cheap, always-on.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nested_target_dir_is_one_per_outer_profile_directory_and_falls_back_to_out_dir() {
+    for (out_dir, parent) in [
+        ("t/debug/build/rigger-dash-0a/out", "t/debug"),
+        ("t/debug/build/rigger-dash-1b/out", "t/debug"),
+        ("t/debug/build/rigger-dash/0a/out", "t/debug"),
+        // No `build` where cargo puts one: OUT_DIR itself, never a `build` further up.
+        ("t/other/rigger-dash-0a/out", "t/other/rigger-dash-0a/out"),
+        (
+            "build/t/debug/other/rigger-dash-0a/out",
+            "build/t/debug/other/rigger-dash-0a/out",
+        ),
+        ("out", "out"),
+    ] {
+        assert_eq!(
+            console_wasm::nested_target_dir(std::path::Path::new(out_dir)),
+            std::path::Path::new(parent).join("console-core-wasm-target"),
+            "{out_dir}"
         );
     }
 }

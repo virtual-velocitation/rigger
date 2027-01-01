@@ -424,8 +424,8 @@ running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
 the log's episodic rows of every ended run, each but the\n                              \
 newest of a clone that still stands, to\n                              \
-.rigger/episodes.db and reclaims the space they\n                              \
-held; rigger never deletes that file, so delete it,\n                              \
+.rigger/episodes.db, compressed, and reclaims the space\n                              \
+they held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
 runs' mechanics. Beside an archive this log did not\n                              \
 write, or one that cannot be opened, it moves nothing,\n                              \
@@ -435,10 +435,13 @@ to move or none. Another clone's driver on a shared\n                           
 local record holds back this move alone, and the reset\n                              \
 names that clone. With no driver of this clone alive, it\n                              \
 also deletes an item whose last run is done and landed,\n                              \
-as git shows on the base that run recorded or as you\n                              \
-recorded by hand, the item gaining no commit since, with\n                              \
-its clean, unheld tree and any file git ignores in it,\n                              \
-and names each item it keeps and why; it also judges each\n                              \
+with its clean, unheld tree and any file git ignores in\n                              \
+it. It landed where the base that run recorded has it in\n                              \
+its history, or has a commit made after the item's last\n                              \
+that is the item and holds nothing the item took back,\n                              \
+or where you recorded the landing by hand and the item\n                              \
+gained no commit since. It names each item it keeps and\n                              \
+why; it also judges each\n                              \
 `rigger-item-` directory under the scratch root that no\n                              \
 item names, removing one at which git lists no tree of\n                              \
 this repository and that holds no `.git`, no file and\n                              \

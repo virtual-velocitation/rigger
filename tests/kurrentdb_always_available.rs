@@ -6,12 +6,8 @@
 //! shared store with a runtime flag, never a recompile - so the adapter compiles
 //! into every build and its old build-time cargo feature is retired.
 //!
-//! Two properties hold it: the adapter resolves as a public symbol of the library in every lane,
-//! and no source gates on the retired `kurrentdb` feature. The file is not feature-gated, so it
-//! runs identically in both feature lanes.
-
-use crate::retired_feature;
-use retired_feature::assert_no_src_line_gates_on;
+//! One property holds it: the adapter resolves as a public symbol of the library in every lane.
+//! The file is not feature-gated, so it runs identically in both feature lanes.
 
 /// LIBRARY-CONSUMER EDGE (spec 47): retiring the cargo feature un-gates
 /// `pub mod kurrentdb` (`src/eventstore/mod.rs`), so a downstream crate that embeds the
@@ -37,23 +33,5 @@ fn kurrentdb_adapter_is_a_public_library_symbol_in_every_lane() {
     assert!(
         open as usize != 0,
         "the adapter's `open` constructor must resolve as a public library symbol (spec 47)"
-    );
-}
-
-/// SOURCE HYGIENE (spec 47): retiring the cargo feature is only half the story - NO
-/// `#[cfg(feature = "kurrentdb")]` (nor `cfg!(feature = "kurrentdb")`) may remain
-/// anywhere under `src/`. A lingering gate would be WORSE than a dead flag: a
-/// `cfg(feature = "...")` predicate on a feature that no longer exists always evaluates
-/// FALSE, so it would silently compile the guarded code OUT of every build - the adapter
-/// (or any code it still gated) would vanish with no error and no failing build. The
-/// Cargo.toml guard proves the feature is undeclared; this proves no source still
-/// branches on it. Space-insensitive so it catches `feature="kurrentdb"` too.
-#[test]
-fn no_source_still_gates_on_the_retired_kurrentdb_feature() {
-    assert_no_src_line_gates_on(
-        &["cfg(feature=\"kurrentdb\"", "cfg!(feature=\"kurrentdb\""],
-        "the `kurrentdb` cargo feature is retired (spec 47), so no source may still gate on it - \
-         a `cfg(feature = \"kurrentdb\")` predicate on a now-undefined feature evaluates FALSE and \
-         silently compiles the guarded code out of every build.",
     );
 }

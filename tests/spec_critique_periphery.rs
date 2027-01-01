@@ -28,6 +28,10 @@ use crate::common;
 
 use std::path::Path;
 
+use common::cli::spec_meeting::{
+    critique, deciding, edit_spec, live_critique, scaffold, seats_stub, stub, BUILDER, CRITIC,
+    CRITIC_WORKFLOW, PAIR_WORKFLOW, SPEC, SPEC_HASH, SPEC_REL,
+};
 use common::cli::{
     assert_selected_server, clone_at, close_as_printed, declare_grep_guard, emit, emit_decision,
     failure_line, init_event_log, lines_where, no_result_failure, pin_identity, progress_events,
@@ -36,7 +40,7 @@ use common::cli::{
     run_stream_identity, scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run,
     seed_store, seed_turn, seed_turn_start, seed_turn_words, stamps, temp_project,
     temp_repoless_project, temp_store_project, this_host, told_lines, with_run_store,
-    write_spec_project, write_store_conn, LiveCall, SeatTurn, Standing, ORCHESTRATOR,
+    write_store_conn, SeatTurn, Standing, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok, held_event,
@@ -49,7 +53,7 @@ use common::repo::{
     critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_seat,
     critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
     end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
-    hold_critique_stub, hold_critique_turns, hook_words, stub_path, words_in, write_critique_stub,
+    hold_critique_stub, hold_critique_turns, hook_words, stub_path, words_in,
     write_critique_stub_reporting, StubEnds, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
     SILENT_PAST_THE_POLL,
 };
@@ -70,11 +74,6 @@ use rigger::spawn::{SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RE
 use rigger::wave::NO_CRITIC_CLAUSE;
 use serde_json::{json, Value};
 
-/// A workflow whose plan-critique gate names the `critic` persona as its adversary: a meeting of
-/// one seat.
-const CRITIC_WORKFLOW: &str = "defaults:\n  grounder: nop\nstages:\n  plan:\n    agent: planner\n    \
-     produces: dag\n  plan-critique:\n    needs: [plan]\n    adversary: critic\n    adjudicator: judge\n";
-
 /// A workflow whose meeting has the four [`SEATS`]: its critic, the agent of its fan-out stage, its
 /// test author and the one lens of its default review.
 const SEATS_WORKFLOW: &str = "defaults:\n  grounder: nop\n  test_author: tester\n  review:\n    \
@@ -86,31 +85,10 @@ const SEATS_WORKFLOW: &str = "defaults:\n  grounder: nop\n  test_author: tester\
 /// The seats of [`SEATS_WORKFLOW`]'s meeting, in order.
 const SEATS: [&str; 4] = ["critic", "builder", "tester", "lens"];
 
-/// A workflow whose meeting has two seats: its critic and the agent of its fan-out stage.
-const PAIR_WORKFLOW: &str =
-    "defaults:\n  grounder: nop\nstages:\n  plan:\n    agent: planner\n    \
-     produces: dag\n  plan-critique:\n    needs: [plan]\n    adversary: critic\n    \
-     adjudicator: judge\n  implement:\n    needs: [plan-critique]\n    agent: builder\n    \
-     strategy: fan-out\n    on_pass: none\n";
-
 /// A workflow naming neither the plan-critique gate's adversary nor an adversary step in
 /// `defaults.review`.
 const NO_CRITIC_WORKFLOW: &str =
     "defaults:\n  grounder: nop\nstages:\n  a:\n    agent: planner\n    on_pass: none\n";
-
-const PLANNER: &str =
-    "---\nid: planner\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nDecompose the spec.\n";
-const CRITIC: &str = "---\nid: critic\nmodel_ladder: [sonnet, opus]\ntools: [Read, Bash, Grep, \
-     Agent]\nisolation: none\n---\nYou are the CRITIC-PERSONA adversary.\n";
-const JUDGE: &str = "---\nid: judge\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nJudge. \
-     End with {\"verdict\":\"approve\"}.\n";
-const BUILDER: &str =
-    "---\nid: builder\nmodel: opus\ntools: [Read, Edit, Write, Bash]\nisolation: \
-     worktree\n---\nYou are the BUILDER-PERSONA.\n";
-const TESTER: &str = "---\nid: tester\nmodel: haiku\ntools: [Read, Edit, Write, Bash]\nisolation: \
-     worktree\n---\nYou are the TESTER-PERSONA.\n";
-const LENS: &str = "---\nid: lens\nmodel: sonnet\ntools: [Read, Bash]\nisolation: none\n---\nYou \
-     are the LENS-PERSONA.\n";
 
 /// A seat's `--allowed-tools`: its replacement tools, which already hold every rigger tool the
 /// embedded helpers and the operator's copies declare, then the host's own grant to `spawn` under
@@ -121,58 +99,6 @@ fn seat_pre_approval(scratch: &Path, spawn: &str) -> String {
         "Read,Glob,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,mcp__rigger__rigger_peers,{}",
         bound_grant(scratch, critique, spawn)
     )
-}
-
-const SPEC_REL: &str = "specs/9-demo.md";
-const SPEC: &str = "# 9 - A demo spec\n\n## Design\n\nThe widget renders.\n\n## Done when\n\n\
-     - [ ] a test proves the widget renders\n- [ ] a test proves the widget hides\n";
-
-/// [`SPEC`]'s content hash, spelled out: FNV-1a 64 over its raw bytes as 16 lowercase hex digits,
-/// the key every turn on it is persisted under.
-const SPEC_HASH: &str = "ff026c95e7c7af01";
-
-/// A project at `root` carrying `workflow` with its personas and the demo spec.
-fn scaffold(root: &Path, workflow: &str) {
-    write_spec_project(
-        root,
-        &[
-            ("planner", PLANNER),
-            ("critic", CRITIC),
-            ("judge", JUDGE),
-            ("builder", BUILDER),
-            ("tester", TESTER),
-            ("lens", LENS),
-        ],
-        workflow,
-        SPEC_REL,
-        SPEC,
-    );
-}
-
-/// `rigger critique <spec>` in `root` with `path` as its PATH and `scratch` as its scratch root.
-fn critique(root: &Path, spec: &str, path: &str, scratch: &Path) -> (String, String, bool) {
-    run_rigger_envs(
-        root,
-        &["critique", spec],
-        &[("PATH", path), ("RIGGER_TMPDIR", scratch.to_str().unwrap())],
-    )
-}
-
-/// [`critique`] of [`SPEC_REL`] under way, so a test acts as its author while it runs.
-fn live_critique(root: &Path, path: &str, scratch: &Path) -> LiveCall {
-    let envs = [("PATH", path), ("RIGGER_TMPDIR", scratch.to_str().unwrap())];
-    LiveCall::start(root, &["critique", SPEC_REL], &envs)
-}
-
-/// A decision of the author's under `id` that governs [`SPEC_REL`] and says `summary`.
-fn deciding(id: &str, summary: &str) -> Value {
-    json!({"id": id, "summary": summary, "governs": [SPEC_REL]})
-}
-
-/// Rewrite the text of [`SPEC_REL`] under `root` as its author, and return the new text's hash.
-fn edit_spec(root: &Path, text: &str) -> String {
-    std::fs::write(root.join(SPEC_REL), text).unwrap();
-    critique_hash(text)
 }
 
 /// Bound the persona `persona` of the seat `seat` under `root` to `secs` seconds, the workflow bounding
@@ -238,24 +164,6 @@ fn requests(root: &Path) -> Vec<Value> {
     requests
         .map(|e| serde_json::from_slice(&e.data).unwrap())
         .collect()
-}
-
-/// A fresh critique stub in which each seat's n-th turn says `says[n]`, and each past the last that
-/// one again: its work directory, which keeps it alive, and the PATH that runs it.
-fn stub(says: &[&str]) -> (tempfile::TempDir, String) {
-    let work = tempfile::tempdir().unwrap();
-    let path = write_critique_stub(work.path(), says);
-    (work, path)
-}
-
-/// [`stub`] in which every seat says [`NOTHING`] but each seat of `seats`, which says its own words
-/// turn by turn ([`critique_stub_seat`]).
-fn seats_stub(seats: &[(&str, &[&str])]) -> (tempfile::TempDir, String) {
-    let (work, path) = stub(&[NOTHING]);
-    for (seat, says) in seats {
-        critique_stub_seat(work.path(), seat, says);
-    }
-    (work, path)
 }
 
 /// The seat each session of the critique stub under `work` was started for, sorted.

@@ -80,7 +80,6 @@ fn direct_gate(run_cmd: &str) -> rigger::gate::Gate {
         run: run_cmd.into(),
         kind: Kind::Core,
         autonomy: Autonomy::Manual,
-        history: Vec::new(),
     }
 }
 

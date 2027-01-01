@@ -11,8 +11,9 @@
 #   a file of a crate under crates/: that package's tests and doc tests;
 #   a file under the root src/: the root package's unit tests and doc tests, and the module of the
 #     `all` executable named after its first component, when there is one (src/cli/: `cli`);
-#   either of those two: the sweep suite (`prompt_surface_sweep`), which reads every production
-#     file's literals and checks every committed rendered document against its render;
+#   either of those two: the sweep suite (`prompt_surface_sweep`), which reads the literals of
+#     each crate's `prompt_surface` module and checks every committed rendered document against
+#     its render;
 #   a file under skills/ or docs/handbook/, where rendered documents are, a deleted one too: the
 #     sweep suite alone;
 #   what the root suites share or run (tests/common/, tests/fixtures/, .rigger/gates/, scaffold/):

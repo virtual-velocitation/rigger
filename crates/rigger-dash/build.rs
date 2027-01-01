@@ -96,9 +96,9 @@ fn build_console_core_wasm() {
 
     let out_dir =
         PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set for every build script"));
-    // Its own directory under OUT_DIR so the nested build never contends for the outer
-    // build's target-dir lock (spec 93 Design, THE BUILD).
-    let nested_target_dir = out_dir.join("console-core-wasm-target");
+    // Its own directory so the nested build never contends for the outer build's target-dir
+    // lock (spec 93 Design, THE BUILD).
+    let nested_target_dir = console_wasm::nested_target_dir(&out_dir);
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let artifact = console_wasm::build_wasm_artifact(
         project_root,

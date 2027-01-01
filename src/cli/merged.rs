@@ -1,8 +1,8 @@
-//! Whether a run's work has landed, the one judgement `rigger status` and the dashboard take the
-//! release-ready handoff back on: its landing is on record (spec 311), or git shows its item merged
-//! (spec 206); and what git shows of a run's work on its base (spec 218): of its item, and of what
-//! the run's own pieces landed, which `rigger status` tells and `rigger watch` records once the whole
-//! of it is there ([`Landings::record_found`]).
+//! Whether a run's work has landed, the one judgement `rigger status`, the dashboard and the end of
+//! `rigger run` (spec 318) withhold the release-ready handoff on: its landing is on record (spec 311),
+//! or git shows its item merged (spec 206); and what git shows of a run's work on its base (spec 218):
+//! of its item, and of what the run's own pieces landed, which `rigger status` tells and `rigger watch`
+//! records once the whole of it is there ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
@@ -82,7 +82,7 @@ impl Landings {
     /// Whether the work of the run whose events are `run` has landed: git shows it merged into `base`
     /// in the repository at `repo`, or else its landing is `on_record`, found by rigger or recorded by
     /// hand, asked only where git does not show it.
-    pub(crate) fn landed(
+    fn landed(
         &self,
         repo: &str,
         run: &[Event],
@@ -90,6 +90,18 @@ impl Landings {
         on_record: impl FnOnce() -> bool,
     ) -> bool {
         self.merged(repo, run, base) || on_record()
+    }
+
+    /// How a person lands the work of the run whose events are `run` ([`hand_over`]), or `None` once it
+    /// has [`Self::landed`].
+    pub(crate) fn to_land(
+        &self,
+        repo: &str,
+        run: &[Event],
+        base: &str,
+        on_record: impl FnOnce() -> bool,
+    ) -> Option<HandOver> {
+        (!self.landed(repo, run, base, on_record)).then(|| hand_over(repo, base))
     }
 
     /// Whether the work of the run whose events are `run` is merged into `base` in the repository
@@ -214,9 +226,10 @@ impl Landings {
         if awaited.is_empty() {
             return Ok(());
         }
-        let (events, archive) = joined_with_archive(&loc.record(), selection, events, |store| {
-            store.read_stream_typed(conductor::STREAM, 0, done)
-        });
+        let (events, archive) =
+            joined_with_archive(&loc.record(), selection, events, None, |store| {
+                store.read_stream_typed(conductor::STREAM, 0, done)
+            });
         if let Archive::Unreadable { reason } = archive {
             return Err(reason.into());
         }

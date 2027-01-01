@@ -75,9 +75,16 @@ impl ExpectedRevision {
 }
 
 /// A read/subscription filter over the global log.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub stream_prefix: Option<String>,
+}
+
+impl Filter {
+    /// Whether it admits the events of `stream`: every stream's where it names no prefix.
+    pub fn admits(&self, stream: &str) -> bool {
+        (self.stream_prefix.as_ref()).is_none_or(|prefix| stream.starts_with(prefix))
+    }
 }
 
 /// Which event types a [`EventStore::read_stream_typed`] hands back (spec 101): `Only` the named
@@ -87,6 +94,16 @@ pub struct Filter {
 pub enum TypeSelection<'a> {
     Only(&'a [&'a str]),
     Except(&'a [&'a str]),
+}
+
+impl TypeSelection<'_> {
+    /// Whether it admits an event of type `type_`.
+    pub fn admits(self, type_: &str) -> bool {
+        match self {
+            TypeSelection::Only(types) => types.contains(&type_),
+            TypeSelection::Except(types) => !types.contains(&type_),
+        }
+    }
 }
 
 /// The metadata key under which an event carries its GROUP (spec 101): the identity of the batch
@@ -1273,8 +1290,41 @@ mod record_id_tests {
 }
 
 #[cfg(test)]
-mod expected_revision_tests {
-    use super::{ExpectedRevision, NO_STREAM};
+mod admits_tests {
+    use super::{ExpectedRevision, Filter, TypeSelection, NO_STREAM};
+
+    #[test]
+    fn a_filter_admits_the_streams_its_prefix_begins_and_every_one_without_a_prefix() {
+        for (prefix, stream, admitted) in [
+            (None, "run", true),
+            (None, "", true),
+            (Some(""), "run", true),
+            (Some("run"), "run", true),
+            (Some("run"), "runner", true),
+            (Some("run"), "ru", false),
+            (Some("run"), "a-run", false),
+        ] {
+            let filter = Filter {
+                stream_prefix: prefix.map(String::from),
+            };
+            assert_eq!(filter.admits(stream), admitted, "{prefix:?} {stream:?}");
+        }
+    }
+
+    #[test]
+    fn a_selection_admits_the_types_it_names_or_every_other() {
+        // (the types named, a type, whether one that names them alone admits it)
+        for (named, type_, among) in [
+            (&["A", "B"][..], "A", true),
+            (&["A", "B"], "B", true),
+            (&["A", "B"], "AB", false),
+            (&[], "A", false),
+        ] {
+            let case = format!("{type_} of {named:?}");
+            assert_eq!(TypeSelection::Only(named).admits(type_), among, "{case}");
+            assert_eq!(TypeSelection::Except(named).admits(type_), !among, "{case}");
+        }
+    }
 
     #[test]
     fn an_expectation_admits_exactly_the_last_revisions_it_names() {
@@ -1430,7 +1480,7 @@ mod alias_history_tests {
 
 /// What a caller that reads a log again only once it has grown has seen: the newest event of one type
 /// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Watch {
     seen: Option<Revision>,
 }
@@ -1448,10 +1498,67 @@ impl Watch {
     }
 }
 
+/// The events of some types on one stream, kept by a reader that asks for them again and again: each
+/// asking reads what was recorded since the one before it and no more, and nothing where its [`Watch`]es
+/// saw nothing new. Of what it reads it keeps the events its reader has a use for. The stream is one that
+/// loses no event of those types.
+pub struct Kept {
+    stream: &'static str,
+    types: &'static [&'static str],
+    /// One for each of `types`, in their order.
+    watches: Vec<Watch>,
+    /// Whether an event read is kept.
+    keeps: fn(&Event) -> bool,
+    events: Vec<Event>,
+    /// The revision the next read begins at: the one after the last event read, kept or not.
+    next: Revision,
+}
+
+impl Kept {
+    /// The events of `types` on `stream` that `keeps` says to keep, none of them read yet.
+    pub fn new(
+        stream: &'static str,
+        types: &'static [&'static str],
+        keeps: fn(&Event) -> bool,
+    ) -> Self {
+        Kept {
+            stream,
+            types,
+            watches: vec![Watch::default(); types.len()],
+            keeps,
+            events: Vec::new(),
+            next: 0,
+        }
+    }
+
+    /// Every event kept so far, in log order.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// Read from `store` what was recorded since the last asking. One that fails keeps what there was, and
+    /// what it missed is read by the next.
+    pub fn read(&mut self, store: &dyn EventStore) -> Result<(), Error> {
+        let mut watches = self.watches.clone();
+        let mut has_moved = false;
+        for (watch, event_type) in watches.iter_mut().zip(self.types) {
+            has_moved |= watch.moved(store, self.stream, event_type)?;
+        }
+        if has_moved {
+            let types = TypeSelection::Only(self.types);
+            let since = store.read_stream_typed(self.stream, self.next, types)?;
+            self.next = since.last().map_or(self.next, |last| last.revision + 1);
+            self.events.extend(since.into_iter().filter(self.keeps));
+        }
+        self.watches = watches;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;
-    use crate::event_fixtures::{ev_value, HandBuiltLog};
+    use crate::event_fixtures::{ev_value, CountedRead, HandBuiltLog, ReadCountingStore};
 
     /// A LOOK SAYS WHETHER ITS TYPE HAS GROWN on the stream since the last: a first look at a stream that
     /// holds one says so, one at a stream that holds none does not, and an event of another type moves
@@ -1479,5 +1586,55 @@ mod watch_tests {
         }
         let first = Watch::default().moved(&log(&["Mine"]), "run", "Mine");
         assert!(first.unwrap(), "a first look at a stream that holds one");
+    }
+
+    /// WHAT WAS READ IS KEPT, and each asking reads what follows it and no more: none where no event of its
+    /// types was recorded since. One that fails, at a look or at the read, keeps what was there, and the next
+    /// reads what it missed.
+    #[test]
+    fn each_asking_reads_what_was_recorded_since_and_a_failed_one_loses_nothing() {
+        let log = |types: &[&str]| {
+            let events = types
+                .iter()
+                .map(|type_| ev_value(type_, serde_json::json!({})));
+            HandBuiltLog::new("run", events.collect())
+        };
+        let mut kept = Kept::new("run", &["A", "B"], |_| true);
+        // (the log, the calls answered before one fails, the places kept, what was read: from, how many)
+        type Row<'a> = (
+            &'a [&'a str],
+            usize,
+            &'a [Position],
+            Option<(Revision, usize)>,
+        );
+        let askings: [Row; 8] = [
+            (&[], 3, &[], None),
+            (&["C"], 3, &[], None),
+            (&["C", "A", "B"], 3, &[2, 3], Some((0, 2))),
+            (&["C", "A", "B"], 3, &[2, 3], None),
+            (&["C", "A", "B", "C"], 3, &[2, 3], None),
+            (&["C", "A", "B", "C", "A"], 1, &[2, 3], None),
+            (&["C", "A", "B", "C", "A"], 2, &[2, 3], Some((3, 0))),
+            (
+                &["C", "A", "B", "C", "A", "B"],
+                3,
+                &[2, 3, 5, 6],
+                Some((3, 2)),
+            ),
+        ];
+        for (n, (types, answered, places, read)) in askings.into_iter().enumerate() {
+            let log = log(types);
+            let store = ReadCountingStore::new(&log).capped(answered);
+            assert_eq!(kept.read(&store).is_ok(), answered == 3, "asking {n}");
+            let held: Vec<Position> = kept.events().iter().map(|e| e.position).collect();
+            assert_eq!(held, places, "asking {n}");
+            let reads = store.reads().into_iter().find_map(|read| match read {
+                CountedRead::Typed {
+                    from, materialized, ..
+                } => Some((from, materialized)),
+                _ => None,
+            });
+            assert_eq!(reads, read, "asking {n}");
+        }
     }
 }

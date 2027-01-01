@@ -34,6 +34,7 @@ use common::cli::{
     temp_store_project, this_host, with_run_store, with_store_file, write_spec_project,
     write_store_conn, DriverTraces, SeatTurn, SPAWN,
 };
+use common::episodes::{archived, unseal};
 use common::fixtures::{
     archive_not_the_logs, asking_about, commit_definitions, ev, ev_value, git_out, init_repo,
     lens_finding, obligation, of_u1, stamped, started, with_kurrentdb, NOTHING, NOT_A_DATABASE,
@@ -213,10 +214,16 @@ fn rows(root: &Path, file: &str) -> BTreeMap<u64, (i64, String, Held)> {
     if !path.exists() {
         return BTreeMap::new();
     }
-    let store = sqlite::Store::open(path.to_str().unwrap()).unwrap();
-    let all = store.read_all(0, Direction::Forward, &Filter::default());
+    let all = match file {
+        EPISODE_ARCHIVE => archived(root),
+        _ => {
+            let store = sqlite::Store::open(path.to_str().unwrap()).unwrap();
+            let all = store.read_all(0, Direction::Forward, &Filter::default());
+            all.unwrap()
+        }
+    };
     let row = |e: Event| (e.position, (e.revision, e.id.clone(), held(&e)));
-    all.unwrap().into_iter().map(row).collect()
+    all.into_iter().map(row).collect()
 }
 
 /// The whole record of the project `id` in the clone at `root`, its log and archive read as one, but
@@ -343,6 +350,7 @@ fn a_moved_record_reads_as_it_did_from_the_clone_that_moved_it_and_from_another(
         record_the_first_run(root, 5 << 20);
         record_the_rest(root);
         date_the_record(root);
+        let unsealed = local_record(root, PROJECT);
         run_rigger_ok(root, &["reset", "--runs"]);
         assert_eq!(rows(root, EPISODE_ARCHIVE).len(), 3, "the archived rows");
         seed_a_supervisor_beat(root);
@@ -355,6 +363,7 @@ fn a_moved_record_reads_as_it_did_from_the_clone_that_moved_it_and_from_another(
 
         let files = || ["events.db", EPISODE_ARCHIVE].map(|file| rows(root, file));
         let (local, record) = (files(), local_record(root, PROJECT));
+        assert!(record == unsealed, "the record as it was before sealing");
         let theirs = on_the_server(conn, NEIGHBOUR);
         let (asked, before) = (SystemTime::now(), answers(root));
 
@@ -481,6 +490,8 @@ fn a_move_cut_short_says_so_leaves_the_clone_on_its_file_and_is_finished_by_runn
         });
         record_the_rest(root);
         run_rigger_ok(root, &["reset", "--runs"]);
+        // With a row for each record, one of them can be made unreadable by itself.
+        unseal(root);
         let files = || ["events.db", EPISODE_ARCHIVE].map(|file| rows(root, file));
         let (local, whole) = (files(), local_record(root, PROJECT));
         assert_eq!(local[1].len(), 3 + verdicts.len(), "the archived rows");

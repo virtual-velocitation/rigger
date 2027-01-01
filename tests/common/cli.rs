@@ -1297,6 +1297,23 @@ pub fn seed_turn(root: &Path, turn: SeatTurn, words: &str) {
     seed_turn_words(root, turn, words);
 }
 
+/// Append one critic pass of a critique held before turns were, over the spec at `spec` whose text's
+/// hash is `hash`, to the critique's own stream of the project at `root` ([`seed_critique`]).
+pub fn seed_old_pass(root: &Path, spec: &str, hash: &str) {
+    let unit = rigger::review::critique_unit(hash);
+    let id = format!("{unit}/adversary#0");
+    let request = serde_json::json!({"id": id, "unit": unit, "stage": "critique", "prompt": "p",
+        "title": spec});
+    let approve = serde_json::json!({"id": id, "output": "{\"verdict\":\"approve\"}"});
+    seed_critique(
+        root,
+        &[
+            (rigger::spawn::TYPE_SPAWN_REQUESTED, request),
+            (rigger::spawn::TYPE_SPAWN_RESULT, approve),
+        ],
+    );
+}
+
 /// The error the attempt count of a turn fails on when the critique's own stream holds a spawn
 /// request it cannot read, ahead of the decode error that ends it.
 pub const UNREADABLE_CRITIQUE_REQUEST: &str =
@@ -4066,4 +4083,117 @@ pub fn plant_stale_stream(scratch: &Path) -> std::path::PathBuf {
     std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
     std::fs::write(&stale, "stale").unwrap();
     stale
+}
+
+/// A project whose spec's meeting `rigger critique` holds over the critique stub
+/// ([`write_critique_stub`](super::repo::write_critique_stub)): its workflows, personas and spec, the
+/// call, and what the author does meanwhile.
+pub mod spec_meeting {
+    use super::{run_rigger_envs, write_spec_project, LiveCall};
+    use crate::common::fixtures::NOTHING;
+    use crate::common::repo::{critique_stub_seat, write_critique_stub};
+    use rigger::review::critique_hash;
+    use serde_json::{json, Value};
+    use std::path::Path;
+
+    /// A workflow whose plan-critique gate names the `critic` persona as its adversary: a meeting of
+    /// one seat.
+    pub const CRITIC_WORKFLOW: &str = "defaults:\n  grounder: nop\nstages:\n  plan:\n    agent: planner\n    \
+     produces: dag\n  plan-critique:\n    needs: [plan]\n    adversary: critic\n    adjudicator: judge\n";
+
+    /// A workflow whose meeting has two seats: its critic and the agent of its fan-out stage.
+    pub const PAIR_WORKFLOW: &str =
+        "defaults:\n  grounder: nop\nstages:\n  plan:\n    agent: planner\n    \
+     produces: dag\n  plan-critique:\n    needs: [plan]\n    adversary: critic\n    \
+     adjudicator: judge\n  implement:\n    needs: [plan-critique]\n    agent: builder\n    \
+     strategy: fan-out\n    on_pass: none\n";
+
+    pub const PLANNER: &str =
+    "---\nid: planner\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nDecompose the spec.\n";
+    pub const CRITIC: &str =
+        "---\nid: critic\nmodel_ladder: [sonnet, opus]\ntools: [Read, Bash, Grep, \
+     Agent]\nisolation: none\n---\nYou are the CRITIC-PERSONA adversary.\n";
+    pub const JUDGE: &str =
+        "---\nid: judge\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nJudge. \
+     End with {\"verdict\":\"approve\"}.\n";
+    pub const BUILDER: &str =
+        "---\nid: builder\nmodel: opus\ntools: [Read, Edit, Write, Bash]\nisolation: \
+     worktree\n---\nYou are the BUILDER-PERSONA.\n";
+    pub const TESTER: &str =
+        "---\nid: tester\nmodel: haiku\ntools: [Read, Edit, Write, Bash]\nisolation: \
+     worktree\n---\nYou are the TESTER-PERSONA.\n";
+    pub const LENS: &str =
+        "---\nid: lens\nmodel: sonnet\ntools: [Read, Bash]\nisolation: none\n---\nYou \
+     are the LENS-PERSONA.\n";
+
+    pub const SPEC_REL: &str = "specs/9-demo.md";
+    pub const SPEC: &str =
+        "# 9 - A demo spec\n\n## Design\n\nThe widget renders.\n\n## Done when\n\n\
+     - [ ] a test proves the widget renders\n- [ ] a test proves the widget hides\n";
+
+    /// [`SPEC`]'s content hash, spelled out: FNV-1a 64 over its raw bytes as 16 lowercase hex digits,
+    /// the key every turn on it is persisted under.
+    pub const SPEC_HASH: &str = "ff026c95e7c7af01";
+
+    /// A project at `root` carrying `workflow` with its personas and the demo spec.
+    pub fn scaffold(root: &Path, workflow: &str) {
+        write_spec_project(
+            root,
+            &[
+                ("planner", PLANNER),
+                ("critic", CRITIC),
+                ("judge", JUDGE),
+                ("builder", BUILDER),
+                ("tester", TESTER),
+                ("lens", LENS),
+            ],
+            workflow,
+            SPEC_REL,
+            SPEC,
+        );
+    }
+
+    /// `rigger critique <spec>` in `root` with `path` as its PATH and `scratch` as its scratch root.
+    pub fn critique(root: &Path, spec: &str, path: &str, scratch: &Path) -> (String, String, bool) {
+        run_rigger_envs(
+            root,
+            &["critique", spec],
+            &[("PATH", path), ("RIGGER_TMPDIR", scratch.to_str().unwrap())],
+        )
+    }
+
+    /// [`critique`] of [`SPEC_REL`] under way, so a test acts as its author while it runs.
+    pub fn live_critique(root: &Path, path: &str, scratch: &Path) -> LiveCall {
+        let envs = [("PATH", path), ("RIGGER_TMPDIR", scratch.to_str().unwrap())];
+        LiveCall::start(root, &["critique", SPEC_REL], &envs)
+    }
+
+    /// A decision of the author's under `id` that governs [`SPEC_REL`] and says `summary`.
+    pub fn deciding(id: &str, summary: &str) -> Value {
+        json!({"id": id, "summary": summary, "governs": [SPEC_REL]})
+    }
+
+    /// Rewrite the text of [`SPEC_REL`] under `root` as its author, and return the new text's hash.
+    pub fn edit_spec(root: &Path, text: &str) -> String {
+        std::fs::write(root.join(SPEC_REL), text).unwrap();
+        critique_hash(text)
+    }
+
+    /// A fresh critique stub in which each seat's n-th turn says `says[n]`, and each past the last that
+    /// one again: its work directory, which keeps it alive, and the PATH that runs it.
+    pub fn stub(says: &[&str]) -> (tempfile::TempDir, String) {
+        let work = tempfile::tempdir().unwrap();
+        let path = write_critique_stub(work.path(), says);
+        (work, path)
+    }
+
+    /// [`stub`] in which every seat says [`NOTHING`] but each seat of `seats`, which says its own words
+    /// turn by turn ([`critique_stub_seat`]).
+    pub fn seats_stub(seats: &[(&str, &[&str])]) -> (tempfile::TempDir, String) {
+        let (work, path) = stub(&[NOTHING]);
+        for (seat, says) in seats {
+            critique_stub_seat(work.path(), seat, says);
+        }
+        (work, path)
+    }
 }

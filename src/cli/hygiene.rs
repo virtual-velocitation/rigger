@@ -650,14 +650,7 @@ fn reclamation_lines(
         reclamation.reclaimed_bytes,
         reclamation.on_disk_measured,
     ) {
-        (Some(err), _, _, _) => vec![
-            format!("{label}: the log file could NOT be compacted: {err}"),
-            format!(
-                "{label}: what this run changed is committed and durable, so re-running the \
-                 command is safe - and it retries the reclamation, because the space this run \
-                 could not reclaim is still free in the file"
-            ),
-        ],
+        (Some(err), _, _, _) => not_compacted_lines(label, "the log file", err),
         (None, false, _, _) => vec![format!(
             "{label}: the log file holds no reclaimable free page, so it was left as it stands \
              rather than rewritten to reclaim nothing"
@@ -677,6 +670,19 @@ fn reclamation_lines(
              unmeasured rather than zero"
         )],
     }
+}
+
+/// The lines a reset prints where the rewrite of `file` failed with `err` after its change committed,
+/// each opening with `label`.
+fn not_compacted_lines(label: &str, file: &str, err: &str) -> Vec<String> {
+    vec![
+        format!("{label}: {file} could NOT be compacted: {err}"),
+        format!(
+            "{label}: what this run changed is committed and durable, so re-running the \
+             command is safe - and it retries the reclamation, because the space this run \
+             could not reclaim is still free in the file"
+        ),
+    ]
 }
 
 /// The reasons `rigger reset --derived` must refuse, from the three already-gathered facts that
@@ -1213,10 +1219,11 @@ fn episode_move_refusal(
 }
 
 /// Move the episodic rows of the run stream at the positions `ended`, the ended runs' rows
-/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file, beside it wherever the clone's record is
-/// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
+/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file, beside it wherever the clone's record is,
+/// which seals them, and with them the rows of an archive from before it was sealed, whether or not one
+/// of the log is due ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
 /// reclaim the space the log's file holds free against its size on disk before the move, and
-/// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
+/// answer [`moved_lines`] and [`reclamation_lines`]. A move that stops is the error that ends the
 /// reset, naming what it left and that a rerun completes it.
 ///
 /// [`EPISODE_ARCHIVE`]: rigger::retention::EPISODE_ARCHIVE
@@ -1241,15 +1248,25 @@ fn move_episodes(
                  cleared completes the move"
             )
         })?;
-    Ok(std::iter::once(format!(
-        "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
-        archived.moved, archived.due
-    ))
-    .chain(reclamation_lines(
+    let mut lines = moved_lines(&archive, &archived);
+    lines.extend(reclamation_lines(
         "reset --runs",
         &store.reclaim_space(before),
-    ))
-    .collect())
+    ));
+    Ok(lines)
+}
+
+/// The lines that say what the episode move `archived` did with the archive named `archive`: what it
+/// moved there and, where that file could not be compacted after it, why not.
+fn moved_lines(archive: &str, archived: &rigger::eventstore::sqlite::Archived) -> Vec<String> {
+    let moved = format!(
+        "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
+        archived.moved, archived.due
+    );
+    let failed = archived.compaction_error.iter();
+    std::iter::once(moved)
+        .chain(failed.flat_map(|err| not_compacted_lines("reset --runs", archive, err)))
+        .collect()
 }
 
 /// What a run-closure prune removed, in the one set of words both of its reports use: `rigger
@@ -1483,9 +1500,10 @@ fn reap_project_items(
     let clone = clone_stamp(loc);
     let done = rigger::eventstore::TypeSelection::Only(&runscope::landing::DONE_TYPES);
     let live = the_run_log(store)?;
-    let (mut events, archive) = joined_with_archive(&loc.record(), selection, live, |store| {
-        store.read_stream_typed(conductor::STREAM, 0, done)
-    });
+    let (mut events, archive) =
+        joined_with_archive(&loc.record(), selection, live, None, |store| {
+            store.read_stream_typed(conductor::STREAM, 0, done)
+        });
     if let Archive::Unreadable { reason } = archive {
         refuse(format!("judged no item, since {reason}"));
         return Ok(());
@@ -2132,6 +2150,31 @@ mod tests {
                 ],
                 "{label}"
             );
+        }
+    }
+
+    /// An episode move says what it moved, and where its archive could not be compacted it says that too,
+    /// naming the archive, in the words a reset says it of the log.
+    #[test]
+    fn a_move_whose_archive_was_not_compacted_says_so_beside_what_it_moved() {
+        let moved = "reset --runs: moved 2 of 3 episode row(s) of ended runs to a/episodes.db";
+        let failed = [
+            moved,
+            "reset --runs: a/episodes.db could NOT be compacted: database or disk is full",
+            "reset --runs: what this run changed is committed and durable, so re-running the command \
+             is safe - and it retries the reclamation, because the space this run could not reclaim \
+             is still free in the file",
+        ];
+        for (compaction_error, lines) in [
+            (None, &failed[..1]),
+            (Some("database or disk is full".to_string()), &failed[..]),
+        ] {
+            let archived = rigger::eventstore::sqlite::Archived {
+                moved: 2,
+                due: 3,
+                compaction_error,
+            };
+            assert_eq!(moved_lines("a/episodes.db", &archived), lines);
         }
     }
 

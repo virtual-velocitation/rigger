@@ -5,9 +5,11 @@ use rigger::messages::{notice, HostPush};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
+use rigger_domain::review::Meetings;
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
@@ -299,24 +301,17 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         let landings = Landings::default();
         move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             let decisions = decisions_since_the_start(events);
-            let (root, landed) = match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => {
-                    let landed = landings.landed(&root, events, base, || {
-                        on_record(events, || {
-                            dash_read_decisions(&events_db, &identity, &decisions)
-                        })
-                    });
-                    (root.clone(), landed)
-                }
-                DashAttach::Instance(inst) => {
-                    let landed = landings.landed(&inst.root, events, base, || {
-                        on_record(events, || dash_attach_read(&inst, &decisions))
-                    });
-                    (inst.root, landed)
-                }
-                DashAttach::Empty => return Some(HandOver::PullRequest),
-            };
-            (!landed).then(|| hand_over(&root, base))
+            match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => landings.to_land(&root, events, base, || {
+                    on_record(events, || {
+                        dash_read_decisions(&events_db, &identity, &decisions)
+                    })
+                }),
+                DashAttach::Instance(inst) => landings.to_land(&inst.root, events, base, || {
+                    on_record(events, || dash_attach_read(&inst, &decisions))
+                }),
+                DashAttach::Empty => Some(HandOver::PullRequest),
+            }
         }
     };
 
@@ -356,6 +351,18 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     let memory_provider = {
         let (events_db, identity, clone) = (events_db.clone(), identity.clone(), clone_stamp(&loc));
         move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())
+    };
+
+    // The meetings held on that project's specs (spec 236), read only when the console shows them, and
+    // held from one asking to the next, which reads what was recorded since.
+    let room_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
+        let root = loc.repo_root();
+        let held = RefCell::new(HeldMeetings::default());
+        move |spec: Option<&str>, at: Option<Position>| {
+            let (root, held) = (Path::new(&root), &mut held.borrow_mut());
+            dash_read_room(&events_db, &identity, root, held, spec, at).map_err(|e| e.to_string())
+        }
     };
 
     // Whether that project's record can be read (spec 307), read only when the dash's liveness is
@@ -509,6 +516,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 part_provider,
                 memory_provider,
                 places_provider,
+                room_provider,
                 record_provider,
                 max_retries,
                 run_branch_at,
@@ -737,13 +745,14 @@ fn dash_read_runs(
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore| read_runs(store, conductor::STREAM);
     let live = with_project_store(events_db, identity, &sel, None, read)?.unwrap_or_default();
-    let (events, archive) = joined_with_archive(events_db, &sel, live, read);
+    let (events, archive) = joined_with_archive(events_db, &sel, live, None, read);
     Ok(dash::RunsView::of(&events, archive))
 }
 
 /// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
 /// `events_db` under `identity`, joined with those the episode archive beside it holds, as
-/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]).
+/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
+/// of a sealed archive are left unopened.
 fn dash_read_opened_run(
     events_db: &str,
     identity: &str,
@@ -759,13 +768,55 @@ fn dash_read_opened_run(
     })?;
     Ok(found.flatten().map(|(live, place)| {
         let (events, archive) =
-            joined_with_archive(events_db, &sel, live, |store| read(store, &place));
+            joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place));
         OpenedRun {
             events,
             archive,
             latest: place.latest,
         }
     }))
+}
+
+/// The specs' meetings as the dash holds them between one asking and the next, and the store they were read
+/// from, `None` before the first.
+#[derive(Default)]
+struct HeldMeetings {
+    of: Option<StoreSelection>,
+    meetings: Meetings,
+}
+
+/// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's, open at the one on
+/// `spec` and as they stood at the place `at` of the log, where either is given: read from the critique's own
+/// stream and the project's record under `identity`, both in the log at `events_db`, as far as `held` does
+/// not hold them yet ([`Meetings::read`]). An absent log holds none, and no file is created; what was read
+/// of it before it was gone, or of another store, is let go.
+fn dash_read_room(
+    events_db: &str,
+    identity: &str,
+    root: &Path,
+    held: &mut HeldMeetings,
+    spec: Option<&str>,
+    at: Option<Position>,
+) -> Result<dash::RoomView, Box<dyn std::error::Error>> {
+    let sel = store_selection(None, None)?;
+    let is_absent = sel.log_absent(events_db);
+    if is_absent || held.of.as_ref() != Some(&sel) {
+        *held = HeldMeetings {
+            of: Some(sel.clone()),
+            meetings: Meetings::default(),
+        };
+    }
+    if is_absent {
+        return Ok(dash::RoomView::of(&[], spec));
+    }
+    let backend = resolve_store(&sel, events_db)?;
+    let critiques = critique_store(backend.as_ref(), identity);
+    let project = Namespaced::new(backend.as_ref(), identity);
+    let now = held.meetings.read(&critiques, &project, root)?;
+    Ok(match at {
+        None => dash::RoomView::of(now, spec),
+        Some(at) => dash::RoomView::of(&held.meetings.at(at), spec),
+    })
 }
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`

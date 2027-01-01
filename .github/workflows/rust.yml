@@ -16,6 +16,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -28,6 +29,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -58,9 +60,10 @@ env:
   GIT_TERMINAL_PROMPT: "0"
 
 jobs:
-  # What runs when. A pull request runs `lint`, `install-nolock`, `kurrentdb` and `cross-os-check`.
-  # The weekly run, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
-  # side: they are the regression check, which no single change waits for.
+  # What runs when. A pull request runs `lint`. The weekly run, or a manual run, also runs the
+  # full Linux suites `test` and `lanes`, the KurrentDB adapter's suite `kurrentdb` and the
+  # other operating systems' `cross-os-check`, side by side: they are the regression check,
+  # which no single change waits for.
 
   # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
   # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
@@ -69,7 +72,7 @@ jobs:
   # is itself a package. The per-unit gates in .rigger/workflow.yml name the workspace for the
   # same reason, so CI runs the battery a unit runs.
   #
-  # The stable toolchain here can be newer than a workstation's, so its new lints show up here.
+  # Every job builds with the toolchain rust-toolchain.toml pins, as a workstation's gates do.
   lint:
     runs-on: ubuntu-latest
     env:
@@ -77,14 +80,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
-          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # the clippy step in this job does - so the target must be
-          # present before it runs. A workflow-level install, never a per-unit one.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: fmt
         run: cargo fmt --all --check
@@ -107,14 +104,8 @@ jobs:
           # walks to the nearest reachable tag), so a shallow, tagless checkout would
           # derive garbage; full history keeps the derivation identical to a workstation.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
-          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # the default lane in this job does - so the target must be
-          # present before it runs. A workflow-level install, never a per-unit one.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
       # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
@@ -134,6 +125,15 @@ jobs:
       # its own with its output shown, its SKIP line, with the reason, or its pass is in this log.
       - name: the held-apart end row (run or skip, shown)
         run: cargo test --workspace --test all -- --nocapture --exact child_tree::a_kept_end_leaves_a_process_the_service_manager_holds_in_a_scope_of_its_own_and_names_it
+      # The three ignored compile checks, too slow for every `cargo test`, each alone by its exact
+      # name: the core-lane one starts `cargo`, so it must not share its process with a test that
+      # sets compiler variables.
+      - name: the console core exports exactly its three ABI functions
+        run: cargo test -p console-core --test exports -- --ignored --exact wasm32_artifact_exports_exactly_the_three_abi_functions
+      - name: the embedded console core equals an independent build
+        run: cargo test -p rigger-dash --lib -- --ignored --exact dash::tests::embedded_artifact_matches_a_fresh_independent_nested_build
+      - name: the core lane builds natively and for wasm32, and its tests pass
+        run: cargo test --workspace --test all -- --ignored --exact core_lane_purity_audit::rigger_core_lane_verify_rederives_a_clean_native_and_wasm_build
 
   # The core lane, run through .rigger/gates/lanes.sh, which names every member with a `core`
   # feature itself. The lane compiles no dash.rs, so its toolchain needs no wasm32 target.
@@ -152,9 +152,8 @@ jobs:
           # walks to the nearest reachable tag), so a shallow, tagless checkout would
           # derive garbage; full history keeps the derivation identical to a workstation.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
       # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
@@ -173,46 +172,11 @@ jobs:
       # A member that ships a binary (the root package) is linted on its library alone: THE
       # FEATURE SPLIT (spec 93 Design) gates the binary, and the tests that drive it, behind
       # `store`. A test step whose every test binary runs zero tests fails the lane. The
-      # wasm32-unknown-unknown cross-compile of the pure subset stays the deliberately opt-in
-      # expensive check tests/core_lane_purity_audit.rs gates behind `RIGGER_CORE_LANE_VERIFY=1`;
-      # this lane proves the native side of the same lane on every run instead.
+      # wasm32-unknown-unknown cross-compile of the pure subset is an ignored test of
+      # tests/core_lane_purity_audit.rs, which the `test` job runs on its own; this lane lints
+      # and tests the native side.
       - name: core lane (--no-default-features --features core)
         run: sh .rigger/gates/lanes.sh core
-
-  # Regression guard for dependency skew on a FRESH resolve. `cargo install` without
-  # `--locked` ignores the committed Cargo.lock and re-resolves every dependency to the
-  # newest version its constraints allow. That is how an end user installs (the README's
-  # `cargo install --git ...` carries no `--locked`), and it is exactly where a transitive
-  # crate can skew FORWARD past the version a pinned direct dependency was built against
-  # (under semver a pre-release requirement such as `2.0.0-rc.9` also matches every later rc
-  # of 2.0.0). This job proves the fresh resolve stays coherent by actually running the
-  # no-`--locked` install into a throwaway --root and executing the resulting binary, so a
-  # forward skew fails CI here instead of only biting a user who runs `cargo install`.
-  install-nolock:
-    runs-on: ubuntu-latest
-    env:
-      CARGO_BUILD_JOBS: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Spec 93 criterion 3: this job's `cargo install` uses the default features
-          # (dash.rs included), so build.rs's nested wasm32-unknown-unknown cross-compile
-          # of crates/console-core runs here too.
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      # No `--locked`: force a fresh resolution so a forward-skewed transitive dep is
-      # caught. `--root "$RUNNER_TEMP/rigger-install"` keeps the install out of the way.
-      - name: cargo install --path . WITHOUT --locked (fresh resolve)
-        run: cargo install --path . --force --root "$RUNNER_TEMP/rigger-install"
-      # Execute the freshly-installed binary: a clean resolve that produces a broken
-      # binary is still a failure, so prove it runs (prints usage, exits without a crash).
-      - name: run the installed binary
-        run: "$RUNNER_TEMP/rigger-install/bin/rigger --help"
-      # The binary just built from this tree fails the job when a committed rendered document
-      # differs from its render.
-      - name: check the committed rendered documents
-        run: "$RUNNER_TEMP/rigger-install/bin/rigger docs --check"
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.
@@ -222,14 +186,14 @@ jobs:
   # KurrentDB via testcontainers (the runner's Docker, found at its default socket) and
   # runs the same suite the SQLite store passes (proxy fidelity).
   kurrentdb:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       # One crate on its lightest features: nothing here builds the root package or its wasm32
       # cross-compile.
@@ -254,6 +218,7 @@ jobs:
   # wrapper, and an empty environment value overrides it. The build script's version derivation
   # degrades to `+unversioned` without go-gitsemver, so the job installs nothing else.
   cross-os-check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       # A red leg never cancels another, so each OS reports its own errors in the one run.
       fail-fast: false
@@ -270,11 +235,8 @@ jobs:
           # Full history, as `test` checks out: the build script's provenance (`git describe`)
           # names the nearest reachable tag, which a shallow checkout lacks.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Spec 93 criterion 3: `cargo check` runs crates/rigger-dash's build script, which
-          # cross-compiles crates/console-core for this target.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The process crate's tests are built once, then run in steps that together run each test
       # once: the reap module's in seven, by the path a process is ended through, then the other
       # modules whose tests start and signal processes, then every other test. Each group's last

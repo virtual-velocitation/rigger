@@ -495,10 +495,10 @@ pub fn scrub_track(events: &[Event]) -> ScrubTrack {
 }
 
 /// One entry of the command palette (spec 94 c4, THE PALETTE): a target the page's own
-/// routing already understands. `kind` names which of the five sections
-/// [`palette_commands`] fills (`"view"`, `"courtroom"`, `"agent"`, `"live"`,
-/// `"replay"`); `id` is the exact token the page routes on (a `data-view` slug, a unit
-/// id, or a spawn id) - never a second id scheme the page must translate; `label` is
+/// routing already understands. `kind` names which of the four sections
+/// [`palette_commands`] fills (`"view"`, `"agent"`, `"live"`,
+/// `"replay"`); `id` is the exact token the page routes on (a `data-view` slug
+/// or a spawn id) - never a second id scheme the page must translate; `label` is
 /// the rendered text a person filters against as they type.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PaletteCommand {
@@ -515,19 +515,18 @@ pub const VIEWS: [(&str, &str); 7] = [
     ("fleet", "Fleet"),
     ("theater", "Theater"),
     ("agents", "Agents"),
-    ("court", "Courtroom"),
+    ("room", "Conference room"),
     ("map", "Knowledge"),
     ("plan", "Plan"),
     ("brief", "Briefing"),
 ];
 
 /// The command palette's whole entry list for a recorded stream (spec 94 c4:
-/// `palette_commands`): the seven views, every unit's courtroom (one per id already in
-/// `units` - [`fold`]'s own [`ConsoleState::units`], never a second unit enumeration),
+/// `palette_commands`): the seven views,
 /// every agent (one per distinct, well-formed spawn id a [`spawn::TYPE_SPAWN_REQUESTED`]
 /// event names), jump to live, and replay from the start (both left for the page to
 /// execute with its OWN cursor/replay functions - this module invents no second copy of
-/// those). Pure over `events` and `units` - no clock, no store, no process (`core`'s own
+/// those). Pure over `events` - no clock, no store, no process (`core`'s own
 /// purity rule) - and, like [`scrub_track`], NEVER FAILS: the agent section folds through
 /// [`spawn::recorded_lenient`] - not a second, inlined copy of its filter-parse loop -
 /// which skips (never propagates) any `TYPE_SPAWN_REQUESTED` body that doesn't
@@ -537,21 +536,17 @@ pub const VIEWS: [(&str, &str); 7] = [
 /// renders the blank, never fails." [`spawn::recorded`] stays the right tool for its
 /// OTHER callers (the replay driver's park-or-replay decision), where a malformed spawn is a genuine invariant violation; [`spawn::recorded_lenient`]
 /// is the sibling this read-only display caller needs instead, so one malformed or
-/// older-run spawn entry loses only its own agent row, never the views/courtroom/live/
+/// older-run spawn entry loses only its own agent row, never the views/live/
 /// replay entries that don't depend on it at all.
 ///
-/// CURSOR CONTRACT: this function trusts its caller to have already scoped `events` and
-/// `units` to the SAME position - it reconciles nothing itself, matching [`scrub_track`]'s
-/// own "no clock, no store" purity. `crates/console-core`'s `op_palette_commands` is the
-/// one caller today; it takes an explicit `position` argument (spec 94 c4's own REQUIRED
+/// CURSOR CONTRACT: this function trusts its caller to have scoped `events` to the position
+/// it asks about. `crates/console-core`'s `op_palette_commands` is the one caller; it takes an
+/// explicit `position` argument (spec 94 c4's own REQUIRED
 /// FIX, adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync - an earlier round scoped
-/// both through an AMBIENT session cursor instead, which a `fold_push`/`fold_reset`
-/// legitimately (and silently) reset to live between a caller's scrub and its later read)
-/// and independently re-derives both `events` and `units` from that ONE position via a
-/// fresh `console::fold` call, so the courtroom section and the agent section always agree
-/// on "the state of the run after N events" (spec 94 Goal) - a mismatched pair here is a
-/// caller bug, not a case this function degrades on the way it degrades a malformed spawn.
-pub fn palette_commands(events: &[Event], units: &UnitStatuses) -> Vec<PaletteCommand> {
+/// through an AMBIENT session cursor instead, which a `fold_push`/`fold_reset`
+/// legitimately (and silently) reset to live between a caller's scrub and its later read),
+/// so the agents listed are those of "the state of the run after N events" (spec 94 Goal).
+pub fn palette_commands(events: &[Event]) -> Vec<PaletteCommand> {
     let mut commands: Vec<PaletteCommand> = VIEWS
         .iter()
         .map(|(id, label)| PaletteCommand {
@@ -560,14 +555,6 @@ pub fn palette_commands(events: &[Event], units: &UnitStatuses) -> Vec<PaletteCo
             label: (*label).to_string(),
         })
         .collect();
-
-    for id in units.keys() {
-        commands.push(PaletteCommand {
-            kind: "courtroom",
-            id: id.clone(),
-            label: format!("Courtroom: {id}"),
-        });
-    }
 
     for id in spawn::recorded_lenient(events).into_keys() {
         commands.push(PaletteCommand {
@@ -1482,7 +1469,7 @@ mod tests {
     /// jump to a view (or live/replay) when no run has been folded yet.
     #[test]
     fn palette_commands_lists_the_seven_views_in_tab_order() {
-        let commands = palette_commands(&[], &UnitStatuses::new());
+        let commands = palette_commands(&[]);
         let views: Vec<(&str, &str)> = commands
             .iter()
             .filter(|c| c.kind == "view")
@@ -1491,25 +1478,23 @@ mod tests {
         assert_eq!(views, VIEWS.to_vec(), "{commands:?}");
     }
 
-    /// PALETTE_COMMANDS, courtroom: one entry per unit id already in `units` - the SAME
-    /// map [`fold`] produces, never a second unit enumeration - labelled `Courtroom:
-    /// <id>` so it reads and filters the same way the mock's own entries do.
+    /// PALETTE_COMMANDS, whole: a run's piece has no entry of its own, so what stands between the
+    /// views and the two moves of the slider is the run's agents and nothing else.
     #[test]
-    fn palette_commands_lists_every_units_courtroom() {
-        let mut units = UnitStatuses::new();
-        units.insert("u90c1".to_string(), "integrated");
-        units.insert("u90c2".to_string(), "reviewed");
-        let commands = palette_commands(&[], &units);
-        let courtrooms: Vec<(&str, &str)> = commands
-            .iter()
-            .filter(|c| c.kind == "courtroom")
-            .map(|c| (c.id.as_str(), c.label.as_str()))
-            .collect();
-        assert_eq!(
-            courtrooms,
-            vec![("u90c1", "Courtroom: u90c1"), ("u90c2", "Courtroom: u90c2"),],
-            "{commands:?}"
-        );
+    fn palette_commands_offers_a_piece_nothing_but_its_agents() {
+        let events = [
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u90c1"}"#),
+            spawn_requested("u90c1", "implementer", 0, 2),
+        ];
+        let commands = palette_commands(&events);
+        let offered: Vec<(&str, &str)> = commands.iter().map(|c| (c.kind, c.id.as_str())).collect();
+        let views = VIEWS.map(|(id, _)| ("view", id));
+        let rest = [
+            ("agent", "u90c1/implementer#0"),
+            ("live", "live"),
+            ("replay", "replay"),
+        ];
+        assert_eq!(offered, [&views[..], &rest].concat(), "{commands:?}");
     }
 
     /// PALETTE_COMMANDS, agents: one entry per DISTINCT spawn id a recorded
@@ -1524,7 +1509,7 @@ mod tests {
             spawn_requested("u90c2", "implementer", 0, 2),
             spawn_requested("u90c1", "implementer", 0, 3), // re-parked: same id again
         ];
-        let commands = palette_commands(&events, &UnitStatuses::new());
+        let commands = palette_commands(&events);
         let agents: Vec<&str> = commands
             .iter()
             .filter(|c| c.kind == "agent")
@@ -1548,11 +1533,11 @@ mod tests {
     }
 
     /// PALETTE_COMMANDS, live and replay: exactly one of each, present even for a
-    /// completely empty session, and last in the list (after every view/courtroom/
-    /// agent entry) - the page renders them, it never invents them.
+    /// completely empty session, and last in the list (after every view
+    /// and agent entry) - the page renders them, it never invents them.
     #[test]
     fn palette_commands_includes_jump_to_live_and_replay_from_start() {
-        let commands = palette_commands(&[], &UnitStatuses::new());
+        let commands = palette_commands(&[]);
         let last_two: Vec<(&str, &str)> = commands
             .iter()
             .rev()
@@ -1574,7 +1559,7 @@ mod tests {
     #[test]
     fn palette_commands_omits_only_a_malformed_spawn_requested_entry() {
         let bad = Event::new(spawn::TYPE_SPAWN_REQUESTED, b"not json".to_vec());
-        let commands = palette_commands(&[bad], &UnitStatuses::new());
+        let commands = palette_commands(&[bad]);
         assert!(!commands.is_empty(), "{commands:?}");
         assert!(
             commands.iter().any(|c| c.kind == "view" && c.id == "fleet"),
@@ -1597,7 +1582,7 @@ mod tests {
             spawn_requested("u90c1", "implementer", 0, 1),
             Event::new(spawn::TYPE_SPAWN_REQUESTED, b"not json".to_vec()),
         ];
-        let commands = palette_commands(&events, &UnitStatuses::new());
+        let commands = palette_commands(&events);
         let agents: Vec<&str> = commands
             .iter()
             .filter(|c| c.kind == "agent")

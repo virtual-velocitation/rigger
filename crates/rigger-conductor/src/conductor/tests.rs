@@ -6167,6 +6167,147 @@ fn the_recorded_dag_names_the_units_each_unit_needs() {
     );
 }
 
+/// WHAT A PROPOSED UNIT WAITS FOR (spec 318): `cfg` run under `driver` from a log that holds the
+/// planner's proposals and no end of its session, as a driver that died beside it leaves one:
+/// `u-b`, then `u-a` needing `u-b` and given again under its id needing nothing, then the DAG as a
+/// binary that held neither unit recorded it. Each unit is recorded as needing the stage `hold`
+/// alone. `plan` ends at `planned`; the stages started until `hold` integrates are `before`, and
+/// the units started and worked on once it has are `after`.
+fn assert_proposed_units_wait_for(
+    hold: &str,
+    cfg: Config,
+    driver: Stub,
+    planned: ledger::Status,
+    (before, after): (&[&str], &[&str]),
+) {
+    let planner = spawn_id("plan", ROLE_IMPLEMENTER, 0);
+    let proposal = |id: &str, n: usize, criterion: &str, needs: Value| {
+        let mut data = proposal_data(id, criterion, &criterion_stable_id(n, criterion));
+        data["needs"] = needs;
+        proposal_event(data, Some(&planner))
+    };
+    let request = crate::spawn::test_request("plan", "plan", ROLE_IMPLEMENTER, 0, "plan");
+    let criteria = [REFINE_CRIT_A, REFINE_CRIT_B];
+    let st = Store::open(":memory:").unwrap();
+    st.append(
+        STREAM,
+        ExpectedRevision::Any,
+        &[
+            crate::test_support::run_started("r1", &criteria),
+            request.to_event().unwrap(),
+            proposal("u-b", 2, REFINE_CRIT_B, json!([])),
+            proposal("u-a", 1, REFINE_CRIT_A, json!(["u-b"])),
+            proposal("u-a", 1, REFINE_CRIT_A, json!([])),
+            Event::new(
+                ledger::TYPE_DAG_RECORDED,
+                serde_json::to_vec(&json!({"units": ["plan", "u-a", "u-b"], "planning": ["plan"]}))
+                    .unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+
+    let deps = stub_deps(&st, &driver, criteria.map(str::to_string).to_vec());
+    let rs = run_isolated(&cfg, &deps).unwrap();
+
+    let log = run_log(&st);
+    let starts = count_of_type(&log, crate::run::TYPE_RUN_STARTED);
+    assert_eq!(starts, 1, "the relaunch goes on with the run of the log");
+    assert_eq!(rs.units["plan"].status, planned, "the planner's stage");
+
+    let lands = |e: &Event| {
+        e.type_ == ledger::TYPE_UNIT_INTEGRATED
+            && serde_json::from_slice::<Value>(&e.data).unwrap()["id"] == hold
+    };
+    let (held, released) = log.split_at(log.iter().position(lands).unwrap_or(log.len()));
+    let started = |events: &[Event]| -> Vec<(String, Value)> {
+        let mut units: Vec<(String, Value)> = payloads_of_type(events, ledger::TYPE_UNIT_STARTED)
+            .iter()
+            .map(|start| {
+                let id = start["id"].as_str().unwrap().to_string();
+                (id, start["needs"].clone())
+            })
+            .collect();
+        // The units one wave starts side by side start in no order.
+        units.sort_by(|a, b| a.0.cmp(&b.0));
+        units
+    };
+    let names: Vec<String> = started(held).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(names, before, "started before {hold} integrates");
+    let waited = |unit: &&str| (unit.to_string(), json!([hold]));
+    assert_eq!(
+        started(released),
+        after.iter().map(waited).collect::<Vec<_>>(),
+        "started once {hold} has integrated, and the needs each start records"
+    );
+    let mut built: Vec<String> = (driver.spawn_ids().iter())
+        .filter(|id| id.starts_with("u-"))
+        .cloned()
+        .collect();
+    built.sort();
+    let want: Vec<String> = (after.iter())
+        .map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0))
+        .collect();
+    assert_eq!(built, want, "the sessions of the proposed units");
+
+    let needs = ledger::recorded_dag(&log).unwrap().needs;
+    assert_eq!(
+        ["u-a", "u-b"].map(|unit| needs.get(unit).cloned()),
+        [(); 2].map(|()| Some(vec![hold.to_string()])),
+        "what the DAG records each proposed unit needs"
+    );
+}
+
+/// [`supersede_cfg`], which declares no plan critique, its stages charged one attempt each.
+fn ungated_cfg() -> Config {
+    let mut cfg = supersede_cfg();
+    cfg.workflow.defaults.max_retries = 1;
+    cfg
+}
+
+crate::test_cases! {
+    with_no_gate_a_relaunch_starts_proposed_units_once_the_planner_has_integrated:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            Stub::new(),
+            ledger::Status::Integrated,
+            (&["plan"], &["u-a", "u-b"]),
+        );
+    with_no_gate_a_relaunch_starts_no_proposed_unit_beside_an_unfinished_planner:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            Stub {
+                park_spawn_ids: [spawn_id("plan", ROLE_IMPLEMENTER, 0)].into(),
+                ..Stub::new()
+            },
+            ledger::Status::Grounding,
+            (&["plan"], &[]),
+        );
+    with_no_gate_a_relaunch_starts_no_proposed_unit_where_the_planner_escalates:
+        assert_proposed_units_wait_for(
+            "plan",
+            ungated_cfg(),
+            refusing_at(
+                Stub::new(),
+                &[spawn_id("plan", ROLE_IMPLEMENTER, 0)],
+                &refused_decision(),
+            ),
+            ledger::Status::Escalated,
+            (&["plan"], &[]),
+        );
+    /// A declared gate is all a proposed unit waits for: the planner's stage is not added to it.
+    with_a_gate_a_relaunch_starts_proposed_units_once_the_gate_has_integrated:
+        assert_proposed_units_wait_for(
+            "plan-critique",
+            critique_cfg(),
+            Stub::answering(r#"{"verdict":"approve"}"#),
+            ledger::Status::Integrated,
+            (&["plan", "plan-critique"], &["u-a", "u-b"]),
+        );
+}
+
 /// `harvest_proposed` sets a proposal's `run_at` on the stage it adds and lays a refine's
 /// over it per agent id, each entry made by the proposal's spawn stamp and by nothing its
 /// data says. A started unit's refine is taken; an integrated or an escalated unit's is not.
@@ -8708,95 +8849,6 @@ fn decomposes_the_real_spec_01_into_per_criterion_units() {
             .iter()
             .any(|s| s.contains("metrics") || s.contains("rigger stats")),
         "the decomposed criteria must be the real spec-01 metrics/stats criteria"
-    );
-}
-
-#[test]
-fn ratchet_promotes_a_reliable_gate() {
-    let mut cfg = Config::default();
-    cfg.agents.insert("a".into(), agent("a"));
-    cfg.workflow.gates.insert("ok".into(), gate_def("true"));
-    for (name, need) in [("s1", None), ("s2", Some("s1")), ("s3", Some("s2"))] {
-        cfg.workflow.stages.insert(
-            name.into(),
-            Stage {
-                name: name.into(),
-                agent: "a".into(),
-                needs: need.map(|n| vec![n.to_string()]).unwrap_or_default(),
-                gates: vec!["ok".into()],
-                ..Default::default()
-            },
-        );
-    }
-    let st = Store::open(":memory:").unwrap();
-    let driver = Stub::new();
-    let deps = stub_deps(&st, &driver, Vec::new());
-    run_isolated(&cfg, &deps).unwrap();
-    let events = st
-        .read_all(0, Direction::Forward, &Filter::default())
-        .unwrap();
-    let promoted = events.iter().any(|e| {
-        e.type_ == TYPE_GATE_PROMOTED && String::from_utf8_lossy(&e.data).contains("\"ok\"")
-    });
-    assert!(
-        promoted,
-        "a gate that passed PROMOTE_THRESHOLD times should be promoted"
-    );
-}
-
-#[test]
-fn elevated_gate_is_never_promoted_to_silent() {
-    // Under a real run a gate seeds at the default auto_notify autonomy (a
-    // manual gate would pause the stage instead of running). From there a
-    // reliable Core gate is promoted to `silent`, but an Elevated gate is
-    // capped at auto_notify and must NEVER be proposed for silent. Run both
-    // through the identical three-clean-passes ratchet and contrast.
-    let promotions_for = |kind: &str| -> Vec<String> {
-        let mut cfg = Config::default();
-        cfg.agents.insert("a".into(), agent("a"));
-        let mut g = gate_def("true");
-        g.kind = kind.to_string();
-        cfg.workflow.gates.insert("ok".into(), g);
-        let mut prev: Option<&str> = None;
-        for name in ["s1", "s2", "s3", "s4"] {
-            cfg.workflow.stages.insert(
-                name.into(),
-                Stage {
-                    name: name.into(),
-                    agent: "a".into(),
-                    needs: prev.map(|n| vec![n.to_string()]).unwrap_or_default(),
-                    gates: vec!["ok".into()],
-                    ..Default::default()
-                },
-            );
-            prev = Some(name);
-        }
-        let st = Store::open(":memory:").unwrap();
-        let driver = Stub::new();
-        let deps = stub_deps(&st, &driver, Vec::new());
-        run_isolated(&cfg, &deps).unwrap();
-        st.read_all(0, Direction::Forward, &Filter::default())
-            .unwrap()
-            .iter()
-            .filter(|e| e.type_ == TYPE_GATE_PROMOTED)
-            .map(|e| String::from_utf8_lossy(&e.data).into_owned())
-            .collect()
-    };
-
-    // The Core gate, seeded at auto_notify, is promoted to silent: this is
-    // the baseline the elevated gate must NOT reach.
-    let core = promotions_for("core");
-    assert!(
-        core.iter().any(|p| p.contains("silent")),
-        "a reliable Core gate must be promoted to silent (baseline): {core:?}"
-    );
-
-    // The Elevated gate, under the very same ratchet, is never promoted to
-    // silent - its auto_notify ceiling holds.
-    let elevated = promotions_for("elevated");
-    assert!(
-        elevated.iter().all(|p| !p.contains("silent")),
-        "an elevated gate must NEVER be promoted to silent: {elevated:?}"
     );
 }
 
@@ -13317,7 +13369,6 @@ fn a_parkless_path_correlates_the_approve_by_stamp_not_a_bare_stream_position() 
         cfg: &cfg,
         deps: &deps,
         run_id: String::new(),
-        gate_tracker: Mutex::new(HashMap::new()),
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
@@ -31328,66 +31379,6 @@ crate::test_cases! {
 }
 
 #[test]
-fn stage_autonomy_override_seeds_the_gate() {
-    // A stage with `autonomy: silent` seeds its gate's ratchet at Silent, so the
-    // gate runs unattended; the default (manual) would pause. We assert via the
-    // emitted GateVerdict (the stage integrates rather than pausing) and the gate
-    // tracker's seeded autonomy (§3.2). A default-autonomy run would still
-    // integrate too, so the discriminating check is the seeded autonomy below.
-    let mut cfg = Config::default();
-    cfg.agents.insert("a".into(), agent("a"));
-    cfg.workflow.gates.insert("ok".into(), gate_def("true"));
-    cfg.workflow.defaults.autonomy = "manual".into();
-    cfg.workflow.stages.insert(
-        "s".into(),
-        Stage {
-            name: "s".into(),
-            agent: "a".into(),
-            gates: vec!["ok".into()],
-            autonomy: "silent".into(),
-            ..Default::default()
-        },
-    );
-    let st = Store::open(":memory:").unwrap();
-    let driver = Stub::new();
-    let ctx = RunCtx {
-        cfg: &cfg,
-        deps: &stub_deps(&st, &driver, Vec::new()),
-        run_id: String::new(),
-        gate_tracker: Mutex::new(HashMap::new()),
-        integrate_mu: Mutex::new(()),
-        parked: std::sync::atomic::AtomicBool::new(false),
-        manual_review: std::sync::atomic::AtomicBool::new(false),
-        owes_a_look: std::sync::atomic::AtomicBool::new(true),
-        units: Mutex::new(BTreeMap::new()),
-        replayed_keys: crate::replay_keys::ReplayKeys::seeded(&[]),
-        gate_verdicts: Mutex::new(HashMap::new()),
-        green_digests: GreenDigests::after(&[]),
-        verdict_key: VerdictKey::from_bytes(b"run-ctx-test-key"),
-        gate_address: None,
-        run_base: String::new(),
-        settled: Mutex::new(HashSet::new()),
-        live_units: Mutex::new(HashMap::new()),
-        compensations: Mutex::new(Vec::new()),
-        compensation_feedback: Mutex::new(HashMap::new()),
-        rechosen: Mutex::new(HashMap::new()),
-        compensated_commits: Mutex::new(HashSet::new()),
-        conflict_regenerate_pending: Mutex::new(HashMap::new()),
-        integrate_attempted: HashSet::new(),
-        pending_landing: Mutex::new(HashMap::new()),
-        landed: Mutex::new(HashMap::new()),
-        taxonomy: failure::Taxonomy::default(),
-    };
-    ctx.record_gate("ok", gate::Kind::Core, GateRatchet::CleanPass, "silent");
-    let seeded = ctx.gate_tracker.lock().unwrap().get("ok").unwrap().autonomy;
-    assert_eq!(
-        seeded,
-        gate::Autonomy::Silent,
-        "the stage `autonomy: silent` override must seed the gate at Silent, not the manual default"
-    );
-}
-
-#[test]
 fn on_pass_none_runs_gates_but_does_not_integrate() {
     // A stage with `on_pass: none` and passing gates verifies but never
     // integrates: no commit, not Integrated (§3.2).
@@ -37417,9 +37408,8 @@ fn failing_gate_evidence_threaded_into_retry_prompt() {
     );
 }
 
-/// Run one graduated (silent, so any demotion is visible) stage `s` whose `worker` is gated
-/// by `gate` under the authored `failure_rules`; returns the run state, the driver and the
-/// run's log.
+/// Run one `silent` stage `s` whose `worker` is gated by `gate` under the authored
+/// `failure_rules`; returns the run state, the driver and the run's log.
 fn silent_gate_run(
     failure_rules: Vec<config::FailureRuleDef>,
     gate: &FlakyGate,
@@ -37461,12 +37451,11 @@ fn any_verdict(events: &[Event], pred: impl Fn(&Value) -> bool) -> bool {
 }
 
 #[test]
-fn a_flaky_gate_rerun_is_a_pass_with_warning_that_never_demotes() {
+fn a_flaky_gate_rerun_is_a_pass_with_warning() {
     // Spec 10, unit 2 - the PINNED three-way outcome. A gate whose failure matches a
     // `flaky` rule is rerun; a MIXED result (it failed once then passed on a rerun) is
     // a FlakyVerdict pass-with-warning: the unit integrates WITHOUT charging a
-    // remediation attempt, the GateVerdict is annotated `flaky: true`, and the
-    // autonomy ratchet is NEVER demoted.
+    // remediation attempt, and the GateVerdict is annotated `flaky: true`.
     // The gate FAILS its first run then PASSES on the rerun - within one attempt.
     let flaky = FlakyGate {
         fail_first: 1,
@@ -37511,19 +37500,13 @@ fn a_flaky_gate_rerun_is_a_pass_with_warning_that_never_demotes() {
             && v["flaky"] == json!(true)),
         "a mixed rerun records a pass annotated as a FlakyVerdict (flaky: true)"
     );
-    // The pinned guarantee: a flaky pass-with-warning NEVER demotes the ratchet.
-    assert!(
-        !events.iter().any(|e| e.type_ == TYPE_GATE_DEMOTED),
-        "a flaky pass-with-warning must NEVER demote the autonomy ratchet"
-    );
 }
 
 #[test]
-fn a_product_gate_failure_is_not_rerun_and_demotes_as_before() {
+fn a_product_gate_failure_is_not_rerun_and_names_its_gate() {
     // Spec 10, unit 2 - the back-compat guard. Without an authored flaky rule, the
     // shipped DEFAULT taxonomy classifies an ordinary gate failure as `product`: it
-    // is run ONCE per attempt (no rerun - today's behavior) and a graduated gate that
-    // fails demotes exactly as before this taxonomy.
+    // is run ONCE per attempt (no rerun).
     // A gate that ALWAYS fails, with evidence matching no default infra pattern.
     let always_fail = FlakyGate {
         fail_first: u32::MAX,
@@ -37549,11 +37532,6 @@ fn a_product_gate_failure_is_not_rerun_and_demotes_as_before() {
         rs.units["s"].cause, "gate:g",
         "an inner-loop gate failure must name the failing gate"
     );
-    // The graduated gate demoted on its first failure, exactly as before.
-    assert!(
-        events.iter().any(|e| e.type_ == TYPE_GATE_DEMOTED),
-        "a real product gate failure still demotes the ratchet"
-    );
     // No verdict was ever annotated flaky.
     assert!(
         !any_verdict(&events, |v| v["flaky"] == json!(true)),
@@ -37562,18 +37540,12 @@ fn a_product_gate_failure_is_not_rerun_and_demotes_as_before() {
 }
 
 #[test]
-fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_holds_the_ratchet() {
-    // Spec 10, unit 2 - the INLINE leg of the SINGLE demote-vs-hold authority, the
-    // mirror of a_default_infra_fault_at_a_deferred_gate_does_not_demote. An AUTHORED
-    // `infra` rule whose `limit` is OMITTED deserializes to limit 0 (config.rs: limit is
-    // #[serde(default)] over u32, and validation never enforces limit >= 1 for a
-    // rerunnable class), so the fault lands on the no-rerun/zero-limit early-return in
-    // run_gate_with_taxonomy. That early-return USED to hardcode FailDemote, so it
-    // DEMOTED a graduated inline gate on the very fault the deferred site (and the
-    // rerun-exhaustion fall-through) HOLD - two demotion policies for one fault by gate
-    // SITE, the exact harm this unit ships to prevent. The early-return now folds through
-    // GateRatchet::for_persistent_failure, so an infra fault HOLDS the ratchet
-    // (FailNoDemote) at the inline gate exactly as it does at the deferred gate.
+fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_halts_after_one_run() {
+    // Spec 10, unit 2 - the no-rerun leg of an INLINE gate. An AUTHORED `infra` rule whose
+    // `limit` is OMITTED deserializes to limit 0 (config.rs: limit is #[serde(default)]
+    // over u32, and validation never enforces limit >= 1 for a rerunnable class), so the
+    // fault lands on the no-rerun/zero-limit early-return in
+    // run_gate_with_taxonomy: the gate runs once and the outage halts the step.
     let mut cfg = Config::default();
     cfg.agents.insert("worker".into(), agent("worker"));
     cfg.workflow.gates.insert("g".into(), gate_def("unused"));
@@ -37595,7 +37567,6 @@ fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_holds_the_ratchet() 
             name: "s".into(),
             agent: "worker".into(),
             gates: vec!["g".into()],
-            // A graduated (silent) gate, so a bug-path FailDemote would be VISIBLE.
             autonomy: "silent".into(),
             ..Default::default()
         },
@@ -37638,27 +37609,15 @@ fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_holds_the_ratchet() 
         1,
         "a zero-limit infra rule is never rerun: one run via the early-return, then the halt"
     );
-    let events = st.read_stream(STREAM, 0, Direction::Forward).unwrap();
-    // The pinned single-authority invariant: an infra fault at the INLINE gate must HOLD
-    // the ratchet, never demote it - identical to the deferred site. Before the fix this
-    // asserted false (the early-return hardcoded FailDemote -> a visible GateDemoted).
-    assert!(
-        !events.iter().any(|e| e.type_ == TYPE_GATE_DEMOTED),
-        "an authored infra fault at an inline gate must HOLD the ratchet (FailNoDemote), not demote it"
-    );
 }
 
 #[test]
-fn an_inline_gate_red_across_every_rerun_holds_for_infra_and_demotes_for_flaky() {
+fn an_inline_gate_red_across_every_rerun_is_rerun_to_its_rules_limit() {
     // Spec 10, unit 2 - the INLINE rerun-EXHAUSTION fall-through (the `for n in 0..limit`
     // loop completing red), closing sdet-u2-inline-rerun-exhaustion-still-uncovered. A
     // rerunnable class with limit >= 1 that stays red across EVERY rerun is a
-    // believed-real failure whose demote-vs-hold folds through the SAME single authority
-    // as the zero-limit early-return and the deferred gate: an `infra` outage HOLDS the
-    // ratchet (FailNoDemote); a `flaky` failure DEMOTES it (FailDemote). This drives the
-    // real rerun loop (not the early-return) in BOTH directions, so a regression routing
-    // inline persistent-infra to FailDemote, or exhaustion to FailNoDemote for a real
-    // flaky failure, is caught.
+    // believed-real failure. This drives the real rerun loop (not the early-return) for
+    // both rerunnable classes, `infra` and `flaky`.
     let inline_exhaustion = |class: &str, regex: &str, evidence: &str| {
         let mut cfg = Config::default();
         cfg.agents.insert("worker".into(), agent("worker"));
@@ -37681,7 +37640,6 @@ fn an_inline_gate_red_across_every_rerun_holds_for_infra_and_demotes_for_flaky()
                 name: "s".into(),
                 agent: "worker".into(),
                 gates: vec!["g".into()],
-                // Graduated (silent), so a demotion is visible.
                 autonomy: "silent".into(),
                 ..Default::default()
             },
@@ -37709,22 +37667,15 @@ fn an_inline_gate_red_across_every_rerun_holds_for_infra_and_demotes_for_flaky()
             context: None,
         };
         // An infra outage halts the step (F3) and a flaky failure escalates: either way the
-        // run ends, and only the gate runs and the ratchet are under test here.
+        // run ends, and only the gate runs are under test here.
         let _ = run_isolated(&cfg, &deps);
-        let runs = always_fail.runs.load(Ordering::SeqCst);
-        let demoted = st
-            .read_stream(STREAM, 0, Direction::Forward)
-            .unwrap()
-            .iter()
-            .any(|e| e.type_ == TYPE_GATE_DEMOTED);
-        (runs, demoted)
+        always_fail.runs.load(Ordering::SeqCst)
     };
 
-    // (a) An infra rule, limit 2, gate always red: reruns exhaust, then HOLD. Each stage
-    // run gates 3x (initial + 2 reruns), and the uncharged stage reruns twice before the
-    // step halts (F3), so 9 runs prove the rerun loop actually ran, and no demote proves
-    // the hold.
-    let (infra_runs, infra_demoted) = inline_exhaustion(
+    // (a) An infra rule, limit 2, gate always red: reruns exhaust. Each stage run gates 3x
+    // (initial + 2 reruns), and the uncharged stage reruns twice before the step halts
+    // (F3), so 9 runs prove the rerun loop actually ran.
+    let infra_runs = inline_exhaustion(
         "infra",
         "OUTAGE",
         "FAIL\nOUTAGE the build host lost the network",
@@ -37733,14 +37684,9 @@ fn an_inline_gate_red_across_every_rerun_holds_for_infra_and_demotes_for_flaky()
         infra_runs, 9,
         "an infra rule with limit 2 reruns the gate twice per stage run before exhausting"
     );
-    assert!(
-        !infra_demoted,
-        "a persistent infra fault that exhausts its reruns must HOLD the ratchet, not demote it"
-    );
 
-    // (b) A flaky rule, limit 2, gate always red: reruns exhaust, then DEMOTE (a
-    // believed-real failure), proving the fall-through is not a blanket hold.
-    let (flaky_runs, flaky_demoted) = inline_exhaustion(
+    // (b) A flaky rule, limit 2, gate always red: reruns exhaust (a believed-real failure).
+    let flaky_runs = inline_exhaustion(
         "flaky",
         "TRANSIENT_RACE",
         "FAIL\nTRANSIENT_RACE never settled",
@@ -37748,10 +37694,6 @@ fn an_inline_gate_red_across_every_rerun_holds_for_infra_and_demotes_for_flaky()
     assert!(
         flaky_runs >= 3,
         "a flaky rule with limit 2 reruns the gate twice per attempt before believing the failure"
-    );
-    assert!(
-        flaky_demoted,
-        "a flaky gate that stays red across every rerun is a believed-real failure and demotes"
     );
 }
 
@@ -39596,8 +39538,8 @@ fn a_gate_the_verb_runs_records_its_note_beside_its_evidence() {
 /// a gate that exits 0, WHEN the driver's inline battery runs it at two attempts, the tree
 /// restored between them, THEN a gate that left the tracked tree as it found it records a pass
 /// with a digest that answers the second attempt unrun, AND a gate that edited a tracked file
-/// records a non-pass with no digest naming the file, demotes nothing, and runs again at the
-/// second attempt rather than answering it from a cached green, AND an untracked residue or a
+/// records a non-pass with no digest naming the file, and runs again at the second attempt rather
+/// than answering it from a cached green, AND an untracked residue or a
 /// gate's own commit, which the drive's own paths own, keeps its pass.
 #[test]
 fn a_gate_that_changes_the_tree_while_the_driver_runs_it_records_a_non_pass_and_no_green() {
@@ -39618,7 +39560,6 @@ fn a_gate_that_changes_the_tree_while_the_driver_runs_it_records_a_non_pass_and_
         let st = Stage {
             name: "u".into(),
             gates: vec!["g".into()],
-            // A graduated gate, so a demotion would be visible.
             autonomy: "silent".into(),
             ..Default::default()
         };
@@ -39672,10 +39613,6 @@ fn a_gate_that_changes_the_tree_while_the_driver_runs_it_records_a_non_pass_and_
             verdicts[0].meta.contains_key(META_INPUT_DIGEST),
             passes,
             "{change:?}: only an unchanged tree is addressed"
-        );
-        assert!(
-            !events.iter().any(|e| e.type_ == TYPE_GATE_DEMOTED),
-            "{change:?}: a result addressing no commit moves no ratchet"
         );
     }
 }
@@ -49820,38 +49757,19 @@ impl gate::Runner for FailOneGate {
 }
 
 #[test]
-fn a_default_infra_fault_at_a_deferred_gate_does_not_demote() {
-    // Spec 10, unit 2 - the DEFERRED leg of the SINGLE classification authority. A
-    // persistent infra outage (one the SHIPPED DEFAULT taxonomy classifies `infra`) at
-    // a DEFERRED phase-boundary gate must HOLD the ratchet exactly as the identical
-    // fault does at an INLINE gate (FailNoDemote): an outage must never cost a graduated
-    // gate its earned autonomy. run_deferred_gates used to hardcode `if pass {CleanPass}
-    // else {FailDemote}`, a second failure-classification path that BYPASSED
-    // self.taxonomy and demoted the deferred gate AutoNotify->Manual on the SAME fault
-    // the inline site holds - two demotion policies for one fault by gate SITE, the
-    // exact harm this unit exists to prevent. No failure_rules are authored, so the
-    // shipped default taxonomy governs and classifies the outage below as infra.
-    //
-    // The inline gate passes (the unit integrates); the deferred gate fails at the
-    // phase boundary with an outage the DEFAULT taxonomy recognises as infra. The
-    // deferred gate is seeded at the default autonomy (AutoNotify, above Manual), so a
-    // bug-path FailDemote WOULD emit a visible GateDemoted.
+fn a_default_infra_fault_at_a_deferred_gate_is_surfaced() {
+    // The inline gate passes (the unit integrates); the deferred gate fails at the phase
+    // boundary with an outage the shipped DEFAULT taxonomy classifies `infra` (no
+    // failure_rules are authored). The outage is surfaced like any deferred failure.
     let runner = FailOneGate {
         fail: "deferred".into(),
         evidence: "FAIL\nno space left on device".into(),
     };
     let (_rs, events) = deferred_gate_run("false", &runner, "");
-    // The deferred failure is still surfaced truthfully...
+    // The deferred failure is surfaced truthfully.
     assert!(
         names_the_deferred_gate(&events, TYPE_DEFERRED_GATE_FAILED),
         "a failing deferred gate must still surface a DeferredGateFailed event"
-    );
-    // ...but an INFRA outage classified through the SINGLE authority must NEVER demote
-    // the deferred gate's ratchet - the same HOLD the inline site gives the identical
-    // fault. This is the pinned single-authority invariant the reject demanded.
-    assert!(
-        count_of_type(&events, TYPE_GATE_DEMOTED) == 0,
-        "a persistent infra fault at a deferred gate must HOLD the ratchet (FailNoDemote), not demote it"
     );
 }
 
@@ -55762,7 +55680,8 @@ fn a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_rej
     // revised DAG against what was wrong before. When that round runs in a LATER process
     // than the reject (its re-plan parked across a process boundary), the reasoning reaches it
     // only through the log - the review reason the reject's UnitFailed carries - and the
-    // round must open exactly as the in-process retry round does.
+    // round must open exactly as the in-process retry round does. This driver records no spawn,
+    // so the log never shows the re-plan is still owed and the round makes none.
     let in_process = reject_then_approve_critique(false);
     critique_step(&Store::open(":memory:").unwrap(), &in_process);
     let rounds = in_process.prompts_for("judge");
@@ -55792,8 +55711,302 @@ fn a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_rej
         Some(&retry_round.replacen(DAG_REVISED, DAG_UNCHANGED, 1)),
         "the round re-entered in a later process must open with the logged reject as the \
          in-process retry round does, saying the DAG is unchanged since its re-plan parked \
-         before proposing"
+         before proposing and, no spawn being recorded, is not made again"
     );
+}
+
+/// A driver over `inner` that keeps the id of each spawn it is asked for, one the log answers and
+/// one that parks included.
+struct KeepsAsks<'a> {
+    inner: &'a dyn AgentDriver,
+    asked: Mutex<Vec<String>>,
+}
+impl AgentDriver for KeepsAsks<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        self.asked.lock().unwrap().push(opts.id.clone());
+        self.inner.spawn(a, prompt, opts, emit)
+    }
+}
+
+/// One step of the plan-critique workflow over `store`, its gate bounded at `bound` attempts, under
+/// `inner` through a driver that records each spawn as a host does and parks on a person's hold, as
+/// the one `rigger release` starts does: how the gate stands after it, and each spawn of the
+/// planner and the gate the conductor asked for, in order.
+fn recorded_critique_step(
+    store: &dyn EventStore,
+    inner: &Stub,
+    bound: u32,
+) -> (ledger::Status, Vec<String>) {
+    let mut cfg = critique_cfg();
+    cfg.workflow.defaults.max_retries = bound;
+    let began = Turns::default();
+    let turns = RecordsTurns {
+        inner,
+        store,
+        began: &began,
+    };
+    let held = crate::held::HeldDriver::new(&turns, store, &|| {}).parking_on_an_operator_hold();
+    let asks = KeepsAsks {
+        inner: &held,
+        asked: Mutex::default(),
+    };
+    let rs = critique_step_under(&cfg, store, &asks, "").unwrap();
+    let mut asked = asks.asked.into_inner().unwrap();
+    asked.retain(|id| id.starts_with("plan"));
+    (rs.units["plan-critique"].status, asked)
+}
+
+/// A store holding `events`, in order.
+fn store_of(events: &[Event]) -> Store {
+    let st = Store::open(":memory:").unwrap();
+    for e in events {
+        st.append(STREAM, ExpectedRevision::Any, std::slice::from_ref(e))
+            .unwrap();
+    }
+    st
+}
+
+/// A run a person held as its gate's first reject was recorded, and then released: the re-plan
+/// that reject asked for parked on the hold, so no request for it is on the log.
+fn held_before_its_re_plan() -> Store {
+    let st = Store::open(":memory:").unwrap();
+    let holding = LandsBehind::behind(
+        &st,
+        |e| Behind::Key("plan-critique/failed#0").picks(e),
+        |store| {
+            crate::run_store::hold_by_operator(store, "a person holds the run")
+                .unwrap()
+                .expect("the run is live");
+        },
+    );
+    let driver = reject_then_approve_critique(false);
+    recorded_critique_step(&holding, &driver, 3);
+    drop(holding);
+    assert_eq!(
+        (
+            driver.spawn_ids(),
+            crate::spawn::is_recorded(&run_log(&st), &re_plan_id(1))
+        ),
+        (critique_round_spawns(1), false),
+        "premise: the re-plan parked on the hold, no request for it on the log"
+    );
+    let now = std::time::SystemTime::now();
+    let released = crate::run_store::release_hold(&st, crate::run::HOLD_BY_OPERATOR, now);
+    assert!(released.unwrap(), "premise: the hold was open");
+    st
+}
+
+/// A run whose gate, bounded at `bound` attempts, stopped on a defect of the spec at its second
+/// reject, and which a person then resumed with `granted` attempts.
+fn stopped_then_resumed(bound: u32, granted: u32) -> Store {
+    let st = Store::open(":memory:").unwrap();
+    recorded_critique_step(&st, &rejecting_twice_for_spec_ambiguity(), bound);
+    assert_eq!(
+        stop_records(&run_log(&st)),
+        the_stop_records(),
+        "premise: the second reject stopped the gate"
+    );
+    grant_resume(&st, "plan-critique", granted);
+    st
+}
+
+/// A ROUND ENTERED FROM THE LOG RE-PLANS FOR A REJECT WHOSE RE-PLAN NEVER ENDED (spec 316): under a
+/// driver that records its spawns, the round makes that re-plan before it reviews, told the reject
+/// as the in-process round's is, unless the re-plan ended, a reviewer of the round was requested,
+/// or the reject stopped the gate on a defect of the spec; and a reject that spent the gate's
+/// attempts escalates instead.
+#[test]
+fn a_round_entered_from_the_log_makes_the_re_plan_its_reject_is_still_owed() {
+    use ledger::Status::{Escalated, Integrated};
+    // The log of a gate whose first reject is recorded and whose re-plan is not requested yet.
+    let parked = Store::open(":memory:").unwrap();
+    recorded_critique_step(&parked, &reject_then_approve_critique(true), 3);
+    let log = run_log(&parked);
+    let requested = |e: &Event| Behind::Requested("plan/replan#1").picks(e);
+    let at = log.iter().position(requested).expect("the re-plan parked");
+    let rejected_and = |then: &[Event]| store_of(&[&log[..at], then].concat());
+
+    let result = |r: spawn::SpawnResult| r.to_event().unwrap();
+    let ended = |id: &str| result(spawn::SpawnResult::ok(id, "done"));
+    let re_plan_failed = result(spawn::SpawnResult::failed(re_plan_id(1), "exit status: 1"));
+    let re_plan_silent = result(spawn::SpawnResult::liveness_fault(
+        re_plan_id(1),
+        "silent past its bound",
+        "hung",
+    ));
+    let reviewer_requested = |role: &str| {
+        crate::spawn::test_request("plan-critique", "plan-critique", role, 1, "review")
+            .to_event()
+            .unwrap()
+    };
+    let adversary = spawn_id("plan-critique", ROLE_ADVERSARY, 1);
+
+    let escalated_then_resumed = Store::open(":memory:").unwrap();
+    let spent = recorded_critique_step(
+        &escalated_then_resumed,
+        &reject_then_approve_critique(false),
+        1,
+    );
+    assert_eq!(
+        spent.0, Escalated,
+        "premise: the first reject spent the gate's one attempt"
+    );
+    grant_resume(&escalated_then_resumed, "plan-critique", 1);
+
+    let rejected_after_a_stop = stopped_then_resumed(3, 2);
+    let third = OWNERSHIP_REJECT.to_string();
+    let rejecting = Stub {
+        park_spawn_ids: [re_plan_id(3)].into(),
+        ..critique_rounds(&[APPROVE.into(), APPROVE.into(), third])
+    };
+    recorded_critique_step(&rejected_after_a_stop, &rejecting, 3);
+
+    // The spawns of round `k` that opens with its re-plan, and of its reviewers alone.
+    let re_planned =
+        |k: u32| critique_round_spawns(k + 1).split_off(critique_round_spawns(k).len());
+    let reviewed = |k: u32| re_planned(k).split_off(1);
+    // (the row, the log the round is entered from, the gate's bound, the spawns of the planner and
+    // the gate the step asks for in order, how it leaves the gate)
+    let rows: Vec<(&str, Store, u32, Vec<String>, ledger::Status)> = vec![
+        (
+            "the re-plan parked on a person's hold before its request",
+            held_before_its_re_plan(),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the driver ended between the reject and the request",
+            rejected_and(&[]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan was requested and never ended",
+            rejected_and(&[re_plan_requested(1)]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan has a liveness fault alone",
+            rejected_and(&[re_plan_requested(1), re_plan_silent]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan ended",
+            rejected_and(&[re_plan_requested(1), ended(&re_plan_id(1))]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "only the re-plan's second session ended",
+            rejected_and(&[
+                re_plan_requested(1),
+                ended(&spawn_retry_id("plan", ROLE_REPLAN, 1, 1)),
+            ]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the re-plan ended in an error",
+            rejected_and(&[re_plan_requested(1), re_plan_failed]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adversary ended",
+            rejected_and(&[reviewer_requested(ROLE_ADVERSARY), ended(&adversary)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adversary was requested",
+            rejected_and(&[reviewer_requested(ROLE_ADVERSARY)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adjudicator was requested",
+            rejected_and(&[reviewer_requested(ROLE_ADJUDICATOR)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate its reject stopped with attempts left",
+            stopped_then_resumed(3, 1),
+            3,
+            reviewed(2),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate its reject stopped with no attempt left",
+            stopped_then_resumed(2, 1),
+            2,
+            reviewed(2),
+            Integrated,
+        ),
+        (
+            "a reject after the one that stopped the gate",
+            rejected_after_a_stop,
+            3,
+            re_planned(3),
+            Integrated,
+        ),
+        (
+            "the reject spent the gate's attempts",
+            rejected_and(&[]),
+            1,
+            Vec::new(),
+            Escalated,
+        ),
+        (
+            "one reject under a bound of two",
+            rejected_and(&[]),
+            2,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate past its bound with one attempt",
+            escalated_then_resumed,
+            1,
+            re_planned(1),
+            Integrated,
+        ),
+    ];
+    for (row, st, bound, asked, left) in rows {
+        let logged = ledger::project(&run_log(&st)).unwrap();
+        let reject = &logged.units["plan-critique"].review_reason;
+        let driver = critique_rounds(&[]);
+        let re_plans = asked.iter().filter(|id| id.starts_with("plan/")).count();
+        assert_eq!(
+            recorded_critique_step(&st, &driver, bound),
+            (left, asked),
+            "{row}"
+        );
+        let told = driver.prompts_for("planner");
+        assert_eq!(
+            told.iter().filter(|p| p.contains(reject.as_str())).count(),
+            re_plans,
+            "{row}: each re-plan runs, told the reject; got:\n{told:?}"
+        );
+    }
 }
 
 /// The sentence a critique round's prior-reject block closes with when a re-plan proposed
