@@ -56,8 +56,9 @@ This project's anchors for the built-in hand-over rules. The implement stage's g
 no-new-event-type, boundary and red-before-green; `test` runs the tests of what your change
 touched, and the whole suites and the core lane run weekly in CI. The workflow's gates run that full battery on
 your committed result and are the authority: you do not run the whole suite, the core lane, the
-boundary suite, the content gates or red-before-green by hand, and a gate failure comes back as
-the next round's finding. Before you report, run from the worktree root, on your committed tree,
+boundary suite, the content gates or red-before-green by hand, and a gate failure comes back to
+you: as the next round's finding, or, on what you change in the meeting that reviews your unit, at
+once in that session. Before you report, run from the worktree root, on your committed tree,
 these and nothing else:
 
 - `sh .rigger/gates/fmt.sh`, the fmt gate itself, which checks every tracked Rust file by its
