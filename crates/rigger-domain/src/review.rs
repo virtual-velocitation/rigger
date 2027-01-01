@@ -2250,7 +2250,7 @@ mod tests {
     };
     use crate::messages::{tests::said_by, Act, Agent, Passed};
     use crate::run::live::Piece;
-    use crate::test_support::{answering, asking_about, not_knowing, positioned};
+    use crate::test_support::{answering, asking_about, handing_over, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -5623,6 +5623,11 @@ mod tests {
             ("an agent's question about it", agents(), true),
             ("its answer", ruled(answering("a-1", "q-1", "go on")), true),
             (
+                "another question about it",
+                ruled(asking_about("q-5", SPEC)),
+                true,
+            ),
+            (
                 "a question about another",
                 ruled(asking_about("q-3", Y)),
                 false,
@@ -5669,6 +5674,11 @@ mod tests {
                 "its answer after the end",
                 ruled(answering("a-4", "q-4", "go on")),
                 false,
+            ),
+            (
+                "one of the meeting's own handed to the owner after the end",
+                ruled(handing_over("h-5", "q-5", "only he knows")),
+                true,
             ),
             (
                 "a turn that opens it again",

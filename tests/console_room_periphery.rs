@@ -5,7 +5,8 @@
 //! reads of a meeting, what the address opens and what stands in its place with none; for the decisions
 //! beside it, each leading to its message and that to the words it was made over; for the
 //! orchestrators' messages about the spec, sent by the built `rigger say`; and for what an open room shows
-//! of what is recorded meanwhile, of a read that fails and of an earlier moment.
+//! of what is recorded meanwhile, whose each question is then among it, of a read that fails and of an
+//! earlier moment.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
@@ -16,13 +17,13 @@ use common::cli::spec_meeting::{
 };
 use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
-    read_run_events, rigger_db, rigger_file, say_with, seed_critique, seed_old_pass,
-    seed_on_the_run, seed_turn, seed_turn_start, temp_project, this_host, write_store_conn,
-    LiveCall, SeatTurn, ORCHESTRATOR,
+    read_run_events, recorded_at, rigger_db, rigger_file, run_rigger_envs_ok, say_with,
+    seed_aged_decision, seed_critique, seed_old_pass, seed_on_the_run, seed_turn, seed_turn_start,
+    temp_project, this_host, write_store_conn, LiveCall, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
-    answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
-    ASKS_THE_AUTHOR, NOTHING, REMARK,
+    answering, asking_about, ev_value, handing_over, named, not_knowing, sorted_dir_names, stamped,
+    started, wait_until_for, ASKS_THE_AUTHOR, NOTHING, REMARK,
 };
 use common::repo::{
     critique_stub_dies, end_critique_stub_after_each_turn, hold_critique_turns, StubEnds,
@@ -39,7 +40,7 @@ use rigger::spawn::{SpawnResult, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The route the page asks for the specs' meetings.
 const ROOM: &str = "/api/console/room";
@@ -183,7 +184,8 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
             json!({"by": author, "kind": "question", "id": "q-1", "summary": "wait?",
                 "quote": "holds\nno work", "recommends": "go on", "choices": [
                     {"choice": "wait", "leads_to": "the piece stops"},
-                    {"choice": "go on", "leads_to": "the piece lands"}]}),
+                    {"choice": "go on", "leads_to": "the piece lands"}],
+                "is_open": false, "the_owners_since": null}),
             turn("critic", "for_the_author", ASKS_THE_AUTHOR),
             json!({"by": author, "kind": "answer", "id": "a-1",
                 "answers": {"question": "q-1", "says": "go on"}, "open": over}),
@@ -1341,6 +1343,125 @@ fn what_others_record_appears_in_the_open_room_and_moves_no_reader_further_up() 
         &drive,
         claim,
     );
+}
+
+/// WHOSE EACH QUESTION IS (spec 241), in the room of a dash that was up before any was asked: given one raised
+/// before rigger marked those of a terminal, one an agent raised and one raised at the terminal, the first two
+/// are the orchestrator's and the third the owner's since then. An "I don't know" moves none; a handing over by
+/// the built `rigger emit` makes the agent's the owner's since that, and is told with its reason; an answer
+/// makes its question nobody's; and one handed over once the meeting has ended, which is no message of it, is
+/// the owner's too. Each earlier moment holds what was so then, and a dash started now tells the same. The page
+/// says each in words of its own, and draws the handing over as no answer that is not known.
+#[test]
+fn a_question_says_whose_it_is_and_one_handed_to_the_owner_says_why() {
+    let dir = a_meeting_under_way();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(root, started(whose));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = format!("{ROOM}?spec={}", escaped(SPEC_REL));
+    // Each question of `room`: its id, whether it is open and since when it is the owner's.
+    let questions = |room: &Value| -> Vec<Value> {
+        let entries = room["meeting"]["entries"].as_array().unwrap().iter();
+        let questions = entries.filter(|entry| entry["kind"] == "question");
+        let whose = |of: &Value| json!([of["id"], of["is_open"], of["the_owners_since"]]);
+        questions.map(whose).collect()
+    };
+    let mut stood: Vec<(u64, Value)> = Vec::new();
+    let mut reads = |case: &str, whose: [Value; 3]| -> Value {
+        let room = json_at(&served, &asked);
+        assert_eq!(questions(&room), whose, "{case}");
+        let last = read_run_events(root).last().unwrap().position;
+        stood.push((last, room.clone()));
+        room
+    };
+
+    let long_ago = Duration::from_secs(7200);
+    seed_aged_decision(root, &asking_about("q-old", SPEC_REL), long_ago);
+    let of_the_agent = asking_about("q-agent", SPEC_REL).to_string();
+    let agent = handed(whose, "u1/implementer#0");
+    run_rigger_envs_ok(root, &["emit", "DecisionMade", &of_the_agent], &agent);
+    emit_decision(root, &asking_about("q-typed", SPEC_REL));
+    emit_decision(root, &named(not_knowing("a-1", "q-agent"), "sam"));
+    let open = |id: &str| json!([id, true, null]);
+    let his = |id: &str, since: &str| json!([id, true, recorded_at(root, since)]);
+    let typed = his("q-typed", "q-typed");
+    let raised = reads("raised", [open("q-old"), open("q-agent"), typed.clone()]);
+
+    let because = "only he\n<b>knows</b>";
+    let hands = handing_over("h-1", "q-agent", because);
+    emit_decision(root, &named(hands, "lead"));
+    let agents = his("q-agent", "h-1");
+    let now = [open("q-old"), agents.clone(), typed];
+    let handed_over = reads("handed over", now);
+    emit_decision(root, &answering("a-2", "q-typed", "go on"));
+    let settles = json!(["q-typed", false, null]);
+    let now = [open("q-old"), agents.clone(), settles.clone()];
+    let answered = reads("answered", now.clone());
+    let tail = &told(root, &answered)[4..];
+    assert_eq!(
+        tail[..2],
+        [
+            json!({"by": "sam", "kind": "answer", "id": "a-1", "open": [],
+                "answers": {"question": "q-agent", "says": null}}),
+            json!({"by": "lead", "kind": "answer", "id": "h-1", "open": [],
+                "answers": {"question": "q-agent", "says": null,
+                    "for_the_owner": because}}),
+        ],
+        "a handing over is told with its reason"
+    );
+
+    seed_turn(root, of_the_pair("builder", 0), NOTHING);
+    seed_turn(root, of_the_pair("critic", 1), NOTHING);
+    let ended = json_at(&served, &asked);
+    assert_eq!(ended["meeting"]["stands"], "settled");
+    assert_eq!(questions(&ended), now, "the meeting ended");
+    emit_decision(root, &handing_over("h-2", "q-old", "it is his"));
+    let since = his("q-old", "h-2");
+    let late = reads("handed over after the end", [since, agents, settles]);
+    let entries = |room: &Value| room["meeting"]["entries"].as_array().unwrap().len();
+    assert_eq!(entries(&late), entries(&ended), "which is no message of it");
+    for (at, room) in &stood[..3] {
+        let then = json_at(&served, &format!("{asked}&at={at}"));
+        assert_eq!(then, *room, "as it stood at {at}");
+    }
+    assert_eq!(room_of(root, None), late, "a dash started now");
+
+    let drive = over_the_meeting(
+        &raised,
+        &format!(
+            r##"
+            const LATE = {late};
+            const at = function(kind, id){{ const n = LATE.meeting.entries.findIndex(function(entry){{
+              return entry.kind === kind && entry.id === id; }}); return list("roomTranscript")[n]; }};
+            const since = function(id){{ const of = LATE.meeting.entries.find(function(entry){{ return entry.id === id; }});
+              return new Date(of.the_owners_since).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+            const whose = function(id){{ return at("question", id).kids.filter(function(k){{ return k.className === "hint"; }})
+              .map(function(k){{ return k.textContent; }}); }};
+            const ofNobody = whose("q-old"), his = whose("q-typed");
+            same([ofNobody.length, whose("q-agent")], [1, ofNobody], "two are the orchestrator's");
+            same([his.length, his[0] === ofNobody[0]], [1, false], "the owner's reads apart");
+            await again({handed_over}, "a handing over");
+            same([whose("q-old"), whose("q-typed")], [ofNobody, his], "the others stand");
+            same([whose("q-agent").length, whose("q-agent")[0].includes(since("q-agent"))], [1, true], "the owner's, since when");
+            const [unknown, hands] = ["a-1", "h-1"].map(function(id){{ return texts(at("answer", id)); }});
+            same([hands[0], hands.slice(3)], ["lead", [{because}]], "who handed it over, and why");
+            same([unknown[1], hands[1]].map(function(says){{ return says.includes("q-agent"); }}), [true, true], "of which question");
+            same([hands[1] === unknown[1], hands[3] === unknown[3]], [false, false], "and no answer that is not known");
+            same(list("roomDecisions").length, 0, "it decides nothing");
+            await again({answered}, "an answer");
+            same([whose("q-typed"), list("roomDecisions").length], [[], 1], "a settled one is nobody's");
+            await again(LATE, "a handing over after the end");
+            same([whose("q-old").length, whose("q-old")[0].includes(since("q-old"))], [1, true], "the owner's too");
+            "##,
+            because = json!(because),
+        ),
+    );
+    let claim = "a question says whose it is";
+    let address = format!("#/room/meeting/{SPEC_REL}");
+    drive_page(&address, "UTC", true, &drive, claim);
 }
 
 /// A READ THAT FAILS leaves what was drawn and says since when and why: given a turn recorded and then a
