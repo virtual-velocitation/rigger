@@ -282,6 +282,38 @@ impl<'p> Run<'p> {
         told
     }
 
+    /// The piece `unit` whole, made in a tree of its own, which starts at the run's branch: its writer commits
+    /// there that `files` hold what each gives and that `gone` are there no more, tells there what `parts` of
+    /// the project are for, and the commit lands. The record its account is.
+    fn builds_in_its_tree(
+        &self,
+        unit: &str,
+        (files, gone): (&[(String, String)], &[&str]),
+        parts: Value,
+    ) -> Event {
+        let at = |rev: &str| git_answer(self.root, &["rev-parse", "--verify", "-q", rev]);
+        let before = at(&self.item()).or_else(|| at("main")).unwrap();
+        let beside = tempfile::tempdir().unwrap();
+        let tree = beside.path().join(format!("{}-{unit}", self.id));
+        let tree = linked_worktree(self.root, tree);
+        let git = |args: &[&str]| git_ok_with_identity(&tree, args);
+        git(&["reset", "-q", "--hard", &before]);
+        for file in gone {
+            git(&["rm", "-q", file]);
+        }
+        files.iter().for_each(|(file, text)| put(&tree, file, text));
+        git(&["commit", "-q", "-m", "work"]);
+        let commit = git_out(&tree, &["rev-parse", "HEAD"]);
+
+        let spawn = format!("{unit}/implementer#0");
+        let told = self.tells_of_parts(&tree, &spawn, parts);
+        self.hands_back(&spawn);
+        self.is_approved(&spawn);
+        git_ok_with_identity(self.root, &["branch", "-f", &self.item(), &commit]);
+        self.records(landed_as(unit, &commit, &before));
+        told
+    }
+
     /// The piece `spawn` writes, whose account it told, is handed back, approved and lands.
     fn is_whole(&self, spawn: &str) {
         self.hands_back(spawn);
@@ -2014,10 +2046,7 @@ fn is_in(root: &Path, path: &str) -> (Option<[String; 2]>, Vec<[String; 2]>) {
     let concepts: Vec<[String; 2]> = concepts.map(part).collect();
 
     let printed = run_rigger_ok(root, &["graph", "--show", path]);
-    let called = |of: &str, [id, name]: &[String; 2]| {
-        let part = fill(PART_NAMED, &[("of", of), ("id", id), ("name", name)]);
-        fill(PART_IN, &[("part", &part)])
-    };
+    let called = |of: &str, part: &[String; 2]| fill(PART_IN, &[("part", &part_called(of, part))]);
     let expected = (group.iter().map(|group| called("group", group)))
         .chain(concepts.iter().map(|concept| called("concept", concept)));
     let (opens, _) = PART_IN.split_once('{').unwrap();
@@ -2401,14 +2430,14 @@ fn an_account_of_a_concept_is_of_the_one_that_holds_its_member() {
     holds(root, &[code.to_vec(), docs.to_vec()].concat(), &[]);
     let [first, second] = ["docs/first.md", "docs/second.md"].map(|doc| concept_of(root, doc));
     assert_ne!(first, second, "premise: each is in a concept of its own");
-    let concepts: Vec<String> = (is_in(root, "src/a.rs").1.into_iter())
-        .map(|[id, _]| id)
-        .collect();
-    assert_eq!(concepts, [&*first, &*second]);
+    let (ids, names): (Vec<String>, Vec<String>) = (is_in(root, "src/a.rs").1.into_iter())
+        .map(|[id, name]| (id, name))
+        .unzip();
+    assert_eq!(ids, [&*first, &*second]);
 
     let run = Run::of(root, "r");
     let file = part_is_for("concept", "src/a.rs", "What is told first.");
-    let slots = [("member", "src/a.rs"), ("parts", &concepts.join(", "))];
+    let slots = [("member", "src/a.rs"), ("parts", &names.join(", "))];
     let why = fill(ACCOUNT_REFUSED_IN_SEVERAL, &slots);
     is_refused(&run, json!([file]), (0, &why));
 
@@ -2643,6 +2672,21 @@ fn an_account_of_a_part_says_how_many_of_its_files_changed_since_it_landed() {
     }
 }
 
+/// How the group or the concept `of` is called to a reader, by its id and its name.
+fn part_called(of: &str, [id, name]: &[String; 2]) -> String {
+    fill(PART_NAMED, &[("of", of), ("id", id), ("name", name)])
+}
+
+/// What an agent is given of the part called `part`, whose account `record` holds as `words` and fits it by
+/// `members`, as [`fits`] has it, where it is of a group or a concept.
+fn given_of(part: &str, words: &str, record: &Event, members: Option<[usize; 3]>) -> String {
+    let mut lines = account(PART_STANDS, PART_WHOLE, words, record, &[approved()]);
+    lines.pop();
+    lines.extend(members.map(fits));
+    let told: String = lines.iter().map(|line| format!("  {line}\n")).collect();
+    fill(FILE_ON_RECORD, &[("path", part), ("told", &told)])
+}
+
 /// GIVEN a file whose group, one of whose concepts and the system have accounts on the main line, WHEN
 /// `rigger run` drives a piece grounded on that file, whose writer writes no account of a part, and a second
 /// that writes one of the group, THEN the first's writer is given the three as it is launched, and so are its
@@ -2721,29 +2765,26 @@ stages:
         [Value::Null; 0]
     );
 
-    let named = |of: &str, [id, name]: [String; 2]| {
-        fill(PART_NAMED, &[("of", of), ("id", &id), ("name", &name)])
-    };
     let (group, concepts) = is_in(root, "src/rates.rs");
     let concept = concept_of(root, "docs/rates.md");
     let concept = concepts.into_iter().find(|[id, _]| *id == concept).unwrap();
     let sizes = members(&told);
     let size = |at: usize| sizes[at].as_array().unwrap().len();
     let on_record = |part: String, words: &str, members: Option<usize>| {
-        let mut lines = account(PART_STANDS, PART_WHOLE, words, &told, &[approved()]);
-        lines.pop();
-        lines.extend(members.map(|all| fits([all, all, 0])));
-        let told: String = lines.iter().map(|line| format!("  {line}\n")).collect();
-        fill(FILE_ON_RECORD, &[("path", &part), ("told", &told)])
+        given_of(&part, words, &told, members.map(|all| [all, all, 0]))
     };
     let parts = [
         on_record(PART_SYSTEM.to_string(), "It bills people.", None),
         on_record(
-            named("group", group.unwrap()),
+            part_called("group", &group.unwrap()),
             "It works out what we charge.",
             Some(size(0)),
         ),
-        on_record(named("concept", concept), "What a price is.", Some(size(1))),
+        on_record(
+            part_called("concept", &concept),
+            "What a price is.",
+            Some(size(1)),
+        ),
     ]
     .concat();
     let task = |of: &str| recorded_task(&fake.path().join("bin").join(of));
@@ -2953,4 +2994,261 @@ fn the_account_of_a_real_run_that_only_describes_the_project_stands() {
     let (changed, _) = PART_FILES.split_once('{').unwrap();
     assert!(files.starts_with(changed), "{files}");
     assert_eq!(reads, stands);
+}
+
+/// The functions a piece adds to the group of [`members_of_rates`], in `src/levy.rs`.
+const OF_LEVY: [&str; 2] = ["levy", "duty"];
+
+/// What the files of that group hold once a piece added `src/levy.rs` to it.
+fn rates_with_a_levy() -> Vec<(String, String)> {
+    calling_each_other(&[
+        ("src/rates.rs", &OF_RATES),
+        ("src/table.rs", &OF_TABLE),
+        ("src/levy.rs", &OF_LEVY),
+    ])
+}
+
+/// GIVEN a piece whose own work adds to a group or a concept more than it still is mostly the same one by, or
+/// makes one, WHEN its writer says in its own tree what that part is for, naming a member it found there or one
+/// it added, THEN the account is recorded with every member the part has in that tree, and once the piece is on
+/// the main line it is that part's, which holds those members and no others.
+#[test]
+fn the_account_of_a_part_its_own_piece_grew_or_made_is_that_parts() {
+    let doc = |file: &str, title: &str, cites: &[&str]| {
+        let cites: String = cites.iter().map(|of| format!("- `{of}`\n")).collect();
+        (file.to_string(), format!("# {title}\n\n{cites}"))
+    };
+    let ships = || calling_each_other(&[("src/ship.rs", &["ship", "pack", "send"])]);
+    let about_ships = doc("docs/ship.md", "What we ship", &["src/ship.rs"]);
+    let rates = ["src/rates.rs", "src/table.rs", "src/table.rs:2"];
+    let plans: Vec<String> = (1..=4).map(|at| format!("docs/plan-{at}.md")).collect();
+    let plans: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let plan = |at: &&str| doc(at, "A plan", &["docs/rates.md"]);
+    let wider = doc(
+        "docs/rates.md",
+        "What we charge",
+        &[&rates[..], &plans].concat(),
+    );
+    let wider: Vec<_> = plans.iter().map(plan).chain([wider]).collect();
+    // (the part, the member named, what the piece writes, how many members the part had, none where the piece
+    // made it, and has)
+    let cases = [
+        ("group", "src/rates.rs", rates_with_a_levy(), Some(10), 13),
+        (
+            "group",
+            "src/levy.rs::duty",
+            rates_with_a_levy(),
+            Some(10),
+            13,
+        ),
+        ("group", "src/ship.rs", ships(), None, 4),
+        ("concept", "docs/rates.md", wider.clone(), Some(4), 8),
+        ("concept", "docs/plan-3.md", wider, Some(4), 8),
+        (
+            "concept",
+            "docs/ship.md",
+            [ships(), vec![about_ships]].concat(),
+            None,
+            2,
+        ),
+    ];
+    for (of, member, files, had, has) in cases {
+        let dir = project_of_parts();
+        let root = dir.path();
+        let run = Run::of(root, "r");
+        if let Some(had) = had {
+            let found = if of == "group" {
+                "src/rates.rs"
+            } else {
+                "docs/rates.md"
+            };
+            let parts = json!([part_is_for(of, found, "As it was.")]);
+            let before = Run::of(root, "q").tells_of_parts(root, "p/implementer#0", parts);
+            let members = members(&before)[0].as_array().unwrap().len();
+            assert_eq!(members, had, "premise: {of} {member}");
+        }
+        let parts = json!([part_is_for(of, member, "As it is now.")]);
+        let told = run.builds_in_its_tree("u", (&files, &[]), parts);
+        let written = members(&told)[0].as_array().expect(member).clone();
+        assert_eq!(written.len(), has, "{of} {member}: {written:?}");
+        run.reaches_main();
+        let part = match of {
+            "group" => group_of(root, member.split(':').next().unwrap()),
+            _ => concept_of(root, member),
+        };
+        let files = written
+            .iter()
+            .map(|id| id.as_str().unwrap().split(':').next());
+        let files = files.collect::<std::collections::BTreeSet<_>>().len();
+        let whole = Some([has, has, 0]);
+        let expected = of_part("As it is now.", &told, &[approved()], whole, [0, files]);
+        assert_eq!(
+            read(root, &part)[..expected.len()],
+            expected,
+            "{of} {member}"
+        );
+    }
+}
+
+/// GIVEN a piece that added to a group and said what that is for now, WHEN a later piece of its run, whose tree
+/// has it, says so anew, THEN the first's is the account that existed for it, before either is on the main
+/// line; and once both are, the later stands, in sight of the one it replaced.
+#[test]
+fn a_later_piece_of_a_run_has_the_account_an_earlier_one_wrote_of_a_part_it_grew() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let tells = |words: &str| json!([part_is_for("group", "src/levy.rs", words)]);
+    let first = run.builds_in_its_tree("u", (&rates_with_a_levy(), &[]), tells("First."));
+    assert_eq!(told_of_parts(&first, "over"), ["none"]);
+    let more = [("docs/more.txt".to_string(), "more\n".to_string())];
+    let later = run.builds_in_its_tree("v", (&more, &[]), tells("Later."));
+    assert_eq!(told_of_parts(&later, "over"), [that_of(["u", "r"])]);
+    assert_eq!(members(&later), members(&first));
+    run.reaches_main();
+    let expected = [
+        of_part("Later.", &later, &[approved()], Some([13, 13, 0]), [0, 3]),
+        account(PART_REPLACED, PART_WHOLE, "First.", &first, &[approved()]),
+    ];
+    assert_eq!(
+        read(root, &group_of(root, "src/levy.rs")),
+        expected.concat()
+    );
+}
+
+/// GIVEN a group and the system with accounts on the main line, WHEN `rigger run` drives a piece that adds a
+/// file to the group and says anew what that is for, one that deletes a file the group had before the run and
+/// one that deletes the file the first added, no answer being owed about either, and then a review of all that
+/// landed, THEN the first's reviewers are given the account the group had and each later piece's, its writer and
+/// those of the whole the one the first piece wrote, with the system's.
+#[test]
+fn the_reviewers_of_a_deletion_are_given_what_the_parts_the_file_was_in_are_for() {
+    let workflow = r#"defaults:
+  grounder: symbols
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  adds:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    coverage: "`src/rates.rs` charges a levy"
+    review: { lenses: [lens], adjudicator: judge }
+  deletes:
+    needs: [adds]
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    coverage: "`src/table.rs` is gone"
+    review: { lenses: [lens], adjudicator: judge }
+  drops:
+    needs: [deletes]
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    coverage: "there is no levy"
+    review: { lenses: [lens], adjudicator: judge }
+  audits:
+    needs: [drops]
+    agents: [lens]
+    adjudicator: judge
+    gates: [ok]
+"#;
+    let agents = [
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    init_event_log(root);
+    holds(root, &rates_and_mail(), &[]);
+    let group = is_in(root, "src/rates.rs").0.unwrap();
+    let before = Run::of(root, "before");
+    let parts = json!([
+        part_is_for("group", "src/rates.rs", "It works out what we charge."),
+        {"of": "system", "account": "It bills people."},
+    ]);
+    let told = before.builds_parts("u", parts);
+    before.reaches_main();
+
+    let files = ["src/rates.rs", "src/table.rs", "src/levy.rs"];
+    let files: Vec<Value> = (files.iter())
+        .map(|path| json!({"path": path, "account": "What we charge."}))
+        .collect();
+    let mut plain = piece_account("adds", "It charges a levy.", "");
+    plain["account"]["files"] = json!(files);
+    let mut adds = plain.clone();
+    adds["account"]["parts"] = json!([part_is_for("group", "src/levy.rs", "With a levy.")]);
+    let written: String = (rates_with_a_levy().iter())
+        .map(|(file, text)| format!("cat > {file} <<'RS'\n{text}RS\n"))
+        .collect();
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    printf '%s\n' "$first" > "$here/${{RIGGER_SPAWN%%/*}}"
+    case "$RIGGER_SPAWN" in
+    adds/*)
+        own_account=1
+{written}
+        "$RIGGER_TEST_BIN" emit DecisionMade '{adds}' >&2 || "$RIGGER_TEST_BIN" emit DecisionMade '{plain}' >&2 ;;
+    deletes/*) rm src/table.rs ;;
+    *) rm src/levy.rs ;;
+    esac
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens-${{RIGGER_SPAWN%%/*}}"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "every piece lands: {out}\n{err}");
+    assert_eq!(
+        lacked(&read_run_events(root), "infra-retry"),
+        [Value::Null; 0]
+    );
+
+    let events = read_run_events(root);
+    let anew = (events.iter().filter(|e| e.type_ == TYPE_DECISION_MADE))
+        .find(|e| e.decode::<Value>().unwrap()["id"] == "account-adds")
+        .unwrap();
+    let task = |of: &str| recorded_task(&fake.path().join("bin").join(of));
+    let called = part_called("group", &group);
+    let on_record = |words: &str, record: &Event, members: [usize; 3]| {
+        [
+            given_of(PART_SYSTEM, "It bills people.", &told, None),
+            given_of(&called, words, record, Some(members)),
+        ]
+        .concat()
+    };
+    let had = on_record("It works out what we charge.", &told, [10, 10, 0]);
+    let has = |members| on_record("With a levy.", anew, members);
+    for (writer, parts) in [("adds", &had), ("deletes", &has([13, 13, 0]))] {
+        let known = fill(PARTS_KNOWN, &[("parts", parts)]);
+        let given = task(writer);
+        assert!(given.contains(&known), "{writer}: {known}\nin\n{given}");
+    }
+    let slots = [
+        ("unit", "adds"),
+        ("part", &*part_with("group", "src/levy.rs")),
+        ("words", "With a levy."),
+    ];
+    let written = fill(REVIEW_PART, &slots);
+    // (what is reviewed, what was written with it, what is on record)
+    let reviewed = [
+        ("adds", &*written, had),
+        ("deletes", REVIEW_PARTS_NONE, has([13, 8, 0])),
+        ("drops", REVIEW_PARTS_NONE, has([13, 5, 0])),
+        ("audits", &written, has([13, 5, 0])),
+    ];
+    for (of, written, parts) in reviewed {
+        let reviewed = fill(REVIEW_PARTS, &[("written", written), ("parts", &parts)]);
+        let given = task(&format!("lens-{of}"));
+        assert!(given.contains(&reviewed), "{of}: {reviewed}\nin\n{given}");
+    }
 }

@@ -15588,6 +15588,46 @@ mod tests {
         wt.remove().unwrap();
     }
 
+    /// EVERY PATH A PIECE CHANGED by a commit of its branch, from where that began: a file it deleted and the
+    /// path one had before it was renamed among them, but nothing the tree holds outside that commit, nor
+    /// what another piece landed on the run's branch meanwhile.
+    #[test]
+    fn what_a_piece_changed_holds_what_it_deleted_and_renamed() {
+        let repo = init_repo();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        for name in ["kept", "gone", "old", "same"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git_commit_all(&repo_path, "base");
+        let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/touched");
+        let at = wt_path.to_str().unwrap();
+        let began = head_sha_of(at);
+        write_at(&wt_path, "kept", b"another\n");
+        std::fs::remove_file(wt_path.join("gone")).unwrap();
+        git_commit_all(at, "first");
+        let first = head_sha_of(at);
+        write_at(&wt_path, "added", b"one\n");
+        rename_edited(&wt_path, "old", "new");
+        git_commit_all(at, "second");
+        write_at(repo.path(), "of another", b"other\n");
+        git_commit_all(&repo_path, "another piece");
+        write_at(&wt_path, "same", b"not in a commit\n");
+
+        // (the commit, the paths it changed from where the branch began)
+        let rows: [(&str, &[&str]); 3] = [
+            (&began, &[]),
+            (&first, &["gone", "kept"]),
+            ("HEAD", &["added", "gone", "kept", "new", "old"]),
+        ];
+        for (to, paths) in rows {
+            let mut changed: Vec<String> = wt.changed_by(to).unwrap().into_iter().collect();
+            changed.sort();
+            assert_eq!(changed, paths, "{to}");
+        }
+        assert!(wt.changed_by("nowhere").is_err());
+        wt.remove().unwrap();
+    }
+
     /// WHAT EACH STEP TO A WRITER'S TREE RENAMED ([`InTree`]), the latest first, whatever limit the clone sets to
     /// git's search for renames: what its tree did since the last piece that landed in it, what each of
     /// those pieces did, and what its run began with that the base did not hold. A piece that landed beside

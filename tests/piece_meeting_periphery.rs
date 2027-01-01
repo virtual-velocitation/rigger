@@ -13,9 +13,9 @@
 
 use crate::common;
 use common::cli::{
-    answer_given, emit_answers, emit_answers_and_system, emit_decision, emit_unit_proposed,
-    hold_the_run, init_event_log, install_fake_claude, project_of_agents, read_run_events,
-    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    answer_given, emit_answers, emit_answers_and_parts, emit_answers_and_system, emit_decision,
+    emit_unit_proposed, hold_the_run, init_event_log, install_fake_claude, project_of_agents,
+    read_run_events, run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
     run_until_refused, seed_on_the_run, temp_project, widget_unit, write_scaffold, LiveCall,
     NO_SPEC_ITEM,
 };
@@ -43,7 +43,7 @@ use rigger_conductor::prompt_surface::{
     FILES_SILENT, FILE_ON_RECORD, PRIOR_UNANSWERED, REVIEW_ANSWER, REVIEW_PART, REVIEW_PARTS,
 };
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
-use rigger_domain::prompt_surface::{fill, PART_STANDS, PART_SYSTEM, PART_WHOLE};
+use rigger_domain::prompt_surface::{fill, PART_MEMBERS, PART_STANDS, PART_SYSTEM, PART_WHOLE};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -128,6 +128,9 @@ struct Play<'a> {
     /// Whether a piece that landed before, `base`, wrote the account of `base.rs`, which `solo` changes too
     /// and says still holds, each of the two saying besides what the system is for.
     confirms: bool,
+    /// Whether a piece that landed before, `base`, wrote `base.rs` and `more.rs`, whose functions call each
+    /// other, and said what that group is for, and the builder's first turn in the room deletes `more.rs`.
+    deletes: bool,
 }
 
 /// Run `solo` as `play` says.
@@ -154,6 +157,7 @@ fn set_up(play: Play) -> Met {
         dies,
         ends_each_turn,
         confirms,
+        deletes,
     } = play;
     let lanes = if is_raced { 2 } else { 1 };
     let first_verdict = first_verdict.unwrap_or(verdict);
@@ -161,19 +165,33 @@ fn set_up(play: Play) -> Met {
     let bin = seats.path().join("bin");
     let (hold, held) = (bin.join("hold-mended"), bin.join("held-mended"));
     let (hold, held) = (hold.display(), held.display());
-    let (founds, needs, builds) = match confirms {
+    let (founds, needs) = match confirms || deletes {
         true => (
             "  base:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n",
             "base",
-            format!(
-                "own_account=1; echo more >> base.rs; {}",
-                emit_answers_and_system("solo", &answers_in_the_room(), SYSTEM_NOW)
-            ),
         ),
-        false => ("", "", ":".to_string()),
+        false => ("", ""),
+    };
+    let builds = match confirms {
+        true => format!(
+            "own_account=1; echo more >> base.rs; {}",
+            emit_answers_and_system("solo", &answers_in_the_room(), SYSTEM_NOW)
+        ),
+        false => ":".to_string(),
     };
     let founded = json!([{"path": "base.rs", "account": "It keeps the counts."}]);
-    let founded = emit_answers_and_system("base", &founded, SYSTEM_BEFORE);
+    let mut founded = emit_answers_and_system("base", &founded, SYSTEM_BEFORE);
+    if deletes {
+        let group = json!([{"of": "group", "member": "more.rs", "account": GROUP_IS_FOR}]);
+        let files = answers_about(&["base.rs", "more.rs"]);
+        founded = format!(
+            "echo 'pub fn count() {{ keep(); }}' > base.rs; \
+             echo 'pub fn keep() {{ count(); }}' > more.rs; {} || {}",
+            // Refused it would end with no account, and hold the run where this is to fail.
+            emit_answers_and_parts("base", &files, &group),
+            emit_answers("base", &files),
+        );
+    }
     let workflow = format!(
         r#"defaults:
   grounder: nop
@@ -210,6 +228,9 @@ stages:
             files => emit_answers("solo", &answers_about(files)),
         };
         critique_stub_records(seats.path(), BUILDER, *turn, &told);
+    }
+    if deletes {
+        critique_stub_records(seats.path(), BUILDER, 0, "rm more.rs");
     }
     for (seat, turns) in dies {
         critique_stub_dies(seats.path(), seat, turns);
@@ -465,6 +486,9 @@ fn answers_in_the_room() -> Value {
 const SYSTEM_BEFORE: &str = "It counts.";
 const SYSTEM_NOW: &str = "It counts to seven.";
 
+/// What the piece `base` says the group of its two files is for, where the builder of `solo` deletes one.
+const GROUP_IS_FOR: &str = "It counts and keeps the count.";
+
 /// The id of the turn `turn` of `seat` at `attempt`.
 fn turn(seat: &str, attempt: u32, turn: u32) -> String {
     format!("solo/{seat}#{attempt}~turn{turn}")
@@ -682,6 +706,39 @@ fn every_seat_and_the_decider_are_given_what_the_parts_of_the_project_are_for() 
             1,
             "{who}: {expected}\nin\n{given}"
         );
+    }
+}
+
+/// GIVEN a piece whose reviewers were seated while it touched no part that has an account, WHEN its builder
+/// deletes in the room a file of a group an earlier piece of the run made and wrote of, about which it owes no
+/// answer, THEN every reviewer is given that group's account as it is asked again, and was not before.
+#[test]
+fn a_file_the_builder_deletes_in_its_meeting_brings_the_account_of_its_group() {
+    let met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+        verdict: APPROVES,
+        deletes: true,
+        ..Play::default()
+    });
+    assert_eq!(
+        (met.landed(), met.charged()),
+        (true, vec![]),
+        "{}",
+        met.output
+    );
+    assert_eq!(met.holds("rigger/item/spec", "more.rs"), None);
+    let stands = [("account", PART_STANDS), ("words", GROUP_IS_FOR)];
+    let stands = fill(PART_WHOLE, &stands);
+    let fits = fill(
+        PART_MEMBERS,
+        &[("written", "4"), ("here", "2"), ("others", "0")],
+    );
+    for seat in REVIEWERS {
+        let [before, after] = [0, 1].map(|n| critique_stub_given(met.seats.path(), seat, n));
+        assert!(!before.contains(&stands), "{seat}: {before}");
+        assert_eq!(after.matches(&stands).count(), 1, "{seat}: {after}");
+        assert_eq!(after.matches(&fits).count(), 1, "{seat}: {after}");
     }
 }
 

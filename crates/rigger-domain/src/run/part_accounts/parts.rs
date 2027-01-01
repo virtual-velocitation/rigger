@@ -755,15 +755,18 @@ mod tests {
     use super::super::tests::{began, landing, log, of, over, telling, tells};
     use super::super::{Renames, LIFE_TYPES};
     use super::*;
-    use crate::code_view::FactsView;
+    use crate::code_facts::{FileFacts, Stamp};
+    use crate::code_view::{DefRef, FactsView, FileRef, MentionRef};
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
-        PART_CANNOT_TELL, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_UNSEEN,
-        PART_WHOLE, PART_WITH, PART_WRITTEN,
+        PART_CALLED, PART_CANNOT_TELL, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME,
+        PART_UNSEEN, PART_WHOLE, PART_WITH, PART_WRITTEN,
     };
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
-    use crate::test_support::{view_of_parts, CountedRead, LineSeen, ReadCountingStore};
+    use crate::test_support::{
+        facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
+    };
     use serde_json::{json, Value};
 
     /// What a piece tells of a part that is `of`, in its own name, `named`, as its writer's graph gave it
@@ -1608,7 +1611,7 @@ mod tests {
     }
 
     /// WHAT IS RECORDED with each account of a part: the members the writer's graph has in the part that holds
-    /// the member it names, by the name that member had before its own tree renamed it too, and which account
+    /// the member it names, by the name its tree has for that alone, and which account
     /// of that part exists for it; where the graph cannot be read, that they could not be, and which existed
     /// only where there is none of any part of that kind. One that names a member of none, or of several, and
     /// two of one part are refused.
@@ -1657,10 +1660,7 @@ mod tests {
         let in_none = |member: &str, of: &str| {
             fill(ACCOUNT_REFUSED_IN_NONE, &[("member", member), ("of", of)])
         };
-        let several = [
-            ("member", "src/a.rs"),
-            ("parts", "concept/1/0, concept/1/1"),
-        ];
+        let several = [("member", "src/a.rs"), ("parts", "docs/a.md, docs/b.md")];
         let several = fill(ACCOUNT_REFUSED_IN_SEVERAL, &several);
         let of_a = || told(groups[0], of("r/u"));
         // (the case, what was told before, the writer, whether the graph can be read, what the writer tells of,
@@ -1698,12 +1698,12 @@ mod tests {
                 ]),
             ),
             (
-                "by the name the writer's tree gave the member",
+                "by a name the writer's tree has no more",
                 earlier.clone(),
-                another(),
+                writer("another", &[("src/was.rs", "src/a.rs")]),
                 true,
-                vec![group("src/new.rs::f")],
-                Ok(vec![of_a()]),
+                vec![group("src/was.rs::f")],
+                refused("0", &in_none("src/was.rs::f", "group")),
             ),
             (
                 "the renames of the writer's tree cannot be told",
@@ -1786,7 +1786,7 @@ mod tests {
         let concepts: [&[&str]; 2] = [&["docs/a.md", "src/a.rs"], &["docs/b.md", "src/a.rs:3"]];
         let cites = [("docs/a.md", "src/a.rs"), ("docs/b.md", "src/a.rs:3")];
         let view = view_of_parts(&groups, &concepts, &cites, &[]);
-        let graph = Parts::of(&view);
+        let tree = Tree::of_view(&view);
         let parts = json!([
             entry("concept", "the concept's", concepts[1]),
             entry("group", "the group's", groups[0]),
@@ -1870,11 +1870,185 @@ mod tests {
         let accounts = PartAccounts::read(&log, STREAM, &line).unwrap();
         let accounts = accounts.expect("some record tells of a part");
         for (case, writer, can_be_read, files, expected) in cases {
-            let graph = can_be_read.then_some(&graph);
-            let given = accounts.known(graph, &writer, &files).into_iter();
+            let tree = can_be_read.then_some(&tree);
+            let given = accounts.known(tree, &writer, &files).into_iter();
             let given: Vec<_> = given.map(|(part, lines)| (part, brief(lines))).collect();
             assert_eq!(given, expected, "{case}");
         }
+    }
+
+    /// The view of a writer's tree, `now`, over that of the commit its graph's groupings are of.
+    struct Over {
+        stamped: FactsView,
+        now: FactsView,
+    }
+
+    impl CodeView for Over {
+        fn stamp(&self) -> &Stamp {
+            self.now.stamp()
+        }
+        fn files(&self) -> Box<dyn Iterator<Item = FileRef<'_>> + '_> {
+            self.now.files()
+        }
+        fn file(&self, path: &str) -> Option<Cow<'_, FileFacts>> {
+            self.now.file(path)
+        }
+        fn defs_named(&self, leaf: &str) -> Box<dyn Iterator<Item = DefRef<'_>> + '_> {
+            self.now.defs_named(leaf)
+        }
+        fn mentions_named(&self, leaf: &str) -> Box<dyn Iterator<Item = MentionRef<'_>> + '_> {
+            self.now.mentions_named(leaf)
+        }
+        fn groupings(&self) -> &Groupings {
+            self.stamped.groupings()
+        }
+        fn stamped(&self) -> Option<&dyn CodeView> {
+            Some(&self.stamped)
+        }
+    }
+
+    /// WHAT A WRITER WHOSE TREE IS NOT THE COMMIT ITS GRAPH DESCRIBES IS GIVEN: the accounts of the parts its files
+    /// are in by either, each once, called by the graph's own id where that has the part, and told of by how it
+    /// fits the writer's tree where that has it; and of a file one of them lacks, those of the parts that hold
+    /// what else an account was written for with it.
+    #[test]
+    fn a_writer_is_given_the_accounts_of_parts_its_own_tree_grew_made_and_cut() {
+        let had: &[&str] = &["src/a.rs", "src/a.rs::f", "src/b.rs", "src/b.rs::g"];
+        let more: &[&str] = &["src/new.rs", "src/new.rs::h"];
+        let made: &[&str] = &["src/made.rs", "src/made.rs::m"];
+        let gone: &[&str] = &["src/gone.rs", "src/gone.rs::i"];
+        let grown = [had, more].concat();
+        let (with_gone, cut) = ([&grown, gone].concat(), [&had[..2], more].concat());
+        let view = |groups: &[&[&str]]| view_of_parts(groups, &[], &[], &["src/loose.rs"]);
+        let stamped = || view(&[had]);
+        let events = [
+            vec![began("r", "m0"), began("s", "m0"), began("t", "m0")],
+            tells_of("group", "r/u", had, Some("a")),
+            tells_of("group", "s/grew", &grown, Some("b")),
+            tells_of("group", "s/made", made, Some("c")),
+            tells_of("group", "t/had", &with_gone, Some("d")),
+        ]
+        .concat();
+        let by_id = |words: &str, members| {
+            let slots = [
+                ("of", "group"),
+                ("id", "community/1/0"),
+                ("name", "src/a.rs"),
+            ];
+            let lines = vec![account(PART_STANDS, words), fits(members)];
+            (fill(PART_NAMED, &slots), lines)
+        };
+        let by_name = |name: &str, words: &str, members| {
+            let called = fill(PART_CALLED, &[("of", "group"), ("name", name)]);
+            (called, vec![account(PART_STANDS, words), fits(members)])
+        };
+        // (the case, the groups of the writer's tree, its run, its files, what it is given)
+        let cases = [
+            (
+                "its own work grew the group past what was written of",
+                vec![&*grown],
+                "q",
+                vec!["src/a.rs"],
+                vec![by_id("r/u", [4, 4, 0])],
+            ),
+            (
+                "an earlier piece of its run did, and wrote of it",
+                vec![&*grown, made],
+                "s",
+                vec!["src/a.rs"],
+                vec![by_id("s/grew", [6, 6, 0])],
+            ),
+            (
+                "by the file that piece added",
+                vec![&*grown, made],
+                "s",
+                vec!["src/new.rs::h"],
+                vec![by_id("s/grew", [6, 6, 0])],
+            ),
+            (
+                "an earlier piece of its run made the group",
+                vec![&*grown, made],
+                "s",
+                vec!["src/made.rs"],
+                vec![by_name("src/made.rs", "s/made", [2, 2, 0])],
+            ),
+            (
+                "its work deleted a file the graph has",
+                vec![&cut],
+                "s",
+                vec!["src/b.rs"],
+                vec![by_id("s/grew", [6, 4, 0])],
+            ),
+            (
+                "its work deleted one neither has",
+                vec![&*grown],
+                "t",
+                vec!["src/gone.rs"],
+                vec![by_id("t/had", [8, 6, 0])],
+            ),
+            (
+                "files in no part and on no record",
+                vec![&*grown],
+                "s",
+                vec!["src/loose.rs", "src/never.rs"],
+                vec![],
+            ),
+        ];
+        let (log, line) = (log(events), line());
+        let accounts = PartAccounts::read(&log, STREAM, &line).unwrap();
+        let accounts = accounts.expect("some record tells of a part");
+        for (case, groups, run, files, expected) in cases {
+            let over = Over {
+                stamped: stamped(),
+                now: view(&groups),
+            };
+            let tree = Tree {
+                view: &over,
+                own: Some(over.now.groupings().clone()),
+            };
+            let given = accounts.known(Some(&tree), &writer(run, &[]), &files);
+            let given = given.into_iter();
+            let given: Vec<_> = given.map(|(part, lines)| (part, brief(lines))).collect();
+            assert_eq!(given, expected, "{case}");
+        }
+    }
+
+    /// THE PARTS OF A TREE are those its own code and documents make, whatever the graph it is read from holds;
+    /// those a reader asks for by id are the graph's, of the commit it describes, by what that commit held.
+    #[test]
+    fn a_tree_has_its_own_parts_and_the_graph_those_of_its_commit() {
+        let calls = |file: &str, each: [&str; 2]| {
+            let defs = each.map(|name| (name, "function"));
+            let [one, other] = each;
+            planted_file(file, &defs, &[(one, other), (other, one)], &[])
+        };
+        let (kept, added) = (calls("src/a.rs", ["f", "g"]), calls("src/b.rs", ["h", "i"]));
+        let of_a = ["src/a.rs", "src/a.rs::f", "src/a.rs::g"];
+        let held = view_of_parts(&[&of_a], &[], &[], &[]).groupings().clone();
+        let stamped = facts_view(vec![kept.clone()]).with_groupings(held);
+        let same = Tree::of_view(&stamped).parts().around(&["src/a.rs"]).len();
+        assert_eq!(same, 1, "the graph's own, of a tree that does not differ");
+        let over = Over {
+            stamped,
+            now: facts_view(vec![kept, added]),
+        };
+        let tree = Tree::of_view(&over);
+        // (the parts, the file, the members of the part that is in)
+        let of_b = ["src/b.rs", "src/b.rs::h", "src/b.rs::i"];
+        let cases: [(Parts, &str, &[&str]); 4] = [
+            (tree.parts(), "src/a.rs", &of_a),
+            (tree.parts(), "src/b.rs", &of_b),
+            (Parts::of(&over), "src/a.rs", &of_a),
+            (Parts::of(&over), "src/b.rs", &[]),
+        ];
+        for (parts, file, members) in cases {
+            let around = parts.around(&[file]);
+            let found = around.iter().filter_map(|part| part.cluster);
+            let found: Vec<&String> = found.flat_map(|cluster| &cluster.members).collect();
+            assert_eq!(found, members, "{file}");
+        }
+        assert_eq!(tree.parts().files_in(Part::SYSTEM).len(), 2);
+        assert_eq!(Parts::of(&over).files_in(Part::SYSTEM).len(), 1);
     }
 
     /// Where no record tells of a part only the decisions are read for it, whatever they say of files.

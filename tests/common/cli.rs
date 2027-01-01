@@ -251,8 +251,18 @@ pub fn emit_answers(unit: &str, files: &serde_json::Value) -> String {
 
 /// The same with what the account says the system is for, `words`.
 pub fn emit_answers_and_system(unit: &str, files: &serde_json::Value, words: &str) -> String {
+    let system = serde_json::json!([{"of": "system", "account": words}]);
+    emit_answers_and_parts(unit, files, &system)
+}
+
+/// The same with what the account says of `parts` of the project.
+pub fn emit_answers_and_parts(
+    unit: &str,
+    files: &serde_json::Value,
+    parts: &serde_json::Value,
+) -> String {
     let mut account = account_answering(unit, files);
-    account["account"]["parts"] = serde_json::json!([{"of": "system", "account": words}]);
+    account["account"]["parts"] = parts.clone();
     emit_account(&account)
 }
 

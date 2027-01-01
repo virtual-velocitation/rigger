@@ -2685,6 +2685,22 @@ mod member_set_tests {
         );
     }
 
+    /// The file half of an id ends at its first `#`, whatever the name before it looks like, and one with none
+    /// is whole.
+    #[test]
+    fn an_anchor_is_cut_at_the_first_sign_of_one() {
+        for (id, file) in [
+            ("docs/d.md#why", "docs/d.md"),
+            ("Makefile#L2", "Makefile"),
+            ("src/a.rs#L2#3", "src/a.rs"),
+            ("#why", ""),
+            ("src/a.rs", "src/a.rs"),
+            ("", ""),
+        ] {
+            assert_eq!(sans_anchor(id), file, "{id}");
+        }
+    }
+
     #[test]
     fn member_file_names_the_file_of_a_named_code_entity_alone() {
         let g = member_graph();
