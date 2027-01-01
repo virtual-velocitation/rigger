@@ -9,10 +9,11 @@
 //! ([`EventStore::whose`], [`own_run`]), whichever other runs are live on the record: a driver's and
 //! its agents' the run they were started for, a person's the newest their clone started, and for a
 //! store that names nobody the newest on the record. A clone that has started none on a record others
-//! did reads no run. No read hands back another run's start, nor any of its records but the
-//! knowledge the read carries over ([`own_and_carried`]), but those that answer which runs are live
-//! ([`read_live_starts`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
-//! what each makes its clone listen to ([`read_listening`]).
+//! did reads no run. A run's start is found in its clone's group of starts ([`Stamp::starts_group`],
+//! spec 242), so the log before it is not read to find it. No read hands back another run's start, nor
+//! any of its records but the knowledge the read carries over ([`own_and_carried`]), but those that
+//! answer which runs are live ([`read_live_starts`]), what the ones other clones have are at work on
+//! ([`read_live_elsewhere`]) and what each makes its clone listen to ([`read_listening`]).
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -36,7 +37,8 @@ use super::live::{
 };
 use super::stamp::{clone_of, is_from, orchestrator_of, CloneId, Stamp};
 use super::{
-    BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    BuiltElsewhere, LiveElsewhere, RunStarted, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
+    TYPE_RUN_STARTED,
 };
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
@@ -429,12 +431,16 @@ fn read_own(
 /// what `carried` reads of every run, read first, then the events `selection` picks from the
 /// boundary on, merged by position ([`merged_by_position`]). `selection` admits the run boundaries.
 ///
-/// The boundary is the start of the own run ([`own_run`]) of whoever `whose` names, found over the
-/// starts alone, so the run of another clone is never read to learn that it is not the reader's. The
-/// record's newest start ([`EventStore::last_position`]'s answer) is tried first, and is the reader's
-/// own on a record of one clone. Where it is another clone's, the reader's own is found among them
-/// all; where there is none, the starts alone are read, which say that others' runs did start. With
-/// no run started the whole stream is the run, and `carried` is not read.
+/// The boundary is a start at or before that of the own run ([`own_run`]) of whoever `whose` names, which
+/// of them is its own being told over what is read from there ([`own_and_carried`]). The start its
+/// clone's group holds ([`grouped_start`]) is asked for first: one the clone started later in no group,
+/// or one that names no clone, stands after it and is read with it. Where the group has none, the own
+/// start is found over the starts alone, so the run of another clone is never read to learn that it is
+/// not the reader's: the record's newest start ([`EventStore::last_position`]'s answer) is tried first,
+/// and is the reader's own on a record of one clone; where it is another clone's, the reader's own is
+/// found among them all; where there is none, the starts alone are read, which say that others' runs
+/// did start. With no run started the whole stream is the run, and `carried` is not read. For a
+/// `whose` of nobody the boundary is the record's newest start, and no group is asked.
 fn read_from_boundary(
     store: &dyn EventStore,
     stream: &str,
@@ -442,16 +448,23 @@ fn read_from_boundary(
     selection: TypeSelection<'_>,
     carried: impl FnOnce() -> Result<Vec<Event>, Error>,
 ) -> Result<Vec<Event>, Error> {
-    let Some(newest) = store.last_position(stream, TYPE_RUN_STARTED)? else {
+    let grouped = match whose {
+        Some(whose) => grouped_start(store, stream, whose)?,
+        None => None,
+    };
+    let found = match grouped {
+        Some(_) => grouped,
+        None => store.last_position(stream, TYPE_RUN_STARTED)?,
+    };
+    let Some(mut boundary) = found else {
         return store.read_stream_typed(stream, 0, selection);
     };
     let carried = carried()?;
-    let mut boundary = newest;
-    if let Some(whose) = whose {
+    if let (Some(whose), None) = (whose, grouped) {
         let starts =
             |from| store.read_stream_typed(stream, from, TypeSelection::Only(&[TYPE_RUN_STARTED]));
         let own = |starts: &[Event]| own_run(starts, whose).map(|start| start.revision);
-        boundary = match own(&starts(newest)?) {
+        boundary = match own(&starts(boundary)?) {
             Some(own) => own,
             None => {
                 let starts = starts(0)?;
@@ -464,6 +477,28 @@ fn read_from_boundary(
     }
     let run = store.read_stream_typed(stream, boundary, selection)?;
     Ok(merged_by_position(carried, run))
+}
+
+/// The revision of the start the group of `whose`'s clone ([`Stamp::starts_group`]) holds for it: that of
+/// the run `whose` names, else the newest. The newest is looked up first and is nearly always the one,
+/// so the group is read whole only for a run its clone has started another since. `None` where the group
+/// holds no such start.
+fn grouped_start(
+    store: &dyn EventStore,
+    stream: &str,
+    whose: &Stamp,
+) -> Result<Option<Revision>, Error> {
+    let group = whose.starts_group();
+    let Some(newest) = store.latest_in_group(stream, &group)? else {
+        return Ok(None);
+    };
+    let is_newest = |run| newest.meta.get(META_RUN_ID).is_some_and(|id| id == run);
+    let after = match whose.run() {
+        Some(run) if !is_newest(run) => 0,
+        _ => newest.position.saturating_sub(1),
+    };
+    let starts = store.read_group(stream, &group, after)?;
+    Ok(own_run(&starts, whose).map(|start| start.revision))
 }
 
 /// THE RUN'S HOLD, READ ONCE (spec 105): the hold the current run leaves open, the read every

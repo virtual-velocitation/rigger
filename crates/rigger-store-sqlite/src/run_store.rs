@@ -27,7 +27,7 @@ use rigger_process::host::clone_is_gone;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{
-    Error, Event, EventStore, ExpectedRevision, Position, Revision, TypeSelection,
+    Error, Event, EventStore, ExpectedRevision, Position, Revision, TypeSelection, META_GROUP,
 };
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{
@@ -308,6 +308,11 @@ pub fn ensure_started_pinned<'a>(
 /// each: it is read after the head the append is pinned to, so of two clones that start at once the
 /// one whose start lands second reads the first's and begins nothing. A start another run already
 /// holds off releases no hold; one that lands between the two appends leaves the release standing.
+///
+/// The start stands in the group of the clone `store` says it is ([`Stamp::starts_group`]), by which
+/// every read of that clone's own run finds it (spec 242).
+///
+/// [`Stamp::starts_group`]: rigger_domain::run::stamp::Stamp::starts_group
 pub fn begin(
     store: &dyn EventStore,
     criteria: &[String],
@@ -341,7 +346,10 @@ pub fn begin(
         base_tip: base_tip.to_string(),
         spec: spec_path.to_string(),
     };
-    let ev = serialized(TYPE_RUN_STARTED, started.to_event())?;
+    let mut ev = serialized(TYPE_RUN_STARTED, started.to_event())?;
+    if let Some(clone) = store.whose() {
+        ev = ev.with_meta(META_GROUP, clone.starts_group());
+    }
     if elsewhere.is_none() {
         let what = format!("the {TYPE_RUN_STARTED} of run {}", started.run);
         append_at_head(store, TypeSelection::Only(&HOLD_TYPES), &what, |_| {
