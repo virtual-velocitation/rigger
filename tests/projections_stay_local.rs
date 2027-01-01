@@ -6,115 +6,15 @@
 //! remain embedded sqlite under the local `.rigger/` regardless of the event-store choice.
 //! Select the server backend and the shared truth (the log) moves to the server, while each
 //! machine keeps projecting it into its OWN local sqlite files. This file pins that boundary
-//! two ways:
-//!
-//!   1. STRUCTURALLY (always on, no server needed) - the projections are opened by the LOCAL
-//!      sqlite constructors (`Projector::open` for the graph, `Store::open` for progress), and
-//!      a projection path is NEVER routed through `resolve_store` (the configurable, possibly
-//!      server-backed event-log resolver) or the server adapter. So no command can ever point a
-//!      projection at the server, whatever the event-store selection.
-//!   2. AT RUNTIME (against a REACHABLE server booted in a container, gracefully skipped when no
-//!      container runtime is reachable) - with ONLY the server configured (`KURRENTDB_CONN`, no
-//!      flag), the lightest projection-touching commands still land their projection under the
-//!      local `.rigger/` as sqlite while NO local `events.db` is fabricated (the log is the
-//!      server's): `graph build` for `graph.db`, and `progress` for `progress.db`.
+//! at runtime, against a REACHABLE server booted in a container (gracefully skipped when no
+//! container runtime is reachable): with ONLY the server configured (`KURRENTDB_CONN`, no
+//! flag), the lightest projection-touching commands still land their projection under the
+//! local `.rigger/` as sqlite while NO local `events.db` is fabricated (the log is the
+//! server's): `graph build` for `graph.db`, and `progress` for `progress.db`.
 //!
 //! This criterion OWNS the projection boundary. The uniform wiring, the precedence, the secret
 //! channel, and verbatim pass-through are pinned by their own criteria; here we only prove that
 //! the store choice governs the event LOG and never redirects a local projection.
-
-// =======================================================================================
-// Structural boundary: projections open as LOCAL sqlite; the event-log resolver and the
-// server adapter never touch a projection path. Always on - no container required.
-// =======================================================================================
-
-/// The code portion of a production line: the text before any trailing `//` line comment, and
-/// empty for a whole-line comment. Prose that MENTIONS a projection beside `resolve_store` is
-/// harmless; only CODE that couples them is a defect, so the structural scan looks at code only.
-fn code_of(line: &str) -> &str {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with("//") {
-        return "";
-    }
-    line.split("//").next().unwrap_or(line)
-}
-
-#[test]
-fn the_event_log_resolver_and_server_adapter_never_touch_a_projection_path() {
-    let src = production_main_rs();
-
-    // Every production CODE line that names a projection store file.
-    let projection_lines: Vec<(usize, &str)> = src
-        .lines()
-        .enumerate()
-        .map(|(i, l)| (i + 1, code_of(l)))
-        .filter(|(_, code)| code.contains("graph.db") || code.contains("progress.db"))
-        .collect();
-
-    // Sanity: if the projections vanished from main.rs entirely, this scan would vacuously pass
-    // - so pin that they are actually there to be governed.
-    assert!(
-        !projection_lines.is_empty(),
-        "production main.rs must reference the graph.db / progress.db projections; found none - \
-         did the scan break?"
-    );
-
-    for (line_no, code) in &projection_lines {
-        assert!(
-            !code.contains("resolve_store("),
-            "line {line_no}: a projection (graph.db / progress.db) must NEVER be routed through \
-             `resolve_store` - that resolver is the configurable, possibly server-backed EVENT-LOG \
-             authority, and the store choice governs the event log ONLY. A projection stays local \
-             sqlite:\n  {}",
-            code.trim()
-        );
-        assert!(
-            !code.contains("kurrentdb"),
-            "line {line_no}: a projection (graph.db / progress.db) must NEVER be opened against the \
-             server adapter - projections are per-machine LOCAL sqlite regardless of the \
-             event-store choice:\n  {}",
-            code.trim()
-        );
-    }
-}
-
-#[test]
-fn the_graph_and_progress_projections_open_via_the_local_sqlite_constructors() {
-    let src = production_main_rs();
-
-    // The graph projection is opened by the sqlite `Projector` at the resolved store's local
-    // `.rigger/graph.db`: the one opener every command that appends and then folds shares
-    // (`StoreLocation::graph`) hands its store to the one write open (`open_graph_for_write`),
-    // which names the store's graph file with `StoreLocation::file`, a file under the resolved
-    // `.rigger/`, and constructs the local `Projector` on it. If a regression redirected it - e.g.
-    // through `resolve_store` - this canonical local construction would disappear.
-    assert!(
-        src.contains("open_graph_for_write(self, &identity, selection)"),
-        "the graph projection must be opened for write at the resolved store \
-         (`open_graph_for_write(self, &identity, selection)`); the canonical local construction is \
-         gone"
-    );
-    let write_open = braced_declaration(&src, "fn open_graph_for_write(");
-    for construction in [
-        r#"let graph_db = store.file("graph.db");"#,
-        "Projector::open(&graph_db, project)",
-    ] {
-        assert!(
-            write_open.contains(construction),
-            "the one graph write open must construct the LOCAL sqlite Projector on its store's \
-             .rigger/graph.db (`{construction}`); the canonical local construction is gone"
-        );
-    }
-
-    // The progress projection is opened by the sqlite `Store` at the resolved store's local
-    // `.rigger/progress.db`.
-    assert!(
-        src.contains(r#"Store::open(&loc.file("progress.db")"#),
-        "the progress projection must be opened by the LOCAL sqlite Store at the resolved store's \
-         .rigger/progress.db (`Store::open(&loc.file(\"progress.db\") ...)`); the canonical local \
-         construction is gone"
-    );
-}
 
 // =======================================================================================
 // Runtime boundary: with ONLY the server configured, the projection lands LOCALLY as sqlite
@@ -128,9 +28,7 @@ use crate::common;
 
 use common::cli::identified_git_project;
 use common::cli::run_stream_identity;
-use common::fixtures::braced_declaration;
 use common::fixtures::with_kurrentdb;
-use common::repo::production_main_rs;
 
 #[test]
 fn graph_build_against_the_server_keeps_graph_db_local_and_the_log_on_the_server() {

@@ -52,7 +52,7 @@ Everything below was learned running Rigger on itself - including the failures. 
 
 **19. Automate stages in order of verifiability.** Verification first (it is just CI, earlier), then well-specified implementation, then review (advisory before gating), then planning, then docs. Design and requirements last, if ever - they are where wrong calls are cheapest to make and most expensive to discover.
 
-**20. Ratchet autonomy; never grant it.** New gates and new workflows start at `manual` or `auto_notify`. Promotion is earned by clean passes; any failure while autonomous demotes back to manual automatically. The asymmetry is deliberate: trust accumulates slowly and evaporates instantly, and a graduated gate must never become a silent hole.
+**20. Raise autonomy on evidence.** New workflows start at `manual` or `auto_notify`. Autonomy is declared on a stage or in `defaults`, never on a gate, and a run never changes it: read the runs, then raise it yourself where clean passes have earned it, and lower it yourself when a stage that ran unattended lets you down.
 
 **21. Escalation is a feature - tune its threshold, do not suppress it.** An escalation with the full evidence trail is the loop working as designed. If escalations are too frequent, improve specs and prompts; if too rare, your bounds are too loose and defects are being retried into submission instead of surfaced.
 

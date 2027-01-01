@@ -289,32 +289,6 @@ impl Drop for OwnedChild {
     }
 }
 
-/// The brace-balanced declaration in `src` that starts at `start_marker`, from the marker
-/// through its closing brace, cut by counting braces alone.
-pub fn braced_declaration<'a>(src: &'a str, start_marker: &str) -> &'a str {
-    let start = src
-        .find(start_marker)
-        .unwrap_or_else(|| panic!("the source must contain `{start_marker}`"));
-    let open = start
-        + src[start..]
-            .find('{')
-            .expect("declaration must open a brace");
-    let mut depth = 0usize;
-    for (i, c) in src[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &src[start..=open + i];
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("`{start_marker}` is not brace-balanced");
-}
-
 /// The file name of the unix gate socket that carries the digits of `pipe`, a Windows gate pipe
 /// name as `rigger::gate_socket::pipe_name` gives it: the digits after `\\.\pipe\rigger-gate-`,
 /// then `.sock`. A name without that prefix panics, naming it.

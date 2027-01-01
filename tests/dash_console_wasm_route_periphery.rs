@@ -22,8 +22,8 @@
 //!   accessor with no real production consumer would itself be a dead-code candidate spec
 //!   87's audit must disposition), so its one out-of-crate verification need is already
 //!   proven from `crates/rigger-dash/src/dash.rs`'s own `#[cfg(test)] mod tests`
-//!   (`embedded_artifact_matches_a_fresh_independent_nested_build`, opt-in via
-//!   `RIGGER_CONSOLE_WASM_EMBED_VERIFY=1`) - the one legitimate place for it. This file
+//!   (`embedded_artifact_matches_a_fresh_independent_nested_build`, an ignored test the weekly
+//!   CI `test` job runs alone) - the one legitimate place for it. This file
 //!   instead proves the REAL-SOCKET dispatch and framing contract: the served bytes are a
 //!   genuine WASM module (the magic header), within the spec's 3 MB budget, described by
 //!   headers that correctly name a binary payload, and identical across independent

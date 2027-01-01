@@ -1,11 +1,12 @@
-//! Spec 117, THE READ BUDGETS HOLD. Run with `RIGGER_READ_BUDGETS=1`, the measuring test clones
+//! Spec 117, THE READ BUDGETS HOLD. Run by hand, on a quiet machine, with
+//! `cargo test --test read_budgets -- --ignored --nocapture`, the measuring test clones
 //! HEAD into the project's `.rigger/tmp/agent-scratch`, builds the release binary there once, runs
 //! `rigger graph build`, starts the dash on an ephemeral port and measures each budgeted read as
 //! the median of five runs after one warm-up, through the release binary: `rigger graph --around`
 //! and `--show` under 50 ms, `--lookup` under 250 ms, and the dash's `/api/graph` overview under
 //! 150 ms by default, under 300 ms with `tests=include` and under 300 ms at a non-default
-//! resolution. Without the variable it skips: the build and the timings take minutes and want a
-//! quiet machine, so the gates do not run it and a unit's evidence carries the figures it prints.
+//! resolution. It is `#[ignore]`d: the build and the timings take minutes and want a quiet
+//! machine, so no gate and no CI job runs it, and a unit's evidence carries the figures it prints.
 //!
 //! The suite is its own executable, so no sibling suite shares the machine while it times. The
 //! tests beside the measuring one always run: they pin the median, the budget's bound, the answer
@@ -19,9 +20,6 @@ use std::time::{Duration, Instant};
 
 use common::git::{git_ok, git_out};
 use common::served::{header_value, http_attempt, http_probe, started_dash, EPHEMERAL_DASH};
-
-/// The variable that runs the measurement.
-const MEASURE_ENV: &str = "RIGGER_READ_BUDGETS";
 
 /// The timed runs of each read, after its one warm-up.
 const SAMPLES: usize = 5;
@@ -408,15 +406,8 @@ fn timed_get(
 }
 
 #[test]
+#[ignore = "times the release binary, which wants a quiet machine; run by hand"]
 fn the_read_budgets_hold_on_the_release_binary() {
-    if std::env::var(MEASURE_ENV).as_deref() != Ok("1") {
-        eprintln!(
-            "skipping the_read_budgets_hold_on_the_release_binary: set {MEASURE_ENV}=1 to clone \
-             HEAD, build its release binary and measure the read budgets (see this file's \
-             module doc for why it is opt-in)"
-        );
-        return;
-    }
     let mut scratch = Scratch::new();
     let head = scratch.clone_head();
     scratch.build_release();

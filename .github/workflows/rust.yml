@@ -125,6 +125,15 @@ jobs:
       # its own with its output shown, its SKIP line, with the reason, or its pass is in this log.
       - name: the held-apart end row (run or skip, shown)
         run: cargo test --workspace --test all -- --nocapture --exact child_tree::a_kept_end_leaves_a_process_the_service_manager_holds_in_a_scope_of_its_own_and_names_it
+      # The three ignored compile checks, too slow for every `cargo test`, each alone by its exact
+      # name: the core-lane one starts `cargo`, so it must not share its process with a test that
+      # sets compiler variables.
+      - name: the console core exports exactly its three ABI functions
+        run: cargo test -p console-core --test exports -- --ignored --exact wasm32_artifact_exports_exactly_the_three_abi_functions
+      - name: the embedded console core equals an independent build
+        run: cargo test -p rigger-dash --lib -- --ignored --exact dash::tests::embedded_artifact_matches_a_fresh_independent_nested_build
+      - name: the core lane builds natively and for wasm32, and its tests pass
+        run: cargo test --workspace --test all -- --ignored --exact core_lane_purity_audit::rigger_core_lane_verify_rederives_a_clean_native_and_wasm_build
 
   # The core lane, run through .rigger/gates/lanes.sh, which names every member with a `core`
   # feature itself. The lane compiles no dash.rs, so its toolchain needs no wasm32 target.
@@ -163,9 +172,9 @@ jobs:
       # A member that ships a binary (the root package) is linted on its library alone: THE
       # FEATURE SPLIT (spec 93 Design) gates the binary, and the tests that drive it, behind
       # `store`. A test step whose every test binary runs zero tests fails the lane. The
-      # wasm32-unknown-unknown cross-compile of the pure subset stays the deliberately opt-in
-      # expensive check tests/core_lane_purity_audit.rs gates behind `RIGGER_CORE_LANE_VERIFY=1`;
-      # this lane proves the native side of the same lane on every run instead.
+      # wasm32-unknown-unknown cross-compile of the pure subset is an ignored test of
+      # tests/core_lane_purity_audit.rs, which the `test` job runs on its own; this lane lints
+      # and tests the native side.
       - name: core lane (--no-default-features --features core)
         run: sh .rigger/gates/lanes.sh core
 

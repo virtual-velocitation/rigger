@@ -6171,22 +6171,12 @@ mod tests {
     /// independently re-cross-compiles `console-core` for `wasm32-unknown-unknown` a
     /// SECOND time (never `build.rs`'s own already-embedded copy) and compares the two
     /// byte-for-byte. A real, permanent per-`cargo test` cost (a second wasm cross-
-    /// compile), so - matching this codebase's own established shape for exactly this
-    /// tradeoff (`tests/core_lane_purity_audit.rs`'s `RIGGER_CORE_LANE_VERIFY=1`,
-    /// `crates/console-core/tests/exports.rs`'s `RIGGER_CONSOLE_CORE_ABI_VERIFY=1`) - it is
-    /// skipped, not failed, unless `RIGGER_CONSOLE_WASM_EMBED_VERIFY=1` is set.
+    /// compile), so - as `tests/core_lane_purity_audit.rs`'s and
+    /// `crates/console-core/tests/exports.rs`'s compile checks are - it is `#[ignore]`d,
+    /// and the weekly `test` job of `.github/workflows/rust.yml` runs it alone.
     #[test]
+    #[ignore = "cross-compiles console-core a second time; the weekly test job runs it alone"]
     fn embedded_artifact_matches_a_fresh_independent_nested_build() {
-        if std::env::var("RIGGER_CONSOLE_WASM_EMBED_VERIFY").as_deref() != Ok("1") {
-            eprintln!(
-                "skipping embedded_artifact_matches_a_fresh_independent_nested_build: set \
-                 RIGGER_CONSOLE_WASM_EMBED_VERIFY=1 to actually re-cross-compile console-core \
-                 for wasm32-unknown-unknown a second time and compare it byte-for-byte \
-                 against the artifact this crate's own build.rs already embedded (see this \
-                 test's own doc comment for why it is opt-in)"
-            );
-            return;
-        }
         let project_root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let scratch = tempfile::tempdir().expect("tempdir");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());

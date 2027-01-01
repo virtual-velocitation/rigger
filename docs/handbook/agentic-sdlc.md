@@ -57,7 +57,7 @@ What it *can* see is the shared memory: before writing code it grounds itself (`
 
 Gates are named shell commands - your formatter check, your linter at its strictest, your build, your test suite, in whatever toolchain the project uses - declared in the workflow YAML. They run *before* review, every time, and a red gate feeds straight back into the unit's remediation loop - a reviewer's time is never spent on code that does not build.
 
-Gates carry an autonomy level that ratchets: after enough clean passes a `manual` gate proposes its own promotion to `auto_notify`; any non-manual gate that fails demotes itself back to `manual`. A graduated gate can never become a silent hole.
+Autonomy is declared on a stage or in `defaults`, never on a gate, and a run never changes it: a stage at `manual` pauses its units for a human, and one at `auto_notify` or `silent` runs unattended. No pass or failure changes it; you do, by editing the workflow.
 
 ### Code review: a sequence of steps, adversarial by construction
 

@@ -4,9 +4,8 @@
 //! `wasm32-unknown-unknown` compile of this crate - a real, permanent per-`cargo test` cost
 //! (a cross-compile) this repository's own established convention (`tests/
 //! core_lane_purity_audit.rs`, spec 93 criterion 1) does not ask every future unit's gate
-//! cycle to pay: skipped, not failed, unless `RIGGER_CONSOLE_CORE_ABI_VERIFY=1` is set. Run
-//! by hand while this unit was authored and confirmed clean (see this unit's own
-//! DecisionMade).
+//! cycle to pay: the test is `#[ignore]`d, and the weekly `test` job of
+//! `.github/workflows/rust.yml` runs it alone.
 //!
 //! The export-section parser below is hand-rolled (no `wasmparser`/`walrus`/etc. dependency,
 //! per spec 93's own global constraint: "no new crate dependency") over the WebAssembly
@@ -19,18 +18,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const CARGO_TOML: &str = env!("CARGO_MANIFEST_DIR");
-
-fn skip_unless_opted_in() -> bool {
-    if std::env::var("RIGGER_CONSOLE_CORE_ABI_VERIFY").as_deref() != Ok("1") {
-        eprintln!(
-            "skipping: set RIGGER_CONSOLE_CORE_ABI_VERIFY=1 to actually cross-compile this \
-             crate for wasm32-unknown-unknown and parse its export section (see this file's \
-             own module doc for why it is opt-in)"
-        );
-        return true;
-    }
-    false
-}
 
 /// Read a WebAssembly module's export section: `(name, kind)` pairs, in file order. `kind`
 /// is 0=function, 1=table, 2=memory, 3=global - the format the spec itself defines.
@@ -91,11 +78,8 @@ fn parse_wasm_exports(bytes: &[u8]) -> Vec<(String, u8)> {
 /// `memory` to slice the pointers this ABI hands back - see this crate's own module doc) and
 /// are correctly excluded from "exactly three FUNCTIONS", the criterion's own wording.
 #[test]
+#[ignore = "cross-compiles console-core for wasm32; the weekly test job runs it alone"]
 fn wasm32_artifact_exports_exactly_the_three_abi_functions() {
-    if skip_unless_opted_in() {
-        return;
-    }
-
     let target_dir = std::env::var("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(CARGO_TOML).join("../../target"));
