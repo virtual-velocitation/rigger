@@ -5189,6 +5189,65 @@ mod tests {
                 OPEN,
             ),
             (
+                "words and a loss that stand ahead of their requests, each told once, where it was asked",
+                vec![
+                    said("critic", 0, REMARK),
+                    lost("builder", 0),
+                    start("critic", 0),
+                    start("builder", 0),
+                ],
+                vec![
+                    "3 critic Remark: What is a turn?",
+                    "4 builder lost: the session ended",
+                ],
+                OPEN,
+            ),
+            (
+                "a loss ahead of a request, and its seat asked again",
+                vec![lost("critic", 0), start("critic", 0), start("critic", 1)],
+                vec![
+                    "2 critic lost: the session ended",
+                    "3 critic asked, no answer yet",
+                ],
+                OPEN,
+            ),
+            (
+                "a loss and words ahead of one request, in either order, told as the words",
+                vec![
+                    said("critic", 0, NOTHING),
+                    lost("critic", 0),
+                    lost("builder", 0),
+                    said("builder", 0, REMARK),
+                    start("critic", 0),
+                    start("builder", 0),
+                ],
+                vec![
+                    "5 critic Nothing: Nothing to add.",
+                    "6 builder Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "words ahead of the requests that change the text, which they settle",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    vec![
+                        saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), NOTHING),
+                        saying(&turn_spawn_id(OTHER_TEXT, "builder", 0), NOTHING),
+                        starting(&turn_spawn_id(OTHER_TEXT, "critic", 0), SPEC, TWO),
+                        starting(&turn_spawn_id(OTHER_TEXT, "builder", 0), SPEC, TWO),
+                    ],
+                ],
+                vec![
+                    "2 critic Remark: What is a turn?",
+                    "5 text 0123456789abcdef -> fedcba9876543210",
+                    "5 critic Nothing: Nothing to add.",
+                    "6 builder Nothing: Nothing to add.",
+                    "6 settled",
+                ],
+                "settled",
+            ),
+            (
                 "a request that names no seat is of the seat it is for alone",
                 vec![turn_on(HASH, &[], ("critic", 0), NOTHING)],
                 vec!["2 critic Nothing: Nothing to add.", "2 settled"],

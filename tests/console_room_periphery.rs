@@ -17,8 +17,8 @@ use common::cli::spec_meeting::{
 use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
     read_run_events, rigger_db, rigger_file, say_with, seed_critique, seed_old_pass,
-    seed_on_the_run, seed_turn, seed_turn_start, temp_project, this_host, write_store_conn,
-    LiveCall, SeatTurn, ORCHESTRATOR,
+    seed_on_the_run, seed_turn, seed_turn_start, seed_turn_words, temp_project, this_host,
+    write_store_conn, LiveCall, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
@@ -313,7 +313,8 @@ fn of_the_pair(seat: &str, attempt: u32) -> SeatTurn<'_> {
 /// HOW A MEETING STANDS, over the shapes calls leave on the record. A request a later one of its seat's
 /// replaced shows nothing; what a dead call asked for reads as asked, with no answer yet, and the
 /// meeting as open; and one its author closed reads as closed, over the seat that owed a turn, with a
-/// turn asked for before the close and recorded after it standing after the mark.
+/// turn asked for before the close and recorded after it standing after the mark. A result that stands
+/// ahead of its request is told once, at the request, as its words or as its loss.
 #[test]
 fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
     type Seed = fn(&Path);
@@ -337,11 +338,19 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
         seed_critique(root, &[(TYPE_SPAWN_RESULT, late)]);
         emit_decision(root, &deciding("d-9", "it landed"));
     };
+    let ahead: Seed = |root| {
+        seed_turn_words(root, of_the_pair("critic", 0), REMARK);
+        let lost = SpawnResult::failed(turn_spawn_id(SPEC_HASH, "builder", 0), "it ended");
+        let lost = serde_json::to_value(&lost).unwrap();
+        seed_critique(root, &[(TYPE_SPAWN_RESULT, lost)]);
+        seed_turn_start(root, of_the_pair("critic", 0));
+        seed_turn_start(root, of_the_pair("builder", 0));
+    };
     let close = close_decision(SPEC_REL, SPEC_HASH);
     let mut late = nothing("builder");
     late["after_the_end"] = json!(true);
     // (the case, its record, how it stands, what is told; `by` of the close is filled in below)
-    let cases: [(&str, Seed, &str, Vec<Value>); 3] = [
+    let cases: [(&str, Seed, &str, Vec<Value>); 4] = [
         (
             "a request replaced",
             replaced,
@@ -353,6 +362,15 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
             left_open,
             "open",
             vec![nothing("critic"), asked("builder")],
+        ),
+        (
+            "results ahead of their requests",
+            ahead,
+            "open",
+            vec![
+                turn("critic", "remark", REMARK),
+                json!({"by": "builder", "kind": "lost", "why": "it ended"}),
+            ],
         ),
         (
             "closed by its author",
