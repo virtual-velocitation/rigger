@@ -1031,10 +1031,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // says that there is more below, goes to the last on a click, and is hidden once that is reached. `isThere`
   // says whether the end of the last is in sight, and `go` brings it there. The last moves with nobody
   // scrolling where `place` is made smaller, as by the status line once it has words, and where the page's
-  // fonts come after the first rows that use them: a reader who was there is then brought there again.
+  // fonts come after the first rows that use them: a reader who was there is then brought there again. So a
+  // view that draws the list, or moves its reader, otherwise than by `go` calls `settle` after it, which takes
+  // where the reader is from the list as it then stands.
   function atTheLast(place, list, more) {
-    var stays = false; // whether the reader came to the last and did not scroll up since
-    var top = 0; // how far down the reader was then, or has gone since
+    var stays = false; // whether the reader is at the last, whatever moved that since with nobody scrolling
+    var top = 0; // how far down the reader was when that was last told
     function isThere() {
       var last = list.lastElementChild;
       return !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
@@ -1042,6 +1044,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     function go() {
       list.lastElementChild.scrollIntoView({ block: "end" });
       stays = true;
+      top = place.scrollTop;
+    }
+    function settle() {
+      stays = isThere();
       top = place.scrollTop;
     }
     place.addEventListener("scroll", function () {
@@ -1060,7 +1066,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.fonts.addEventListener("loadingdone", keep);
     new ResizeObserver(keep).observe(place);
     more.addEventListener("click", go);
-    return { isThere: isThere, go: go };
+    return { isThere: isThere, go: go, settle: settle };
   }
 
   // That `what` could not be read since the moment `since`, in seconds, and why: `err`. Where `isRead`, what

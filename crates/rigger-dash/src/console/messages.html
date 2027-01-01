@@ -158,9 +158,13 @@ view("messages", function (page) {
     sayMissing();
     markNamed();
     var isMore = lastPlace(shown.rows) > lastPlace(before) && asked.wants !== "end";
+    // The last message itself may have grown, where it is an ask that was closed.
+    var isLastAsItWas = JSON.stringify(shown.rows.slice(-1)) === JSON.stringify(before.slice(-1));
     if (asked.wants === "start") bringIntoView(before[0].id);
+    else if (!shown.rows.length) last.settle();
     else if (arriving) goToWhereItOpens();
-    else if (isMore && wasAtTheLast) last.go();
+    else if (wasAtTheLast && asked.wants !== "end" && !isLastAsItWas) last.go();
+    else last.settle();
     // A reader further up is told of what is new until they reach it, or step back to before it.
     if (wasAtTheLast || arriving || lastPlace(shown.rows) < lastPlace(before)) more.hidden = true;
     else if (isMore) more.hidden = false;
@@ -237,6 +241,7 @@ view("messages", function (page) {
     if (!folded) {
       fold.appendChild(document.createElement("summary"));
       fold.appendChild(document.createElement("ol"));
+      fold.addEventListener("toggle", last.settle);
     }
     fold.open = were.some(function (row) {
       return !row.fold || row.fold.open;
@@ -349,6 +354,7 @@ view("messages", function (page) {
   function bringIntoView(id) {
     var row = drawn.get(id);
     (row.fold && !row.fold.open ? row.fold : row.li).scrollIntoView({ block: "start" });
+    last.settle();
   }
 
   function goTo(id) {
@@ -360,7 +366,7 @@ view("messages", function (page) {
   // The reader is at the message the address names, or at the newest where it names none.
   function goToWhereItOpens() {
     if (drawn.has(named())) goTo(named());
-    else if (shown.rows.length) last.go();
+    else last.go();
   }
 
   function markNamed() {

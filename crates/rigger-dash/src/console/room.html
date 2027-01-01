@@ -108,6 +108,7 @@ view("room", function (page) {
 
   function bringIntoView(message) {
     message.scrollIntoView({ block: "center" });
+    last.settle();
   }
 
   var askedAt = null; // the moment last asked for
@@ -227,6 +228,7 @@ view("room", function (page) {
     var isMore = isSame && end > upTo.at;
     if (found && arriving) bringIntoView(found);
     else if (isMore && wasAtTheLast) last.go();
+    else last.settle();
     // A reader further up is told of what is new until they reach it, or step back to before it.
     if (wasAtTheLast || !isSame || end < upTo.at) more.hidden = true;
     else if (isMore) more.hidden = false;
