@@ -5774,6 +5774,7 @@ fn renamed_by(dir: &str, commit: &str) -> Result<Vec<(String, String)>, Error> {
         "diff-tree",
         "-r",
         "-M",
+        "-l0",
         "--name-status",
         "--diff-filter=R",
         "-z",

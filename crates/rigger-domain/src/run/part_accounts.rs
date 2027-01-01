@@ -344,6 +344,14 @@ impl Said<'_> {
     fn is_there(&self) -> bool {
         (self.on_line.as_ref()).is_some_and(|on| !matches!(on.place, Place::Untold))
     }
+
+    /// Whether it counts as an answer about the account that is `whose`: it says of that very one that it
+    /// holds, or what of it does not, and its piece is on the main line.
+    fn answers_for(&self, whose: &Whose) -> bool {
+        let is_of_it = matches!(&self.answer.over, Existed::Account(of) if of == whose);
+        let is_one = matches!(self.answer.says, Says::Holds | Says::NoLonger(_));
+        self.is_there() && is_of_it && is_one
+    }
 }
 
 impl<'l> Accounts<'l> {
@@ -569,17 +577,14 @@ fn sight_of(one: &Said, before: &[&Said]) -> Sight {
     }
 }
 
-/// Who among `said` confirmed the account of `one`, and who disputed it: each answered about that very
-/// account, and its piece is on the main line.
+/// Who among `said` confirmed the account of `one`, and who disputed it ([`Said::answers_for`]).
 fn answers_to(one: &Said, said: &[Said]) -> (Vec<Told>, Vec<(Told, String)>) {
-    let over = Existed::Account(one.whose());
+    let whose = one.whose();
     let (mut confirmed, mut disputed) = (Vec::new(), Vec::new());
-    for answer in said {
+    for answer in said.iter().filter(|answer| answer.answers_for(&whose)) {
         match &answer.answer.says {
-            _ if !answer.is_there() || answer.answer.over != over => {}
-            Says::Holds => confirmed.push(answer.told()),
             Says::NoLonger(part) => disputed.push((answer.told(), part.clone())),
-            _ => {}
+            _ => confirmed.push(answer.told()),
         }
     }
     confirmed.sort_by_key(|told| Reverse(told.at));

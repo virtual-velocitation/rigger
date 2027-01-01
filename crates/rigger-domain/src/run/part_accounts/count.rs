@@ -8,7 +8,7 @@ use super::{MainLine, Named, Place, Run, Said, Whose};
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 use crate::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STATUS};
 use crate::prompt_surface::{fill, PART_CHANGES, PART_CHANGES_UNTOLD, PART_GONE};
-use crate::run::accounts::{is_from_before, Existed, Says};
+use crate::run::accounts::{is_from_before, Existed};
 use crate::run::landing::{every_piece, PieceWork};
 use crate::run::live::records_of_each;
 use crate::run::{current_run_base_tip, TYPE_RUN_STARTED};
@@ -61,8 +61,9 @@ pub struct Changes {
     /// Those of a run that answered for the account that stands.
     pub answered: usize,
     pub unanswered: usize,
-    /// Those of a run that answered and whose place cannot be told, each with the commits of no run that
-    /// may be its, and of one that answered while it could not be told for which account.
+    /// Those of a run none of whose answers is known to count, though one may: that of a piece whose place
+    /// cannot be told, with the commits of no run that may be its, or one given while it could not be told
+    /// for which account.
     pub untold: usize,
 }
 
@@ -88,14 +89,6 @@ impl Since {
             .chain(gone)
             .collect()
     }
-}
-
-/// What a run that answered may have brought to the file by no commit known to be its.
-enum May {
-    /// Any commit.
-    Any,
-    /// Any the main line held at this one.
-    By(String),
 }
 
 /// WHAT BECAME OF THE FILE `path` SINCE the account of it that is `whose` landed, of those `accounts` holds.
@@ -128,54 +121,75 @@ pub(super) fn since(
     };
 
     let mut changes = Changes::default();
-    let mut may_be = Vec::new();
-    let no_runs = || (commits.iter().zip(&owners)).filter(|(_, runs)| runs.is_empty());
-    let over = Existed::Account(whose.clone());
+    // The commits of no run, and those of them that are together one change with a run.
+    let of_none: Vec<&String> = (commits.iter().zip(&owners))
+        .filter_map(|(commit, runs)| runs.is_empty().then_some(commit))
+        .collect();
+    let mut with_a_run = BTreeSet::new();
     for (at, run) in runs.iter().enumerate().filter(|(_, run)| run.id != own.id) {
         let said = run.said(line, accounts.names_on(&run.base, path));
-        if owners.iter().any(|runs| runs.contains(&at)) {
-            let there = || said.iter().filter(|one| one.is_there());
-            let counted = |one: &Said| {
-                one.answer.over == over
-                    && matches!(one.answer.says, Says::Holds | Says::NoLonger(_))
+        let is_placed = owners.iter().any(|runs| runs.contains(&at));
+        let mut cannot_be_told = is_placed
+            && (said.iter()).any(|one| one.is_there() && one.answer.over == Existed::Untold);
+        for one in &said {
+            let Some(its) = unplaced(line, one, &landed, names, &of_none, is_placed) else {
+                continue;
             };
-            if there().any(counted) {
-                changes.answered += 1;
-            } else if there().any(|one| one.answer.over == Existed::Untold) {
-                changes.untold += 1;
-            } else {
-                changes.unanswered += 1;
-            }
-        } else {
-            let may = |one: &Said| match one.on_line.as_ref().map(|on| &on.place) {
-                Some(Place::At(_)) => None,
-                Some(Place::ByThen(then)) => {
-                    let was_before = line.holds(&landed, then) == Some(true);
-                    (!was_before).then(|| May::By(then.clone()))
-                }
-                Some(Place::Untold) => Some(May::Any),
-                None => {
-                    let (_, work) = &run.landed[run.landed(&one.handed_back.unit)?];
-                    let may =
-                        no_runs().next().is_some() && line.may_hold(&run.base, &made_on(run, work));
-                    may.then_some(May::Any)
-                }
-            };
-            let may: Vec<May> = said.iter().filter_map(may).collect();
-            changes.untold += usize::from(!may.is_empty());
-            may_be.extend(may);
+            with_a_run.extend(its);
+            cannot_be_told |= !is_placed || !one.is_there();
+        }
+        if is_placed && said.iter().any(|one| one.answers_for(whose)) {
+            changes.answered += 1;
+        } else if cannot_be_told {
+            changes.untold += 1;
+        } else if is_placed {
+            changes.unanswered += 1;
         }
     }
-    let may_be_a_runs = |commit: &str| {
-        may_be.iter().any(|may| match may {
-            May::Any => true,
-            May::By(then) => line.holds(then, commit) != Some(false),
-        })
-    };
-    changes.unanswered += no_runs()
-        .filter(|(commit, _)| !may_be_a_runs(commit))
-        .count();
+    changes.unanswered += of_none.len() - with_a_run.len();
     Ok(Since::Told { changes, is_gone })
+}
+
+/// Those of `of_none`, commits of no run that changed the file that had `names`, that may be the work of the
+/// piece of `one`, where that came or may have come onto the main line after its commit `landed` and no
+/// commit is known to have brought it; `None` for any other. Of one that git does not show there, and of one
+/// that left the file as it was, that matters only where there is such a commit, or its run `is_placed` by
+/// another piece.
+fn unplaced<'c>(
+    line: &dyn FileLine,
+    one: &Said,
+    landed: &str,
+    names: &[Named],
+    of_none: &[&'c String],
+    is_placed: bool,
+) -> Option<Vec<&'c String>> {
+    let run = one.run;
+    let then = match one.on_line.as_ref().map(|on| &on.place) {
+        Some(Place::At(_)) => return None,
+        Some(Place::ByThen(then)) if line.holds(landed, then) == Some(true) => return None,
+        Some(Place::ByThen(then)) => Some(then),
+        Some(Place::Untold) | None => None,
+    };
+    let (_, work) = &run.landed[run.landed(&one.handed_back.unit)?];
+    let work = made_on(run, work);
+    let has_changed = line.changed(&work, names) != Some(false);
+    if !has_changed && !is_placed {
+        return None;
+    }
+    // What a piece was made on, or merged in, is not how it landed.
+    let was_before = |commit: &str| {
+        let held = line.holds(&work.tip, commit) == Some(true);
+        held || run.began_after(line, commit)
+    };
+    let may_be_its = |commit: &&&String| {
+        has_changed
+            && then.is_none_or(|then| line.holds(then, commit) != Some(false))
+            && !was_before(commit)
+    };
+    let its: Vec<&String> = of_none.iter().filter(may_be_its).copied().collect();
+    let may_be_there = one.on_line.is_some()
+        || ((is_placed || !its.is_empty()) && line.may_hold(&run.base, &work));
+    may_be_there.then_some(its)
 }
 
 /// The runs on `stream` of `store` that `accounts` does not hold, which answered nothing about the file.

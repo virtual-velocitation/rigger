@@ -514,8 +514,10 @@ file, or one commit of no run on record. A commit is a run's where it is on the 
 back to where the run's branch stood before that piece landed, or where it is the commit that brought one
 that changed the file; so the work of a piece handed back and merged by hand is nobody's. A run's change has
 an answer where one of its pieces said, of the very account that stands, that it holds or which part of it
-does not. It cannot be told where the run answered while it could not be told for which account, or where its
-place on the main line cannot be told, and then it is one change with the commits of no run that may be its.
+does not. Else it cannot be told where one of them answered while it could not be told for which account, or
+answered and has no place on the main line that can be told. The commits of no run that may be such a piece's
+are one change with its run: none that the run was made on or merged in, and none where the piece left the
+file as it was.
 Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
 and the account is given all the same.
 
