@@ -810,8 +810,8 @@ impl EventStore for GroupLookupOnly {
 }
 
 /// A store whose run read fails from the moment `armed` is set, for a reader tested on the read
-/// it could not make. The run read's two calls reach `inner` until then, and an append always
-/// does; every other method panics.
+/// it could not make. The calls a run read makes, its look in its clone's group of starts among them,
+/// reach `inner` until then, and an append always does; every other method panics.
 pub struct ReadsFailWhenArmed<'a> {
     pub inner: &'a dyn EventStore,
     pub armed: &'a std::sync::atomic::AtomicBool,
@@ -838,8 +838,6 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         subscribe_stream,
         read_stream_positions,
         read_stream_batched,
-        latest_in_group,
-        read_group,
         read_by_record_id,
         read_question_records,
     );
@@ -847,6 +845,14 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         self.inner.whose()
     }
     crate::delegate_event_store_reads!(append);
+    fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
+        self.read_allowed()?;
+        self.inner.latest_in_group(stream, group)
+    }
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        self.read_allowed()?;
+        self.inner.read_group(stream, group, after)
+    }
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
         self.read_allowed()?;
         self.inner.last_position(stream, event_type)
