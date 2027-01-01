@@ -10237,17 +10237,22 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
 /// ends well under that hold alone, naming it for a person. Each `rigger release` relaunches the
 /// run, which starts no agent and holds itself for the question: with nothing answered between two
 /// releases it takes the very same hold, for the orchestrator still, which no list of what needs a
-/// person names. Answered, its hold is released and it is relaunched, and it builds the piece once
+/// person names, while that list names the piece and, raised at a terminal, the owner's question it
+/// waits on (spec 241). Answered, its hold is released and it is relaunched, and it builds the piece once
 /// more and lands it.
 #[cfg(unix)]
 #[test]
 fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_each_time() {
-    use common::cli::{current_run_id_of, driver_record, run_payloads};
+    use common::cli::{
+        claimed_text, current_run_id_of, driver_record, question_line, run_payloads,
+    };
     use common::fixtures::{
-        a_harm, answering, claiming, hold_naming, waiting_hold, ANSWER_ID, QUESTION_ID,
+        a_harm, answering, claiming, hold_naming, waiting_hold, what_an_answer_does, ANSWER_ID,
+        QUESTION_ID,
     };
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     use rigger::run::HOLD_BY_OPERATOR;
+    use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON};
     const REASON: &str = "the operator stops the run";
     let project = reviewed_solo_project(1, "true");
     let root = project.path();
@@ -10299,15 +10304,30 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
         assert_eq!(spawns, "", "{release} released starts no agent: {}", ran.2);
         record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
         let status = run_rigger_ok(root, &["status"]);
-        // The statusline, then the list of what needs a person: the piece, and no hold.
+        // The statusline, then the list of what needs a person: the piece and the
+        // owner's question it waits on, and no hold.
         let shown: Vec<&str> = (status.lines())
             .skip_while(|line| !line.ends_with(" units . needs-you"))
             .take_while(|line| *line != "current blockers:")
             .collect();
         let of_solo = format!("  solo: {}", common::fixtures::waiting_on(QUESTION_ID));
+        let holds_solo = "it holds solo (harm that cannot be undone: every stored row is dropped)";
+        let of_the_question = [
+            "  run: ".to_string(),
+            question_line(root, QUESTION_ID, "no name given", "holds no work"),
+            claimed_text(root, "c-up", "for solo by implementer", holds_solo),
+            what_an_answer_does("solo"),
+            fill(QUESTION_WAITED_ON, &[("pieces", "solo")]),
+        ]
+        .concat();
         assert_eq!(
             shown,
-            ["- . 0/1 units . needs-you", "needs you:", &of_solo],
+            [
+                "- . 0/1 units . needs-you",
+                "needs you:",
+                &of_solo,
+                &of_the_question
+            ],
             "{release}: {status}"
         );
     }
