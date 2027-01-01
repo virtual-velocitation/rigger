@@ -1536,7 +1536,7 @@ fn a_clones_own_run_is_read_from_a_server_without_a_pass_over_its_log() {
 /// starts past it. It needs a container runtime, and is skipped with a notice where there is none.
 #[test]
 fn a_projects_read_of_every_type_except_some_on_a_server_answers_as_its_stream_read_does() {
-    use common::fixtures::{put_on_a_server, test_request, with_kurrentdb};
+    use common::fixtures::{a_stored_start, put_on_a_server, test_request, with_kurrentdb};
     use rigger::eventstore::kurrentdb::Store as Server;
     use rigger::eventstore::{Error, META_GROUP};
     use rigger::spawn::{SpawnEvent, TYPE_SPAWN_REQUESTED};
@@ -1585,9 +1585,7 @@ fn a_projects_read_of_every_type_except_some_on_a_server_answers_as_its_stream_r
 
         // A start whose stored bytes are no frame, though its envelope says they are.
         let id = uuid::Uuid::new_v4();
-        let damaged = kurrentdb::EventData::binary(STARTS, b"{}".to_vec().into())
-            .id(id)
-            .metadata(br#"{"zstd":true}"#.to_vec().into());
+        let damaged = a_stored_start(id, b"{}".to_vec(), br#"{"zstd":true}"#.to_vec());
         put_on_a_server(conn, Namespaced::scoped_name("p", STREAM), vec![damaged]);
         let after = [ev("RunNote", r#"{"n":5}"#)];
         ours.append(STREAM, ExpectedRevision::Any, &after).unwrap();

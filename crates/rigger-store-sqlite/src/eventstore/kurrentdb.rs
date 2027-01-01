@@ -1519,7 +1519,7 @@ mod tests {
             a_link_whose_revision_holds_another_event_is_skipped(&store);
             a_record_appended_as_recorded_keeps_the_time_it_had(&store);
             // The last, since it leaves a record on the server that no read of the log opens.
-            a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(&store);
+            a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(&store, conn);
         });
     }
 
@@ -1527,8 +1527,12 @@ mod tests {
     /// wrote it, and what is stored is no start to a rigger that hands it on as it is. One written
     /// with its data as it was reads the same beside it. One whose stored bytes are damaged fails each
     /// read that reaches it, naming the record, and no read that does not.
-    fn a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(store: &Store) {
+    fn a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(
+        store: &Store,
+        conn: &str,
+    ) {
         use crate::eventstore::contract::a_long_start;
+        use crate::test_support::{a_stored_start, put_on_a_server};
         use rigger_domain::spawn::{SpawnEvent, SpawnRequest, TYPE_SPAWN_REQUESTED};
         let stream = "k-starts";
         let starts = [0, 1, 2].map(|attempt| a_long_start("implementer", attempt));
@@ -1561,7 +1565,11 @@ mod tests {
             assert_eq!(refused.to_string(), "expected value at line 1 column 1");
         }
 
-        let put = |id: &str, data, envelope| put_a_start(store, stream, id, data, envelope);
+        // Put a start on the stream as its bytes are, past the adapter.
+        let put = |id: &str, data, envelope| {
+            let start = a_stored_start(event_id(id), data, envelope);
+            put_on_a_server(conn, stream.to_string(), vec![start]);
+        };
         let older = br#"{"meta":{},"valid_from_nanos":7000}"#;
         put(&starts[2].id, starts[2].data.clone(), older.to_vec());
         assert_eq!(stored(2), (starts[2].data.clone(), older.to_vec()));
@@ -1706,22 +1714,14 @@ mod tests {
         assert_eq!(newest.meta, copied[1].meta, "the group's newest member");
     }
 
-    /// Put a start on `stream` as its bytes are, past the adapter.
-    fn put_a_start(store: &Store, stream: &str, id: &str, data: Vec<u8>, envelope: Vec<u8>) {
-        let record = EventData::binary(TYPE_SPAWN_REQUESTED, data.into())
-            .id(event_id(id))
-            .metadata(envelope.into());
-        let opts = AppendToStreamOptions::default();
-        let put = store.client.append_to_stream(stream, &opts, record);
-        store.rt.block_on(put).unwrap();
-    }
-
     /// A READ OF EVERY TYPE EXCEPT SOME (spec 243) passes over the project's own stream from the
     /// revision asked and nothing else, by the server's own count of the records it read; past the
     /// stream's end and on no stream it reads empty, and a refused record is never opened.
     #[test]
     fn a_read_of_every_type_except_some_passes_over_its_own_stream_from_the_revision_alone() {
-        use crate::test_support::{records_the_server_read, with_kurrentdb};
+        use crate::test_support::{
+            a_stored_start, put_on_a_server, records_the_server_read, with_kurrentdb,
+        };
         with_kurrentdb(|conn| {
             let store = Store::open(conn).expect("open the ready server");
             let any = ExpectedRevision::Any;
@@ -1767,9 +1767,9 @@ mod tests {
 
             // A start whose stored bytes are no frame, though its envelope says they are.
             store.append("k-damaged", any, &[of("KWork")]).unwrap();
-            let id = Uuid::new_v4().to_string();
             let envelope = br#"{"zstd":true}"#.to_vec();
-            put_a_start(&store, "k-damaged", &id, b"{}".to_vec(), envelope);
+            let damaged = a_stored_start(Uuid::new_v4(), b"{}".to_vec(), envelope);
+            put_on_a_server(conn, "k-damaged".to_string(), vec![damaged]);
             store.append("k-damaged", any, &[of("KWork")]).unwrap();
             assert_eq!(
                 read("k-damaged", 0, TYPE_SPAWN_REQUESTED),

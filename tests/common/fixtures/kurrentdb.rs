@@ -210,6 +210,13 @@ pub fn records_the_server_read(conn: &str) -> u64 {
     }
 }
 
+/// A start as a server holds it, its data and its envelope as given: for [`put_on_a_server`].
+pub fn a_stored_start(id: uuid::Uuid, data: Vec<u8>, envelope: Vec<u8>) -> kurrentdb::EventData {
+    kurrentdb::EventData::binary(rigger::spawn::TYPE_SPAWN_REQUESTED, data.into())
+        .id(id)
+        .metadata(envelope.into())
+}
+
 /// Put `records` on the end of `stream` on the server at `conn` as they are, past the adapter: what
 /// a rigger of another age wrote there, or a record no append of this one would write.
 pub fn put_on_a_server(conn: &str, stream: String, records: Vec<kurrentdb::EventData>) {
