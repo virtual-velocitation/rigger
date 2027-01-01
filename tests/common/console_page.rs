@@ -224,7 +224,8 @@ fn page_elements(page: &str) -> Value {
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
-/// its lower edge stands on the screen, 0 until then.
+/// its lower edge stands on the screen, 0 until then. `document.fonts` is told by a driver that fonts have come, and
+/// an element whose size the page watches, by its `resized`, that it has another.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
@@ -279,7 +280,7 @@ const __ALL = __PAGE__.map(function(e){
 const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
 const __KEYS = new El("document");
 const document = {
-  documentElement: new El("html"), activeElement: null,
+  documentElement: new El("html"), activeElement: null, fonts: new El("fonts"),
   createElement: function(tag){ return new El(tag); },
   getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
   querySelector: function(sel){
@@ -301,6 +302,7 @@ const location = { at: "__HASH__", get hash(){ return this.at; },
   replace: function(hash){ replaced.push(hash); this.hash = hash; } };
 const replaced = [];
 const history = { replaceState: function(a, b, hash){ location.at = hash; } };
+class ResizeObserver { constructor(told){ this.told = told; } observe(e){ e.resized = this.told; } }
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
