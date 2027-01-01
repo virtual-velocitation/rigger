@@ -1870,6 +1870,9 @@ pub struct LineSeen {
     /// What commits of the main line changed: each file's path before, empty where it was not renamed, and
     /// after.
     pub touched: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+    /// What was renamed between two commits, each file's path in the one and in the other; git cannot tell of
+    /// any other two.
+    pub moved: Vec<([&'static str; 2], Vec<(&'static str, &'static str)>)>,
     /// The commits that changed the file asked about, and whether the main line deleted it.
     pub changed: Vec<&'static str>,
     pub is_gone: bool,
@@ -1945,6 +1948,14 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
             files: files.iter().map(file).collect(),
         };
         Some(steps.map(step).collect())
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        let mut moved = self.moved.iter();
+        let (_, files) = moved.find(|(between, _)| *between == [from, to])?;
+        let files = files.iter();
+        let files = files.map(|(was, now)| (was.to_string(), now.to_string()));
+        Some(files.collect())
     }
 }
 

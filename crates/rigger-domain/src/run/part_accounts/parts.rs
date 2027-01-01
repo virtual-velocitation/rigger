@@ -1085,6 +1085,18 @@ mod tests {
                 Some(6),
             ),
             ("not renamed", vec![], [named(c), vec![]], None),
+            (
+                "renamed by a commit its piece's tree held, another file written in its place",
+                vec![("a", vec![(a, c)])],
+                [named(a), vec![c, "src/c::f"]],
+                Some(6),
+            ),
+            (
+                "renamed by such a commit, which the piece had not when it told of it",
+                vec![("a", vec![(a, c)])],
+                [named(c), vec![]],
+                Some(6),
+            ),
         ];
         for (case, touched, [now, other], here) in cases {
             let line = LineSeen { touched, ..line() };
@@ -1099,6 +1111,152 @@ mod tests {
             let expected = here.map(|here| fits([had.len(), here, now.len() - here]));
             let fitted = told.get(1).filter(|_| told[0] != PART_NOT_RECORDED);
             assert_eq!(fitted, expected.as_ref(), "{case}: {told:?}");
+        }
+    }
+
+    /// A member whose file git shows renamed by no commit of the main line counts by what was renamed between the tree
+    /// its piece left and the commit that brought it there, and since; or, while none did, and the main line.
+    #[test]
+    fn a_file_renamed_off_the_main_line_is_found_there() {
+        let had = ["src/a", "src/a::f", "src/b"];
+        let named = |name: &str| [name.to_string(), format!("{name}::f"), "src/b".to_string()];
+        let (a, c, d) = ("src/a", "src/c", "src/d");
+        let met = ["a", "m1"];
+        // (the case, whether the piece reached the main line, the two commits with what was renamed between them,
+        // what the main line renamed since, the name of the file now, how many of the members are there)
+        let cases = [
+            (
+                "by a later piece of its run",
+                true,
+                (met, vec![(a, c)]),
+                vec![],
+                c,
+                3,
+            ),
+            (
+                "and again on the main line",
+                true,
+                (met, vec![(a, c)]),
+                vec![("m2", vec![(c, d)])],
+                d,
+                3,
+            ),
+            (
+                "by the piece itself, which is not there yet",
+                false,
+                (["a", "main"], vec![(a, c)]),
+                vec![],
+                c,
+                3,
+            ),
+            (
+                "where git cannot tell",
+                true,
+                (["a", "m4"], vec![(a, c)]),
+                vec![],
+                c,
+                1,
+            ),
+        ];
+        for (case, is_there, moved, touched, now, here) in cases {
+            let line = LineSeen {
+                brought: is_there.then_some(("a", "m1")).into_iter().collect(),
+                moved: vec![moved],
+                touched,
+                ..line()
+            };
+            let now = named(now);
+            let now: Vec<&str> = now.iter().map(String::as_str).collect();
+            let graph = view_of_parts(&[&now], &[], &[], &[]);
+            let told = tells_of("group", "r/u", &had, Some("a"));
+            let events = [vec![began("r", "m0")], told].concat();
+            let told = read(events, &line, Some(&graph), "community/1/0").unwrap();
+            let words = account(if is_there { PART_STANDS } else { PART_PENDING }, "r/u");
+            let address = "account:r/u/1";
+            let expected = match (here, is_there) {
+                (3, true) => vec![
+                    words,
+                    fits([3, 3, 0]),
+                    changed([usize::from(now[0] == d), 2]),
+                ],
+                (3, false) => vec![PART_NOT_RECORDED.to_string(), words],
+                _ => vec![
+                    PART_NOT_RECORDED.to_string(),
+                    before(PART_EARLIER, &with("group", had[0]), [here, 3], address),
+                ],
+            };
+            assert_eq!(told, expected, "{case}");
+        }
+    }
+
+    /// A writer of a run is given what an earlier piece of it told of a group once it had moved one of its files, by
+    /// that piece's names for it, whatever stands at the old path; and once alone, by the number the graph has for
+    /// the group as it was before the run, not with the account that one replaced.
+    #[test]
+    fn a_writer_is_given_the_account_of_a_group_whose_file_its_run_moved() {
+        let was: &[&str] = &["src/a.rs", "src/a.rs::f", "src/b.rs", "src/b.rs::g"];
+        let moved: &[&str] = &["src/c.rs", "src/c.rs::f", "src/b.rs", "src/b.rs::g"];
+        let replaced = [moved, &["src/a.rs", "src/a.rs::f"]].concat();
+        let on = ["src/d.rs", "src/d.rs::f", "src/b.rs", "src/b.rs::g"];
+        let (a, c, d) = ("src/a.rs", "src/c.rs", "src/d.rs");
+        // (the case, the members the piece told of, what each step to the writer's tree renamed since, the group in
+        // that tree, the file the writer has, how the account fits)
+        let cases: [(&str, &[&str], &[(&str, &str)], &[&str], &str, [usize; 3]); 3] = [
+            ("moved", moved, &[], moved, c, [4, 4, 0]),
+            (
+                "moved, another in its place",
+                &replaced,
+                &[],
+                &replaced,
+                a,
+                [6, 6, 0],
+            ),
+            ("moved, and on since", moved, &[(c, d)], &on, d, [4, 4, 0]),
+        ];
+        for (case, members, since, now, file, fit) in cases {
+            let renames = |by: Option<&str>, files: &[(&str, &str)]| Renames {
+                by: by.map(str::to_string),
+                files: (files.iter())
+                    .map(|(was, now)| (was.to_string(), now.to_string()))
+                    .collect(),
+            };
+            let steps = [
+                renames(None, &[]),
+                renames(Some("v"), since),
+                renames(Some("u"), &[(a, c)]),
+                renames(None, &[]),
+            ];
+            let writer = Writer {
+                run: "s".to_string(),
+                renamed: Some(steps.to_vec()),
+            };
+            let events = [
+                vec![began("r", "m0"), began("s", "m1")],
+                tells_of("group", "r/before", was, Some("a")),
+                tells_of("group", "s/u", members, Some("b")),
+            ]
+            .concat();
+            let line = LineSeen {
+                moved: vec![(["b", "main"], vec![(c, a)])],
+                ..line()
+            };
+            let log = log(events);
+            let accounts = PartAccounts::read(&log, STREAM, &line).unwrap().unwrap();
+            let over = Over {
+                stamped: view_of_parts(&[was], &[], &[], &[]),
+                now: view_of_parts(&[now], &[], &[], &[]),
+            };
+            let tree = Tree {
+                view: &over,
+                own: Some(over.now.groupings().clone()),
+            };
+            let given = accounts.known(Some(&tree), &writer, &[file]);
+            let given: Vec<_> = (given.into_iter())
+                .map(|(part, lines)| (part, brief(lines)))
+                .collect();
+            let slots = [("of", "group"), ("id", "community/1/0"), ("name", a)];
+            let lines = vec![account(PART_STANDS, "s/u"), fits(fit)];
+            assert_eq!(given, [(fill(PART_NAMED, &slots), lines)], "{case}");
         }
     }
 

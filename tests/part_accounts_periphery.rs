@@ -282,13 +282,14 @@ impl<'p> Run<'p> {
         told
     }
 
-    /// The piece `unit` whole, made in a tree of its own, which starts at the run's branch: its writer commits
-    /// there that `files` hold what each gives and that `gone` are there no more, tells there what `parts` of
-    /// the project are for, and the commit lands. The record its account is.
+    /// The piece `unit` whole, made in a tree of its own, which starts at the run's branch: its writer makes
+    /// there a commit for each of `work`, by which the files it gives hold what each does and those it names are
+    /// there no more, tells there what `parts` of the project are for, and the last commit lands. The record
+    /// its account is.
     fn builds_in_its_tree(
         &self,
         unit: &str,
-        (files, gone): (&[(String, String)], &[&str]),
+        work: &[(&[(String, String)], &[&str])],
         parts: Value,
     ) -> Event {
         let at = |rev: &str| git_answer(self.root, &["rev-parse", "--verify", "-q", rev]);
@@ -298,11 +299,13 @@ impl<'p> Run<'p> {
         let tree = linked_worktree(self.root, tree);
         let git = |args: &[&str]| git_ok_with_identity(&tree, args);
         git(&["reset", "-q", "--hard", &before]);
-        for file in gone {
-            git(&["rm", "-q", file]);
+        for (files, gone) in work {
+            for file in *gone {
+                git(&["rm", "-q", file]);
+            }
+            files.iter().for_each(|(file, text)| put(&tree, file, text));
+            git(&["commit", "-q", "-m", "work"]);
         }
-        files.iter().for_each(|(file, text)| put(&tree, file, text));
-        git(&["commit", "-q", "-m", "work"]);
         let commit = git_out(&tree, &["rev-parse", "HEAD"]);
 
         let spawn = format!("{unit}/implementer#0");
@@ -3068,7 +3071,7 @@ fn the_account_of_a_part_its_own_piece_grew_or_made_is_that_parts() {
             assert_eq!(members, had, "premise: {of} {member}");
         }
         let parts = json!([part_is_for(of, member, "As it is now.")]);
-        let told = run.builds_in_its_tree("u", (&files, &[]), parts);
+        let told = run.builds_in_its_tree("u", &[(&files, &[])], parts);
         let written = members(&told)[0].as_array().expect(member).clone();
         assert_eq!(written.len(), has, "{of} {member}: {written:?}");
         run.reaches_main();
@@ -3099,10 +3102,10 @@ fn a_later_piece_of_a_run_has_the_account_an_earlier_one_wrote_of_a_part_it_grew
     let root = dir.path();
     let run = Run::of(root, "r");
     let tells = |words: &str| json!([part_is_for("group", "src/levy.rs", words)]);
-    let first = run.builds_in_its_tree("u", (&rates_with_a_levy(), &[]), tells("First."));
+    let first = run.builds_in_its_tree("u", &[(&rates_with_a_levy(), &[])], tells("First."));
     assert_eq!(told_of_parts(&first, "over"), ["none"]);
     let more = [("docs/more.txt".to_string(), "more\n".to_string())];
-    let later = run.builds_in_its_tree("v", (&more, &[]), tells("Later."));
+    let later = run.builds_in_its_tree("v", &[(&more, &[])], tells("Later."));
     assert_eq!(told_of_parts(&later, "over"), [that_of(["u", "r"])]);
     assert_eq!(members(&later), members(&first));
     run.reaches_main();
@@ -3114,6 +3117,97 @@ fn a_later_piece_of_a_run_has_the_account_an_earlier_one_wrote_of_a_part_it_grew
         read(root, &group_of(root, "src/levy.rs")),
         expected.concat()
     );
+}
+
+/// GIVEN a piece that says what a group is for once it moved a file of it, or added one, or moved one and wrote
+/// another where that was, WHEN its run lands, a later piece having moved the file on or not, THEN the group has
+/// that account before, as one pending, and after, by the same count whether the main line takes the run by a
+/// squash, a merge or a fast-forward: of the members it was written for every one is there, and no other.
+#[test]
+fn a_part_whose_files_a_run_moved_has_its_account_however_the_run_lands() {
+    let text = |files: Vec<(String, String)>, of: &str| {
+        let text = files.into_iter().find(|(file, _)| file == of);
+        text.unwrap().1
+    };
+    let table = text(rates_and_mail(), "src/table.rs");
+    let moved = vec![("src/tariff.rs".to_string(), table.clone())];
+    let on = vec![("src/prices.rs".to_string(), table)];
+    let replaced = calling_each_other(&[
+        ("src/rates.rs", &OF_RATES),
+        ("src/tariff.rs", &OF_TABLE),
+        ("src/table.rs", &OF_LEVY),
+    ]);
+    let levy = text(rates_with_a_levy(), "src/levy.rs");
+    let duty = vec![("src/duty.rs".to_string(), levy)];
+    // What one commit writes and deletes.
+    type Work<'w> = (Vec<(String, String)>, &'w [&'w str]);
+    let moves = || (moved.clone(), &["src/table.rs"][..]);
+    // (the case, the commits of the piece that tells of the group, that of the later one, how many members the
+    // group had for the first and how many of its files there are)
+    let cases: [(&str, Vec<Work>, Option<Work>, usize, usize); 4] = [
+        ("moved", vec![moves()], None, 10, 2),
+        (
+            "moved, with another in its place",
+            vec![moves(), (replaced, &[])],
+            None,
+            13,
+            3,
+        ),
+        (
+            "moved, and on by a later piece",
+            vec![moves()],
+            Some((on, &["src/tariff.rs"])),
+            10,
+            2,
+        ),
+        (
+            "added, and moved by a later piece",
+            vec![(rates_with_a_levy(), &[])],
+            Some((duty, &["src/levy.rs"])),
+            13,
+            3,
+        ),
+    ];
+    for (case, work, later, count, files) in &cases {
+        for way in WAYS {
+            let dir = project_of_parts();
+            let root = dir.path();
+            let run = Run::of(root, "r");
+            let work: Vec<_> = (work.iter())
+                .map(|(files, gone)| (&files[..], *gone))
+                .collect();
+            let parts = json!([part_is_for("group", "src/rates.rs", "As it is now.")]);
+            let told = run.builds_in_its_tree("u", &work, parts);
+            assert_eq!(
+                members(&told)[0].as_array().unwrap().len(),
+                *count,
+                "{case}"
+            );
+            if *count == 10 {
+                let pending = account(
+                    PART_PENDING,
+                    PART_WHOLE,
+                    "As it is now.",
+                    &told,
+                    &[approved()],
+                );
+                let group = group_of(root, "src/rates.rs");
+                assert_eq!(read(root, &group), none_recorded(&[pending]), "{case}");
+            }
+            if let Some((files, gone)) = later {
+                let parts = json!([{"of": "system", "account": "It bills people."}]);
+                run.builds_in_its_tree("v", &[(files, gone)], parts);
+            }
+            takes(root, way, &run.item());
+            let whole = Some([*count, *count, 0]);
+            // By a fast-forward alone the later piece is a commit of the main line of its own.
+            let since = usize::from(later.is_some() && way == "a fast-forward");
+            let since = [since, *files];
+            let expected = of_part("As it is now.", &told, &[approved()], whole, since);
+            let stands = read(root, &group_of(root, "src/rates.rs"));
+            assert_eq!(stands, expected, "{case}, by {way}");
+        }
+    }
 }
 
 /// GIVEN two groups and the system with accounts on the main line, WHEN `rigger run` drives a piece that adds a

@@ -15634,6 +15634,37 @@ mod tests {
         wt.remove().unwrap();
     }
 
+    /// What was renamed between two commits is told both ways, and as one rename where a file had another name
+    /// between them; of a commit the repository lacks, and with no repository, it cannot be told.
+    #[test]
+    fn what_was_renamed_between_two_commits_is_told_either_way() {
+        let repo = init_repo();
+        let at = repo.path().to_str().unwrap();
+        for name in ["first", "kept"] {
+            write_at(repo.path(), name, &told_again(name));
+        }
+        git_commit_all(at, "base");
+        let began = head_sha_of(at);
+        rename_edited(repo.path(), "first", "second");
+        git_commit_all(at, "once");
+        rename_edited(repo.path(), "second", "third");
+        git_commit_all(at, "twice");
+        let pairs = |was: &str, now: &str| Some(vec![(was.to_string(), now.to_string())]);
+        let rows = [
+            (at, [&*began, "HEAD"], pairs("first", "third")),
+            (at, ["HEAD", &began], pairs("third", "first")),
+            (at, ["HEAD~1", "HEAD"], pairs("second", "third")),
+            (at, ["HEAD", "HEAD"], Some(vec![])),
+            (at, ["nowhere", "HEAD"], None),
+            ("", [&began, "HEAD"], None),
+        ];
+        for (repo, [from, to], moved) in rows {
+            assert_eq!(InRepo(repo).moved(from, to), moved, "{from} to {to}");
+            let in_tree = InTree { repo, tree: "" };
+            assert_eq!(in_tree.moved(from, to), moved, "{from} to {to}, a writer's");
+        }
+    }
+
     /// WHAT EACH STEP TO A WRITER'S TREE RENAMED ([`InTree`]), the latest first, whatever limit the clone sets to
     /// git's search for renames: what its tree did since the last piece that landed in it, what each of
     /// those pieces did, and what its run began with that the base did not hold. A piece that landed beside
