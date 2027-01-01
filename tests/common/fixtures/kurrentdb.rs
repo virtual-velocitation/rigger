@@ -210,6 +210,17 @@ pub fn records_the_server_read(conn: &str) -> u64 {
     }
 }
 
+/// Put `records` on the end of `stream` on the server at `conn` as they are, past the adapter: what
+/// a rigger of another age wrote there, or a record no append of this one would write.
+pub fn put_on_a_server(conn: &str, stream: String, records: Vec<kurrentdb::EventData>) {
+    container_runtime().block_on(async {
+        let server = kurrentdb::Client::new(conn.parse().unwrap()).unwrap();
+        let options = Default::default();
+        let landed = server.append_to_stream(stream, &options, records);
+        landed.await.unwrap();
+    });
+}
+
 /// The runtime [`with_kurrentdb`] starts and removes its server's container on. It runs on the
 /// thread that blocks on it and spawns no worker of its own, whatever the core count: it has
 /// nothing to do between the start and the removal, and every thread a test process holds

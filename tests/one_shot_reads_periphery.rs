@@ -1527,3 +1527,88 @@ fn a_clones_own_run_is_read_from_a_server_without_a_pass_over_its_log() {
         assert!(read < BEFORE, "50 reads had the server read {read} records");
     });
 }
+
+/// A PROJECT'S READ OF EVERY TYPE EXCEPT SOME ON A SERVER ANSWERS AS ITS STREAM READ DOES (spec
+/// 243): given a server two projects share, when one reads every type but the refused ones from a
+/// revision, then it is handed its own stream's other events from there, each whole as the stream
+/// read hands it, a start stored compressed among them; and a record that does not open fails the
+/// read that would hand it over, as a typed read and naming it, and no read that refuses its type or
+/// starts past it. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_projects_read_of_every_type_except_some_on_a_server_answers_as_its_stream_read_does() {
+    use common::fixtures::{put_on_a_server, test_request, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::eventstore::{Error, META_GROUP};
+    use rigger::spawn::{SpawnEvent, TYPE_SPAWN_REQUESTED};
+    const STARTS: &str = TYPE_SPAWN_REQUESTED;
+    with_kurrentdb(|conn| {
+        let server = Server::open(conn).unwrap();
+        let (ours, theirs) = (Namespaced::new(&server, "p"), Namespaced::new(&server, "q"));
+        let request = test_request("u1", "implement", "implementer", 0, "build it");
+        let appended = [
+            ev("RunNote", "{}").with_meta("k", "v"),
+            request.to_event().unwrap(),
+            ev("DecisionMade", r#"{"id":"d-p"}"#).with_meta(META_GROUP, "g"),
+            ev("RunNote", r#"{"n":3}"#),
+        ];
+        for event in &appended {
+            for store in [&ours, &theirs] {
+                let one = std::slice::from_ref(event);
+                store.append(STREAM, ExpectedRevision::Any, one).unwrap();
+            }
+        }
+        let stream_from = |from| ours.read_stream(STREAM, from, Direction::Forward);
+        let typed = |from, refused: &[&str]| {
+            ours.read_stream_typed(STREAM, from, TypeSelection::Except(refused))
+        };
+        let whole = stream_from(0).unwrap();
+        let as_appended = whole.iter().map(|e| (&e.type_, &e.data, &e.meta));
+        assert!(as_appended.eq(appended.iter().map(|e| (&e.type_, &e.data, &e.meta))));
+
+        // (from, the types refused, the revisions handed over)
+        type Row<'a> = (i64, &'a [&'a str], &'a [usize]);
+        let rows: [Row; 8] = [
+            (-1, &[], &[0, 1, 2, 3]),
+            (0, &[], &[0, 1, 2, 3]),
+            (1, &[], &[1, 2, 3]),
+            (3, &[], &[3]),
+            (4, &[], &[]),
+            (0, &[STARTS], &[0, 2, 3]),
+            (1, &["RunNote", "DecisionMade"], &[1]),
+            (0, &["RunNote", "DecisionMade", STARTS], &[]),
+        ];
+        for (from, refused, revisions) in rows {
+            let expected: Vec<Event> = revisions.iter().map(|&r| whole[r].clone()).collect();
+            let read = typed(from, refused).unwrap();
+            assert_eq!(read, expected, "from {from} but {refused:?}");
+        }
+
+        // A start whose stored bytes are no frame, though its envelope says they are.
+        let id = uuid::Uuid::new_v4();
+        let damaged = kurrentdb::EventData::binary(STARTS, b"{}".to_vec().into())
+            .id(id)
+            .metadata(br#"{"zstd":true}"#.to_vec().into());
+        put_on_a_server(conn, Namespaced::scoped_name("p", STREAM), vec![damaged]);
+        let after = [ev("RunNote", r#"{"n":5}"#)];
+        ours.append(STREAM, ExpectedRevision::Any, &after).unwrap();
+        let after = stream_from(5).unwrap();
+        assert_eq!(after.len(), 1);
+
+        let Err(Error::Backend(said)) = stream_from(4) else {
+            panic!("the stream read must fail on the damaged start")
+        };
+        assert!(said.contains(&id.to_string()), "{said}");
+        let as_typed = said.replacen("kurrentdb: read stream: ", "kurrentdb: read typed: ", 1);
+        assert_ne!(as_typed, said, "the stream read names its own step");
+        for from in [0, 4] {
+            let Err(Error::Backend(typed_said)) = typed(from, &[]) else {
+                panic!("the read from {from} must fail on the damaged start")
+            };
+            assert_eq!(typed_said, as_typed, "from {from}");
+        }
+        assert_eq!(typed(5, &[]).unwrap(), after);
+        let mut others: Vec<Event> = [0, 2, 3].map(|r| whole[r].clone()).to_vec();
+        others.extend(after);
+        assert_eq!(typed(0, &[STARTS]).unwrap(), others);
+    });
+}
