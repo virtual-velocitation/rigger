@@ -2076,7 +2076,7 @@ mod tests {
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
         TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
-    use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
+    use crate::prompt_surface::{ANSWER_REFUSED_HIS, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
     use crate::run::stamp::META_CLONE;
     use crate::run::TYPE_RUN_STARTED;
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
@@ -2638,6 +2638,140 @@ mod tests {
         assert_eq!(asked(&early)[0].answers, [], "answered before it was asked");
     }
 
+    /// A word of the owner's that answers [`QUESTION_ID`] with `says` under `id`, typed at second `typed`, as
+    /// passing it on records it.
+    fn passed_on(id: &str, says: &str, typed: u64) -> Value {
+        let mut passed = answering(id, QUESTION_ID, says);
+        passed["message"] = json!({"passes": {"line": "l-1", "at": at(typed)}});
+        passed
+    }
+
+    /// THE OWNER'S ANSWER STANDS OVER ANY OTHER'S (spec 241), whichever landed first and when they landed at one
+    /// moment: of his, the one he typed last, one under his name typed as it was recorded and the later record
+    /// where two were typed at once; with none of his that says something, the latest recorded. Every other
+    /// answer that says something is shown as replaced. Another's answer is then refused, naming his, while
+    /// his own is taken with the log's decisions unread; with none of his that stands, any is taken.
+    #[test]
+    fn the_answer_the_owner_typed_last_stands_over_any_others_whichever_landed_first() {
+        let lead = |id: &str| named(answering(id, QUESTION_ID, "wait"), "lead");
+        let his = |id: &str| named(answering(id, QUESTION_ID, "go on"), "the owner");
+        let unsure = |id: &str| named(not_knowing(id, QUESTION_ID), "the owner");
+        let line = |id: &str, typed| passed_on(id, "go on", typed);
+        // (the case, each answer with the second it was recorded at, the one that stands, whether it is his)
+        type Row = (&'static str, Vec<(Value, u64)>, &'static str, bool);
+        let rows: Vec<Row> = vec![
+            (
+                "his after another's",
+                vec![(lead("a-1"), 5), (his("a-2"), 6)],
+                "a-2",
+                true,
+            ),
+            (
+                "his after another's, at one moment",
+                vec![(lead("a-1"), 5), (his("a-2"), 5)],
+                "a-2",
+                true,
+            ),
+            (
+                "another's after his, at one moment",
+                vec![(his("a-1"), 5), (lead("a-2"), 5)],
+                "a-1",
+                true,
+            ),
+            (
+                "a line of his beside another's, at one moment",
+                vec![(line("a-1", 3), 5), (lead("a-2"), 5)],
+                "a-1",
+                true,
+            ),
+            (
+                "a line of his typed before another's was recorded",
+                vec![(lead("a-1"), 5), (line("a-2", 3), 6)],
+                "a-2",
+                true,
+            ),
+            (
+                "two lines of his, the one typed last recorded last",
+                vec![(line("a-1", 3), 5), (line("a-2", 4), 6)],
+                "a-2",
+                true,
+            ),
+            (
+                "two lines of his, the one typed last recorded first",
+                vec![(line("a-1", 4), 5), (line("a-2", 3), 6)],
+                "a-1",
+                true,
+            ),
+            (
+                "two of his typed at once",
+                vec![(line("a-1", 3), 5), (line("a-2", 3), 6)],
+                "a-2",
+                true,
+            ),
+            (
+                "one under his name, and a line typed before it was recorded",
+                vec![(his("a-1"), 5), (line("a-2", 4), 6)],
+                "a-1",
+                true,
+            ),
+            (
+                "one under his name, and a line typed after it was recorded",
+                vec![(his("a-1"), 5), (line("a-2", 6), 7)],
+                "a-2",
+                true,
+            ),
+            (
+                "his I don't know after his answer",
+                vec![(his("a-1"), 5), (unsure("a-2"), 6), (lead("a-3"), 6)],
+                "a-1",
+                true,
+            ),
+            (
+                "his I don't know and no answer of his",
+                vec![(lead("a-1"), 5), (unsure("a-2"), 6), (lead("a-3"), 7)],
+                "a-3",
+                false,
+            ),
+        ];
+        for (case, answers, stands, is_his) in rows {
+            let mut log = answered_log(&[]);
+            for (n, (answer, secs)) in answers.iter().enumerate() {
+                let mut event = recorded(answer.clone(), *secs, None);
+                event.position = 2 + n as u64;
+                log.push(event);
+            }
+            let question = &asked(&log)[0];
+            assert_eq!(question.standing().unwrap().id, stands, "{case}");
+            let shown = super::line(question);
+            let shown: Vec<&str> = shown.split("; ").collect();
+            for answer in question.answers.iter().filter(|answer| answer.settles()) {
+                let opens = format!("{} answered by ", answer.id);
+                let line = shown.iter().find(|part| part.starts_with(&opens));
+                let is_replaced = line.expect("each is shown").ends_with(ANSWER_REPLACED);
+                assert_eq!(is_replaced, answer.id != stands, "{case}: {}", answer.id);
+            }
+
+            let slots = [("id", "a-9"), ("question", QUESTION_ID), ("answer", stands)];
+            let anothers = match is_his {
+                true => Err(fill(ANSWER_REFUSED_HIS, &slots)),
+                false => Ok(()),
+            };
+            for payload in [lead("a-9"), not_knowing("a-9", QUESTION_ID)] {
+                let event = recorded(payload, 9, None);
+                assert_eq!(judged_over(&event, None, &log), anothers, "{case}");
+            }
+            for payload in [his("a-9"), unsure("a-9"), line("a-9", 1)] {
+                let held = |id: &str| {
+                    let asked = log.iter().filter(|_| id == QUESTION_ID).take(1);
+                    Ok(asked.cloned().collect())
+                };
+                let unread = || Err("read the decisions".to_string());
+                let taken = refuse_emit(&recorded(payload, 9, None), None, held, unread);
+                assert_eq!(taken, Ok(()), "{case}");
+            }
+        }
+    }
+
     /// WHICH ANSWERS ARE THE OWNER'S (spec 241): one given at a terminal whose `by` reads "owner" or "the
     /// owner", in any case of letters, typed when it was recorded, whether it settles the question or is an "I
     /// don't know", and read as given by the owner; and none under another name or none.
@@ -2685,11 +2819,7 @@ mod tests {
     fn an_open_question_is_the_owners_since_it_was_raised_or_handed_over_until_he_does_not_know() {
         let agent = Some("u1/implementer#0");
         let he_is_unsure = |id: &str| (named(not_knowing(id, QUESTION_ID), "the owner"), None);
-        let typed_unsure_at = |secs: u64| {
-            let mut passed = answering("m-1", QUESTION_ID, "I don't know");
-            passed["message"] = json!({"passes": {"line": "l-1", "at": at(secs)}});
-            (passed, None)
-        };
+        let typed_unsure_at = |secs: u64| (passed_on("m-1", "I don't know", secs), None);
         let hands = |id: &str| (handing_over(id, QUESTION_ID, "only he knows"), None);
         let unsure = (not_knowing("a-1", QUESTION_ID), None);
         let says = (answering("a-2", QUESTION_ID, "wait"), None);

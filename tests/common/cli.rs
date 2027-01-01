@@ -15,8 +15,8 @@ use rigger::eventstore::{Direction, Event, EventStore, ExpectedRevision};
 use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE,
-    QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
+    fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE,
+    CLAIM_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
 };
 use rigger_domain::questions::META_TO_THE_OWNER;
 
@@ -2326,6 +2326,42 @@ pub fn answered_text(root: &Path, id: &str, who: &str, says: &str) -> String {
     let at = &recorded_at(root, id);
     let slots = [("id", id), ("by", who), ("at", at), ("says", says)];
     fill(ANSWER_LINE, &[&slots[..], &[("replaced", "")]].concat())
+}
+
+/// The time `hours` ago, as the host writes when a line was typed.
+pub fn hours_ago(hours: u64) -> String {
+    rigger::eventstore::utc(SystemTime::now() - Duration::from_secs(hours * 3600))
+}
+
+/// What a question's line says, through `template`, of the answer `id` the owner typed at `at` in a session of
+/// the clone `seat`, `says` its words.
+pub fn typed_answer(template: &str, seat: &Path, id: &str, at: &str, says: &str) -> String {
+    let (clone, host) = (clone_at(seat).0, this_host());
+    let at = [("at", at), ("clone", &*clone), ("host", &*host)];
+    let at = fill(ANSWER_TYPED_IN, &at);
+    let slots = [
+        ("id", id),
+        ("by", "the owner"),
+        ("at", &*at),
+        ("says", says),
+        ("replaced", ""),
+    ];
+    fill(template, &slots)
+}
+
+/// The owner types the row `line` ([`typed`]) in a session of its own of the clone `seat`, and the seat passes
+/// it on for the question `question`: what `rigger say --json` answers.
+pub fn answers_by_his_line(
+    seat: &Path,
+    host: &HostsRecord,
+    line: serde_json::Value,
+    question: &str,
+) -> serde_json::Value {
+    let session = format!("s-{}", line["uuid"].as_str().unwrap());
+    host.writes(&session, &[line]);
+    let args = ["say", "--json", "--owner", "--answers", question];
+    let printed = run_rigger_envs_ok(seat, &args, &host.hands(&session));
+    serde_json::from_str(&printed).unwrap()
 }
 
 /// What a question's line says of the "I don't know" `id` on `root`'s log, said by `who`.

@@ -28,13 +28,13 @@
 
 use crate::common;
 use common::cli::{
-    answered_text, clone_at, copy_record, decided_row, emit_decision, failure_line, handed,
-    hook_adding, hook_handed, hook_printed, init_event_log, lines_of, message_line, moved_away,
-    pin_identity, read_run_events, recorded_at, refusal_line, refused_to_give, rigger_command,
-    rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, say_with,
-    seed_aged_decision, seed_on_the_run, session_starts, setup_ok, temp_rigger_project,
-    the_owners_since, this_host, two_at_once, typed, typed_now, unsure_text, with_store_file,
-    write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
+    answered_text, answers_by_his_line, clone_at, copy_record, decided_row, emit_decision,
+    failure_line, handed, hook_adding, hook_handed, hook_printed, hours_ago, init_event_log,
+    lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
+    refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok,
+    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_starts, setup_ok,
+    temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer, typed_now,
+    unsure_text, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -63,8 +63,8 @@ use rigger::operator_lines::{
     answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
 };
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS,
-    QUESTION_THE_ORCHESTRATORS, QUESTION_WAITED_ON,
+    fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, QUESTION_THE_ORCHESTRATORS,
+    QUESTION_WAITED_ON,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -3749,36 +3749,6 @@ fn on_the_hosts_clock(moment: SystemTime) -> String {
     there["2026-12-30T".len()..][..5].to_string()
 }
 
-/// The time `hours` ago, as the host writes when a line was typed.
-fn hours_ago(hours: u64) -> String {
-    utc(SystemTime::now() - Duration::from_secs(hours * 3600))
-}
-
-/// What a question's line says, through `template`, of the answer `id` the owner typed at `at` in a session of
-/// the clone `seat`, `says` its words.
-fn typed_answer(template: &str, seat: &Path, id: &str, at: &str, says: &str) -> String {
-    let (clone, host) = (clone_at(seat).0, this_host());
-    let at = [("at", at), ("clone", &*clone), ("host", &*host)];
-    let at = fill(ANSWER_TYPED_IN, &at);
-    let slots = [
-        ("id", id),
-        ("by", "the owner"),
-        ("at", &*at),
-        ("says", says),
-        ("replaced", ""),
-    ];
-    fill(template, &slots)
-}
-
-/// The owner types his answer `text` in a session of the clone `seat`, `envs` in its environment, and the seat
-/// passes it on for the question `question`: what `rigger say --json` answers.
-fn answers_by_his_line(seat: &Path, host: &HostsRecord, text: &str, question: &str) -> Value {
-    host.writes("s-1", &[typed_now(text, text)]);
-    let args = ["say", "--json", "--owner", "--answers", question];
-    let printed = run_rigger_envs_ok(seat, &args, &host.hands("s-1"));
-    serde_json::from_str(&printed).unwrap()
-}
-
 /// THE OWNER'S LINE IS HIS ANSWER (spec 241): given three clones and two questions, one handed to the owner and
 /// one nobody handed over, when a line he typed since is passed on plainly and then for each, then each reads as
 /// settled by him, in his words, with when and in which clone he typed them, and is owed no more; each other
@@ -3967,7 +3937,7 @@ fn an_i_dont_know_of_the_owners_gives_the_question_back_until_it_is_handed_over_
             told.push(printed.lines().last().unwrap().to_string());
             unsure_text(shared, "a-1", "the owner")
         } else {
-            let said = answers_by_his_line(root, &host, "I don't know", "q-1");
+            let said = answers_by_his_line(root, &host, typed_now("l-1", "I don't know"), "q-1");
             told.push(said["told"].as_str().unwrap().to_string());
             let (id, at) = (
                 said["id"].as_str().unwrap(),

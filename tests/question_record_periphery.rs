@@ -11,7 +11,9 @@
 //! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
 //! what a show of its question or of itself prints, the same lists, and every list of open
 //! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`, the state `rigger
-//! dash` serves) once it stands; and for a claim that a question holds a piece (spec 202), beside
+//! dash` serves) once it stands; and for the owner's answer (spec 241), that it stands over any other's, which of
+//! his stands, the refusal of another's while his does, what an agent started since is given, and that a piece
+//! gone on with an earlier one does not wait again; and for a claim that a question holds a piece (spec 202), beside
 //! its question or on one already asked, what each writer is told at once, what a show, `rigger owed`,
 //! `rigger watch` and the dash's state say of it, in its run and in the next, the refusals of a claim on one
 //! already asked, the same decision lists, and what each agent of a run `rigger run` drives is told
@@ -30,11 +32,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::cli::{
-    answered_text, append_whole_events, claimed_text, emit, emit_decision, emit_folded_line,
-    graph_ok, handed_text, open_graph, printed_of_questions, question_line, question_lines,
-    read_run_events, recorded_at, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
-    seed_aged_decision, seed_run_events, served_state, start_run, state_of_questions,
-    temp_store_project, the_owners_since, unsure_text,
+    answered_text, answers_by_his_line, append_whole_events, claimed_text, emit, emit_decision,
+    emit_folded_line, graph_ok, handed_text, hours_ago, open_graph, printed_of_questions,
+    question_line, question_lines, read_run_events, recorded_at, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, seed_aged_decision, seed_run_events, served_state,
+    start_run, state_of_questions, temp_store_project, the_owners_since, typed_answer, unsure_text,
+    HostsRecord,
 };
 use common::fixtures::{
     a_harm, a_question, an_unclear, answer_held_id_rows, answer_rows, answering, asking_about,
@@ -45,8 +48,8 @@ use common::fixtures::{
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger::eventstore::Event;
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_REFUSED_SPAWN, ANSWER_REFUSED_STANDS, QUESTION_REFUSED_ANSWERED,
-    QUESTION_THE_ORCHESTRATORS,
+    fill, ANSWER_LINE, ANSWER_REFUSED_HIS, ANSWER_REFUSED_SPAWN, ANSWER_REFUSED_STANDS,
+    ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, QUESTION_REFUSED_ANSWERED, QUESTION_THE_ORCHESTRATORS,
 };
 use rigger_domain::questions::META_TO_THE_OWNER;
 use serde_json::{json, Value};
@@ -818,6 +821,261 @@ fn a_question_an_answer_stands_for_is_handed_to_nobody() {
             "{show}"
         );
     }
+}
+
+/// What the line of the question `id` says after the question itself, once an answer stands for it, as a show of
+/// its id prints it.
+fn said_of(root: &Path, id: &str) -> String {
+    let asked = question_line(root, id, "no name given", "holds no work");
+    let show = graph_ok(root, &["graph", "--show", id]);
+    let printed = show.lines().find_map(|line| {
+        let said = line.strip_prefix("  question ")?.strip_prefix(&*asked)?;
+        Some(said.to_string())
+    });
+    printed.unwrap_or_else(|| panic!("the settled question {asked}\n{show}"))
+}
+
+/// The owner answers the question `q-1` with the words `says`: by a line he typed `typed` hours ago, which a seat
+/// passes on, or by `rigger emit` under his name for none. Answers the answer's id and what the question's line
+/// says of it.
+fn the_owner_answers(
+    root: &Path,
+    host: &HostsRecord,
+    typed: Option<u64>,
+    says: &str,
+) -> (String, String) {
+    let Some(hours) = typed else {
+        let id = format!("a-{says}");
+        emit_decision(root, &named(answering(&id, "q-1", says), "The owner"));
+        let text = answered_text(root, &id, "the owner", says);
+        return (id, text);
+    };
+    let at = hours_ago(hours);
+    let line = common::cli::typed(&format!("l-{says}"), &at, says);
+    let said = answers_by_his_line(root, host, line, "q-1");
+    let id = said["id"].as_str().unwrap().to_string();
+    let text = typed_answer(ANSWER_LINE, root, &id, &at, says);
+    (id, text)
+}
+
+/// THE OWNER'S ANSWER STANDS OVER ANY OTHER'S (spec 241): given a question the orchestrator answered, WHEN the
+/// owner answers it, by a line of his passed on or by `rigger emit` under his name, THEN the orchestrator's
+/// reads as replaced and his stands; another's answer since, an "I don't know" and a handing over included,
+/// under a name or none, is refused, naming his, and records nothing; one that reached the record all the same
+/// is shown and his stands; and his own next answer is taken and stands.
+#[test]
+fn the_owners_answer_replaces_the_orchestrators_and_anothers_since_is_refused() {
+    for typed in [None, Some(2)] {
+        let dir = temp_store_project();
+        let (root, host) = (dir.path(), HostsRecord::new());
+        start_run(root, "r1", SPEC);
+        let asks = raising("q-1", "wait?", &a_question());
+        seed_aged_decision(root, &asks, Duration::from_secs(4 * 3600));
+        emit_decision(root, &named(answering("a-1", "q-1", "wait"), "lead"));
+        let first = answered_text(root, "a-1", "lead", "wait");
+        assert_eq!(said_of(root, "q-1"), first, "{typed:?}: the orchestrator's");
+
+        let (id, his) = the_owner_answers(root, &host, typed, "go on");
+        let settled = format!("{first}{ANSWER_REPLACED}{his}");
+        assert_eq!(said_of(root, "q-1"), settled, "{typed:?}: his");
+
+        let log = logged_decisions(root);
+        let slots = [("id", "a-2"), ("question", "q-1"), ("answer", &*id)];
+        let stop = || answering("a-2", "q-1", "stop");
+        for (payload, text) in [
+            (named(stop(), "lead"), ANSWER_REFUSED_HIS),
+            (stop(), ANSWER_REFUSED_HIS),
+            (not_knowing("a-2", "q-1"), ANSWER_REFUSED_HIS),
+            (
+                handing_over("a-2", "q-1", "only he knows"),
+                ANSWER_REFUSED_STANDS,
+            ),
+        ] {
+            let argv = ["emit", "DecisionMade", &payload.to_string()];
+            let observed = run_rigger_envs(root, &argv, &[]);
+            assert_eq!(observed, refused(&fill(text, &slots)), "{payload}");
+        }
+        assert_eq!(logged_decisions(root), log, "{typed:?}: nothing landed");
+
+        let landed = Event::new("DecisionMade", stop().to_string().into_bytes());
+        append_whole_events(root, &[landed]);
+        let late = answered_text(root, "a-2", "no name given", "stop") + ANSWER_REPLACED;
+        let beside = format!("{settled}{late}");
+        assert_eq!(said_of(root, "q-1"), beside, "{typed:?}: past the guard");
+        assert_eq!(owed_questions(root), [""; 0], "{typed:?}");
+
+        let (_, next) = the_owner_answers(root, &host, None, "neither");
+        let anew = format!("{first}{ANSWER_REPLACED}{his}{ANSWER_REPLACED}{late}{next}");
+        assert_eq!(said_of(root, "q-1"), anew, "{typed:?}: his next");
+    }
+}
+
+/// WHICH OF THE OWNER'S ANSWERS STANDS (spec 241): given a question and two answers of his, WHEN they are
+/// recorded in either order, THEN the one he typed last stands and the other reads as replaced, one given by
+/// `rigger emit` typed when it was recorded.
+#[test]
+fn of_two_answers_of_the_owners_the_one_he_typed_last_stands_in_whichever_order_they_are_recorded()
+{
+    // (when each was typed, in hours before now or by `rigger emit`, in the order recorded, whether the first
+    // stands)
+    let rows = [
+        ([Some(3), Some(2)], false),
+        ([Some(2), Some(3)], true),
+        ([Some(2), None], false),
+        ([None, Some(2)], true),
+        ([None, None], false),
+    ];
+    for (typed, first_stands) in rows {
+        let dir = temp_store_project();
+        let (root, host) = (dir.path(), HostsRecord::new());
+        start_run(root, "r1", SPEC);
+        let asks = raising("q-1", "wait?", &a_question());
+        seed_aged_decision(root, &asks, Duration::from_secs(4 * 3600));
+        let (_, first) = the_owner_answers(root, &host, typed[0], "wait");
+        let (_, second) = the_owner_answers(root, &host, typed[1], "go on");
+        let said = match first_stands {
+            true => format!("{first}{second}{ANSWER_REPLACED}"),
+            false => format!("{first}{ANSWER_REPLACED}{second}"),
+        };
+        assert_eq!(said_of(root, "q-1"), said, "{typed:?}");
+    }
+}
+
+/// AN OLDER "I DON'T KNOW" OF THE OWNER'S CHANGES NOTHING (spec 241): given a question handed to him twice,
+/// WHEN one he typed between the two is passed on after the second, THEN the question is his still, since the
+/// first, in each place that lists it; and one he typed since the second gives it back.
+#[test]
+fn an_i_dont_know_typed_before_a_second_handing_over_leaves_the_question_the_owners() {
+    const HOUR: Duration = Duration::from_secs(3600);
+    for (typed_ago, is_his) in [(2, true), (0, false)] {
+        let dir = temp_store_project();
+        let (root, host) = (dir.path(), HostsRecord::new());
+        start_run(root, "r1", SPEC);
+        seed_aged_decision(root, &asking_about("q-1", SPEC), 4 * HOUR);
+        for (id, age) in [("h-1", 3 * HOUR), ("h-2", HOUR)] {
+            seed_aged_decision(root, &handing_over(id, "q-1", "only he knows"), age);
+        }
+        let asked = question_line(root, "q-1", "no name given", "holds no work");
+        let his = the_owners_since(&recorded_at(root, "h-1"));
+        let asked = asked.strip_suffix(&his).expect("it is his").to_string();
+        let handed = ["h-1", "h-2"]
+            .map(|id| handed_text(root, id, "no name given", "only he knows"))
+            .concat();
+
+        let at = hours_ago(typed_ago);
+        let line = common::cli::typed("l-1", &at, "I don't know");
+        let said = answers_by_his_line(root, &host, line, "q-1");
+        let id = said["id"].as_str().unwrap();
+        let unsure = typed_answer(ANSWER_UNKNOWN_LINE, root, id, &at, "");
+        let whose = if is_his {
+            &*his
+        } else {
+            QUESTION_THE_ORCHESTRATORS
+        };
+        assert_eq!(
+            read_everywhere(root, "q-1", &format!("typed {typed_ago} hours ago")),
+            format!("{asked}{whose}{handed}{unsure}")
+        );
+    }
+}
+
+/// A PIECE THAT WENT ON WITH THE OWNER'S EARLIER ANSWER DOES NOT WAIT AGAIN (spec 241): given a piece a question
+/// held, which went on with a line of his, WHEN he answers the question anew, THEN the claim holds the piece no
+/// longer and `rigger status` reads it as answered by him, and as handed back for nothing.
+#[test]
+fn a_piece_that_went_on_with_the_owners_earlier_answer_does_not_wait_again() {
+    let dir = temp_store_project();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    start_run(root, "r1", SPEC);
+    seed_run_events(
+        root,
+        &[
+            ("DagRecorded", r#"{"units":["u1"]}"#),
+            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ],
+    );
+    let asks = raising("q-1", "wait?", &a_question());
+    seed_aged_decision(root, &asks, Duration::from_secs(4 * 3600));
+    emit_decision(root, &claiming("c-1", "q-1", on_piece(a_harm(), "u1")));
+    let (_, first) = the_owner_answers(root, &host, Some(2), "wait");
+    seed_run_events(
+        root,
+        &[
+            ("UnitEscalated", r#"{"id":"u1"}"#),
+            (
+                "UnitStatus",
+                r#"{"id":"u1","status":"answered","attempt":1}"#,
+            ),
+        ],
+    );
+    let claim = claimed_text(
+        root,
+        "c-1",
+        "for u1 by no name given",
+        &format!("it holds no piece, since u1 went on with the answer{HARM}"),
+    );
+    let reads = |said: &str, when: &str| {
+        assert_eq!(said_of(root, "q-1"), format!("{said}{claim}"), "{when}");
+        let status = run_rigger_ok(root, &["status"]);
+        assert!(
+            status.contains("answered by the owner (q-1)"),
+            "{when}: {status}"
+        );
+        assert!(!status.contains("handed back"), "{when}: {status}");
+    };
+    reads(&first, "gone on");
+    let (_, next) = the_owner_answers(root, &host, None, "go on");
+    reads(&format!("{first}{ANSWER_REPLACED}{next}"), "answered anew");
+}
+
+/// AGENTS STARTED AFTERWARDS ARE GIVEN THE OWNER'S ANSWER (spec 241): given a question about a spec that the
+/// orchestrator answered, then the owner, and then another past the guard, WHEN `rigger run` starts an agent on
+/// that spec, THEN its task tells of the question with his answer as the one that stands.
+#[cfg(unix)]
+#[test]
+fn an_agent_started_after_the_owner_answered_is_given_his_answer() {
+    use common::cli::{
+        handed_over, init_event_log, run_on_arms, write_spec_project, DEFERRED_GATE_WORKFLOW,
+    };
+    use common::fixtures::{
+        commit_definitions, served_task, shown_as_asked, temp_git_project_with_commit, told_line,
+        RECORD_EACH_LAUNCH,
+    };
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let fixture = DEFERRED_GATE_WORKFLOW;
+    let agents = [("worker", fixture.worker)];
+    let workflow = format!("{}    coverage: It works\n", fixture.body);
+    let spec = "# X\n\n## Done when\n\n- [ ] It works\n";
+    write_spec_project(root, &agents, &workflow, SPEC, spec);
+    commit_definitions(root);
+    init_event_log(root);
+    emit_decision(root, &raising("q-1", "wait?", &a_question()));
+    emit_decision(root, &answering("a-1", "q-1", "wait"));
+    let (_, his) = the_owner_answers(root, &HostsRecord::new(), None, "go on");
+    let stop = answering("a-2", "q-1", "stop").to_string();
+    append_whole_events(root, &[Event::new("DecisionMade", stop.into_bytes())]);
+
+    let line = question_line(root, "q-1", "no name given", "holds no work")
+        + &answered_text(root, "a-1", "no name given", "wait")
+        + ANSWER_REPLACED
+        + &his
+        + &answered_text(root, "a-2", "no name given", "stop")
+        + ANSWER_REPLACED;
+    let done = handed_over("done");
+    let arms = format!(
+        "  *\"Do the unit.\"*)\n{RECORD_EACH_LAUNCH}    echo \"pub fn work() {{}}\" > work.rs\n    \
+         echo '{done}'\n    ;;\n"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run", SPEC], scratch.path(), &arms);
+    assert!(ok, "stderr: {err}\nstdout: {out}");
+    let task = served_task(&fake.path().join("bin/launches"), "solo/implementer#0");
+    assert_eq!(
+        shown_as_asked(&task),
+        [[told_line(&line, Some("go on"))]],
+        "{task}"
+    );
 }
 
 /// Given a question a run's spawn raised, and then, each at the terminal, an "I don't know", an

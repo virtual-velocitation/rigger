@@ -487,6 +487,13 @@ pub const ANSWER_REFUSED_STANDS: &str = "refusing to emit DecisionMade \"{id}\":
      \"{question}\" to the owner, and the answer \"{answer}\" stands for that question, so nobody \
      is left to answer it. `rigger graph --show` of its id prints it with its answers.";
 
+/// FRAMING: the emit guard's refusal of another's answer to a question an answer of the owner's stands for
+/// (spec 241), its slots as [`ANSWER_REFUSED_STANDS`]'s.
+pub const ANSWER_REFUSED_HIS: &str = "refusing to emit DecisionMade \"{id}\": the owner's own \
+     answer \"{answer}\" stands for \"{question}\", and no answer of another's stands over his. \
+     `rigger graph --show` of its id prints the question with its answers. Where he has answered \
+     it anew, pass that line on with `rigger say --owner --answers`.";
+
 /// FRAMING: the emit guard's refusal of a claim on a question already asked that lacks what makes it
 /// one (spec 202), the decision's id in `{id}` as its `Debug` form prints it between its quotes and
 /// [`ANSWER_PART_ID`] or [`ANSWER_PART_QUESTION`] in `{part}`.
@@ -1101,6 +1108,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_REFUSED_HELD,
             ANSWER_REFUSED_NO_QUESTION,
             ANSWER_REFUSED_STANDS,
+            ANSWER_REFUSED_HIS,
             CLAIM_REFUSED_LACKS,
             CLAIM_REFUSED_RULES,
             CLAIM_REFUSED_HELD,
