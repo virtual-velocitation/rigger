@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 use rigger::contextgraph::part::{Found, Standing};
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
-    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
+    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RoomView, RunsView,
+    WorkflowView,
 };
-use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision};
+use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision, Position};
 use rigger::ledger::HandOver;
 use rigger::lookup::Parts;
-use rigger::review::MeetingRecord;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
@@ -92,7 +92,7 @@ pub fn memory_unread() -> Result<Sidecar, String> {
 }
 
 /// A provider of the specs' meetings that no request but the room's may consult.
-pub fn room_unread() -> Result<Vec<MeetingRecord>, String> {
+pub fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
     panic!("only the room's request reads the meetings")
 }
 

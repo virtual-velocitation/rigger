@@ -129,7 +129,7 @@ one fact, never three folds.
 ```
 
 The Conference room stands apart from that fold: a meeting on a spec belongs to no run, so the server
-reads the meetings and the room shows them as they are today, saying so while the slider is back in time.
+reads the meetings, and answers them as they stood at the moment the slider is at.
 
 Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
 `UnitProposed`, `UnitStarted`, `UnitStatus`, `UnitIntegrated`, `UnitFailed`, `UnitEscalated`,
@@ -416,7 +416,7 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                gone, or why it cannot be told; or why the records
                                                could not be read. Asked for only while the
                                                Knowledge view shows that record
-   GET /api/console/room?spec=          --->  every meeting held on a spec of the dash's own
+   GET /api/console/room?spec=&at=      --->  every meeting held on a spec of the dash's own
                                                project, in whichever clone: each with its spec, how
                                                it stands (open, settled or closed by its author)
                                                and when something was last recorded in it, the open
@@ -426,9 +426,13 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                question and answer in the order recorded, with who
                                                and when, and between them where the text changed and
                                                where the meeting ended; or why they could not be
-                                               read. No log is made by the asking. Asked for only
-                                               when the Conference room is shown or its address
-                                               changes
+                                               read. With `at`, a place on the log, all of it is
+                                               as it stood there, and a meeting begun later is not
+                                               listed. The dash keeps what it read, and an asking
+                                               reads what was recorded since. No log is made by the
+                                               asking. Asked for while the Conference room is
+                                               shown, again 3 seconds after each answer, and at
+                                               a moment once
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -590,8 +594,15 @@ drawn.
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
 it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
 message's. The room says that a meeting held before turns were recorded is not listed, and with no meeting
-it names the command that holds one. It is read only, it asks when it is shown, and it shows the present whatever
-moment the slider is at, which it says. In a saved copy it needs the dashboard.
+it names the command that holds one. It is read only. In a saved copy it needs the dashboard.
+
+Live, the room asks for itself again 3 seconds after each answer, so what anybody records of a meeting appears
+with no reload, and the meeting shown stays the one shown. A reader whose last message is in sight is kept at
+the last; one further up is not moved and is told that more was said below. An addressed message is gone to
+when its address is opened, never as the room is read again. A read that fails leaves what was drawn and says
+since when and why, and the next that succeeds shows all that was recorded meanwhile. With the slider back at a
+moment the room shows what was recorded by then and nothing later: the meetings begun by then, how each stood,
+its messages and its decisions.
 
 The reviews of a run's pieces have no view: the board of findings, stances and rulings that spec 96 describes
 is not built.

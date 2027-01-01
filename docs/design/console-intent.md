@@ -331,7 +331,10 @@ asking.
   stand beside it, and each leads to the message that made it, which names the agents whose last word was
   still open then and leads to what they said. A message an orchestrator sent the others while the meeting
   was in progress stands in it too where it is labelled with that spec or answers one that stands there,
-  marked as not given to the agents. Each meeting and each
+  marked as not given to the agents. What is recorded while I read appears by itself: at the last message
+  I am kept there, and further up I am not moved and am told that there is more. When the record cannot be
+  read, what I was reading stays, with since when and why. Stepped back to a moment, the room shows the
+  meetings as they stood then and nothing later. Each meeting and each
   message has an address I can keep. Where it is not on record who made a message, the room says so, and
   it says that a meeting from before turns were recorded is not listed.
 - For each piece of work I can read its account, then what it changed in the code (the landed

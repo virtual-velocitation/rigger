@@ -5,10 +5,11 @@ use rigger::messages::{notice, HostPush};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
-use rigger_domain::review::MeetingRecord;
+use rigger_domain::review::Meetings;
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
@@ -359,11 +360,16 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())
     };
 
-    // The meetings held on that project's specs (spec 236), read only when the console shows them.
+    // The meetings held on that project's specs (spec 236), read only when the console shows them, and
+    // held from one asking to the next, which reads what was recorded since.
     let room_provider = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
         let root = loc.repo_root();
-        move || dash_read_room(&events_db, &identity, Path::new(&root)).map_err(|e| e.to_string())
+        let held = RefCell::new(HeldMeetings::default());
+        move |spec: Option<&str>, at: Option<Position>| {
+            let (root, held) = (Path::new(&root), &mut held.borrow_mut());
+            dash_read_room(&events_db, &identity, root, held, spec, at).map_err(|e| e.to_string())
+        }
     };
 
     // Whether that project's record can be read (spec 307), read only when the dash's liveness is
@@ -777,22 +783,46 @@ fn dash_read_opened_run(
     }))
 }
 
-/// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's: read from the
-/// critique's own stream and the project's record under `identity`, both in the log at `events_db`. An
-/// absent log holds none, and no file is created.
+/// The specs' meetings as the dash holds them between one asking and the next, and the store they were read
+/// from, `None` before the first.
+#[derive(Default)]
+struct HeldMeetings {
+    of: Option<StoreSelection>,
+    meetings: Meetings,
+}
+
+/// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's, open at the one on
+/// `spec` and as they stood at the place `at` of the log, where either is given: read from the critique's own
+/// stream and the project's record under `identity`, both in the log at `events_db`, as far as `held` does
+/// not hold them yet ([`Meetings::read`]). An absent log holds none, and no file is created; what was read
+/// of it before it was gone, or of another store, is let go.
 fn dash_read_room(
     events_db: &str,
     identity: &str,
     root: &Path,
-) -> Result<Vec<MeetingRecord>, Box<dyn std::error::Error>> {
+    held: &mut HeldMeetings,
+    spec: Option<&str>,
+    at: Option<Position>,
+) -> Result<dash::RoomView, Box<dyn std::error::Error>> {
     let sel = store_selection(None, None)?;
-    if sel.log_absent(events_db) {
-        return Ok(Vec::new());
+    let is_absent = sel.log_absent(events_db);
+    if is_absent || held.of.as_ref() != Some(&sel) {
+        *held = HeldMeetings {
+            of: Some(sel.clone()),
+            meetings: Meetings::default(),
+        };
+    }
+    if is_absent {
+        return Ok(dash::RoomView::of(&[], spec));
     }
     let backend = resolve_store(&sel, events_db)?;
     let critiques = critique_store(backend.as_ref(), identity);
     let project = Namespaced::new(backend.as_ref(), identity);
-    Ok(MeetingRecord::read_each(&critiques, &project, root)?)
+    let now = held.meetings.read(&critiques, &project, root)?;
+    Ok(match at {
+        None => dash::RoomView::of(now, spec),
+        Some(at) => dash::RoomView::of(&held.meetings.at(at), spec),
+    })
 }
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`

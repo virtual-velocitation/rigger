@@ -86,7 +86,7 @@ use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingRecord};
+use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -1823,9 +1823,9 @@ impl OwedView {
     }
 }
 
-/// The `/api/console/room` body (spec 236): the specs' meetings on record, the open ones first and then
-/// the one last spoken in, and the one asked for whole, as [`MeetingRecord`] reads each: none where the
-/// spec named was never met on, or where there is no meeting.
+/// The `/api/console/room` body (spec 236): the specs' meetings on record, now or by the moment asked for,
+/// the open ones first and then the one last spoken in, and the one asked for whole, as [`MeetingShown`]
+/// holds each: none where the spec named was not met on, or where there is no meeting.
 #[derive(Debug, Serialize)]
 pub struct RoomView {
     pub meetings: Vec<MeetingRowView>,
@@ -1841,7 +1841,7 @@ pub struct MeetingRowView {
     pub last: u64,
 }
 
-/// One meeting whole ([`MeetingRecord::transcript`]).
+/// One meeting whole ([`MeetingShown`]).
 #[derive(Debug, Serialize)]
 pub struct MeetingView {
     pub spec: String,
@@ -1861,41 +1861,41 @@ pub struct EntryView {
 }
 
 impl RoomView {
-    /// The room of every meeting on record, `read`, open at the meeting on `spec`, or, where none is
-    /// named, at the one last spoken in.
-    fn of(read: &[MeetingRecord], spec: Option<&str>) -> Self {
-        let mut held: Vec<(Entry, MeetingView)> = (read.iter())
-            .filter_map(|meeting| {
-                let stands = match meeting.standing()? {
-                    Meeting::Settled => "settled",
-                    Meeting::Closed { .. } => "closed",
-                    Meeting::Owing { .. } => "open",
-                };
-                let entries = meeting.transcript();
-                let last = entries.last()?.clone();
-                let view = MeetingView {
-                    spec: meeting.spec().to_string(),
-                    stands,
-                    entries: entries.into_iter().map(EntryView::from).collect(),
-                };
-                Some((last, view))
-            })
+    /// The room of the meetings `read`, open at the meeting on `spec`, or, where none is named, at the one
+    /// last spoken in.
+    pub fn of(read: &[MeetingShown], spec: Option<&str>) -> Self {
+        let stands = |meeting: &MeetingShown| match meeting.stands {
+            Meeting::Settled => "settled",
+            Meeting::Closed { .. } => "closed",
+            Meeting::Owing { .. } => "open",
+        };
+        let mut held: Vec<(&Entry, &MeetingShown)> = (read.iter())
+            .filter_map(|meeting| Some((meeting.entries.last()?, meeting)))
             .collect();
-        held.sort_by_key(|(last, view)| (view.stands != "open", Reverse(last.at)));
+        held.sort_by_key(|(last, meeting)| (!meeting.stands.is_owing(), Reverse(last.at)));
         let meetings = (held.iter())
-            .map(|(last, view)| MeetingRowView {
-                spec: view.spec.clone(),
-                stands: view.stands,
+            .map(|(last, meeting)| MeetingRowView {
+                spec: meeting.spec().to_string(),
+                stands: stands(meeting),
                 last: unix_seconds(last.when),
             })
             .collect();
         let named = held
             .into_iter()
-            .filter(|(_, view)| spec.is_none_or(|spec| view.spec == spec));
+            .filter(|(_, meeting)| spec.is_none_or(|spec| meeting.spec() == spec));
         let meeting = named.max_by_key(|(last, _)| last.at);
         RoomView {
             meetings,
-            meeting: meeting.map(|(_, view)| view),
+            meeting: meeting.map(|(_, meeting)| MeetingView {
+                spec: meeting.spec().to_string(),
+                stands: stands(meeting),
+                entries: meeting
+                    .entries
+                    .iter()
+                    .cloned()
+                    .map(EntryView::from)
+                    .collect(),
+            }),
         }
     }
 }
@@ -5073,7 +5073,8 @@ fn report_error(
 /// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
 /// none can be told, consulted ONLY on that last request. `room_provider` reads every spec's meeting on
-/// that project's record (spec 236), consulted ONLY on a `/api/console/room` request.
+/// that project's record (spec 236), open at the spec it is handed, where one is, and as they stood at the
+/// place on the log it is handed, where one is, consulted ONLY on a `/api/console/room` request.
 ///
 /// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
@@ -5127,7 +5128,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
-    N: Fn() -> Result<Vec<MeetingRecord>, String>,
+    N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
     V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -5377,7 +5378,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
-    N: Fn() -> Result<Vec<MeetingRecord>, String>,
+    N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5539,7 +5540,12 @@ where
                 Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
             } else if method == "GET" && path == ROOM_ROUTE {
                 let spec = query_param(&target, "spec").map(percent_decode);
-                Response::listed(room_provider().map(|read| RoomView::of(&read, spec.as_deref())))
+                match query_param(&target, "at").map(str::parse).transpose() {
+                    Ok(at) => Response::listed(room_provider(spec.as_deref(), at)),
+                    Err(_) => {
+                        Response::text(400, "dash: `at` names a place on the log by its number")
+                    }
+                }
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
                 let words: Vec<String> = (text.unwrap_or_default().split_whitespace())
@@ -10766,7 +10772,7 @@ mod tests {
     }
 
     /// A provider of the specs' meetings that no request but the room's may consult.
-    fn room_unread() -> Result<Vec<MeetingRecord>, String> {
+    fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
         panic!("only the room's request reads the meetings")
     }
 

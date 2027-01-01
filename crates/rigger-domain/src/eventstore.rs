@@ -1430,7 +1430,7 @@ mod alias_history_tests {
 
 /// What a caller that reads a log again only once it has grown has seen: the newest event of one type
 /// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Watch {
     seen: Option<Revision>,
 }
@@ -1445,6 +1445,52 @@ impl Watch {
     ) -> Result<bool, Error> {
         let latest = store.last_position(stream, event_type)?;
         Ok(std::mem::replace(&mut self.seen, latest) != latest)
+    }
+}
+
+/// The events of some types on one stream, kept by a reader that asks for them again and again: each
+/// asking reads what was recorded since the one before it and no more, and nothing where its [`Watch`]es
+/// saw nothing new. The stream is one that loses no event of those types.
+pub struct Kept {
+    stream: &'static str,
+    types: &'static [&'static str],
+    /// One for each of `types`, in their order.
+    watches: Vec<Watch>,
+    events: Vec<Event>,
+}
+
+impl Kept {
+    /// The events of `types` on `stream`, none of them read yet.
+    pub fn new(stream: &'static str, types: &'static [&'static str]) -> Self {
+        Kept {
+            stream,
+            types,
+            watches: vec![Watch::default(); types.len()],
+            events: Vec::new(),
+        }
+    }
+
+    /// Every event read so far, in log order.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// Read from `store` what was recorded since the last asking. One that fails keeps what there was, and
+    /// what it missed is read by the next.
+    pub fn read(&mut self, store: &dyn EventStore) -> Result<(), Error> {
+        let mut watches = self.watches.clone();
+        let mut has_moved = false;
+        for (watch, event_type) in watches.iter_mut().zip(self.types) {
+            has_moved |= watch.moved(store, self.stream, event_type)?;
+        }
+        if has_moved {
+            let from = self.events.last().map_or(0, |last| last.revision + 1);
+            let since = TypeSelection::Only(self.types);
+            let since = store.read_stream_typed(self.stream, from, since)?;
+            self.events.extend(since);
+        }
+        self.watches = watches;
+        Ok(())
     }
 }
 

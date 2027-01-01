@@ -4,7 +4,7 @@
 //! stream ([`turns`]), where the meeting stands on one text ([`meeting`]), and who is asked next and
 //! what a seat is handed or given, the meetings there are and what the console's room shows of one, its
 //! decisions with the words each was made over and the orchestrators' messages among it
-//! ([`MeetingRecord`]).
+//! ([`MeetingRecord`]), and those meetings as a room asked for again and again holds them ([`Meetings`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,9 +17,9 @@ use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
-use crate::contextgraph::{superseded, TYPE_REVIEW_FINDING};
+use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use crate::eventstore::{
-    record_id_of, Error as StoreError, Event, EventStore, Position, TypeSelection,
+    record_id_of, Error as StoreError, Event, EventStore, Kept, Position, TypeSelection,
 };
 use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
@@ -732,7 +732,7 @@ pub fn close_decision(spec: &str, hash: &str) -> Value {
 pub type StartedTurn = (String, u32, String);
 
 /// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
-/// and what a seat is handed. One that [`MeetingRecord::read_each`] makes holds of each stream what is of
+/// and what a seat is handed. One of those [`Meetings`] shows holds of each stream what is of
 /// its own spec, the orchestrators' messages about it among its decisions.
 pub struct MeetingRecord {
     /// Every request and result on the critique's own stream, in log order.
@@ -1251,19 +1251,13 @@ fn in_progress<'a, 'b>(spans: &'b [Span<'a>], at: Position) -> Option<&'b Span<'
 /// THE ROOM'S READING (spec 236) of what a seat is handed: the meetings there are, and one of them whole.
 impl MeetingRecord {
     /// Every meeting on record, by its spec's place in the project at `root`, whichever clone's call held
-    /// it and however a request spells the path: one for each spec a turn was asked on. The stores are
-    /// read as [`Self::read`] reads them, once for all; a record holds of them the requests and results on
-    /// its spec's texts, the decisions and questions its meeting hears, and the messages the room may show
-    /// of it ([`is_of_the_room`]), whenever each was sent.
-    pub fn read_each(
-        critiques: &dyn EventStore,
-        project: &dyn EventStore,
-        root: &Path,
-    ) -> Result<Vec<Self>, StoreError> {
-        let spawns = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT]);
-        let critiques = critiques.read_stream_typed(crate::run::STREAM, 0, spawns)?;
-        let log = questions::read_log(project, crate::run::STREAM)?;
-        let asked = questions::asked(&log);
+    /// it and however a request spells the path: one for each spec a turn was asked on. `critiques` holds
+    /// every request and result of the critique's own stream and `log` every decision of the project's
+    /// record, each in log order; a record holds of them the requests and results on its spec's texts, the
+    /// decisions and questions its meeting hears, and the messages the room may show of it
+    /// ([`is_of_the_room`]), whenever each was sent.
+    fn each(critiques: &[Event], log: &[Event], root: &Path) -> Vec<Self> {
+        let asked = questions::asked(log);
 
         // The specs met on each text, which is one critique run whatever path holds it.
         let mut met: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1312,7 +1306,7 @@ impl MeetingRecord {
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for event in log {
             // A message governs nothing and asks nothing.
-            if let Some(message) = messages::message(&event) {
+            if let Some(message) = messages::message(event) {
                 for (spec, meeting) in &mut meetings {
                     let shown = messages.entry(spec.clone()).or_default();
                     if is_of_the_room(&message, spec, shown) {
@@ -1322,7 +1316,7 @@ impl MeetingRecord {
                 }
                 continue;
             }
-            let ruling = made_at_a_terminal(&event);
+            let ruling = made_at_a_terminal(event);
             let governed = ruling
                 .iter()
                 .flat_map(|ruling| governed_specs(ruling, root));
@@ -1337,12 +1331,24 @@ impl MeetingRecord {
             meeting.turns = turns(&meeting.critiques, &meeting.spec, root);
             meeting
         });
-        Ok(read.collect())
+        read.collect()
     }
 
-    /// The spec whose meeting this is, as it was given or as [`Self::read_each`] names it.
-    pub fn spec(&self) -> &str {
-        &self.spec
+    /// The record as it stood once what was recorded at `at` was: what of it was recorded by then.
+    fn by(&self, at: Position) -> Self {
+        let by_then = |events: &[Event]| -> Vec<Event> {
+            let by_then = events.iter().filter(|event| event.position <= at);
+            by_then.cloned().collect()
+        };
+        let (critiques, decisions) = (by_then(&self.critiques), by_then(&self.decisions));
+        Self {
+            turns: turns(&critiques, &self.spec, &self.root),
+            asked: questions::asked(&decisions),
+            critiques,
+            decisions,
+            spec: self.spec.clone(),
+            root: self.root.clone(),
+        }
     }
 
     /// Where the meeting stands ([`Self::stands`]): on the last text a turn was asked on, with the seats
@@ -1653,6 +1659,118 @@ impl MeetingRecord {
             Some((event, of))
         });
         said.collect()
+    }
+}
+
+/// A meeting as the room shows it: where it stands ([`MeetingRecord::standing`]) and its `entries`
+/// ([`MeetingRecord::transcript`]), never none, since a turn was asked for.
+pub struct MeetingShown {
+    record: MeetingRecord,
+    pub stands: Meeting,
+    pub entries: Vec<Entry>,
+}
+
+impl MeetingShown {
+    /// The meeting of `record`, `None` where no turn was ever asked for.
+    fn of(record: MeetingRecord) -> Option<Self> {
+        Some(MeetingShown {
+            stands: record.standing()?,
+            entries: record.transcript(),
+            record,
+        })
+    }
+
+    /// The spec whose meeting this is, by its place in the project.
+    pub fn spec(&self) -> &str {
+        &self.record.spec
+    }
+
+    /// Whether `event`, a decision recorded since the meeting was read, changes what is shown of it: one
+    /// the meeting hears, or a message the room shows of it, while it is open, and whenever it comes a
+    /// question of its own stated again, which may now be about another spec. Until a turn is asked for,
+    /// which reads the meeting again, nothing else recorded after its end is of it.
+    fn is_changed_by(&self, event: &Event) -> bool {
+        let MeetingRecord {
+            asked, spec, root, ..
+        } = &self.record;
+        let data = event.decode::<Value>().unwrap_or_default();
+        let is_its_own = |id: &Value| asked.iter().any(|asked| id == asked.id.as_str());
+        if data["question"].is_object() && is_its_own(&data["id"]) {
+            return true;
+        }
+        if !self.stands.is_owing() {
+            return false;
+        }
+        if let Some(message) = messages::message(event) {
+            let said = self.entries.iter().filter_map(|entry| match &entry.of {
+                EntryOf::Message { id, .. } => Some(id.clone()),
+                _ => None,
+            });
+            return is_of_the_room(&message, spec, &said.collect());
+        }
+        let asked_of = data["question"]["spec"].as_str();
+        asked_of.is_some_and(|asked_of| is_one_spec(asked_of, spec, root))
+            || is_its_own(&data["answer"]["question"])
+            || terminal_ruling(event, spec, root).is_some()
+    }
+}
+
+/// THE MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 236): what was read of the two streams they are
+/// on, kept between one asking and the next, and each meeting as it was last read from that.
+pub struct Meetings {
+    /// Every request and result on the critique's own stream.
+    critiques: Kept,
+    /// Every decision of the project's record: no more, since the room shows nothing of what a claim holds.
+    decisions: Kept,
+    /// How many of each `shown` was read from.
+    read_from: (usize, usize),
+    shown: Vec<MeetingShown>,
+}
+
+impl Default for Meetings {
+    /// None read yet.
+    fn default() -> Self {
+        let spawns = &[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT];
+        Meetings {
+            critiques: Kept::new(crate::run::STREAM, spawns),
+            decisions: Kept::new(crate::run::STREAM, &[TYPE_DECISION_MADE]),
+            read_from: (0, 0),
+            shown: Vec::new(),
+        }
+    }
+}
+
+impl Meetings {
+    /// Every meeting on a spec of the project at `root` as the record stands now: `critiques` is the
+    /// critique's own store, read first, and `project` the project's, as [`MeetingRecord::read`] takes them.
+    /// Only what was recorded since the last asking is read, and the meetings are read again from what is
+    /// kept only where that holds a turn, or a decision that changes what one shows
+    /// ([`MeetingShown::is_changed_by`]). One that fails leaves what was shown, and the next shows what it
+    /// missed.
+    pub fn read(
+        &mut self,
+        critiques: &dyn EventStore,
+        project: &dyn EventStore,
+        root: &Path,
+    ) -> Result<&[MeetingShown], StoreError> {
+        self.critiques.read(critiques)?;
+        self.decisions.read(project)?;
+        let (spawns, log) = (self.critiques.events(), self.decisions.events());
+        let (spawns_then, log_then) = self.read_from;
+        let is_changed = |event: &Event| self.shown.iter().any(|one| one.is_changed_by(event));
+        if spawns.len() > spawns_then || log[log_then..].iter().any(is_changed) {
+            let each = MeetingRecord::each(spawns, log, root).into_iter();
+            self.shown = each.filter_map(MeetingShown::of).collect();
+        }
+        self.read_from = (spawns.len(), log.len());
+        Ok(&self.shown)
+    }
+
+    /// The meetings last read, as they stood once what was recorded at `at` was: those begun by then, and of
+    /// each nothing later.
+    pub fn at(&self, at: Position) -> Vec<MeetingShown> {
+        let by_then = self.shown.iter().map(|one| one.record.by(at));
+        by_then.filter_map(MeetingShown::of).collect()
     }
 }
 
