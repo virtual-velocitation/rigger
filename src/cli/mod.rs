@@ -2397,6 +2397,29 @@ impl KeptStore {
         self.over_backend(selection, &loc.record(), over)
     }
 
+    /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
+    /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
+    /// which would otherwise create the file and mask a never-run project as an empty one. A read of the
+    /// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
+    /// a whole stream names nobody.
+    fn over_project<T>(
+        &mut self,
+        path: &str,
+        project: &str,
+        sel: &StoreSelection,
+        whose: Option<Stamp>,
+        read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
+    ) -> Result<Option<T>, Box<dyn std::error::Error>> {
+        if sel.log_absent(path) {
+            return Ok(None);
+        }
+        let over = |backend: &dyn EventStore| {
+            let store = Namespaced::new(backend, project).stamped(whose);
+            Ok(Some(read(&store)?))
+        };
+        self.over_backend(sel, path, over)
+    }
+
     /// `act`, one look, over the whole store [`resolve_store`] answers for `selection` and the log file at
     /// `path`.
     fn over_backend<T>(
@@ -2976,11 +2999,7 @@ fn archive_not_this_logs(archive: &Path) -> String {
     )
 }
 
-/// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
-/// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
-/// which would otherwise create the file and mask a never-run project as an empty one. A read of the
-/// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
-/// a whole stream names nobody.
+/// [`KeptStore::over_project`] for one read, which keeps no store open past it.
 fn with_project_store<T>(
     path: &str,
     project: &str,
@@ -2988,12 +3007,7 @@ fn with_project_store<T>(
     whose: Option<Stamp>,
     read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
 ) -> Result<Option<T>, Box<dyn std::error::Error>> {
-    if sel.log_absent(path) {
-        return Ok(None);
-    }
-    let backend = resolve_store(sel, path)?;
-    let store = Namespaced::new(backend.as_ref(), project).stamped(whose);
-    Ok(Some(read(&store)?))
+    KeptStore::default().over_project(path, project, sel, whose, read)
 }
 
 /// A START REFUSES WHILE THE SHARED RUN BRANCH EXISTS (spec 164): every run once drove

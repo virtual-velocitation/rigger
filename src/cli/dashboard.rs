@@ -707,8 +707,8 @@ impl HeldRead {
     /// The run of the clone `clone` names, the one the dash was started from, from the log `sel` selects,
     /// a local one at `events_db`, under `identity`, whichever other clone's run is newer (spec 215), with
     /// the questions of every other run and none of those runs' other records ([`HeldRun::read`]). An
-    /// absent log holds nothing and no file is created, as [`with_project_store`] reads one. A request that
-    /// fails leaves what is held, and the next reads what it missed.
+    /// absent log holds nothing and no file is created ([`KeptStore::over_project`]). A request that fails
+    /// leaves what is held, and the next reads what it missed.
     fn read(
         &mut self,
         sel: &StoreSelection,
@@ -716,14 +716,11 @@ impl HeldRead {
         identity: &str,
         clone: &Stamp,
     ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
-        if sel.log_absent(events_db) {
-            return Ok(Vec::new());
-        }
         let run = &mut self.run;
-        self.store.over_backend(sel, events_db, |backend| {
-            let store = Namespaced::new(backend, identity).stamped(Some(clone.clone()));
-            Ok(run.read(&store, conductor::STREAM)?.to_vec())
-        })
+        let read = |store: &dyn EventStore| Ok(run.read(store, conductor::STREAM)?.to_vec());
+        let whose = Some(clone.clone());
+        let held = (self.store).over_project(events_db, identity, sel, whose, read)?;
+        Ok(held.unwrap_or_default())
     }
 }
 
