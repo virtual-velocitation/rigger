@@ -230,9 +230,9 @@ impl<'m> UnitMeeting<'m, '_> {
 
     /// The prompt a session of `seat`'s is started on, and `opts` with the session it continues where one
     /// is on record: the one its last turn ran as, here or in an earlier attempt's meeting, and of the builder
-    /// before its first turn the one that built this attempt. Either is given the gates' verdicts, what the round judges now
-    /// ([`RunCtx::meeting_packet`]) and `opening`, the meeting's own words to it; a session that continues
-    /// none is given all else the unit's reviewers are, its criterion first, and the builder's how the
+    /// before its first turn the one that built this attempt. Either is given the gates' verdicts, what the
+    /// round judges now ([`RunCtx::meeting_packet`]) and `opening`, the meeting's own words to it, every word
+    /// said so far among them; a session that continues none is given all else the unit's reviewers are, its criterion first, and the builder's how the
     /// account it may have to record again is told.
     fn starting(
         &self,
@@ -283,9 +283,9 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
     /// ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
     /// reviewer's open session given what changed since it was last asked; all their requests are
     /// recorded before one of them is given its message. While the run is held nobody is asked and no
-    /// request is recorded ([`AgentDriver::await_release`](rigger_domain::agent::AgentDriver::await_release)).
-    /// Hear while any is at work; else the room is
-    /// quiet, and the meeting over.
+    /// request is recorded ([`AgentDriver::await_release`](rigger_domain::agent::AgentDriver::await_release)),
+    /// and a hold that cannot be read is an outage of the attempt, as it is before a reviewer's launch.
+    /// Hear while any is at work; else the room is quiet, and the meeting over.
     fn step(
         &mut self,
         record: PieceMeeting<'m>,
@@ -311,7 +311,11 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         let asked = asks(&record);
         if let Some(first) = asked.first() {
             let turn = self.room.turn_id(first, record.next_turn(first)?);
-            self.run.deps.driver.await_release(&turn)?;
+            let released = self.run.deps.driver.await_release(&turn);
+            released.map_err(|e| match is_parked(&e) {
+                true => e,
+                false => spawn_crash_of(&self.st.name, first, &e),
+            })?;
         }
         // What each seat is given ahead of its own message.
         let mut ahead: BTreeMap<String, String> = BTreeMap::new();

@@ -344,7 +344,8 @@ const STATUS_MEETING_SETTLED: &str = "meeting-settled";
 /// [`META_RESUMED_FROM`] when it was resumed). A later attempt or review round of the same
 /// role on the same unit reads it back ([`recorded_session`]) and continues that session
 /// instead of starting a cold one, so the record is log-carried: a driver relaunched by
-/// adoption continues the same sessions. Like [`STATUS_REVIEW_ROUND_START`] it is deliberately
+/// adoption continues the same sessions. A seat of a unit's meeting (spec 234) is read from the result of
+/// its last turn too, which is on record while its session is still open. Like [`STATUS_REVIEW_ROUND_START`] it is deliberately
 /// NOT a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
 const STATUS_SPAWN_SESSION: &str = "spawn-session";
 

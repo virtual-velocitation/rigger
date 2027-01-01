@@ -392,7 +392,8 @@ impl RunCtx<'_> {
         Ok(changed.map_or(0, |(_, mark)| mark.position))
     }
 
-    /// Settle the gate battery `scope` (a unit, or `deferred`) just completed (signed verdicts):
+    /// Settle the gate battery `scope` (a unit, or `deferred`) just completed, or as far as it has gone on a
+    /// change made in the unit's meeting ([`run_gates_at`](RunCtx::run_gates_at)) (signed verdicts):
     /// record one settle record ([`settle_record`]) citing the passes it acted on or wrote,
     /// `acted` as `(event id, position)`, that no settle record cites yet, so a later process
     /// re-reaching them replays them as history. Nothing is recorded when every one is settled.
@@ -526,7 +527,9 @@ impl RunCtx<'_> {
 
     /// [`run_gates`](Self::run_gates) for the stage run at `attempt` under infra retry
     /// `ordinal` (F3): the ordinal suffixes every gate key ([`gate_key`]), so an infra rerun
-    /// re-runs its gates instead of replaying the reds the outage left. A gate whose guard
+    /// re-runs its gates instead of replaying the reds the outage left; but once the unit's meeting is under
+    /// way (spec 234) every verdict of an earlier ordinal on the same commit that was no outage stands
+    /// ([`stands_from_an_earlier_round`](RunCtx::stands_from_an_earlier_round)). A gate whose guard
     /// probe fails ends the pass there as the [`probe_fault_halt`] `Err` (spec 121 criterion
     /// 19): that gate records no verdict, the gates before it keep theirs, and no gate after it
     /// runs.

@@ -1196,7 +1196,9 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   is held `rigger reset` leaves every critique's scratch, since an idle seat's session still uses its own.
 - **Two decorators stand between the conductor and that host.** `HeldDriver`
   (`crates/rigger-conductor/src/held.rs`) launches nothing while the run is held and relaunches a
-  session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
+  session a hold ended; a turn given to a session already open launches nothing, so whoever holds a
+  piece's meeting waits the hold out there too, before it asks a seat (`AgentDriver::await_release`).
+  Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
   of them, with the answer that stands for each to work and judge by, so what an agent is told is
   as old as its launch and never as old as its prompt. From the same read it puts each decision made at
