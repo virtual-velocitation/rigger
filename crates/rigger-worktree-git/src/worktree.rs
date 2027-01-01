@@ -12654,6 +12654,12 @@ mod tests {
                 Landed,
             ),
             (
+                "a squash onto a file the base had renamed, and then named as it was",
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; squash; \
+                 base g- f=a.b.C.d.e",
+                Landed,
+            ),
+            (
                 "a second squash onto a file the base's merge of the item took under another name",
                 "base o=1; item f=a.b.c.d.e; merge f- g=a.b.c.d.e; item f=a.b.C.d.e; squash",
                 Landed,
@@ -12667,6 +12673,11 @@ mod tests {
             (
                 "a squash, where git is set to tell only of paths below the directory it runs in",
                 "set diff.relative=true; item a=1; squash; base a=2",
+                Landed,
+            ),
+            (
+                "a squash of a submodule's move alone, where git is told to ignore it",
+                "base m@1; item m@2; squash; base o=1",
                 Landed,
             ),
             (
@@ -12849,9 +12860,9 @@ mod tests {
     /// NO COMMIT MADE ELSEWHERE IS MERGED: git is asked for no merge, which would leave the tree it
     /// writes among the repository's objects, over a base that gained commits at none of the item's
     /// paths, also once it deleted or renamed a file of the item's and changed others it added since, or
-    /// that changed one of them together with a file it held all along and the item left as it was; and
-    /// is asked for one where a commit changed a path of the item's alone, an earlier commit's of its
-    /// own included, or the file under its new name.
+    /// that changed one of them together with a file it held all along and the item left as it was, or
+    /// under its new name together with any other; and is asked for one where a commit changed a path of
+    /// the item's alone, an earlier commit's of its own included, or the file under its new name.
     #[test]
     fn judging_an_item_merges_no_commit_of_the_base_made_elsewhere() {
         // Each row: the history, and whether git merges the item into a commit of it.
@@ -12873,6 +12884,30 @@ mod tests {
             (
                 "base f=a.b.c.d.e k=1; item f=a.b.C.d.e; base f- g=a.b.c.d.e; \
                  base g=A.b.c.d.e k=2",
+                false,
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e; base g=A.b.c.d.e o=1",
+                false,
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e; base f- g=a.b.c.d.e o=1; base g=A.b.c.d.e o-",
+                false,
+            ),
+            (
+                "base f=a.b.c.d.e; item f=a.b.C.d.e g=1; base f- g=a.b.c.d.e; base o=1; base o=2",
+                false,
+            ),
+            (
+                "base x=a.b.c.d.e; item a=1; base x- y=a.b.c.d.e; base y=A.b.c.d.e",
+                false,
+            ),
+            (
+                "base e/f=a.b.c; item d/new=1; base e/f- e/g=a.b.c; base e/new=2",
+                false,
+            ),
+            (
+                "base d/f=a.b.c e/x=1; item d/new=1; base d/f- d/g=a.b.c; base e/new=2",
                 false,
             ),
             (
