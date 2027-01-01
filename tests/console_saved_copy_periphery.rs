@@ -75,6 +75,12 @@ fn the_built_dash_makes_each_run_into_one_file() {
         &[
             ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
             ("DagRecorded", r#"{"units":["u1"]}"#),
+            ("UnitStarted", r#"{"id":"u1"}"#),
+            // It names no bound on its attempts, so each answer tells the one the dash is given.
+            (
+                "UnitFailed",
+                r#"{"id":"u1","attempts":1,"attempt":0,"cause":"reject"}"#,
+            ),
             ("RunStarted", r#"{"run":"r2","spec":"specs/2-b.md"}"#),
         ],
     );

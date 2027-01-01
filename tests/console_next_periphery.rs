@@ -1,10 +1,10 @@
 //! Periphery for spec 323, WHAT IS NEXT IN A RUN: what `console::next` answers, in the form the page
 //! and a brief are sent, of the log a real `rigger run` leaves, read up to one record after another as
 //! the slider reads it, in the stages the built dash answers of the project's own workflow, and what the
-//! page answers of the same log by the records that dash sends and the core it serves. And what
-//! the console's rail draws of that answer: the served page's own script is run under node, over the
-//! stand-in browser of `console_page`, for a run the built dash sends, folded by the core it serves, and
-//! for each form of the answer.
+//! page answers of the same log by the records that dash sends and the core it serves, and the brief of
+//! that run. And what the console's rail draws of that answer: the served page's own script is run under
+//! node, over the stand-in browser of `console_page`, for a run the built dash sends, folded by the core
+//! it serves, and for each form of the answer.
 //!
 //! NOT OWNED HERE: the table of every place a unit can stand, over records made by hand
 //! (`rigger-console`'s `next.rs` tests), and when the page asks for the workflow
@@ -26,12 +26,17 @@ use common::served::served_console_body;
 use rigger::console::next::{next, Entry, Next, State, Tally};
 use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::dash::BriefView;
 use rigger::eventstore::Event;
 use rigger::ledger::{
-    TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_STARTED,
+    short_run_id, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };
+use rigger::run::list::Archive;
+use rigger::run::opened::OpenedRun;
+use rigger::run::{RunReleased, RunStarted};
 use serde_json::{json, Value};
+use std::time::{Duration, UNIX_EPOCH};
 
 const SPEC: &str = "specs/views.md";
 
@@ -80,9 +85,11 @@ fn after(events: &[Event], moment: &str) -> usize {
 /// released while the second is built, a closing stage and a gate at the run's end, when the log is
 /// read up to each step, then `next` answers that step: who is at work and at which attempt, the
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
-/// the merge, the gate to pass, and the hold and the end of the run as its state; AND a console open on
-/// the run, sent each record as it comes, answers and lists the same at each step, and again at each
-/// once the slider is stepped back to it.
+/// the merge, the gate to pass, and the hold and the end of the run as its state; AND the run's brief, in
+/// the workflow the run itself recorded, holds the same entries and counts the one agent at work, and
+/// the built dash answers the finished run's with its figures; AND a console open on the run, sent each
+/// record as it comes, answers and lists the same at each step, and again at each once the slider is
+/// stepped back to it.
 #[test]
 fn next_answers_each_step_of_a_run_rigger_drove() {
     let agent = |id: &str| {
@@ -242,7 +249,26 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         ("UnitIntegrated checkin", goes_on(json!([to_pass()]))),
     ];
     let events = read_run_events(root);
-    let answered = |read: &[Event]| json!(next(read, 3, declared.clone()).expect("the log folds"));
+    // What is next as the rail is told it, which the run's brief is held to.
+    let answered = |read: &[Event]| {
+        let next = json!(next(read, 3, declared.clone()).expect("the log folds"));
+        let run = OpenedRun {
+            events: read.to_vec(),
+            archive: Archive::Read,
+            latest: true,
+        };
+        let brief = json!(BriefView::of(&run, 3).expect("the run folds"));
+        let entries = next["entries"].as_array().unwrap().iter();
+        let busy =
+            entries.filter(|entry| entry["kind"] == "at-work" || entry["kind"] == "judge-rules");
+        assert_eq!(
+            (&brief["next"], &brief["at_work"]),
+            (&next, &json!(busy.count())),
+            "the brief up to {:?}",
+            read.last().map(|event| &event.type_)
+        );
+        next
+    };
     // (the position the slider is at, the step it is, what is next there)
     let mut steps: Vec<(u64, &str, Value)> = Vec::new();
     for (moment, want) in rows {
@@ -264,6 +290,34 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let done =
         json!({"states": [{"state": "done"}], "entries": [], "at_hand": null, "standing": []});
     assert_eq!(answered(&events), done, "the whole run");
+    let second = |event: &Event| event.recorded_at.duration_since(UNIX_EPOCH).unwrap();
+    let (first, last) = (second(&events[0]), second(&events[events.len() - 1]));
+    let release: RunReleased = (events[after(&events, "RunReleased") - 1].decode()).unwrap();
+    let id = events[0].decode::<RunStarted>().unwrap().run;
+    let brief = json!({
+        "latest": true,
+        "archive": {"state": "absent"},
+        "no_clones_current": false,
+        "run": short_run_id(&id),
+        "name": "views",
+        "at": last.as_secs(),
+        "elapsed_s": (last - first - Duration::from_secs(release.held_for_s)).as_secs(),
+        // The plan, its re-plan and the critique's two rulings; a builder and a judge for each of the
+        // three attempts at a piece; and the closing stage's builder.
+        "spawns": 4 + 3 * 2 + 1,
+        "tally": {"landed": 2, "planned": 2},
+        "workflow_recorded": true,
+        "planning": [],
+        "pieces": [
+            {"id": "u-alpha", "state": "integrated", "attempt": 2},
+            {"id": "u-beta", "state": "integrated", "attempt": 1},
+        ],
+        "at_work": 0,
+        "next": done,
+        "unread": 0,
+    });
+    let route = format!("/api/console/run/brief?id={id}");
+    assert_eq!(json_at(&served, &route), brief, "the finished run's brief");
     steps.push((events[events.len() - 1].position, "the whole run", done));
 
     steps.sort_by_key(|(position, ..)| *position);

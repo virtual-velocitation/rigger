@@ -4,8 +4,8 @@
 //! that it is no clone's current run, and what stands of the archive.
 //!
 //! NOT OWNED HERE: the table of what is next for every place a unit can stand (`rigger-console`'s
-//! `next.rs` tests), and that the built dash and a saved copy answer alike
-//! (`console_saved_copy_periphery`).
+//! `next.rs` tests), the brief of a run rigger drove (`console_next_periphery`), and that the built dash
+//! and a saved copy answer alike (`console_saved_copy_periphery`).
 
 use crate::common;
 
