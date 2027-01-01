@@ -281,7 +281,8 @@ other, and a block that does not hold fails what reads it and is never passed ov
 newest block of each kind in until it is full and writes a full one never again; it reads each block
 back, and commits it, before it removes a row or a block that held the records. The position and id of
 each sealed record stand beside the blocks: by them a move stopped between its commits is finished with
-nothing sealed twice. An archive from before the blocks holds a row for each record, reads as it is and
+nothing sealed twice, once the block of each row sealed before has opened and been found to hold that
+row still; where one has not, the move stops and removes nothing. An archive from before the blocks holds a row for each record, reads as it is and
 is sealed by the next move; a rigger from before them fails on a sealed one, told that a newer rigger
 sealed it, since its `events` is a view of a table that does not exist.
 That archive is valid only beside the log that wrote it, and neither file records which log that is,

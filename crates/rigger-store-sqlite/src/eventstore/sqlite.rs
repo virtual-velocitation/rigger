@@ -516,9 +516,11 @@ impl Store {
     /// read back before the one it takes the place of is removed; then an immediate one of the log's,
     /// with the archive attached, deletes each due row sealed at its position with its id, counted as
     /// moved. Stopped anywhere, each due row is in the log, in the archive or in both, the blocks are
-    /// those of before or all of the new ones, and a rerun completes the move, sealing no row twice; an
-    /// archive record the move did not seal at a due row's position keeps that row in the log, so `moved`
-    /// falls short of `due`. The archive is detached on every path, the error paths included.
+    /// those of before or all of the new ones, and a rerun completes the move, sealing no row twice. It
+    /// first finds each due row sealed before in the block that holds it, as the log holds it; where one
+    /// does not read there, it is an error, with both files as they were. An archive record the move did
+    /// not seal at a due row's position keeps that row in the log, so `moved` falls short of `due`. The
+    /// archive is detached on every path, the error paths included.
     ///
     /// An archive from before the blocks, with a row for each record, is sealed in the same transaction
     /// as the due rows, and where no row is due too. It gives its space back once most of it is free
@@ -918,8 +920,9 @@ fn seal_read(
 
 /// The second of [`Store::archive_episodes`]'s commits, over the log `conn` with the archive attached as
 /// `archive`: delete from the log each row of `due_rows` (bound to `scoped` and `ended`) the archive
-/// sealed at its position with its id, and answer how many. The transaction is over when it returns,
-/// whatever it answers, so the caller's detach finds none open.
+/// sealed at its position with its id, and answer how many. That a block holds each such row is what the
+/// sealing before it found ([`blocks::seal`]). The transaction is over when it returns, whatever it
+/// answers, so the caller's detach finds none open.
 fn delete_sealed(
     conn: &mut Connection,
     due_rows: &str,

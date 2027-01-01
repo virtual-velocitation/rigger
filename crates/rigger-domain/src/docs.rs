@@ -1251,9 +1251,9 @@ const EPISODE_MOVE: &str = "With no driver alive, on the embedded sqlite store, 
 const EPISODE_MOVE_COST: &str = "The move needs about twice the compressed size of the moved rows \
      free on disk, for the archive and its write-ahead log, and as much again as the archive's \
      newest blocks, which it writes anew until each holds 128 MB uncompressed; in memory it \
-     holds the blocks it is filling a few times over, however many rows move. The first move beside \
-     an archive of an older rigger compresses that whole archive too, and rewrites the file to give \
-     its space back. The reclamation after it is the rewrite of \
+     holds the blocks it is filling or checking a few times over, however many rows move. The \
+     first move beside an archive of an older rigger compresses that whole archive too, and \
+     rewrites the file to give its space back. The reclamation after it is the rewrite of \
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
@@ -1309,8 +1309,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              updating this one reads it. An archive an older rigger wrote reads as it is until the \
              next `rigger reset --runs` that may move compresses it, whether or not a row is \
              due. Where a block is damaged, what reads that block fails and names the file, what \
-             needs other blocks alone still answers, and a reset that would add to the damaged one \
-             stops and leaves it and the rows due as they were. Nothing in rigger \
+             needs other blocks alone still answers, and a reset that would add to the damaged one, \
+             or that is to remove from `events.db` a row an earlier, stopped reset compressed into \
+             it, stops and leaves it and the rows due as they were. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
              `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, \
              `rigger stats --all`, the console's list of runs and, once another clone's run has \
