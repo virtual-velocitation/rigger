@@ -497,8 +497,9 @@ answers reads no other run's records for it.
 alike, for a path the graph holds no node of too. A piece speaks by the last hand-back taken of it, with what
 its builder told again in its meeting. What stands is the latest on the main line, by the commit that
 brought the piece, as the landing on record names it or else git shows it (`worktree::InRepo`), whenever
-rigger found it there; two pieces one commit brought stand in the order they landed in their run, or, of two
-runs, as one's own commit holds the other's. Where that leaves two with no order, both are given and neither
+rigger found it there, a piece that landed having changed nothing being where the one that landed before it
+in its run is, or else where the run began; two pieces one commit brought stand in the order they landed in
+their run, or, of two runs, as one's own commit holds the other's. Where that leaves two with no order, both are given and neither
 stands. What a writer knew of a file that had none (`only`) never stands over a whole account, in whatever
 order the two landed, and is shown beside it where it did not come before. An account whose piece is not on the main line is shown as pending, a run's own piece taken back
 there among them. The one that stands is shown with who wrote it, in which run and when; who reviewed or
