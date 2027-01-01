@@ -11166,6 +11166,20 @@ impl IntegratedProbe {
     }
 }
 
+/// The unit `e` names, or `None` where it names none.
+fn named_unit(e: &Event) -> Option<StartedCriterionProbe> {
+    e.decode::<StartedCriterionProbe>()
+        .filter(|unit| !unit.id.is_empty())
+}
+
+/// The unit whose landing `e` records a compensation took back ([`META_COMPENSATED`]), or `None` where
+/// it records none, as an ordinary failed attempt does not.
+fn taken_back(e: &Event) -> Option<String> {
+    let compensated = e.type_ == ledger::TYPE_UNIT_FAILED
+        && (e.meta.get(META_COMPENSATED)).is_some_and(|commits| !commits.is_empty());
+    compensated.then(|| named_unit(e))?.map(|unit| unit.id)
+}
+
 /// The last commit a unit of the run whose events are `events` put on its run branch
 /// ([`IntegratedProbe::branch_commit`]), or `None` when none put one there.
 pub fn last_landed_commit(events: &[Event]) -> Option<String> {
@@ -11187,7 +11201,7 @@ pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
 /// the first merge of the attempt that landed it ([`STATUS_INTEGRATE_LANDED`]), where a record says so.
 /// They stand in the order they came onto the branch: by that commit's merge, which another's may follow
 /// before the piece is recorded as landed, or by that record where none says. One a compensation took
-/// back since ([`META_COMPENSATED`]) is none of them.
+/// back since ([`taken_back`]) is none of them.
 pub fn landed_pieces(events: &[Event]) -> Vec<(String, worktree::PieceWork)> {
     // Each piece with the place of the record it is ordered by.
     let mut pieces: Vec<(usize, String, worktree::PieceWork)> = Vec::new();
@@ -11209,12 +11223,8 @@ pub fn landed_pieces(events: &[Event]) -> Vec<(String, worktree::PieceWork)> {
             let at = merge.map_or(at, |(at, ..)| *at);
             pieces.retain(|(_, of, _)| *of != unit);
             pieces.push((at, unit, worktree::PieceWork { from, tip }));
-        } else if e.type_ == ledger::TYPE_UNIT_FAILED
-            && e.meta.get(META_COMPENSATED).is_some_and(|c| !c.is_empty())
-        {
-            if let Some(back) = e.decode::<StartedCriterionProbe>() {
-                pieces.retain(|(_, of, _)| *of != back.id);
-            }
+        } else if let Some(back) = taken_back(e) {
+            pieces.retain(|(_, of, _)| *of != back);
         } else if let Some((of, status, _, row)) = integrate_row(e) {
             if status == STATUS_INTEGRATE_LANDED {
                 let merge = evidence_pair(&row, "sha", "pre_merge");
@@ -11263,15 +11273,10 @@ fn criterion_history<'e>(
     // Whether the most recently walked start of each run's unit served this criterion under the
     // target spec.
     let mut serves: HashMap<(String, String), bool> = HashMap::new();
-    let unit = |e: &Event| {
-        serde_json::from_slice::<StartedCriterionProbe>(&e.data)
-            .ok()
-            .filter(|u| !u.id.is_empty())
-    };
     for (e, run, spec) in events {
         match e.type_.as_str() {
             ledger::TYPE_UNIT_STARTED => {
-                if let Some(u) = unit(e) {
+                if let Some(u) = named_unit(e) {
                     let served = u.criterion_id == criterion_id && spec == target_spec;
                     if served {
                         history.starts.push(CriterionStart {
@@ -11291,15 +11296,12 @@ fn criterion_history<'e>(
                     }
                 }
             }
-            ledger::TYPE_UNIT_FAILED
-                if e.meta.get(META_COMPENSATED).is_some_and(|c| !c.is_empty()) =>
-            {
-                let of = unit(e).map(|u| (run, u.id));
+            _ => {
+                let of = taken_back(e).map(|id| (run, id));
                 if let Some(of) = of.filter(|of| serves.get(of) == Some(&true)) {
                     history.standing.remove(&of);
                 }
             }
-            _ => {}
         }
     }
     history
