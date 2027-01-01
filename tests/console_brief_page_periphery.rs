@@ -1,0 +1,560 @@
+//! Periphery tests for spec 323, what the Briefing draws of a run's brief. The served page's own script is
+//! run under node, over the stand-in browser of `console_page`, and handed what the dash answers the
+//! brief's route about a run of hand-built records: each block of the brief with its entries and their
+//! order, on an opened run and, of the clone's current run, above the two lists; the blocks left out of a
+//! run with nothing to show in them; what its last block says of each state; what is said where a part or
+//! the whole cannot be read, or the archive may hold more; and when the page asks for it. And the page is
+//! opened on a dash the built binary serves, over the core that dash serves.
+//!
+//! NOT OWNED HERE: what the brief's route answers of a run (`console_brief_periphery`), the words of each
+//! entry of what is next, which the console's rail draws too (`console_next_periphery`), and what a saved
+//! copy shows (`console_saved_copy_periphery`, `console_saved_understanding_periphery`).
+
+use crate::console_brief_periphery::{
+    account, began, closing, deciding, done, escalated, held, landed, our_start, plan, planned,
+    replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM, LIST_WORDS,
+    OURS, RUN, SHORT,
+};
+use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
+
+use crate::common::cli::{seed_on_the_run, start_run, temp_store_project};
+use crate::common::fixtures::{ev, ev_value, requested_spawn};
+use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::ledger::{short_run_id, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+use rigger::run::list::Archive;
+use serde_json::{json, Value};
+
+/// The address of [`RUN`], opened.
+fn opened() -> String {
+    format!("#/brief/{RUN}")
+}
+
+/// `drive` with what these tests read of the page: `briefs`, the requests for a run's brief; `answer`,
+/// which answers the last of them; `at`, the time `n` seconds past [`FROM`] in the reader's own zone;
+/// `drawn`, each block of the brief as its name and its rows, a row being its kind and the facts it holds,
+/// each what stands in an element of its own among the words, the line at hand with a `>` after them, and
+/// a line of no kind its words; `draws`, which fails unless the brief is just `blocks`; and `says`, which
+/// fails unless nothing stands in its place but the one sentence that holds `words`, or nothing at all
+/// where that is null.
+fn over_a_brief(drive: &str) -> String {
+    format!(
+        r#"
+        const briefs = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{BRIEF}"; }}); }};
+        const answer = async function(ok, body, status){{ briefs().pop()(ok, body, status); await settle(); }};
+        const at = function(n){{ return new Date(({FROM} + n) * 1000).toLocaleString(undefined,
+          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const facts = function(e){{ return /^(mono|said)$/.test(e.className) ? [e.textContent] : e.kids.flatMap(facts); }};
+        const rowsOf = function(e){{
+          const kind = e.getAttribute("data-state") || e.getAttribute("data-kind");
+          if (kind) return [[kind].concat(facts(e), e.getAttribute("aria-current") === "step" ? [">"] : [])];
+          return e.tagName === "LI" ? [[e.textContent]] : e.kids.flatMap(rowsOf); }};
+        const drawn = function(){{ return el("runBrief").kids.map(function(block){{
+          return [block.getAttribute("data-part")].concat(rowsOf(block)); }}); }};
+        const draws = function(blocks, what){{ same(drawn(), blocks, what); }};
+        const says = function(words, what){{
+          const said = texts(el("runBrief")).filter(Boolean);
+          same([said.length, words === null || said[0].includes(words)], [words === null ? 0 : 1, true], what + ": " + said); }};
+        {drive}
+        "#
+    )
+}
+
+/// The brief [`worked`] makes.
+fn of_worked() -> Value {
+    whole_brief_of(worked(), "", Archive::Read)
+}
+
+/// THE BRIEF OF AN OPENED RUN: given a run with a piece that landed at once, one rejected twice and one
+/// rejected and then failed on a check, WHEN its address is opened in two zones, THEN its brief stands
+/// under what the run is headed by and above its account, in this order: its spec's name and the moment of
+/// its newest record; its id, how long it took, the agents it asked for and its pieces landed of planned;
+/// where each piece stands and how many agents are at work, over its closing account, who checked it, and
+/// each piece's account with what it left undone; what landed; every reject with its reasons; the
+/// decisions, each with who recorded it, its words whole and what replaced it; what happens next; and what
+/// the page is made from. Words of the record that hold markup show as text.
+#[test]
+fn an_opened_run_shows_its_brief_above_its_account() {
+    let mut marked = of_worked();
+    marked["decisions"]["entries"][1]["words"] = json!("<b>A table</b>, not a list.");
+    for tz in ["Asia/Tokyo", "America/New_York"] {
+        let drive = over_a_brief(&format!(
+            r##"
+            await settle(); says(null, "before the answer");
+            same(briefs().map(function(a){{ return a.url; }}), ["{BRIEF}?id={RUN}"], "asked for by the run's id");
+            await answer(true, {marked});
+            draws([
+              ["headline", ["headline", "9-views", at(73)]],
+              ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["landed", "3", "3"]],
+              ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "integrated", "3"], ["piece", "c", "integrated", "3"],
+                ["at-work", "0"]],
+              ["accounts", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."],
+                ["account", "a", "a is drawn."], ["account", "c", "c is drawn.", "the legend"], ["account", "b", "b is drawn."]],
+              ["landed", ["landed", "a", "the alpha view is drawn", at(50), "c-a", "0"],
+                ["landed", "c", "the gamma view is drawn", at(60), "c-c", "1"], ["landed", "b", "the beta view is drawn", at(61), "c-b", "2"]],
+              ["failed", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "the count is off"],
+                ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"], ["gate:fmt", "c", "2", "fmt"]],
+              ["decisions", ["decision", "d-list", "implementer", {words}, "d-table"],
+                ["decision", "d-table", "operator", "<b>A table</b>, not a list."]],
+              ["next", ["done"]],
+              ["footer"],
+            ], "the brief");
+            const order = ["openHeading", "runBrief", "lists", "openAccount"].map(function(id){{ return __ALL.indexOf(el(id)); }});
+            same(order, order.slice().sort(function(a, b){{ return a - b; }}), "where it stands");
+            same([el("openTop"), el("open"), el("lists")].map(function(e){{ return e.hidden; }}), [false, false, true], "with the run");
+            "##,
+            words = json!(LIST_WORDS),
+        ));
+        let claim = format!("an opened run shows its brief as {tz} reads it");
+        drive_page(&opened(), tz, true, &drive, &claim);
+    }
+}
+
+/// What the page draws of `brief`, but for its headline, its figures and its footer, is `blocks`, of the
+/// run opened by its address.
+fn assert_draws(brief: &Value, blocks: &Value, case: &str) {
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().filter(function(block){{ return !/^(headline|figures|footer)$/.test(block[0]); }}), {blocks}, "the blocks");"#
+    ));
+    drive_page(&opened(), "UTC", true, &drive, case);
+}
+
+/// The block that says where the run's pieces stand: each of `clauses`, a unit, its state and its attempt
+/// where it has one, then that `at_work` agents are at work.
+fn summary(clauses: &[&[&str]], at_work: &str) -> Value {
+    let clause = |facts: &&[&str]| json!([&["piece"], *facts].concat());
+    let clauses = clauses.iter().map(clause);
+    let rows = clauses.chain([json!(["at-work", at_work])]);
+    json!([vec![json!("summary")], rows.collect()].concat())
+}
+
+const A_NOT_STARTED: [&[&str]; 3] = [
+    &["a", "not started"],
+    &["b", "not started"],
+    &["c", "not started"],
+];
+
+/// WHAT HAPPENS NEXT ALWAYS STANDS, and a block with nothing to show does not: given a run of which
+/// nothing came yet, one held, one whose plan is being made, one no clone goes on with, held or not, one
+/// with nothing to come and no state, and one replaced after it was done, WHEN its brief is drawn, THEN no
+/// block of what landed, what was rejected or what was decided stands, and the last says what is next, the
+/// state that holds ahead of it, or where each unit is.
+#[test]
+fn what_happens_next_stands_where_nothing_else_does() {
+    let not_yet = json!(["accounts", ["not-yet"]]);
+    let to_come = [
+        json!(["ready-to-build", "a", ">"]),
+        json!(["ready-to-build", "b"]),
+        json!(["waits", "c", "a", "b"]),
+        json!(["once-every-piece-lands", "checkin", "0", "3"]),
+    ];
+    let next = |rows: &[Value]| json!([&[json!("next")], rows].concat());
+    let held_ahead = [&[json!(["held", "operator"])], &to_come[..]].concat();
+    let making = vec![
+        (0, our_start()),
+        (5, began("plan")),
+        (6, requested_spawn("plan/implementer#0")),
+        (10, plan()),
+    ];
+    let over = vec![
+        (0, our_start()),
+        (10, ev_value(TYPE_DAG_RECORDED, json!({"units": ["a"]}))),
+        (20, began("a")),
+        (30, escalated("a")),
+    ];
+    let nobodys = json!(["no-clones-current"]);
+    let not_started = summary(&A_NOT_STARTED, "0");
+    // (the case, the run's records, its blocks)
+    let rows: Vec<(&str, Records, Value)> = vec![
+        (
+            "nothing came yet",
+            planned(vec![]),
+            json!([not_started, not_yet, next(&to_come)]),
+        ),
+        (
+            "held",
+            planned(vec![(40, held())]),
+            json!([not_started, not_yet, next(&held_ahead)]),
+        ),
+        (
+            "its plan being made",
+            making,
+            json!([
+                [
+                    "summary",
+                    ["planning", "plan", "building (attempt 1)", "1"],
+                    ["planning", "critique", "not started"],
+                    ["at-work", "1"]
+                ],
+                not_yet,
+                next(&[
+                    json!(["at-work", "implementer", "plan", "1", ">"]),
+                    json!(["waits", "critique", "plan"]),
+                    json!(["once-every-piece-lands", "checkin"]),
+                ]),
+            ]),
+        ),
+        (
+            "its one unit handed back",
+            over,
+            json!([
+                summary(&[&["a", "escalated (awaiting a human)", "1"]], "0"),
+                json!(["accounts", ["not-written"]]),
+                next(&[json!(["a: escalated (awaiting a human)"])]),
+            ]),
+        ),
+        (
+            "no clone goes on with it",
+            replaced(planned(vec![])),
+            json!([not_started, not_yet, next(std::slice::from_ref(&nobodys))]),
+        ),
+        (
+            "held, and no clone goes on with it",
+            replaced(planned(vec![(40, held())])),
+            json!([
+                not_started,
+                not_yet,
+                next(&[nobodys, json!(["held", "operator"])])
+            ]),
+        ),
+    ];
+    for (case, records, blocks) in rows {
+        assert_draws(&whole_brief_of(records, "", Archive::Read), &blocks, case);
+    }
+    let after_it_was_done = whole_brief_of(replaced(done()), "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {after_it_was_done});
+        same(drawn().slice(-2), [["next", ["done"]], ["footer"]], "the last block");"#
+    ));
+    let claim = "a done run with a later one says that it is done and no more";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+}
+
+/// WHAT IS SAID OF THE CLOSING ACCOUNT AND OF EACH CAUSE: given a run whose closing account is at each
+/// place one can be, and one with an attempt that failed for each kind of cause, WHEN its brief is drawn,
+/// THEN each place has its own words, with who checked the account or refused it or that nobody did, and
+/// the line of each attempt says its cause where no reason goes with it.
+#[test]
+fn each_form_of_an_account_and_of_a_failure_is_told() {
+    let accounts = |closing: Value, accounts: Value| {
+        let mut brief = of_worked();
+        brief["closing"] = closing;
+        brief["accounts"] = accounts;
+        brief
+    };
+    let none = || json!({"entries": [], "unread": 0});
+    let written = |checked: Value| {
+        let mut closing = of_worked()["closing"].clone();
+        closing["checked"] = checked;
+        closing
+    };
+    let told = |checked: &[&str]| {
+        let words = [
+            "Every view is drawn.",
+            "What was asked.",
+            "All of it.",
+            "Nothing.",
+        ];
+        json!([&["written"], checked, &words[..]].concat())
+    };
+    let one_piece = json!({
+        "state": "one-piece", "account": {"unit": "a", "summary": "s", "not_done": ""},
+        "checked": {"by": "judge"},
+    });
+    // (the closing account, the pieces' accounts, the block that tells them)
+    let rows = [
+        (
+            json!({"state": "not-recorded"}),
+            Value::Null,
+            json!([["not-recorded"]]),
+        ),
+        (json!({"state": "not-yet"}), none(), json!([["not-yet"]])),
+        (
+            json!({"state": "not-written"}),
+            none(),
+            json!([["not-written"]]),
+        ),
+        (
+            json!({"state": "cannot-tell"}),
+            none(),
+            json!([["cannot-tell"]]),
+        ),
+        (one_piece, none(), json!([["one-piece", "a", "judge"]])),
+        (written(json!("nobody")), none(), json!([told(&[])])),
+        (
+            written(json!({"by": "judge"})),
+            none(),
+            json!([told(&["judge"])]),
+        ),
+        (
+            written(json!({"refused-by": "judge"})),
+            none(),
+            json!([told(&["judge"])]),
+        ),
+        (
+            json!({"state": "not-yet"}),
+            json!({"entries": [{"unit": "a", "summary": "s", "not_done": ""}], "unread": 2}),
+            json!([["not-yet"], ["unread", "2"], ["account", "a", "s"]]),
+        ),
+    ];
+    let steps: Vec<String> = (rows.into_iter())
+        .map(|(closing, pieces, block)| {
+            let brief = accounts(closing, pieces);
+            format!(
+                r#"await answer(true, {brief});
+                same(drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(1), {block}, "told");
+                words.add(texts(el("runBrief").kids.find(function(block){{ return block.getAttribute("data-part") === "accounts"; }}).kids[0]).join(""));
+                push("DecisionMade"); await settle();"#
+            )
+        })
+        .collect();
+    let drive = over_a_brief(&format!(
+        r#"const words = new Set(); await settle(); {}
+        same(words.size, 8, "each place has words of its own");"#,
+        steps.join("\n")
+    ));
+    let claim = "each place a closing account can be is told";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+
+    let conflict = json!({"review_reason": "an old reject"});
+    let refusal = json!({"refusal": "fatal: unmerged paths"});
+    let records = planned(vec![
+        (40, sent_back("a", 0, "git-refused", refusal)),
+        (41, sent_back("a", 1, "integrate-conflict", conflict)),
+        (42, sent_back("b", 0, "reject", json!({}))),
+        (43, sent_back("b", 1, "gate:test", json!({}))),
+    ]);
+    let brief = whole_brief_of(records, "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().find(function(block){{ return block[0] === "failed"; }}), ["failed",
+          ["git-refused", "a", "1", "fatal: unmerged paths"], ["integrate-conflict", "a", "2", "integrate-conflict"],
+          ["reject", "b", "1"], ["gate:test", "b", "2", "test"]], "every attempt");"#
+    ));
+    let claim = "each kind of cause is told";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+}
+
+/// A PART THAT CANNOT BE READ SAYS SO IN ITS PLACE, and the rest goes on: given a run with a record of each
+/// part that does not decode, one of neither a plan nor a workflow on record, WHEN its brief is drawn, THEN
+/// each such part stands with how many records it lacks, beside what it does hold, and the summary says
+/// what the run does not record.
+#[test]
+fn a_part_that_cannot_be_read_says_so_in_its_place() {
+    let garbled = planned(vec![
+        (40, ev(TYPE_UNIT_INTEGRATED, "{")),
+        (41, ev(TYPE_UNIT_FAILED, "{")),
+        (42, ev(TYPE_DECISION_MADE, "{")),
+        (43, deciding("d", "")),
+    ]);
+    let unread = |part: &str| json!([part, ["unread", "1"]]);
+    let mut stands = summary(&A_NOT_STARTED, "0");
+    stands
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!(["unread", "2"]));
+    let blocks = json!([
+        stands,
+        ["accounts", ["not-yet"], ["unread", "1"]],
+        unread("landed"),
+        unread("failed"),
+        [
+            "decisions",
+            ["unread", "1"],
+            ["decision", "d", "not recorded who", "d"]
+        ],
+        [
+            "next",
+            ["ready-to-build", "a", ">"],
+            ["ready-to-build", "b"],
+            ["waits", "c", "a", "b"],
+            ["once-every-piece-lands", "checkin", "0", "3"]
+        ],
+    ]);
+    let brief = whole_brief_of(garbled, "", Archive::Read);
+    assert_draws(&brief, &blocks, "a record of each part does not decode");
+
+    let bare = vec![(0, start(RUN, OURS, "", "")), (40, landed("a"))];
+    let brief = whole_brief_of(bare, "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().slice(0, 3), [["headline", ["headline", at(40)]],
+          ["figures", ["run", "{SHORT}"], ["elapsed", "40 seconds"], ["spawns", "0"]],
+          ["summary", ["no-workflow"], ["plan-not-recorded"], ["piece", "a", "integrated", "1"], ["at-work", "0"]]], "what it lacks");"#
+    ));
+    let claim = "a run of no spec, no plan and no workflow says so";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+}
+
+/// WHERE THE ARCHIVE MAY HOLD MORE: given an earlier run whose archive is gone or cannot be read, its
+/// requests and its plan moved there, WHEN its brief is drawn, THEN it says what stands of the archive and
+/// tells no place of a piece, no count of agents asked for or of pieces landed of planned, and no time it
+/// took; what landed, what was rejected and what was decided, which no archive takes, stand. With the
+/// archive read, or for its clone's latest run, all of it is told.
+#[test]
+fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
+    let unreadable = || Archive::Unreadable {
+        reason: "why <b>not</b>".to_string(),
+    };
+    let asked = [
+        (
+            whole_brief_of(replaced(swept(worked())), "", unreadable()),
+            "why <b>not</b>",
+        ),
+        (
+            whole_brief_of(replaced(swept(worked())), "", Archive::Absent),
+            "episodes.db",
+        ),
+        (
+            whole_brief_of(replaced(worked()), "", Archive::Absent),
+            "episodes.db",
+        ),
+    ];
+    for (brief, said) in asked {
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn().slice(0, 4), [["headline", ["headline", "9-views", at(73)]], ["archive"], ["figures", ["run", "{SHORT}"]],
+              ["summary", ["at-work", "0"]]], "no figure");
+            same(el("runBrief").kids[1].textContent.includes({said}), true, "what stands of the archive");
+            same(drawn().map(function(block){{ return [block[0], block.length]; }}).slice(4),
+              [["accounts", 5], ["landed", 4], ["failed", 6], ["decisions", 3], ["next", 2], ["footer", 1]], "the rest stands");"#,
+            said = json!(said),
+        ));
+        drive_page(&opened(), "UTC", true, &drive, "no figure is told as fact");
+    }
+    let whole = [
+        whole_brief_of(replaced(worked()), "", Archive::Read),
+        whole_brief_of(worked(), "", unreadable()),
+    ];
+    for brief in whole {
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn().slice(1, 3).map(function(block){{ return [block[0], block.length]; }}), [["figures", 5], ["summary", 5]], "all of it");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, "all of it is told");
+    }
+}
+
+/// THE CURRENT RUN'S BRIEF STANDS ABOVE THE TWO LISTS: given the clone's current run, WHEN the Briefing is
+/// opened with no run in its address, THEN that run is asked for by its whole id once the page has read
+/// which it is, and its brief stands above the lists; a run that starts takes its place, the first one's
+/// late answer dropped; and opened by its own address, or by another's, that run's brief stands instead.
+/// Where no run is recorded the page says so there, where that could not be read it says why, and where a
+/// start names no id it says that.
+#[test]
+fn the_current_runs_brief_stands_above_the_two_lists() {
+    let drive = over_a_brief(&format!(
+        r##"
+        SNAPSHOT.run_id = "{RUN}";
+        const urls = function(){{ return briefs().map(function(a){{ return a.url.split("?")[1]; }}); }};
+        const BRIEF = {brief}, blocks = function(){{ return drawn().length; }};
+        says(null, "before the page has read which run it is"); same(urls(), [], "none is asked for");
+        await settle(); same(urls(), ["id={RUN}"], "asked for by its whole id");
+        await answer(true, BRIEF);
+        same([blocks(), el("lists").hidden, el("open").hidden, el("openTop").hidden], [9, false, true, true], "above the lists");
+
+        push("UnitStarted"); await settle(); same([urls().length, blocks()], [2, 9], "it stands while it is asked for again");
+        source.on.event({{ data: JSON.stringify({{ type: "RunStarted", position: 7, data: {{ run: "r/2" }} }}) }}); await settle();
+        says(null, "nothing of the first run stands once another started");
+        await answer(true, BRIEF); says(null, "nor its late answer"); same(urls().pop(), "id=r%2F2", "the new run is asked for");
+        await answer(true, BRIEF); same(blocks(), 9, "and drawn");
+
+        location.hash = "#/brief/r9"; await settle(); says(null, "another run is opened");
+        same(urls().pop(), "id=r9", "and asked for"); await answer(true, BRIEF); same(blocks(), 9, "and drawn");
+        el("openBack").click(); await settle(); says(null, "back at the lists"); same(urls().pop(), "id=r%2F2", "the current run again");
+        "##,
+        brief = of_worked(),
+    ));
+    let claim = "the current run's brief stands above the lists";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+
+    // (whether the page loads, what it reads of the run, what stands in the brief's place)
+    let cases = [
+        (true, "SNAPSHOT.run_id = '';", "o run recorded"),
+        (false, "", "could not be read"),
+        (
+            true,
+            r#"CORE.fold_reset = function(){ return { run: { id: "", spec: "s" } }; };"#,
+            "names no run id",
+        ),
+    ];
+    for (boots, given, words) in cases {
+        let drive = over_a_brief(&format!(
+            r#"{given} await settle(); says({words:?}, "in the brief's place"); same(briefs().length, 0, "none is asked for");"#
+        ));
+        let claim = format!("the Briefing says {words:?}");
+        drive_page("#/brief", "UTC", boots, &drive, &claim);
+    }
+}
+
+/// WHEN THE BRIEF IS ASKED FOR AGAIN, AND WHERE IT FAILS: given an opened run, WHEN any record arrives, an
+/// account of its own among them, THEN its brief is asked for again and the new one drawn in place of the
+/// one that stood; never behind another view. One that could not be read says why in its own place while
+/// the account stands, and an id no run has is said in the heading's place alone.
+#[test]
+fn the_brief_is_asked_for_again_as_any_record_arrives() {
+    let before = planned(vec![(40, began("a")), (41, account("b", ""))]);
+    let after = [
+        before.clone(),
+        vec![(50, account("a", "")), (51, closing())],
+    ]
+    .concat();
+    let [before, after] = [before, after].map(|records| whole_brief_of(records, "", Archive::Read));
+    let drive = over_a_brief(&format!(
+        r##"
+        const told = function(){{ return drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(1); }};
+        await settle(); await answer(true, {before}); await answer(true, {before});
+        same(told(), [["not-yet"], ["account", "b", "b is drawn."]], "one account");
+        push("DecisionMade"); await settle(); await answer(true, {after});
+        same(told(), [["written", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."],
+          ["account", "b", "b is drawn."], ["account", "a", "a is drawn."]], "once the accounts are recorded");
+        let n = briefs().length;
+        for (const type of ["RunHeld", "SpawnResult", "GateVerdict", "ReviewFinding"]) {{
+          push(type); await settle(); same(briefs().length, ++n, type); await answer(true, {after}); }}
+        tab("plan"); push("DecisionMade"); await settle(); same(briefs().length, n, "never behind another view");
+
+        location.hash = "{opened}"; await settle(); await answer(false, "the log is <b>no</b> log");
+        says("the log is <b>no</b> log", "why, in the brief's place");
+        askedRun.filter(function(a){{ return a.url.startsWith("/api/console/run/account?"); }}).pop()(true,
+          {{ latest: true, archive: {{ state: "read" }}, asked: {{ kind: "not-recorded" }}, plan: "recorded", unread: 0, pieces: [] }});
+        await settle(); same(texts(el("openAccount")).slice(0, 2), ["What was asked", "not recorded"], "the account stands");
+        push("UnitStarted"); await settle(); await answer(false, "no run", 404); says(null, "that no run has the id is not said here");
+        "##,
+        opened = opened(),
+    ));
+    let claim = "the brief follows the record";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+}
+
+/// THE BRIEFING OVER THE BUILT DASH: given a project whose clone has a run, WHEN its console is opened at
+/// the Briefing over the core the built dash serves, THEN the page asks the dash for that run by the id the
+/// run was started under, whole, and draws the brief the dash answers, which names the run as every view
+/// prints it.
+#[test]
+fn the_briefing_draws_the_built_dashs_brief_of_the_current_run() {
+    let id = "0f6415bb-6f59-4ab0-b72a-10826e6c1277";
+    let project = temp_store_project();
+    let root = project.path();
+    start_run(root, id, "specs/9-views.md");
+    seed_on_the_run(root, landed("a"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let address = format!("{BRIEF}?id={id}");
+    let drive = over_a_brief(&format!(
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        {}"#,
+        over_the_served_core(
+            state.path(),
+            &format!(
+                r#"await settle(); same(briefs().pop().url, {address:?}, "the run is asked for whole");
+                await answer(true, {brief});
+                same(drawn()[1][1], ["run", {short:?}], "its id"); same(drawn()[0][1][1], "9-views", "its name");"#,
+                brief = json_at(&served, &address),
+                short = short_run_id(id),
+            )
+        ),
+        snapshot = json_at(&served, "/api/console/snapshot"),
+    ));
+    let claim = "the Briefing draws the built dash's brief";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}

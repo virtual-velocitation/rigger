@@ -72,6 +72,7 @@ mod concepts_shared_assembly;
 mod confidence_tier_blast_radius;
 mod config_unknown_key_dotted_path_periphery;
 mod console_agents_periphery;
+mod console_brief_page_periphery;
 mod console_brief_periphery;
 mod console_fleet_list_periphery;
 mod console_groups_periphery;

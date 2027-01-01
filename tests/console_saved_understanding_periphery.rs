@@ -805,8 +805,8 @@ fn the_file_of_a_large_memory_grows_by_less_than_the_words_it_holds() {
 /// OPENED WITH NOTHING THERE TO ANSWER IT, whatever zone it is read in and however much later, the file
 /// shows the account of the system and the map as the Knowledge view first draws it, the memory with its
 /// records in force and then its historical ones too, every one of them listed, the page of each, the
-/// list of the runs and what is owed at the age it had; the other views say that they need the
-/// dashboard; over every view stands what the copy is, when it was saved, what kinds of content it holds
+/// list of the runs and what is owed at the age it had, with no run's brief above them; the other views
+/// say that they need the dashboard; over every view stands what the copy is, when it was saved, what kinds of content it holds
 /// and that nobody checked it; and nothing is asked of a server.
 #[test]
 fn a_saved_understanding_opens_with_nothing_to_ask() {
@@ -858,6 +858,7 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
 
         tab("brief"); await settle();
         same([el("lists").hidden, el("open").hidden], [false, true], "no run is open");
+        same(texts(el("runBrief")), [""], "no brief of a run, and nothing in its place");
         same(rows("runs"), [[["specs/1-a.md"], [T], ["1 of 1 landed"]]], "the runs");
         same(rows("owed"), [[["due", "o-1"], ["lead"], ["r"], ["c"], ["1 hour 1 minute"]]], "what is owed");
         same(["owedBound", "owedNone", "runsToday", "runsArchive", "runsNone"].map(note), ["As of " + T + ": the bound", null, null, null, null], "around them");
@@ -960,7 +961,7 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
                 same([shownViews(), PLACES[{view:?}].filter(function(id){{ return !by(id).hidden; }})], [[{view:?}], [{stands:?}]], "what shows");
                 same(saidBy(["addressView", "addressHeld", "addressMoment"]), [null, {said}, {of_moment}], "what is said");
                 same(["openBack", "partBack", "recordBack"].map(function(id){{ return by(id).hidden; }}), [false, false, false], "the way back");
-                same(["openHeading", "openAccount", "openStory", "partRead"].map(function(id){{ return texts(by(id)); }}), [[""], [""], [""], [""]], "nothing of a run or a part");
+                same(["openHeading", "runBrief", "openAccount", "openStory", "partRead"].map(function(id){{ return texts(by(id)); }}), [[""], [""], [""], [""], [""]], "nothing of a run or a part");
                 same([by("partRecords").hidden, {said} === null || texts(by("recordRead")).join("") === ""], [true, true], "nor of what is recorded of one");
                 same([fetched, source], [[], null], "nothing is asked");
                 "##

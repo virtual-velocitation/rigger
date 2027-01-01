@@ -290,10 +290,9 @@ fn over_an_account(drive: &str) -> String {
         const answer = async function(ok, body, status){{ const a = accounts(); a[a.length - 1](ok, body, status); await settle(); }};
         const at = function(n){{ return new Date(({STARTED} + n) * 1000).toLocaleString(undefined,
           {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
-        const NO_CLOSING = "From the facts on record: no closing account was written.";
         const HEAD = ["Piece", "Where it stood last", "When"], OWN = "the run's own step, not a piece of the work";
         const says = function(words, what){{ same(el("openAccount").kids.flatMap(texts), words, what); }};
-        const ONE = {one}, ONE_SAYS = [NO_CLOSING, "What was asked", "specs/<b>1</b>.md", "What came of it"].concat(HEAD,
+        const ONE = {one}, ONE_SAYS = ["What was asked", "specs/<b>1</b>.md", "What came of it"].concat(HEAD,
           ["<i>a</i>", "landed", at(3), "b", "not started", "", "plan", OWN, "landed", at(2)]);
         {drive}
         "#
@@ -301,8 +300,8 @@ fn over_an_account(drive: &str) -> String {
 }
 
 /// WHAT A PERSON READS OF AN ACCOUNT, opened from its address alone: what was asked, each piece with
-/// where it stood last and when in the reader's own zone, the run's own steps named as such, that no
-/// closing account was written, and what of the plan or the records is not there to read.
+/// where it stood last and when in the reader's own zone, the run's own steps named as such, and what of
+/// the plan or the records is not there to read.
 #[test]
 fn an_open_run_shows_its_short_account() {
     let start = RECORDS[0];
@@ -391,7 +390,7 @@ fn an_open_run_shows_its_short_account() {
         let claim = format!("latest {latest}, archive {archive:?}, records {records:?}");
         let drive = over_an_account(&format!(
             r#"await settle(); await answer(true, {answer});
-            says([NO_CLOSING].concat({archived}, ["What was asked"], {asked}, ["What came of it"], {said}, {pieces}), "the account");"#,
+            says([].concat({archived}, ["What was asked"], {asked}, ["What came of it"], {said}, {pieces}), "the account");"#,
             answer = answer_of(&records, archive, latest),
         ));
         drive_page("#/brief/r1", "UTC", true, &drive, &claim);
