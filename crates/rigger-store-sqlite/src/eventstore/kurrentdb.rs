@@ -1550,15 +1550,7 @@ mod tests {
             assert_eq!(refused.to_string(), "expected value at line 1 column 1");
         }
 
-        // Put a start on the stream as its bytes are, past the adapter.
-        let put = |id: &str, data: Vec<u8>, envelope: Vec<u8>| {
-            let record = EventData::binary(TYPE_SPAWN_REQUESTED, data.into())
-                .id(event_id(id))
-                .metadata(envelope.into());
-            let opts = AppendToStreamOptions::default();
-            let put = store.client.append_to_stream(stream, &opts, record);
-            store.rt.block_on(put).unwrap();
-        };
+        let put = |id: &str, data, envelope| put_a_start(store, stream, id, data, envelope);
         let older = br#"{"meta":{},"valid_from_nanos":7000}"#;
         put(&starts[2].id, starts[2].data.clone(), older.to_vec());
         assert_eq!(stored(2), (starts[2].data.clone(), older.to_vec()));
@@ -1701,6 +1693,78 @@ mod tests {
         }
         let newest = store.latest_in_group(stream, "gc/k.rs").unwrap().unwrap();
         assert_eq!(newest.meta, copied[1].meta, "the group's newest member");
+    }
+
+    /// Put a start on `stream` as its bytes are, past the adapter.
+    fn put_a_start(store: &Store, stream: &str, id: &str, data: Vec<u8>, envelope: Vec<u8>) {
+        let record = EventData::binary(TYPE_SPAWN_REQUESTED, data.into())
+            .id(event_id(id))
+            .metadata(envelope.into());
+        let opts = AppendToStreamOptions::default();
+        let put = store.client.append_to_stream(stream, &opts, record);
+        store.rt.block_on(put).unwrap();
+    }
+
+    /// A READ OF EVERY TYPE EXCEPT SOME (spec 243) passes over the project's own stream from the
+    /// revision asked and nothing else, by the server's own count of the records it read; past the
+    /// stream's end and on no stream it reads empty, and a refused record is never opened.
+    #[test]
+    fn a_read_of_every_type_except_some_passes_over_its_own_stream_from_the_revision_alone() {
+        use crate::test_support::{records_the_server_read, with_kurrentdb};
+        with_kurrentdb(|conn| {
+            let store = Store::open(conn).expect("open the ready server");
+            let any = ExpectedRevision::Any;
+            let of = |type_: &str| Event::new(type_, b"{}".to_vec());
+            store.append("k-own", any, &[of("KWork")]).unwrap();
+            for _ in 0..20 {
+                let batch = vec![of("KWork"); 1000];
+                store.append("k-other", any, &batch).unwrap();
+            }
+            let three = [of("KWork"), of("KLesson"), of("KWork")];
+            store.append("k-own", any, &three).unwrap();
+            let read = |stream: &str, from, refused: &str| -> Vec<(Revision, String)> {
+                let refused = [refused];
+                let except = TypeSelection::Except(&refused);
+                let events = store.read_stream_typed(stream, from, except).unwrap();
+                events.into_iter().map(|e| (e.revision, e.type_)).collect()
+            };
+            let handed = |records: &[(Revision, &str)]| -> Vec<(Revision, String)> {
+                let owned = records.iter().map(|(r, t)| (*r, t.to_string()));
+                owned.collect()
+            };
+
+            let four = [(0, "KWork"), (1, "KWork"), (2, "KLesson"), (3, "KWork")];
+            for (stream, from, records) in [
+                ("k-own", 0, &four[..]),
+                // The other project's last record, 19,999 of its stream before it.
+                ("k-other", 19_999, &[(19_999, "KWork")]),
+            ] {
+                let before = records_the_server_read(conn);
+                for _ in 0..20 {
+                    assert_eq!(read(stream, from, "KDerived"), handed(records));
+                }
+                let passed = records_the_server_read(conn) - before;
+                assert!(
+                    passed < 20_000,
+                    "20 reads of {stream} from {from} passed over {passed} records"
+                );
+            }
+
+            for (stream, from) in [("k-own", 4), ("k-own", 100), ("k-none", 0), ("k-none", 3)] {
+                assert_eq!(read(stream, from, "KDerived"), [], "{stream} from {from}");
+            }
+
+            // A start whose stored bytes are no frame, though its envelope says they are.
+            store.append("k-damaged", any, &[of("KWork")]).unwrap();
+            let id = Uuid::new_v4().to_string();
+            let envelope = br#"{"zstd":true}"#.to_vec();
+            put_a_start(&store, "k-damaged", &id, b"{}".to_vec(), envelope);
+            store.append("k-damaged", any, &[of("KWork")]).unwrap();
+            assert_eq!(
+                read("k-damaged", 0, TYPE_SPAWN_REQUESTED),
+                handed(&[(0, "KWork"), (2, "KWork")])
+            );
+        });
     }
 
     /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read drives is filtered by
@@ -1980,6 +2044,19 @@ mod tests {
             unreachable_store().last_position("run", "RunStarted"),
             "kurrentdb: last position: ",
         );
+    }
+
+    /// A read of every type except some that the server fails names the typed read, from the
+    /// stream's start and from a later revision alike.
+    #[test]
+    fn a_read_of_every_type_except_some_reports_an_unreachable_server_as_a_typed_read() {
+        for from in [0, 3] {
+            assert_names_step(
+                &format!("the read from {from}"),
+                unreachable_store().read_stream_typed("run", from, TypeSelection::Except(&["E"])),
+                "kurrentdb: read typed: ",
+            );
+        }
     }
 
     /// What a stand-in server does with one connection made to it.
