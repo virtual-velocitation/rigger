@@ -630,7 +630,7 @@ impl RunCtx<'_> {
     /// [`STATUS_DOOR_CHECKS_START`]), its landing's start and end ([`STATUS_LANDING_START`],
     /// [`STATUS_LANDING_OVER`]), that it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), that
     /// it goes on with an answer ([`ledger::STATUS_ANSWERED`]), or that a lane's meeting settled
-    /// ([`STATUS_MEETING_SETTLED`]).
+    /// ([`STATUS_MEETING_SETTLED`]) or ended with nobody ruling ([`ledger::STATUS_SPECULATION_UNJUDGED`]).
     pub(super) fn mark(
         &self,
         unit: &str,

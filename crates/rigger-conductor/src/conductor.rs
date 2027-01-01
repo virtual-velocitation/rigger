@@ -381,7 +381,8 @@ fn review_round_start_key(unit: &str, attempt: u32) -> String {
 /// The replay key of the mark `status` that `unit` records once at `attempt`: the start of its
 /// checks ([`STATUS_CHECKS_START`], [`STATUS_DOOR_CHECKS_START`]), its landing's start and end, that
 /// it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), that it goes on at `attempt` with an answer
-/// ([`ledger::STATUS_ANSWERED`]), or that its meeting settled ([`STATUS_MEETING_SETTLED`]).
+/// ([`ledger::STATUS_ANSWERED`]), or, of a lane, that its meeting settled ([`STATUS_MEETING_SETTLED`]) or
+/// ended with nobody ruling ([`ledger::STATUS_SPECULATION_UNJUDGED`]).
 fn mark_key(unit: &str, status: &str, attempt: u32) -> String {
     format!("{unit}/{status}#{attempt}")
 }
@@ -6865,22 +6866,33 @@ impl RunCtx<'_> {
                     &[],
                 )
             };
+            // A lane whose meeting ended with nobody ruling on it loses, and the next is tried (spec
+            // 234): its builder's last change left gates red with no ask left to mend it, or git
+            // refused to commit it, and then its work is kept.
             let review = match review {
-                Ok(review) => review,
-                // Git refused to commit what the lane's builder left in its meeting (spec 234): the
-                // lane loses, its work kept, and the next is tried.
+                Ok(ReviewOutcome { red: Some(red), .. }) => {
+                    lost.gates(red.cause(), red.evidence);
+                    None
+                }
+                Ok(review) => Some(review),
                 Err(e) if self.lane_error(&st.name, attempt, &e) == LaneError::Refused => {
                     let wt = &candidates[i].wt;
                     self.lane_refused(st, candidates[i].lane, wt, &e, &mut lost);
-                    continue;
+                    None
                 }
                 Err(e) => return Err(e),
             };
-            if let Some(red) = review.red {
-                // Its builder's last change in its meeting left gates red with no ask left to mend it.
-                lost.gates(red.cause(), red.evidence);
+            let Some(review) = review else {
+                // Its review is over for the claims made in it, as a rejected lane's is.
+                let of_it = json!({"attempt": attempt});
+                self.mark(
+                    &st.name,
+                    ledger::STATUS_SPECULATION_UNJUDGED,
+                    attempt,
+                    of_it,
+                )?;
                 continue;
-            }
+            };
             // A candidate's review may name a PRIOR integrated unit as the real defect source
             // (spec 12, unit 4), independent of whether it approves this candidate: queue the
             // rollback exactly as the single-lane path does, so the reverse gear is not lost.
