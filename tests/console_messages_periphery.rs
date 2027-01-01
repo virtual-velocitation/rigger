@@ -19,8 +19,8 @@ use common::cli::{
     ORCHESTRATOR,
 };
 use common::fixtures::{
-    a_question, answering, asking_about, named, not_knowing, raising, sorted_dir_names, stamped,
-    started, NOTHING, REMARK,
+    a_question, answering, asking_about, decision, named, not_knowing, raising, sorted_dir_names,
+    stamped, started, NOTHING, REMARK,
 };
 use common::served::{body_of, http_probe};
 use rigger::conductor::STREAM;
@@ -28,6 +28,7 @@ use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::messages::{self, Act, Agent, Named, Passed, Saying};
 use rigger::run::live::Piece;
 use rigger::run::stamp::Stamp;
+use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -2449,6 +2450,48 @@ fn a_question_is_drawn_with_what_it_asks_and_leads_to_its_answers_and_its_meetin
     }
 }
 
+/// A RECORD THAT DOES NOT SAY WHOSE IT IS IS DRAWN SAYING SO, as those from before each record named its clone: a
+/// question an agent asked in no run named, and one asked and one answered by nobody named. Each reads apart from
+/// one that names them, and no row says null.
+#[test]
+fn a_question_whose_record_names_nobody_says_so() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let agents = decision(asking_about("q-1", NINE));
+    seed_on_the_run(root, agents.with_meta(META_SPAWN, "u1/implementer#0"));
+    seed_on_the_run(root, decision(asking_about("q-2", NINE)));
+    seed_on_the_run(root, decision(answering("a-2", "q-2", "wait")));
+    let of_r_1 = decision(asking_about("q-3", NINE)).with_meta(META_SPAWN, "u1/implementer#0");
+    seed_on_the_run(root, stamped(of_r_1, ["r-1", "/work/a", "host", "docs"]));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let answer = json_at(&served, MESSAGES);
+    let whose = |n: usize| ["from", "by", "agent"].map(|key| answer["messages"][n][key].clone());
+    let agent = |run: Value| json!({"run": run, "role": "implementer", "piece": "u1"});
+    let nobody = [json!("terminal"), Value::Null, Value::Null];
+    assert_eq!(
+        whose(0),
+        [json!("agent"), json!("implementer"), agent(Value::Null)]
+    );
+    assert_eq!([whose(1), whose(2)], [nobody.clone(), nobody]);
+    assert_eq!(
+        whose(3),
+        [json!("agent"), json!("implementer"), agent(json!("r-1"))]
+    );
+    let drive = r##"
+        await answered();
+        const head = function(n){ return rows()[n].kids[0].kids.slice(0, 2).map(function(k){ return k.textContent; }); };
+        const heads = [0, 1, 2, 3].map(head);
+        same([heads[0][0], heads[1][0] === heads[2][0], heads[1][0].length > 0], ["implementer", true, true], "who it is, or that nobody is named");
+        same([heads[3][1].includes("r-1"), heads[0][1] === heads[3][1]], [true, false], "a run not named reads apart");
+        same(rows().flatMap(texts).filter(function(says){ return says.includes("null"); }), [], "nothing says null");
+        "##;
+    let drive = over_the_messages(&answers_at(&served, &[""]), drive);
+    let claim = "a record that names nobody says so";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
 /// A QUESTION CHANGES ITS ROW AS IT IS STATED AGAIN, ANSWERED, ANSWERED ANEW AND HEARD IN A MEETING by another process, with
 /// no reload, and no other row is drawn anew; each answer appears at the last. Stepped back to before it was
 /// stated again, the row holds the words it was first asked in, and is open.
@@ -2513,4 +2556,50 @@ fn a_question_changes_its_row_as_others_state_and_answer_it() {
     let claim = "a question changes its row";
     let drive = over_the_messages(&opens, &drive);
     drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// A READER AT THE LAST STAYS THERE AS A ROW ABOVE IT GROWS: given a question above the last message, when it is
+/// stated again and when a meeting on its spec begins, neither of which adds a row, a reader at the last is
+/// brought back to it each time, and one further up is not moved and is told of nothing more.
+#[test]
+fn a_question_that_grows_above_the_last_message_takes_no_reader_from_it() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let docs = [(ORCHESTRATOR, "docs")];
+    emit_as(root, &docs, &asking_about("q-1", NINE));
+    say_with(root, &docs, &[], &[], "last");
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let opens = answers_at(&served, &[""]);
+    let since = || answers_at(&served, &[&after(root, "last")]);
+    let asks = &asking_about("q-1", NINE)["question"];
+    emit_as(root, &docs, &raising("q-1", "wait longer?", asks));
+    let stated_again = since();
+    let turn = SeatTurn {
+        spec: NINE,
+        hash: "00000000000000aa",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_turn(root, turn, REMARK);
+    let heard = since();
+    for is_at_the_last in [true, false] {
+        let drive = format!(
+            r##"
+            await answered();
+            for (const step of [{stated_again}, {heard}]) {{
+              const stood = JSON.stringify(texts(rowOf("q-1"))), last = rows()[1];
+              if (!{is_at_the_last}) further();
+              broughtIntoView = null; await again(step);
+              same([JSON.stringify(texts(rowOf("q-1"))) !== stood, rows()[1] === last], [true, true], "premise: the question alone is drawn anew");
+              same([broughtIntoView === ({is_at_the_last} ? last : null), told()], [true, false], "the reader is where they were");
+            }}
+            "##
+        );
+        let drive = over_the_messages(&opens, &drive);
+        let claim = format!("a question grows above a reader at the last: {is_at_the_last}");
+        drive_page("#/messages", "UTC", true, &drive, &claim);
+    }
 }
