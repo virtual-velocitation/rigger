@@ -3,10 +3,11 @@
 //! run's brief draw this one answer. `core`, like the module above it.
 
 use serde::Serialize;
+use serde_json::Value;
 
 use super::theater::{has_none_to_come, placed, DeclaredStage, Piece};
 use super::RunRead;
-use crate::blocker::{self, Kind};
+use crate::blocker;
 use crate::eventstore::Event;
 use crate::ledger::{
     Status, STATUS_ANSWERED, TYPE_SPEC_DEFECT, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
@@ -251,7 +252,7 @@ impl<'a> Walk<'a> {
             events,
             run,
             waiting,
-            blockers,
+            ..
         } = self.read;
         let id = piece.id.as_str();
         let unit = || id.to_string();
@@ -309,13 +310,15 @@ impl<'a> Walk<'a> {
                 },
             });
         };
-        let checking = |of: &blocker::Blocker| of.subject == id && of.kind == Kind::Checking;
-        if blockers.iter().any(checking) {
+        if started.first_checks {
             return None;
         }
-        let is_asked = progress::asked_since(events, id, |event| opens_an_attempt(event, id));
+        let asked_since = |marks: fn(&Event, &str) -> bool| {
+            progress::asked_since(events, id, |event| marks(event, id))
+        };
+        let sent_back = started.status == Status::Failed || started.resumed.is_some();
         match started.status {
-            _ if !is_asked && (started.status == Status::Failed || started.resumed.is_some()) => {
+            _ if sent_back && !asked_since(sends_back) => {
                 let goes_back = !has_none_to_come(started) && !self.re_plans(place);
                 goes_back.then(|| Entry::GoesBack {
                     unit: unit(),
@@ -326,7 +329,9 @@ impl<'a> Walk<'a> {
                 unit: unit(),
                 attempt,
             }),
-            Status::Pending | Status::Grounding | Status::Red | Status::Green if !is_asked => {
+            Status::Pending | Status::Grounding | Status::Red | Status::Green
+                if !asked_since(|event, id| sends_back(event, id) || answers(event, id)) =>
+            {
                 Some(Entry::ReadyToBuild { unit: unit() })
             }
             _ => None,
@@ -367,19 +372,20 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// Whether `event` puts `unit` at an attempt no agent was asked for yet: its failure, its resume by
-/// hand, or the mark it goes on by with an answer.
-fn opens_an_attempt(event: &Event, unit: &str) -> bool {
-    let said = || event.decode::<serde_json::Value>().unwrap_or_default();
+/// Whether `event` sends `unit` back to build: its failure or its resume by hand.
+fn sends_back(event: &Event, unit: &str) -> bool {
+    let names = |key: &str| (event.decode::<Value>()).is_some_and(|said| said[key] == unit);
     match event.type_.as_str() {
-        TYPE_UNIT_FAILED => said()["id"] == unit,
-        TYPE_UNIT_RESUMED => said()["unit"] == unit,
-        TYPE_UNIT_STATUS => {
-            let said = said();
-            said["id"] == unit && said["status"] == STATUS_ANSWERED
-        }
+        TYPE_UNIT_FAILED => names("id"),
+        TYPE_UNIT_RESUMED => names("unit"),
         _ => false,
     }
+}
+
+/// Whether `event` is the mark `unit` goes on by with an answer.
+fn answers(event: &Event, unit: &str) -> bool {
+    let is_it = |said: Value| said["id"] == unit && said["status"] == STATUS_ANSWERED;
+    event.type_ == TYPE_UNIT_STATUS && event.decode().is_some_and(is_it)
 }
 
 #[cfg(test)]

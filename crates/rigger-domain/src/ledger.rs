@@ -92,7 +92,8 @@ pub struct Unit {
     /// answer set it going since. A later start may have.
     pub ended_unmerged: bool,
     /// Whether this unit, a check-in, is in the checks it starts with, before its writer
-    /// ([`STATUS_FIRST_CHECKS_START`]). A [`Status`] recorded since ends them as their own end does.
+    /// ([`STATUS_FIRST_CHECKS_START`]). A [`Status`] recorded since ends them as their own end does,
+    /// and so does its failure, its hand-back or the answer it goes on with.
     pub first_checks: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
@@ -1188,6 +1189,7 @@ impl RunState {
                     u.first_checks = false;
                 } else if p.status == STATUS_ANSWERED {
                     u.status = Status::Grounding;
+                    u.first_checks = false;
                     u.at_attempt = p.attempt;
                     u.free_attempt = Some(p.attempt);
                     u.ended_unmerged = false;
@@ -1200,6 +1202,7 @@ impl RunState {
                 let p: UnitFailed = serde_json::from_slice(&e.data)?;
                 let u = self.unit(&p.id);
                 u.status = Status::Failed;
+                u.first_checks = false;
                 u.attempts = p.attempts;
                 u.at_attempt = p.next_attempt();
                 u.cause = p.cause;
@@ -1215,6 +1218,7 @@ impl RunState {
                 let p: UnitEscalated = serde_json::from_slice(&e.data)?;
                 let u = self.unit(&p.id);
                 u.status = Status::Escalated;
+                u.first_checks = false;
                 u.escalation_reason = p.reason;
                 u.keep(p.kept);
                 // Spec 88, criterion 3: a fresh escalation retires any earlier grant's
