@@ -1055,6 +1055,12 @@ impl SpawnResult {
         self.is_adjudicator() && !self.is_error() && has_verdict_line(&self.output)
     }
 
+    /// Whether this is a RULING: a verdict its adjudicator gave ([`Self::gives_a_verdict`]) that blames no
+    /// infrastructure ([`rejects_for_infra`]), which would have judged nothing.
+    pub fn gives_a_ruling(&self) -> bool {
+        self.gives_a_verdict() && !rejects_for_infra(&self.output)
+    }
+
     /// Parse this ADJUDICATOR result's grown verdict line (spec 11) into its
     /// [`Adjudication`] through [`Adjudication::parse`]. Returns `None` when this is not an
     /// adjudicator result, or the output carries no verdict line - the caller then disposes /
