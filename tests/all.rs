@@ -81,6 +81,7 @@ mod console_map_legend_wire_shape_periphery;
 mod console_memory_periphery;
 mod console_messages_periphery;
 mod console_needs_you_periphery;
+mod console_next_periphery;
 mod console_owed_list_periphery;
 mod console_palette_periphery;
 mod console_part_periphery;
