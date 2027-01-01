@@ -83,10 +83,11 @@ use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
+use rigger_domain::messages::{self, Closed, Page, Sought};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::review::{standing_in, Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -145,6 +146,9 @@ const GROUPS_ROUTE: &str = "/api/console/groups";
 
 /// The route that answers the specs' meetings ([`RoomView`]).
 const ROOM_ROUTE: &str = "/api/console/room";
+
+/// The route that answers the project's messages a page at a time (spec 321), in no saved copy.
+const MESSAGES_ROUTE: &str = "/api/console/messages";
 
 /// The route that says whether the dash can read its project's record ([`Response::liveness`]).
 const LIVENESS_ROUTE: &str = "/liveness";
@@ -1911,6 +1915,72 @@ impl From<Entry> for EntryView {
             of: entry.of,
         }
     }
+}
+
+/// The `/api/console/messages` body (spec 321): a page of the project's messages, oldest first, beside how
+/// many there are, how many stand before the first answered and how many after the last ([`Page`]).
+#[derive(Debug, Serialize)]
+pub struct MessagesView {
+    pub held: usize,
+    pub older: usize,
+    pub newer: usize,
+    /// The id asked for, where no message has it.
+    pub missing: Option<String>,
+    pub messages: Vec<MessageView>,
+    /// Of a page asked for after a place, each message at or before it that a record after it changed, as it
+    /// now reads.
+    pub changed: Vec<MessageView>,
+}
+
+/// One message as `rigger say --read --json` gives it ([`messages::view`]), `place` its place on the record,
+/// whose words it holds, what closed it where it is an ask that is open no more, and each spec in whose
+/// meeting it stands.
+#[derive(Debug, Serialize)]
+pub struct MessageView {
+    pub place: Position,
+    pub from: messages::Sender,
+    pub closed: Option<Closed>,
+    pub meetings: Vec<String>,
+    #[serde(flatten)]
+    pub message: serde_json::Value,
+}
+
+impl MessagesView {
+    /// The page `read`, each message with the specs of those of `meetings` it stands in ([`standing_in`]).
+    pub fn of(read: Page, meetings: &[MeetingShown]) -> Self {
+        let standing = standing_in(meetings);
+        let view = |row: messages::Row| {
+            let specs = standing.get(&*row.message.id).into_iter().flatten();
+            MessageView {
+                place: row.place,
+                from: row.message.sender(),
+                closed: row.closed,
+                meetings: specs.map(|spec| spec.to_string()).collect(),
+                message: messages::view(row.message),
+            }
+        };
+        MessagesView {
+            held: read.held,
+            older: read.older,
+            newer: read.newer,
+            missing: read.missing,
+            messages: read.rows.into_iter().map(view).collect(),
+            changed: read.changed.into_iter().map(view).collect(),
+        }
+    }
+}
+
+/// What the query of `target` asks of the messages: which page, by the first of `id`, `after` and `before` it
+/// gives, the newest where it gives none, and the place on the log the record is read as of; or why a place
+/// it gives is none.
+fn messages_asked(target: &str) -> Result<(Sought, Option<Position>), String> {
+    let id = query_param(target, "id").map(percent_decode);
+    let after = place_param(target, "after")?;
+    let before = place_param(target, "before")?;
+    let sought = (id.map(Sought::EndingWith))
+        .or(after.map(Sought::After))
+        .or(before.map(Sought::Before));
+    Ok((sought.unwrap_or(Sought::Newest), place_param(target, "at")?))
 }
 
 /// What a request asks of the memory's list (spec 304).
@@ -4906,6 +4976,12 @@ fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+/// The place on the log that query parameter `key` of `target` gives, or why what it gives is none.
+fn place_param(target: &str, key: &str) -> Result<Option<Position>, String> {
+    let place = query_param(target, key).map(str::parse).transpose();
+    place.map_err(|_| format!("dash: `{key}` names a place on the log by its number"))
+}
+
 /// Parse the method and target out of an HTTP request line (`GET /path HTTP/1.1`).
 /// Returns `None` for a malformed line, which the server answers with `400`.
 fn parse_request_line(line: &str) -> Option<(String, String)> {
@@ -5077,6 +5153,8 @@ fn report_error(
 /// none can be told, consulted ONLY on that last request. `room_provider` reads every spec's meeting on
 /// that project's record (spec 236), open at the spec it is handed, where one is, and as they stood at the
 /// place on the log it is handed, where one is, consulted ONLY on a `/api/console/room` request.
+/// `messages_provider` reads the page it is handed of that project's messages (spec 321), as they stood at
+/// the place on the log it is handed, where one is, consulted ONLY on a `/api/console/messages` request.
 ///
 /// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
@@ -5092,7 +5170,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, V, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -5109,6 +5187,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, V, I, C, B>(
     memory_provider: E,
     places_provider: A,
     room_provider: N,
+    messages_provider: J,
     record_provider: V,
     configured_max_retries: u32,
     run_branch: B,
@@ -5131,6 +5210,7 @@ where
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
     V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -5169,6 +5249,7 @@ where
             &memory_provider,
             &places_provider,
             &room_provider,
+            &messages_provider,
             configured_max_retries,
             &run_branch,
             base,
@@ -5329,12 +5410,13 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
 /// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
-/// `memory_provider` and `places_provider` alone, `/api/console/room` from `room_provider` alone, and
+/// `memory_provider` and `places_provider` alone, `/api/console/room` from `room_provider` alone,
+/// `/api/console/messages` from `messages_provider` alone, and
 /// `/api/console/groups` from `graph_provider` alone,
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
-/// its code, its memory, the records of one part, the records of one id, its specs' meetings, and its
-/// code as groups,
+/// its code, its memory, the records of one part, the records of one id, its specs' meetings, its
+/// messages, and its code as groups,
 /// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
 /// [`serve_on`] names. `/liveness` never comes here: [`take_conn`] answers it.
 ///
@@ -5343,7 +5425,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -5360,6 +5442,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, I, C, B>(
     memory_provider: &Arc<E>,
     places_provider: &Arc<A>,
     room_provider: &N,
+    messages_provider: &J,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -5381,6 +5464,7 @@ where
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5542,11 +5626,14 @@ where
                 Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
             } else if method == "GET" && path == ROOM_ROUTE {
                 let spec = query_param(&target, "spec").map(percent_decode);
-                match query_param(&target, "at").map(str::parse).transpose() {
+                match place_param(&target, "at") {
                     Ok(at) => Response::listed(room_provider(spec.as_deref(), at)),
-                    Err(_) => {
-                        Response::text(400, "dash: `at` names a place on the log by its number")
-                    }
+                    Err(why) => Response::text(400, &why),
+                }
+            } else if method == "GET" && path == MESSAGES_ROUTE {
+                match messages_asked(&target) {
+                    Ok((sought, at)) => Response::listed(messages_provider(&sought, at)),
+                    Err(why) => Response::text(400, &why),
                 }
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
@@ -6571,6 +6658,7 @@ mod tests {
                 memory_unread,
                 places_unread,
                 room_unread,
+                messages_unread,
                 record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -10612,6 +10700,36 @@ mod tests {
         assert_eq!(query_param("/api/events", "since"), None);
     }
 
+    /// WHAT A REQUEST ASKS OF THE MESSAGES (spec 321): the page its one parameter names, the newest with none,
+    /// and of several the first of an id, a place to read after and one to read before; beside any of them the
+    /// place the record is read as of. A place that is no number is refused whichever page is answered,
+    /// naming its parameter.
+    #[test]
+    fn a_request_for_the_messages_names_a_page_and_a_moment() {
+        let ending = |id: &str| Sought::EndingWith(id.to_string());
+        let refused = |key: &str| {
+            Err(format!(
+                "dash: `{key}` names a place on the log by its number"
+            ))
+        };
+        for (query, asks) in [
+            ("", Ok((Sought::Newest, None))),
+            ("?at=0", Ok((Sought::Newest, Some(0)))),
+            ("?before=7", Ok((Sought::Before(7), None))),
+            ("?after=7&at=9", Ok((Sought::After(7), Some(9)))),
+            ("?id=message-%41", Ok((ending("message-A"), None))),
+            ("?before=1&after=2", Ok((Sought::After(2), None))),
+            ("?before=1&after=2&id=m&at=3", Ok((ending("m"), Some(3)))),
+            ("?before=", refused("before")),
+            ("?after=1.5", refused("after")),
+            ("?at=-1", refused("at")),
+            ("?id=m&before=x", refused("before")),
+        ] {
+            let target = format!("{MESSAGES_ROUTE}{query}");
+            assert_eq!(messages_asked(&target), asks, "{query}");
+        }
+    }
+
     /// The whole HTTP stack, end to end, against a REAL seeded sqlite store: seed a run,
     /// bind the hand-rolled server on an ephemeral loopback port, drive a real GET over a
     /// TCP socket, and assert the projected JSON comes back. Exercises [`handle_conn`], the
@@ -10685,6 +10803,7 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -10766,6 +10885,11 @@ mod tests {
     /// A provider of the specs' meetings that no request but the room's may consult.
     fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
         panic!("only the room's request reads the meetings")
+    }
+
+    // A provider of the project's messages that no request but the messages' may consult.
+    fn messages_unread(_: &Sought, _: Option<Position>) -> Result<MessagesView, String> {
+        panic!("only the messages' request reads the messages")
     }
 
     /// A provider of whether the record can be read that no request but the liveness's may consult.
@@ -11176,6 +11300,7 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11277,6 +11402,7 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11365,6 +11491,7 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11501,6 +11628,7 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11608,6 +11736,7 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11709,6 +11838,7 @@ mod tests {
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
                 &room_unread,
+                &messages_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11808,6 +11938,7 @@ mod tests {
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
                     &room_unread,
+                    &messages_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11956,6 +12087,7 @@ mod tests {
                         &Arc::new(memory_unread),
                         &Arc::new(places_unread),
                         &room_unread,
+                        &messages_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12040,6 +12172,7 @@ mod tests {
             &Arc::new(memory_unread),
             &Arc::new(places_unread),
             &room_unread,
+            &messages_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

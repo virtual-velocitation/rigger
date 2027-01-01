@@ -1746,6 +1746,20 @@ impl MeetingShown {
     }
 }
 
+/// THE MEETINGS EACH MESSAGE STANDS IN (spec 321): each message `meetings` show, by its id, with the spec of
+/// every one that shows it, in their order.
+pub fn standing_in(meetings: &[MeetingShown]) -> BTreeMap<&str, Vec<&str>> {
+    let mut standing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for meeting in meetings {
+        for entry in &meeting.entries {
+            if let EntryOf::Message { id, .. } = &entry.of {
+                standing.entry(id).or_default().push(meeting.spec());
+            }
+        }
+    }
+    standing
+}
+
 /// Whether `event`, a request or a result of the critique's stream, is of a seat's turn.
 fn is_of_a_turn(event: &Event) -> bool {
     record_id_of(&event.data).is_some_and(|id| seat_of(&id).is_some())
@@ -4836,6 +4850,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// THE MEETINGS A MESSAGE STANDS IN (spec 321), in the order of their specs: both where it is about the
+    /// specs of two, one where it is about one, none where it was sent before its meeting began or is no
+    /// orchestrator's own; and as of an earlier place, none sent after it.
+    #[test]
+    fn a_message_stands_in_each_meeting_that_shows_it() {
+        let root = Path::new("/work/repo");
+        let begun = |hash, spec| starting(&turn_spawn_id(hash, "critic", 0), spec, &["critic"]);
+        let agent = Agent {
+            spawn: "u1/implementer#0".to_string(),
+            run: "r-1".to_string(),
+            piece: None,
+        };
+        let says = |agent, about: &[&str]| said_by(agent, Act::Tells, None, about, "words");
+        let (seven, eight) = ("specs/7-x.md", "specs/8-y.md");
+        let events = vec![
+            begun(HASH, eight),
+            says(None, &["spec:7", "spec:8"]),
+            begun(OTHER_TEXT, seven),
+            says(None, &["spec:7", "spec:8"]),
+            says(None, &["spec:7"]),
+            says(None, &["spec:9"]),
+            says(Some(&agent), &["spec:7"]),
+        ];
+        let ids: Vec<Option<String>> = (events.iter())
+            .map(|event| messages::message(event).map(|message| message.id))
+            .collect();
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let mut meetings = Meetings::default();
+        let now = meetings.read(&log, &log, root).unwrap();
+        let expected = |rows: &[(usize, &[&'static str])]| -> Vec<(String, Vec<String>)> {
+            let rows = rows.iter().map(|(place, specs)| {
+                let specs = specs.iter().map(|spec| spec.to_string()).collect();
+                (ids[place - 1].clone().unwrap(), specs)
+            });
+            rows.collect::<BTreeMap<_, _>>().into_iter().collect()
+        };
+        let standing = |meetings: &[MeetingShown]| -> Vec<(String, Vec<String>)> {
+            let standing = standing_in(meetings).into_iter();
+            let owned = |specs: Vec<&str>| specs.into_iter().map(str::to_string).collect();
+            standing
+                .map(|(id, specs)| (id.to_string(), owned(specs)))
+                .collect()
+        };
+        let both = &[seven, eight];
+        assert_eq!(
+            standing(now),
+            expected(&[(2, &[eight]), (4, both), (5, &[seven])])
+        );
+        assert_eq!(
+            standing(&meetings.at(4)),
+            expected(&[(2, &[eight]), (4, both)])
+        );
+        assert_eq!(standing(&meetings.at(3)), expected(&[(2, &[eight])]));
     }
 
     /// A READ THAT FAILS, at whichever of its calls, loses nothing: what was shown is kept, and the next asking

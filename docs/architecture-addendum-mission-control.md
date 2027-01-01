@@ -433,6 +433,22 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                asking. Asked for while the Conference room is
                                                shown, again 3 seconds after each answer, and at
                                                a moment once
+   GET /api/console/messages            --->  what the agents and orchestrators of the dash's own
+       ?before=&after=&id=&at=                project said to each other, in whichever clone: a page
+                                               of at most 200 messages, the newest or, by a place on
+                                               the log, those before it or after it, or those up to
+                                               the message of an `id`, the oldest first, with how
+                                               many there are, how many are older than the page and
+                                               how many newer. Each is given as
+                                               `rigger say --read --json` gives it, with its place,
+                                               whose words it holds, what closed it where it is an
+                                               ask that is open no more, and each spec in whose
+                                               meeting it stands; beside a page after a place, each
+                                               ask at or before it that was closed since; or why
+                                               they could not be read. With `at`, a place on the
+                                               log, all of it is as it stood there. The dash keeps
+                                               what it read, and an asking reads what was recorded
+                                               since. No log is made by the asking
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,

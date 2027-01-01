@@ -1109,6 +1109,12 @@ record was put back to an earlier copy and the group is read from its start. Wha
 is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
 clone that changes its record or whose record is put back is given none twice.
 
+The dash answers every message on the record a page at a time (`GET /api/console/messages`), from
+what it holds between one asking and the next (`message_store::HeldMessages`): each asking reads what
+was recorded since the last. `messages::Conversation` picks the page and says what closed each ask, from
+`obligations::Ledger`, the fold `obligations::open` answers from, and `review::standing_in` names the
+specs in whose meetings a message stands.
+
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:

@@ -732,8 +732,8 @@ pub struct Candidate {
 
 /// The decision a `DecisionMade`'s `supersedes` names: `None` for an empty one, as an absent
 /// `supersedes` reads, so it never names a decision whose id is empty. The one rule both folds of
-/// the record read: the graph's `SUPERSEDES` edge and the open fold of what is owed
-/// ([`crate::obligations::open`]).
+/// the record read: the graph's `SUPERSEDES` edge and the fold of what is owed
+/// ([`crate::obligations::Ledger`]).
 pub fn superseded(supersedes: &str) -> Option<&str> {
     (!supersedes.is_empty()).then_some(supersedes)
 }

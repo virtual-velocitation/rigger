@@ -5,11 +5,17 @@
 //! (spec 227), an agent's says the run it is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet and marks them given. What a
 //! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
-//! the last one read and those sent since ([`EventStore::read_group`]), never the record.
+//! the last one read and those sent since ([`EventStore::read_group`]), never the record; and a page of
+//! them all asked for again and again costs what was recorded since the last asking ([`HeldMessages`],
+//! spec 321).
 
 use std::collections::{BTreeMap, HashSet};
 
-use rigger_domain::messages::{message, note, sent, Act, Agent, Message, Named, Saying, GROUP};
+use rigger_domain::contextgraph::TYPE_DECISION_MADE;
+use rigger_domain::messages::{
+    bears_on_a_message, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
+    GROUP,
+};
 use rigger_domain::run::live::{meetings, piece_of, Piece};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
@@ -20,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::eventstore::{
-    Direction, Error, Event, EventStore, ExpectedRevision, Position, Revision, NO_STREAM,
+    Direction, Error, Event, EventStore, ExpectedRevision, Kept, Position, Revision, NO_STREAM,
 };
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
@@ -154,6 +160,41 @@ pub fn tell_of_meetings(store: &dyn EventStore, list_files: &[String]) -> Result
 fn messages(store: &dyn EventStore) -> Result<Vec<Message>, Error> {
     let group = store.read_group(STREAM, GROUP, 0)?;
     Ok(group.iter().filter_map(message).collect())
+}
+
+/// THE MESSAGES A PAGE ASKED FOR AGAIN AND AGAIN IS ANSWERED FROM (spec 321): what was read of them on the
+/// project's record, kept between one asking and the next.
+pub struct HeldMessages {
+    /// Every decision that is a message or may close an ask ([`bears_on_a_message`]).
+    decisions: Kept,
+    /// How many of them `read` holds.
+    read_from: usize,
+    read: Conversation,
+}
+
+impl Default for HeldMessages {
+    /// None read yet.
+    fn default() -> Self {
+        HeldMessages {
+            decisions: Kept::new(STREAM, &[TYPE_DECISION_MADE], bears_on_a_message),
+            read_from: 0,
+            read: Conversation::default(),
+        }
+    }
+}
+
+impl HeldMessages {
+    /// Every message on the record of `store` as it stands now. Only what was recorded since the last asking is
+    /// read, and no event where nothing was. One that
+    /// fails leaves what was held, and the next reads what it missed.
+    pub fn read(&mut self, store: &dyn EventStore) -> Result<&Conversation, Error> {
+        self.decisions.read(store)?;
+        let events = self.decisions.events();
+        let since = events[self.read_from..].iter();
+        since.for_each(|event| self.read.read(event));
+        self.read_from = events.len();
+        Ok(&self.read)
+    }
 }
 
 /// Each pair of pieces a message on the record says meet.
@@ -363,7 +404,7 @@ mod tests {
     use crate::listening_store::{listen, stop};
     use crate::test_support::{CountedRead, ReadCountingStore};
     use rigger_domain::labels::{Label, Listens};
-    use rigger_domain::messages::Passed;
+    use rigger_domain::messages::{Passed, Sought};
     use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
@@ -453,6 +494,75 @@ mod tests {
             ["/work/a", "/work/b", "/work/c", "/work/s"]
         );
         assert_eq!(costs("third"), 1 + 1);
+    }
+
+    /// ASKED AGAIN AND AGAIN FOR ALL THE MESSAGES (spec 321), each asking looks up the newest decision and reads
+    /// what was recorded since the last, an ask's closing by a decision included, and no event where nothing
+    /// was. One that fails, at the look or at the read, loses nothing: what it missed is in the next.
+    #[test]
+    fn each_asking_for_the_messages_reads_what_was_recorded_since_and_a_failed_one_loses_nothing() {
+        let backend = memory();
+        let mut held = HeldMessages::default();
+        let decide = |supersedes: &str| {
+            let data = json!({"id": "d-1", "summary": "s", "supersedes": supersedes});
+            let decision = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
+            let store = of(&backend, "b");
+            store
+                .append(STREAM, ExpectedRevision::Any, &[decision])
+                .unwrap();
+        };
+        let told = |read: &Conversation| -> Vec<(String, Option<String>)> {
+            let rows = read.page(&Sought::Newest, None).rows.into_iter();
+            rows.map(|row| (row.message.text.clone(), row.closed.map(|closed| closed.id)))
+                .collect()
+        };
+        let mut asked = |answered: usize| {
+            let store = ReadCountingStore::new(&backend).capped(answered);
+            let read = held.read(&of(&store, "a")).map(told).ok();
+            let materialized = |read: &CountedRead| match read {
+                CountedRead::Typed { materialized, .. } => Some(*materialized),
+                _ => None,
+            };
+            (
+                read,
+                store
+                    .reads()
+                    .iter()
+                    .filter_map(materialized)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let row = |text: &str, closed: Option<&str>| (text.to_string(), closed.map(String::from));
+        assert_eq!(asked(2), (Some(vec![]), vec![]), "an empty record");
+        say(&of(&backend, "a"), "first").unwrap();
+        records(&backend, "b");
+        let about = BTreeSet::new();
+        let Said::Sent(ask) = say_to(&of(&backend, "a"), "may I?", about, Act::Asks).unwrap()
+        else {
+            panic!("an ask is sent");
+        };
+        let open = vec![row("first", None), row("may I?", None)];
+        assert_eq!(asked(2), (Some(open.clone()), vec![2]), "what is there");
+        assert_eq!(asked(2), (Some(open.clone()), vec![]), "nothing since");
+        records(&backend, "b");
+        assert_eq!(asked(2), (Some(open), vec![]), "nothing of a message since");
+
+        decide(&ask);
+        assert_eq!(asked(0), (None, vec![]), "the look fails");
+        assert_eq!(asked(1), (None, vec![0]), "the read fails");
+        let closed = vec![row("first", None), row("may I?", Some("d-1"))];
+        assert_eq!(
+            asked(2),
+            (Some(closed.clone()), vec![1]),
+            "the next reads it"
+        );
+        decide("d-0");
+        assert_eq!(
+            asked(2),
+            (Some(closed.clone()), vec![1]),
+            "one that bears on none"
+        );
+        assert_eq!(asked(2), (Some(closed), vec![]), "and is not read again");
     }
 
     /// A clone that records first while a message is being sent is among those it is for, and its record
