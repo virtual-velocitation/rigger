@@ -3473,6 +3473,9 @@ fn format_stats(m: &Metrics) -> Vec<String> {
     lines
 }
 
+/// The spawn timing line of a run with no recorded spawn request.
+const NO_RECORDED_SPAWNS_LINE: &str = "  spawn timing       (no recorded spawns)";
+
 /// Render the spec-61 SPAWN TIMING panel: per-agent (spawn-role) wall-clock duration
 /// aggregates - count, total, and mean - derived from pairing each recorded spawn request
 /// with its result by `(run, spawn id)`, plus how many recorded requests were
@@ -3481,7 +3484,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
 /// every aggregate above and reported here as its own count.
 fn append_spawn_timing(lines: &mut Vec<String>, m: &Metrics) {
     if m.spawn_timing.is_empty() && m.unpaired_spawns == 0 {
-        lines.push("  spawn timing       (no recorded spawns)".to_string());
+        lines.push(NO_RECORDED_SPAWNS_LINE.to_string());
         return;
     }
     lines.push("  spawn timing per agent (mean / count / total):".to_string());
