@@ -5907,7 +5907,9 @@ mod tests {
 
     /// THE MEETINGS A MESSAGE STANDS IN (spec 321), in the order of their specs: both where it is about the
     /// specs of two, one where it is about one, none where it was sent before its meeting began or is no
-    /// orchestrator's own; and as of an earlier place, none sent after it.
+    /// orchestrator's own; and as of an earlier place, none sent after it. A word of the owner's that answers a
+    /// question stands where that answer is told, one that answers nothing in none, and nor does an answer that is
+    /// no message.
     #[test]
     fn a_message_stands_in_each_meeting_that_shows_it() {
         let root = Path::new("/work/repo");
@@ -5927,10 +5929,12 @@ mod tests {
             says(None, &["spec:7"]),
             says(None, &["spec:9"]),
             says(Some(&agent), &["spec:7"]),
+            ruled(asking_about("q-1", seven)),
+            said_by(None, passes(Some("q-1")), None, &[], "go on"),
+            said_by(None, passes(None), None, &[], "hi"),
+            ruled(answering("a-1", "q-1", "stop")),
         ];
-        let ids: Vec<Option<String>> = (events.iter())
-            .map(|event| messages::message(event).map(|message| message.id))
-            .collect();
+        let ids: Vec<Option<String>> = events.iter().map(crate::run::graph_node_id).collect();
         let log = HandBuiltLog::new(crate::run::STREAM, events);
         let mut meetings = Meetings::default();
         meetings.read(&log, &log, root).unwrap();
@@ -5944,7 +5948,13 @@ mod tests {
             rows.collect()
         };
         let both = &[seven, eight];
-        let now = expected(&[(2, &[eight]), (4, both), (5, &[seven])]);
+        let now = expected(&[
+            (2, &[eight]),
+            (4, both),
+            (5, &[seven]),
+            (8, &[seven]),
+            (9, &[seven]),
+        ]);
         assert_eq!(meetings.standing_at(Position::MAX), now);
         let by_four = expected(&[(2, &[eight]), (4, both)]);
         assert_eq!(meetings.standing_at(4), by_four);
