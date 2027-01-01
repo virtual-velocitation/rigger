@@ -1258,8 +1258,10 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
 /// that move's cost.
 const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
      an item whose last run is done and landed, with its clean, unheld tree and any file git \
-     ignores in it, and names each item it keeps and why. The run has landed where git shows the \
-     item's work on the base it recorded, or where you recorded its landing by hand and the item \
+     ignores in it, and names each item it keeps and why. The run has landed where the base it \
+     recorded has the item's tip in its history; where a commit of that base made after the tip is \
+     the item, as git's own merge gives it, and the base holds nothing the item took back, whatever \
+     else it did to the item's lines since; or where you recorded the landing by hand and the item \
      gained no commit since. It also judges each `rigger-item-` \
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
