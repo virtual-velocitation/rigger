@@ -1593,12 +1593,8 @@ fn catch_up_to_head(
                 recorded_by_the_calls += recorded;
                 continue;
             }
-            CatchUp::AtHead => Ok((recorded_by_the_calls > 0).then(|| {
-                format!(
-                    "caught graph.db up with the event log: folded {recorded_by_the_calls} \
-                     event(s) it missed"
-                )
-            })),
+            CatchUp::AtHead => Ok((recorded_by_the_calls > 0)
+                .then(|| operator_lines::caught_up_line(recorded_by_the_calls))),
             CatchUp::Inert(_) => Ok(None),
             CatchUp::Skipped { at } => Ok(Some(operator_lines::catch_up_skipped_line(at))),
             CatchUp::Failed { at, error } => Err(operator_lines::catch_up_failed_line(at, error)),
