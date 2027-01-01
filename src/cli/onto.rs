@@ -18,21 +18,12 @@ use std::fmt::Display;
 use super::*;
 use rigger::eventstore::{endpoint_label, utc};
 use rigger::message_store;
+use rigger::operator_lines::{moved_away, ONTO_USAGE};
 use rigger::record_move::{finish, record_of, Unmoved};
 use rigger_store::format::{publish, Durability};
 
-/// The flag that asks for the move, and how it is given.
+/// The flag that asks for the move.
 pub(super) const ONTO: &str = "--onto";
-pub(super) const ONTO_USAGE: &str = "rigger reset --onto <connection string>";
-
-/// What every command that meets the file of a record that moved onto `server` says of it: the refusal of
-/// an append there ([`Store::moved_onto`]), and what a command says that refuses or answers before it.
-fn moved_away(server: &str) -> String {
-    format!(
-        "this local record has moved onto {server} and takes no more records: run `{ONTO_USAGE}` in \
-         this clone, naming that server, to record there"
-    )
-}
 
 /// What makes a project's record one a server can hold for every clone.
 const SETUP_FIRST: &str =

@@ -3753,7 +3753,7 @@ enum GateEnd {
 /// branch and the main checkout hold two texts of it, then start the run again, which begins a new
 /// run since a stopped run is never adopted by spec). The one home of the text: the stop's records,
 /// the step's halt and every needs-you surface read it from the stop's escalation.
-fn spec_defect_halt(spec: &str, run_branch: Option<&str>, upheld: &[String]) -> String {
+pub fn spec_defect_halt(spec: &str, run_branch: Option<&str>, upheld: &[String]) -> String {
     let spec = if spec.is_empty() { "the spec" } else { spec };
     let upheld = if upheld.is_empty() {
         "none upheld".to_string()

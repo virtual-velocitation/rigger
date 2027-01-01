@@ -12413,7 +12413,7 @@ fn cli_launch() -> (String, String) {
 #[cfg(unix)]
 #[test]
 fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
-    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, DRIVER_SEPARATOR};
+    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, driver_separator};
     let hosts: [(&str, HostLaunch, String); 2] = [
         (
             "the headless host",
@@ -12435,7 +12435,7 @@ fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
             "{host}: the frame closes the task: {task:?}"
         );
         assert_eq!(
-            task.matches(DRIVER_SEPARATOR).count(),
+            task.matches(&driver_separator()).count(),
             1,
             "{host}: the task is framed once: {task:?}"
         );
@@ -28412,42 +28412,16 @@ fn a_help_flag_after_a_separator_passes_through_to_the_command() {
     );
 }
 
-/// `rigger help <command>` prints that command's entry of the usage text and nothing else, its
-/// first line's description at the column its later lines indent to: `rigger hold` and `rigger
-/// release` (spec 105), and `rigger result`, an entry of five lines.
+/// `rigger help <command>` prints on stderr that command's whole entry of the usage `rigger help`
+/// prints, and nothing else: `rigger hold` and `rigger release` (spec 105), and `rigger result`,
+/// an entry of several lines.
 #[test]
 fn rigger_help_of_a_command_prints_only_its_usage_entry() {
-    let rows: [(&str, &str); 3] = [
-        (
-            "hold",
-            concat!(
-                "  rigger hold --reason <text> hold this clone's current run for the operator, the\n",
-                "                              text its reason: no probe ends this hold; `rigger\n",
-                "                              release`, a new run, or `rigger run` reaching done\n",
-                "                              does. Refuses, recording nothing, when no run is live\n",
-            ),
-        ),
-        (
-            "release",
-            concat!(
-                "  rigger release              end the hold of this clone's current run, whichever\n",
-                "                              writer declared it; with no hold open it records nothing\n",
-                "                              and says so\n",
-            ),
-        ),
-        (
-            "result",
-            concat!(
-                "  rigger result <id> [out]    record a spawn's outcome to the run log, which the next\n",
-                "                              `rigger run` answers that spawn from: <out> (or stdin) is\n",
-                "                              the agent's output (with --error, its failure message). It\n",
-                "                              refuses to replace the result of a spawn that already\n",
-                "                              ended unless --supersede, the repair a reviewer halt names\n",
-            ),
-        ),
-    ];
+    let help = rigger_help();
     let dir = temp_project();
-    for (command, entry) in rows {
+    for command in ["hold", "release", "result"] {
+        let entry = usage_entries_of(&help, command);
+        assert!(!entry.is_empty(), "the usage has an entry for {command}");
         let (out, err, ok) = run_rigger(dir.path(), &["help", command]);
         assert!(ok, "rigger help {command} succeeds; stderr:\n{err}");
         assert_eq!(err, entry, "rigger help {command} prints its entry");

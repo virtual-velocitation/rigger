@@ -3,8 +3,7 @@
 
 /// The reason the live-writer probe names while a `rigger run` holds
 /// `.rigger/step.lock`.
-pub const STEP_LOCK_REASON: &str =
-    "a `rigger run` is running right now (it holds .rigger/step.lock)";
+pub const STEP_LOCK_REASON: &str = rigger::operator_lines::STEP_LOCK_REASON;
 
 /// What a command refuses the store at `store` with when its owning root has no UTF-8 path, so the
 /// scratch root the live-writer probe reads its spawns' markers under resolves to nothing - naming

@@ -46,6 +46,7 @@ mod questions;
 mod readers_source;
 mod resolver_tree;
 mod rust_definition_sources;
+mod rust_set;
 mod scratch;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod shown;
@@ -85,6 +86,7 @@ pub use questions::*;
 pub use readers_source::*;
 pub use resolver_tree::*;
 pub use rust_definition_sources::*;
+pub use rust_set::*;
 pub use scratch::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use shown::*;
@@ -95,6 +97,8 @@ pub use text_scan::*;
 mod build_cache_guard;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod canary;
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod catch_up_lines;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod conductor;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -116,6 +120,8 @@ mod passed_over;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod plan_critique;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod progress_frames;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod sqlite;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod store;
@@ -125,6 +131,8 @@ mod write_lock;
 pub use build_cache_guard::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use canary::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use catch_up_lines::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use conductor::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -145,6 +153,8 @@ pub use ledger::*;
 pub use passed_over::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use plan_critique::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use progress_frames::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use sqlite::*;
 #[cfg(any(feature = "store", not(feature = "core")))]

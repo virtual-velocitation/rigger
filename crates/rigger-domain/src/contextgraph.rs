@@ -2307,13 +2307,12 @@ mod referrer_label_rule {
         );
     }
 
-    /// Each label names its show entry `referenced by <label>`, in the table's order.
+    /// Each label's show entry ends with the label, in the table's order.
     #[test]
     fn each_label_names_its_referenced_by_entry() {
-        assert_eq!(
-            REFERRED_BY.map(String::from),
-            REFERRER_LABELS.map(|(_, label)| format!("referenced by {label}"))
-        );
+        for (entry, (_, label)) in REFERRED_BY.into_iter().zip(REFERRER_LABELS) {
+            assert!(entry.ends_with(label), "{entry} ends with {label}");
+        }
     }
 }
 

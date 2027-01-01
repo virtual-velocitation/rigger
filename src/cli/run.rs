@@ -6,6 +6,7 @@ use rigger::eventstore::TypeSelection;
 use rigger::held::HeldDriver;
 use rigger::keep_awake::{OsSleepHold, KEEP_AWAKE_ENV};
 use rigger::login_start::{Entry, LoginStart, OsLoginStart, Program, Unlisted, LOGIN_START_ENV};
+use rigger::operator_lines;
 use rigger::review;
 use rigger::sleep_hold::{SleepGuard, SleepHold, Unavailable};
 
@@ -2190,7 +2191,7 @@ impl RunStartCritique<'_> {
         };
         refusal.map_or(Ok(()), |why| {
             let command = self.command;
-            Err(format!("{command}: refusing to begin a new run on {named}: {why}").into())
+            Err(operator_lines::new_run_refusal(command, &named, &why).into())
         })
     }
 

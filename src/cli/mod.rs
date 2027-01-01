@@ -3500,6 +3500,9 @@ fn format_stats(m: &Metrics) -> Vec<String> {
     lines
 }
 
+/// The spawn timing line of a run with no recorded spawn request.
+const NO_RECORDED_SPAWNS_LINE: &str = "  spawn timing       (no recorded spawns)";
+
 /// Render the spec-61 SPAWN TIMING panel: per-agent (spawn-role) wall-clock duration
 /// aggregates - count, total, and mean - derived from pairing each recorded spawn request
 /// with its result by `(run, spawn id)`, plus how many recorded requests were
@@ -3508,7 +3511,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
 /// every aggregate above and reported here as its own count.
 fn append_spawn_timing(lines: &mut Vec<String>, m: &Metrics) {
     if m.spawn_timing.is_empty() && m.unpaired_spawns == 0 {
-        lines.push("  spawn timing       (no recorded spawns)".to_string());
+        lines.push(NO_RECORDED_SPAWNS_LINE.to_string());
         return;
     }
     lines.push("  spawn timing per agent (mean / count / total):".to_string());
@@ -12920,7 +12923,7 @@ mod tests {
     fn format_stats_spawn_timing_reports_no_spawns_when_none_recorded() {
         let out = format_stats(&Metrics::default()).join("\n");
         assert!(
-            out.contains("spawn timing       (no recorded spawns)"),
+            out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with no spawn requests must say so plainly, not print a blank section:\n{out}"
         );
     }
@@ -12946,7 +12949,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "a run with a real paired aggregate must not say nothing was recorded:\n{out}"
         );
         assert!(
@@ -12972,7 +12975,7 @@ mod tests {
         };
         let out = format_stats(&m).join("\n");
         assert!(
-            !out.contains("(no recorded spawns)"),
+            !out.contains(NO_RECORDED_SPAWNS_LINE),
             "an all-unpaired run must not claim nothing was recorded:\n{out}"
         );
         assert!(

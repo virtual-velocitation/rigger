@@ -31,7 +31,7 @@ use common::cli::rigger_file;
 use common::cli::run_rigger;
 use common::cli::run_stream_identity;
 use common::cli::temp_rigger_project;
-use common::cli::{LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE};
+use common::cli::{log_left_as_it_stands_line, NOTHING_TO_DELETE_LINE};
 use common::fixtures::{file_len, plant_free_pages, pragma_i64};
 use rigger::contextgraph::sqlite::Projector;
 use rigger::eventstore::namespace::Namespaced;
@@ -153,7 +153,7 @@ fn the_prune_reaches_only_the_namespace_it_was_handed_and_matches_that_prefix_li
     assert!(ok, "reset --derived must succeed; stderr: {err}\n{out}");
     assert_eq!(
         out,
-        deleted_line(2 * ROUNDS as usize) + LOG_LEFT_AS_IT_STANDS_LINE,
+        deleted_line(2 * ROUNDS as usize) + &log_left_as_it_stands_line(),
         "the delete removes the target's twelve derived events"
     );
 
@@ -342,7 +342,7 @@ fn bare_reset_names_the_derived_events_of_its_own_namespace_alone_on_a_store_it_
     let (shed, shed_err, shed_ok) = run_rigger(root, &["reset", "--derived"]);
     assert_eq!(
         (shed_ok, shed),
-        (true, deleted_line(12) + LOG_LEFT_AS_IT_STANDS_LINE),
+        (true, deleted_line(12) + &log_left_as_it_stands_line()),
         "the derived reset deletes the twelve events the menu named; its stderr: {shed_err}"
     );
     let deleted = raw_rows(&db);
@@ -408,7 +408,7 @@ fn validate_warns_of_the_derived_events_of_its_own_namespace_alone_on_a_store_it
     let (shed, shed_err, shed_ok) = run_rigger(root, &["reset", "--derived"]);
     assert_eq!(
         (shed_ok, shed),
-        (true, deleted_line(12) + LOG_LEFT_AS_IT_STANDS_LINE),
+        (true, deleted_line(12) + &log_left_as_it_stands_line()),
         "premise: the derived reset deletes the twelve events the advisory named; its stderr: \
          {shed_err}"
     );
@@ -472,7 +472,7 @@ fn reset_accepts_each_mode_at_most_once_and_composes_the_two_in_either_order() {
     );
     assert_eq!(
         derived_report(&out),
-        deleted_line(6) + LOG_LEFT_AS_IT_STANDS_LINE,
+        deleted_line(6) + &log_left_as_it_stands_line(),
         "the composed --derived delete reports exactly what it reports alone"
     );
 }
@@ -808,7 +808,7 @@ fn each_reset_mode_sheds_only_its_own_accumulation_and_composing_them_does_exact
     assert!(ok, "reset --derived must succeed; stderr: {err}\n{out}");
     assert_eq!(
         out,
-        deleted_line(2 * ROUNDS as usize) + LOG_LEFT_AS_IT_STANDS_LINE
+        deleted_line(2 * ROUNDS as usize) + &log_left_as_it_stands_line()
     );
     assert_eq!(
         graph_rows(&rigger_file(derived_only.path(), "graph.db")),
@@ -952,7 +952,7 @@ fn a_reset_from_a_nested_worktree_deletes_from_the_store_it_walked_up_to() {
     for (where_, out) in [("the root", &out_a), ("a nested worktree", &out_b)] {
         assert_eq!(
             derived_report(out),
-            deleted_line(2 * ROUNDS as usize) + LOG_LEFT_AS_IT_STANDS_LINE,
+            deleted_line(2 * ROUNDS as usize) + &log_left_as_it_stands_line(),
             "reset --derived run from {where_} must delete from the legacy-namespaced history it \
              walked up to; got {out:?}"
         );
@@ -1208,7 +1208,7 @@ fn a_second_reset_deletes_nothing_and_leaves_the_file_as_it_stands() {
     assert!(ok, "the second run must succeed; stderr: {err}\n{again}");
     assert_eq!(
         again,
-        NOTHING_TO_DELETE_LINE.to_string() + LOG_LEFT_AS_IT_STANDS_LINE
+        NOTHING_TO_DELETE_LINE.to_string() + &log_left_as_it_stands_line()
     );
     assert_eq!(raw_rows(&rigger_file(root, "events.db")), deleted);
 }
