@@ -68,6 +68,9 @@ pub struct FileAccount {
     /// Those whose piece is not on the main line, the newest told first, as the next are.
     pub pending: Vec<Account>,
     pub replaced: Vec<Account>,
+    /// Those of what a writer knew of the file alone that landed beside a whole account, which one of
+    /// these never replaces.
+    pub beside: Vec<Account>,
 }
 
 /// Which account of a file stands.
@@ -338,6 +341,7 @@ impl<'l> Accounts<'l> {
             standing,
             pending: newest_first(&off),
             replaced: newest_first(&replaced),
+            beside: Vec::new(),
         }
     }
 
@@ -609,6 +613,15 @@ mod tests {
         accounts.iter().map(|of| named(&of.told.whose)).collect()
     }
 
+    /// Whose account stands of what was `told`, or whose may, none where none does.
+    fn stood(told: &FileAccount) -> Result<String, Vec<String>> {
+        match &told.standing {
+            Standing::NotRecorded => Err(Vec::new()),
+            Standing::CannotTell(each) => Err(named_each(each)),
+            Standing::Stands(stands) => Ok(named(&stands.account.told.whose)),
+        }
+    }
+
     /// WHAT STANDS is the latest on the main line: by the commit that brought its piece, as the landing on
     /// record names it or else git shows; of two one commit brought, by the order they landed in their run,
     /// or by whose own commit holds the other's. What no landing and no git puts there is pending, and where
@@ -826,14 +839,113 @@ mod tests {
         ];
         for (case, pieces, after, line, standing, pending, replaced) in cases {
             let told = read([starts(&["r", "s"]), pieces, after].concat(), &line);
-            let stood = match &told.standing {
-                Standing::NotRecorded => unsaid(&[]),
-                Standing::CannotTell(each) => Err(named_each(each)),
-                Standing::Stands(stands) => Ok(named(&stands.account.told.whose)),
-            };
-            assert_eq!(stood, standing, "{case}");
+            assert_eq!(stood(&told), standing, "{case}");
             assert_eq!(named_each(&told.pending), pending, "{case}");
             assert_eq!(named_each(&told.replaced), replaced, "{case}");
+        }
+    }
+
+    /// WHAT A WRITER KNEW OF A PART NEVER REPLACES A WHOLE ACCOUNT, in whatever order they came to the main
+    /// line and though that order, or the place of the part's own, cannot be told; it is what such a whole
+    /// one replaced where that came later, and stands beside it where it did not. Among those of a part
+    /// alone the latest stands, and where the whole one may not be there none does.
+    #[test]
+    fn what_was_known_of_a_part_replaces_no_whole_account() {
+        let knew = |named: &str, over: Value, tip: &str| {
+            piece(named, ("only", json!(named)), over, Some(tip))
+        };
+        let none = || json!("none");
+        let untold = || json!("could not be told");
+        let whole = || tells("whole/u", "a");
+        let (one, two) = (|| knew("one/u", none(), "b"), || knew("two/u", none(), "c"));
+        let line = |order: [(&'static str, &'static str); 3]| LineSeen {
+            brought: order.to_vec(),
+            history: vec!["m1", "m2", "m3"],
+            ..LineSeen::default()
+        };
+        let in_order = || line([("a", "m1"), ("b", "m2"), ("c", "m3")]);
+        let fails = |run: &'static str| LineSeen {
+            fails_on: vec![run],
+            ..in_order()
+        };
+        let stands = |one: &str| Ok(one.to_string());
+        let either = |each: [&str; 2]| Err(each.map(str::to_string).to_vec());
+        // (the case, the pieces that tell, git, which stands or may, those it replaced and those beside it)
+        let cases = [
+            (
+                "after it, over none",
+                [whole(), one()].concat(),
+                in_order(),
+                stands("whole/u"),
+                vec![],
+                vec!["one/u"],
+            ),
+            (
+                "after it, over one that could not be told",
+                [whole(), knew("one/u", untold(), "b")].concat(),
+                in_order(),
+                stands("whole/u"),
+                vec![],
+                vec!["one/u"],
+            ),
+            (
+                "before it",
+                [whole(), one()].concat(),
+                line([("a", "m2"), ("b", "m1"), ("c", "m3")]),
+                stands("whole/u"),
+                vec!["one/u"],
+                vec![],
+            ),
+            (
+                "one before it and one after",
+                [whole(), one(), two()].concat(),
+                line([("a", "m2"), ("b", "m1"), ("c", "m3")]),
+                stands("whole/u"),
+                vec!["one/u"],
+                vec!["two/u"],
+            ),
+            (
+                "one after another",
+                [one(), two()].concat(),
+                in_order(),
+                stands("two/u"),
+                vec!["one/u"],
+                vec![],
+            ),
+            (
+                "where git fails on it",
+                [whole(), one()].concat(),
+                fails("one"),
+                stands("whole/u"),
+                vec![],
+                vec!["one/u"],
+            ),
+            (
+                "where git fails on the whole one",
+                [whole(), one()].concat(),
+                fails("whole"),
+                either(["one/u", "whole/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "a file nobody writes, after which somebody knew a part",
+                [
+                    piece("whole/u", ("generated", json!("x")), none(), Some("a")),
+                    one(),
+                ]
+                .concat(),
+                in_order(),
+                stands("whole/u"),
+                vec![],
+                vec!["one/u"],
+            ),
+        ];
+        for (case, pieces, line, standing, replaced, beside) in cases {
+            let told = read([starts(&["whole", "one", "two"]), pieces].concat(), &line);
+            assert_eq!(stood(&told), standing, "{case}");
+            assert_eq!(named_each(&told.replaced), replaced, "{case}");
+            assert_eq!(named_each(&told.beside), beside, "{case}");
         }
     }
 
@@ -875,6 +987,16 @@ mod tests {
                 [tells("r/u", "b"), tells("r/w", "d"), no_account].concat(),
                 line(&[]),
                 of("r/w"),
+            ),
+            (
+                "its own run's whole one, and not a later piece's that knew a part",
+                [
+                    tells("r/u", "b"),
+                    piece("r/w", ("only", json!("x")), json!("none"), Some("d")),
+                ]
+                .concat(),
+                line(&[]),
+                of("r/u"),
             ),
             (
                 "one of its own run that has not landed",
@@ -1002,8 +1124,8 @@ mod tests {
                 Sight::Without(vec![whose("r/u")]),
             ),
             (
-                "knew a part of it, and it could not be told what it was given",
-                said(("only", json!("x")), untold(), "c"),
+                "it could not be told what it was given",
+                said(("account", json!("x")), untold(), "c"),
                 Sight::Untold,
             ),
         ];

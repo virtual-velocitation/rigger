@@ -26,10 +26,10 @@ use rigger::spawn::{
     attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use rigger_domain::prompt_surface::{
-    fill, ACCOUNT_REFUSED_FILES, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED,
-    PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED,
-    PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS,
-    PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+    fill, ACCOUNT_REFUSED_FILES, PART_BESIDE, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED,
+    PART_GENERATED, PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED,
+    PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED,
+    PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
 };
 use rigger_domain::run::workflow::RecordedStage;
 use serde_json::{json, Value};
@@ -358,6 +358,74 @@ fn a_file_is_told_what_it_is_for_whether_or_not_the_graph_holds_it() {
         assert_eq!(answer.get("account"), None, "{no_file}: {answer}");
     }
     session.finish_cleanly();
+}
+
+/// GIVEN a file whose account a run's writer told and that the tree asked in does not hold, WHEN a decision
+/// names it, so that the graph holds a node of it, THEN it reads as before: pending, and once the run is on
+/// the main line as what the file is for.
+#[test]
+fn a_file_reads_the_same_once_a_decision_names_it() {
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    let run = Run::of(root, "r");
+    let told = run.builds("u", is_for("The rates we charge."));
+    let decided = json!({"id": "d", "summary": "s", "governs": [FILE]}).to_string();
+    run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &decided]);
+    let shown = run_rigger_ok(root, &["graph", "--show", FILE]);
+    let site = format!("site: {FILE}:0   kind artifact");
+    assert!(
+        shown.contains(&site),
+        "premise: the graph holds it: {shown}"
+    );
+
+    let of = |called: &str| {
+        let words = "The rates we charge.";
+        account(called, PART_WHOLE, words, &told, &[approved()])
+    };
+    assert_eq!(read(root, FILE), none_recorded(&[of(PART_PENDING)]));
+    run.reaches_main();
+    assert_eq!(read(root, FILE), of(PART_STANDS));
+}
+
+/// GIVEN a run whose writer knew only a part of a file that had no account, and another whose writer told
+/// the whole of what it is for, WHEN both reach the main line, THEN the whole account stands whichever came
+/// last: where the part did, it reads beside it, and where the whole did, as what it replaced.
+#[test]
+fn what_a_writer_knew_of_a_part_never_replaces_a_whole_account() {
+    for order in [["whole", "part"], ["part", "whole"]] {
+        let (dir, _) = project_on_main();
+        let root = dir.path();
+        let runs = ["part", "whole"].map(|id| Run::of(root, id));
+        let [part, whole] = &runs;
+        let knew = part.builds(
+            "u",
+            json!([{"path": FILE, "only": "It is read at the start."}]),
+        );
+        let told = whole.builds("u", is_for("The rates we charge."));
+        assert_eq!([existed(&knew), existed(&told)], [["none"], ["none"]]);
+        for id in order {
+            runs.iter().find(|run| run.id == id).unwrap().reaches_main();
+        }
+        let is_last = order[1] == "whole";
+        let more = match is_last {
+            true => vec![approved(), unseen(["u", "part"])],
+            false => vec![approved()],
+        };
+        let called = if is_last { PART_REPLACED } else { PART_BESIDE };
+        let words = "It is read at the start.";
+        let expected = [
+            account(
+                PART_STANDS,
+                PART_WHOLE,
+                "The rates we charge.",
+                &told,
+                &more,
+            ),
+            account(called, PART_ONLY, words, &knew, &[approved()]),
+        ]
+        .concat();
+        assert_eq!(read(root, FILE), expected, "{order:?}");
+    }
 }
 
 /// GIVEN a piece that was sent back and attempted again, whose builder told its account once more in its

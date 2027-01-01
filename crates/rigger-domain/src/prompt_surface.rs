@@ -379,6 +379,10 @@ pub const PART_PENDING: &str = "pending account, not on the main line";
 /// FRAMING: how an account another replaced is called, as [`PART_STANDS`] is.
 pub const PART_REPLACED: &str = "earlier account, replaced";
 
+/// FRAMING: how an account of what its writer knew of the file alone is called that landed beside a whole
+/// one, which it never replaces, as [`PART_STANDS`] is.
+pub const PART_BESIDE: &str = "another account, which replaces none";
+
 /// FRAMING: how each of the accounts is called of which [`PART_CANNOT_TELL`] says that none stands, as
 /// [`PART_STANDS`] is.
 pub const PART_UNORDERED: &str = "account that may be the latest";
@@ -1121,6 +1125,7 @@ pub fn prompt_groups() -> &'static [Group] {
             PART_STANDS,
             PART_PENDING,
             PART_REPLACED,
+            PART_BESIDE,
             PART_UNORDERED,
             PART_CANNOT_TELL,
             PART_WHOLE,

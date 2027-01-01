@@ -1421,6 +1421,9 @@ fn none_answer(
 mod tests {
     use super::*;
     use crate::conductor::InRepo;
+    use crate::contextgraph::{
+        Node, KIND_ARCH_DECISION, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_DECISION,
+    };
     use crate::eventstore::sqlite::Store;
     use crate::eventstore::{Direction, Filter};
     use crate::prompt_surface::prompt_groups;
@@ -1447,8 +1450,9 @@ mod tests {
     }
 
     /// A SHOW SAYS WHAT A FILE IS FOR of a file the caller's tree holds, whatever the graph located by that
-    /// name, and, where it located nothing, of a path that is on record alone; a directory, and a path out
-    /// of the tree, is none, and nothing is asked of such a path.
+    /// name, and, where it located nothing or that very path, as it does of one a decision names, of a path
+    /// that is on record alone; a directory, a path out of the tree and the name of a definition is none,
+    /// and nothing is asked of these last two.
     #[test]
     fn a_show_says_what_a_file_is_for_of_a_file_alone() {
         let tree = tempfile::tempdir().unwrap();
@@ -1457,6 +1461,15 @@ mod tests {
         std::fs::write(tree.path().join("limit"), "").unwrap();
         let absolute = tree.path().join("limit").to_str().unwrap().to_string();
         let located = || Located::Many(Vec::new());
+        let node = |kind: &str, id: &str| {
+            let node = Node {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                attrs: Default::default(),
+            };
+            Located::One(entity_site(&node, 1))
+        };
+        let named = |path: &str| node(KIND_ARTIFACT, path);
         let untold = || {
             Some(vec![
                 rigger_domain::prompt_surface::PART_NOT_RECORDED.to_string()
@@ -1470,6 +1483,24 @@ mod tests {
             ("gone.rs", Located::None, true, untold(), true),
             ("gone.rs", Located::None, false, None, true),
             ("gone", located(), true, None, false),
+            ("gone.rs", named("gone.rs"), true, untold(), true),
+            ("gone.rs", named("gone.rs"), false, None, true),
+            ("LICENSE", named("LICENSE"), true, untold(), true),
+            (
+                "a.md",
+                node(KIND_ARCH_DECISION, "a.md"),
+                true,
+                untold(),
+                true,
+            ),
+            (
+                "gone",
+                node(KIND_CODE_ENTITY, "src/a.rs::gone"),
+                true,
+                None,
+                false,
+            ),
+            ("d-1", node(KIND_DECISION, "d-1"), true, None, false),
             ("src", Located::None, false, None, true),
             ("src/../limit", Located::None, true, None, false),
             (&absolute, Located::None, true, None, false),
