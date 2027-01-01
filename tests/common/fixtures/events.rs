@@ -1862,8 +1862,9 @@ pub struct LineSeen {
     pub history: Vec<&'static str>,
     /// The runs whose base git fails on.
     pub fails_on: Vec<&'static str>,
-    /// Each file renamed in the writer's tree: its path now, and the one it had.
-    pub in_tree: Vec<(&'static str, &'static str)>,
+    /// What each step to the writer's tree renamed, the latest first: the piece that landed by it, empty
+    /// where none did, and each file's path after it and before.
+    pub in_tree: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
     /// The names of each file the main line renamed, the latest first, each with the commit that gave it.
     pub renamed: Vec<Vec<(&'static str, Option<&'static str>)>>,
     /// The commits that changed the file asked about, and whether the main line deleted it.
@@ -1897,11 +1898,18 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
         Some(at(earlier)? <= at(commit)?)
     }
 
-    fn renamed(&self, _run: &[Event]) -> Vec<(String, String)> {
-        let renamed = self.in_tree.iter();
-        renamed
-            .map(|(now, was)| (now.to_string(), was.to_string()))
-            .collect()
+    fn renamed(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::part_accounts::Renames>> {
+        let id = rigger_domain::run::current_run_id(run)?;
+        let steps = self.in_tree.iter().map(|(by, files)| {
+            let files = files.iter();
+            rigger_domain::run::part_accounts::Renames {
+                by: Some(by.to_string()).filter(|by| !by.is_empty()),
+                files: files
+                    .map(|(now, was)| (was.to_string(), now.to_string()))
+                    .collect(),
+            }
+        });
+        (!self.fails_on.contains(&&*id)).then(|| steps.collect())
     }
 
     fn names(

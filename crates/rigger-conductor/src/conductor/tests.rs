@@ -20245,7 +20245,8 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     let account = |n, told| {
         let mut account = with_answers(piece_account("s", told, ""), &["feature.rs"]);
         let answer = &mut account["account"]["files"][0];
-        answer["over"] = json!("none");
+        // As it is told in a run that recorded no commit it began at.
+        answer["over"] = json!("could not be told");
         if row.attempt_one == AttemptOne::AnsweredOtherwise {
             answer["account"] = json!("It holds another part.");
         }
@@ -52376,6 +52377,12 @@ fn missed(account: Option<AccountOf>, files: &[&str]) -> Missed {
     }
 }
 
+/// Begin the run `deps` drives, as the command line does, at the commit its repository is at.
+fn begin_at_head(deps: &Deps) {
+    let head = git_head(&deps.repo);
+    crate::run_store::start_fresh(deps.store, &deps.criteria, "", "", &head, "").unwrap();
+}
+
 /// Run `cfg` for the `criteria` in a real repo under `driver`, each writer's account recorded but
 /// those of the spawns `withheld`, over a log `seeded` first: the run's own result and the whole log.
 fn run_withholding_accounts(
@@ -52387,7 +52394,6 @@ fn run_withholding_accounts(
 ) -> RunAndLog {
     let repo = temp_git_project_with_commit();
     let st = Store::open(":memory:").unwrap();
-    seeded(&st);
     let accounting = Accounting {
         inner: driver,
         withheld: withheld.to_vec(),
@@ -52401,6 +52407,8 @@ fn run_withholding_accounts(
             criteria.iter().map(|c| c.to_string()).collect(),
         )
     };
+    begin_at_head(&deps);
+    seeded(&st);
     (run(cfg, &deps), run_log(&st))
 }
 
@@ -53877,6 +53885,7 @@ fn each_changed_file_is_asked_about_and_each_answer_held_to_what_is_on_record() 
         context: Some(&context),
         ..stub_deps(&st, &accounting, Vec::new())
     };
+    begin_at_head(&deps);
     let rs = run(&cfg, &deps).unwrap();
 
     let silent = rows.iter().filter(|(.., silent)| *silent);

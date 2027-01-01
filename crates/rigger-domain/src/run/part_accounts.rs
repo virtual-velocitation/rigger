@@ -1471,16 +1471,12 @@ mod tests {
         }
     }
 
-    /// A RENAMED FILE HAS THE ACCOUNT OF THE PATH IT HAD, of its own run's or the main line's, and through each
-    /// name it had; but one told of the path it has now comes first.
+    /// A RENAMED FILE HAS THE ACCOUNT OF THE PATH IT HAD: on the main line of the one it had as the run began,
+    /// and in its own run of the one it had once that piece had landed, so through each name it had between,
+    /// and never that of another file which had one of its names at another time. Where git cannot tell what
+    /// was renamed, an account of the path it has now is its own, and whether another exists is not told.
     #[test]
     fn a_renamed_file_has_the_account_of_the_path_it_had() {
-        let line = |renamed: &[(&'static str, &'static str)]| LineSeen {
-            brought: vec![("a", "m1")],
-            history: vec!["m1"],
-            in_tree: renamed.to_vec(),
-            ..LineSeen::default()
-        };
         // What the piece `named` tells, whole, of the file `path`.
         let of_path = |named: &str, path: &str, tip: &str| {
             let mut events = tells(named, tip);
@@ -1490,43 +1486,139 @@ mod tests {
             events
         };
         let theirs = || of_path("before/x", "old", "a");
-        // (the case, the pieces that tell, the renames in the writer's tree, whose account the file has)
+        let of = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        // What the writer's tree renamed, and what the pieces `w` and `u` did that landed before it.
+        let steps = |own: &[(&'static str, &'static str)],
+                     w: &[(&'static str, &'static str)],
+                     u: &[(&'static str, &'static str)]| {
+            vec![("", own.to_vec()), ("w", w.to_vec()), ("u", u.to_vec())]
+        };
+        let once = || steps(&[("new", "old")], &[], &[]);
+        let twice = || steps(&[], &[("new", "middle")], &[("middle", "old")]);
+        // (the case, the pieces that tell, the renames, the path asked about, what exists)
         let cases = [
-            ("renamed by nobody", theirs(), line(&[]), None),
             (
-                "renamed",
+                "renamed by nobody",
                 theirs(),
-                line(&[("new", "old")]),
-                Some("before/x"),
+                steps(&[], &[], &[]),
+                "new",
+                Existed::None,
             ),
-            ("another renamed", theirs(), line(&[("other", "old")]), None),
+            ("renamed", theirs(), once(), "new", of("before/x")),
             (
-                "renamed twice, the newest first",
+                "another renamed",
                 theirs(),
-                line(&[("new", "middle"), ("new", "old")]),
-                Some("before/x"),
+                steps(&[("other", "old")], &[], &[]),
+                "new",
+                Existed::None,
             ),
             (
-                "told of under its old path by its own run",
+                "renamed by its run and then by it",
+                theirs(),
+                steps(&[("new", "middle")], &[], &[("middle", "old")]),
+                "new",
+                of("before/x"),
+            ),
+            (
+                "told of by its own run before it was renamed",
                 [theirs(), of_path("r/u", "old", "b")].concat(),
-                line(&[("new", "old")]),
-                Some("r/u"),
+                once(),
+                "new",
+                of("r/u"),
             ),
             (
-                "told of under both",
+                "told of by the piece that renamed it",
                 [theirs(), of_path("r/u", "new", "b")].concat(),
-                line(&[("new", "old")]),
-                Some("r/u"),
+                steps(&[], &[], &[("new", "old")]),
+                "new",
+                of("r/u"),
+            ),
+            (
+                "told of by the first of two that renamed it",
+                [theirs(), of_path("r/u", "middle", "b")].concat(),
+                twice(),
+                "new",
+                of("r/u"),
+            ),
+            (
+                "told of by a piece that landed beside it",
+                [theirs(), of_path("r/v", "middle", "c")].concat(),
+                steps(&[("new", "middle")], &[], &[("middle", "old")]),
+                "new",
+                of("r/v"),
+            ),
+            (
+                "whose old path another file has since",
+                [of_path("r/u", "old", "b"), of_path("r/w", "old", "c")].concat(),
+                steps(&[], &[("new", "old")], &[]),
+                "new",
+                of("r/u"),
+            ),
+            (
+                "the file that has the old path since",
+                [of_path("r/u", "old", "b"), of_path("r/w", "old", "c")].concat(),
+                steps(&[], &[("new", "old")], &[]),
+                "old",
+                of("r/w"),
+            ),
+            (
+                "asked about by the path it had before its writer renamed it",
+                theirs(),
+                once(),
+                "old",
+                of("before/x"),
+            ),
+            (
+                "a file made where another was renamed away",
+                [theirs(), of_path("r/u", "old", "b")].concat(),
+                steps(&[], &[("new", "old")], &[]),
+                "old",
+                Existed::None,
+            ),
+            (
+                "whose path another file of the main line had",
+                [theirs(), of_path("before/y", "new", "a")].concat(),
+                once(),
+                "new",
+                of("before/x"),
             ),
         ];
-        for (case, pieces, line, whose) in cases {
-            let found = exists([starts(&["before", "r"]), pieces].concat(), &line, "new");
-            let found = match found.existed() {
-                Existed::None => None,
-                Existed::Account(whose) => Some(named(&whose)),
-                Existed::Untold => panic!("{case}: it can be told"),
-            };
-            assert_eq!(found.as_deref(), whose, "{case}");
+        let line = |in_tree| LineSeen {
+            brought: vec![("a", "m1")],
+            history: vec!["m1"],
+            in_tree,
+            ..LineSeen::default()
+        };
+        for (case, pieces, renamed, path, existed) in cases {
+            let events = [starts(&["before", "r"]), pieces].concat();
+            let found = exists(events, &line(renamed), path);
+            assert_eq!(found.existed(), existed, "{case}");
+        }
+
+        let fails = LineSeen {
+            fails_on: vec!["r"],
+            ..line(vec![])
+        };
+        let untold = [
+            ("told of by another path", theirs(), Existed::Untold),
+            ("none told of", vec![], Existed::Untold),
+            (
+                "told of by the path it has",
+                of_path("before/x", "new", "a"),
+                of("before/x"),
+            ),
+            (
+                "told of by the path it has in its own run",
+                [theirs(), of_path("r/u", "new", "b")].concat(),
+                of("r/u"),
+            ),
+        ];
+        for (case, pieces, existed) in untold {
+            let found = exists([starts(&["before", "r"]), pieces].concat(), &fails, "new");
+            assert_eq!(found.existed(), existed, "{case}");
+            if existed == Existed::Untold {
+                assert_eq!(found.lines(), [PART_UNTOLD], "{case}");
+            }
         }
     }
 
@@ -1619,6 +1711,13 @@ mod tests {
                 "ahlong",
             ),
             (
+                "untold, as what was renamed is",
+                true,
+                Existed::Untold,
+                several(0),
+                "ahlong",
+            ),
+            (
                 "untold, and one that may be there of one created",
                 false,
                 Existed::Untold,
@@ -1677,7 +1776,7 @@ mod tests {
         let line = LineSeen {
             brought: vec![("a", "m1"), ("b", "m2")],
             history: vec!["m1", "m2"],
-            in_tree: vec![("new", FILE)],
+            in_tree: vec![("", vec![("new", FILE)])],
             ..LineSeen::default()
         };
         let events = [
@@ -1737,6 +1836,46 @@ mod tests {
                 named(&stands.account.told.whose)
             });
             assert_eq!(whose_words.as_deref(), whose, "{case}");
+        }
+    }
+
+    /// WHAT A PIECE THAT LANDED ANSWERED IS READ BY THE PATH IT LEFT THE FILE AT, whatever pieces renamed it
+    /// since in the tree it is read in; and that of one which has not, by the path the file has there.
+    #[test]
+    fn an_answer_of_a_landed_piece_is_read_as_its_tree_was() {
+        let line = LineSeen {
+            brought: vec![("a", "m1")],
+            history: vec!["m1"],
+            in_tree: vec![
+                ("", vec![]),
+                ("two", vec![("last", "middle")]),
+                ("one", vec![("middle", FILE)]),
+            ],
+            ..LineSeen::default()
+        };
+        let events = [starts(&["before", "r"]), tells("before/x", "a")].concat();
+        let theirs = || serde_json::from_value::<Existed>(over("before/x")).unwrap();
+        let log = log(events.clone());
+        // (the piece that answers, the path it answers about, whether the account is read beside it)
+        let cases = [
+            ("one", "middle", true),
+            ("one", "last", false),
+            ("two", "last", true),
+            ("two", "middle", true),
+            ("three", "last", true),
+            ("three", "middle", false),
+        ];
+        for (unit, path, is_read) in cases {
+            let answer = Answer {
+                path: path.to_string(),
+                says: Says::Holds,
+                over: theirs(),
+            };
+            let writer = Writer::of(&line, &events).once_landed(unit);
+            let given = answered(&log, STREAM, &line, &writer, &[answer]).unwrap();
+            let words = given.iter().map(|of| Some(&*of.as_ref()?.account.words));
+            let read = is_read.then_some("before/x");
+            assert_eq!(words.collect::<Vec<_>>(), [read], "{unit}: {path}");
         }
     }
 
@@ -1978,7 +2117,7 @@ mod tests {
             );
             let another = Writer {
                 run: "another".to_string(),
-                renamed: Vec::new(),
+                renamed: Some(Vec::new()),
             };
             let exists = existing(&log, STREAM, &line, &another, &[FILE]).unwrap();
             assert_eq!(exists[0].existed(), existed, "{case}");

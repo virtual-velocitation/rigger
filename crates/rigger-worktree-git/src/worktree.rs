@@ -15370,17 +15370,26 @@ mod tests {
             .into_bytes()
     }
 
+    /// Rename the file at `from` under `root` to `to`, and add a line to it.
+    fn rename_edited(root: &std::path::Path, from: &str, to: &str) {
+        let held = std::fs::read(root.join(from)).unwrap();
+        write_at(root, to, &[&held[..], b"one more line\n"].concat());
+        std::fs::remove_file(root.join(from)).unwrap();
+    }
+
     /// WHAT A PIECE LEAVES CHANGED is every file that is not as it was where its branch began, committed or
-    /// not and tracked or not, by its path now and whether it was there, a renamed one having been; but
+    /// not and tracked or not, by its path now and whether it was there, a renamed one having been, whatever
+    /// limit the clone sets to git's search for renames; but
     /// neither a deleted one, nor one git ignores, nor one changed back, nor what another piece landed on
     /// the run's branch meanwhile. Reading it leaves the tree and its index as they were.
     #[test]
     fn what_a_piece_leaves_changed_is_read_from_where_its_branch_began() {
         let repo = init_repo();
         let repo_path = repo.path().to_str().unwrap().to_string();
-        for name in ["kept", "gone", "before", "back"] {
+        for name in ["kept", "gone", "before", "old", "back"] {
             write_at(repo.path(), name, &told_again(name));
         }
+        git(&repo_path, &["config", "diff.renameLimit", "1"]).unwrap();
         write_at(repo.path(), ".gitignore", b"ignored\n");
         git_commit_all(&repo_path, "base");
         let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/changed");
@@ -15398,15 +15407,16 @@ mod tests {
         git_commit_all(&repo_path, "another piece");
         write_at(&wt_path, "back", &told_again("back"));
         std::fs::remove_file(wt_path.join("gone")).unwrap();
-        std::fs::rename(wt_path.join("before"), wt_path.join("after")).unwrap();
+        rename_edited(&wt_path, "before", "after");
+        rename_edited(&wt_path, "old", "new");
         write_at(&wt_path, "ignored", b"x\n");
         std::fs::create_dir(wt_path.join("dir")).unwrap();
         write_at(&wt_path, "dir/new one", b"new\n");
 
         let status = || git(wt_path.to_str().unwrap(), &["status", "--porcelain"]).unwrap();
         let before = status();
-        let left = ["added", "after", "dir/new one", "kept"];
-        let was_there = [false, true, false, true];
+        let left = ["added", "after", "dir/new one", "kept", "new"];
+        let was_there = [false, true, false, true, true];
         let left: Vec<(String, bool)> = (left.iter().zip(was_there))
             .map(|(path, was)| (path.to_string(), was))
             .collect();
@@ -15415,69 +15425,150 @@ mod tests {
         wt.remove().unwrap();
     }
 
-    /// EACH FILE RENAMED IN A WRITER'S TREE ([`InTree`]) is told with the path it had where the writer's branch
-    /// began and, where its run renamed it before, the one it had where the run did, the nearest first;
-    /// and none is where the run's records name no commit it began at, nor of a tree that is none.
+    /// WHAT EACH STEP TO A WRITER'S TREE RENAMED ([`InTree`]), the latest first, whatever limit the clone sets to
+    /// git's search for renames: what its tree did since the last piece that landed in it, what each of
+    /// those pieces did, and what its run began with that the base did not hold. A piece that landed beside
+    /// it is no step of its, and where there is no tree the run's checkout is read. Git cannot tell it where
+    /// the run named no commit it began at or a base this clone lacks, or where git fails on the tree.
     #[test]
-    fn a_writers_tree_tells_the_paths_its_files_had() {
+    fn a_writers_tree_tells_what_each_step_to_it_renamed() {
         use rigger_domain::ledger::TYPE_UNIT_INTEGRATED;
         use serde_json::json;
         let repo = init_repo();
         let repo_path = repo.path().to_str().unwrap().to_string();
-        let head = || git(&repo_path, &["rev-parse", "HEAD"]).unwrap();
-        let rename = |root: &std::path::Path, from: &str, to: &str| {
-            std::fs::rename(root.join(from), root.join(to)).unwrap();
+        // Each step renames both files of the one before it, `a<n>` and `b<n>`, to those of `n + 1`.
+        let step = |root: &std::path::Path, n: u32| {
+            for name in ["a", "b"] {
+                rename_edited(root, &format!("{name}{n}"), &format!("{name}{}", n + 1));
+            }
         };
-        for name in ["first", "other", "left"] {
+        let lands = |n: u32| {
+            step(repo.path(), n);
+            git_commit_all(&repo_path, &format!("step {n}"));
+            git(&repo_path, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        for name in ["a0", "b0"] {
             write_at(repo.path(), name, &told_again(name));
         }
+        git(&repo_path, &["config", "diff.renameLimit", "1"]).unwrap();
         git_commit_all(&repo_path, "base");
-        let begun = head();
-        rename(repo.path(), "first", "second");
-        git_commit_all(&repo_path, "an earlier piece");
-        let landed = head();
+        git(&repo_path, &["branch", "base"]).unwrap();
+        let (begun, one, two) = (lands(0), lands(1), lands(2));
         let (wt_path, wt) = temp_wt(&repo_path, "rigger/u/renamed");
-        rename(&wt_path, "second", "third");
-        rename(&wt_path, "other", "another");
-        write_at(&wt_path, "created", b"x\n");
+        let beside = lands(3);
+        step(&wt_path, 3);
 
-        let run = |base_tip: &str| -> Vec<Event> {
+        let run = |base: &str, base_tip: &str, landed: &[(&str, &String)]| -> Vec<Event> {
             let started = rigger_domain::run::RunStarted {
                 run: "r".to_string(),
-                base_tip: base_tip.trim().to_string(),
+                base: base.to_string(),
+                base_tip: base_tip.to_string(),
                 ..Default::default()
             };
-            let body = json!({"id": "earlier", "commit": landed.trim()}).to_string();
-            let landing = Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes());
-            vec![started.to_event().unwrap(), landing]
+            let landed = landed.iter().map(|(unit, commit)| {
+                let body = json!({"id": unit, "commit": commit}).to_string();
+                Event::new(TYPE_UNIT_INTEGRATED, body.into_bytes())
+            });
+            [started.to_event().unwrap()]
+                .into_iter()
+                .chain(landed)
+                .collect()
         };
-        let (begun, unlanded) = (run(&begun), run(&begun)[..1].to_vec());
-        let none_named = run("")[..1].to_vec();
+        let landed = [("one", &one), ("two", &two), ("beside", &beside)];
         let tree = wt_path.to_str().unwrap();
-        let near = [("another", "other"), ("third", "second")];
-        let far = [("another", "other"), ("third", "first")];
-        // (the case, the run's records, the tree, the renames told of it)
+        let renames = |by: &str, from: u32, to: u32| Renames {
+            by: Some(by.to_string()).filter(|by| !by.is_empty()),
+            files: (["a", "b"].iter())
+                .map(|name| (format!("{name}{from}"), format!("{name}{to}")))
+                .collect(),
+        };
+        let none = |by: &str| Renames {
+            files: vec![],
+            ..renames(by, 0, 0)
+        };
+        // (the case, the run's records, the tree, what each step renamed)
         let rows = [
             (
-                "renamed by its run and then by it",
-                &begun,
+                "two pieces landed in it",
+                run("base", &begun, &landed),
                 tree,
-                [&near[..], &far[1..]].concat(),
+                Some(vec![
+                    renames("", 3, 4),
+                    renames("two", 2, 3),
+                    renames("one", 1, 2),
+                    renames("", 0, 1),
+                ]),
             ),
-            ("nothing landed before it", &unlanded, tree, far.to_vec()),
-            ("no commit it began at", &none_named, tree, vec![]),
-            ("no tree", &begun, "", vec![]),
-        ];
-        for (row, run, tree, renamed) in rows {
-            let line = InTree {
-                repo: &repo_path,
+            (
+                "nothing landed",
+                run("base", &begun, &[]),
                 tree,
-            };
-            let told = line.renamed(run);
-            let told: Vec<(&str, &str)> = told.iter().map(|(now, was)| (&**now, &**was)).collect();
-            assert_eq!(told, renamed, "{row}");
+                Some(vec![renames("", 1, 4), renames("", 0, 1)]),
+            ),
+            (
+                "begun where the base is, one of its pieces landed before",
+                run("base", "base", &[("before", &begun), ("one", &one)]),
+                tree,
+                Some(vec![
+                    renames("", 2, 4),
+                    renames("one", 1, 2),
+                    renames("before", 0, 1),
+                    none(""),
+                ]),
+            ),
+            (
+                "no base named",
+                run("", &begun, &landed[..1]),
+                tree,
+                Some(vec![renames("", 2, 4), renames("one", 1, 2)]),
+            ),
+            (
+                "no tree",
+                run("base", &begun, &landed[1..]),
+                "",
+                Some(vec![
+                    none(""),
+                    renames("beside", 3, 4),
+                    renames("two", 1, 3),
+                    renames("", 0, 1),
+                ]),
+            ),
+            (
+                "no commit it began at",
+                run("base", "", &landed),
+                tree,
+                None,
+            ),
+            (
+                "a base the clone lacks",
+                run("gone", &begun, &landed),
+                tree,
+                None,
+            ),
+        ];
+        let in_tree = |tree| InTree {
+            repo: &repo_path,
+            tree,
+        };
+        for (row, run, tree, renamed) in &rows {
+            assert_eq!(in_tree(tree).renamed(run), *renamed, "{row}");
+            assert_eq!(
+                InRepo(&repo_path).renamed(run),
+                None,
+                "{row}: it shows no tree"
+            );
         }
-        assert_eq!(InRepo(&repo_path).renamed(&begun), [], "it shows no tree");
+        let nested = wt_path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        git(nested.to_str().unwrap(), &["init", "-q"]).unwrap();
+        assert_eq!(
+            in_tree(tree).renamed(&rows[0].1),
+            None,
+            "git fails on the tree"
+        );
         wt.remove().unwrap();
     }
 

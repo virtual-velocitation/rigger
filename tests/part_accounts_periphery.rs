@@ -23,10 +23,11 @@ use rigger::eventstore::{utc, Event, META_REPLAY_KEY};
 use rigger::ledger::{
     META_COMPENSATED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use rigger::run::{RunStarted, META_RUN_ID};
+use rigger::run::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use rigger::spawn::{
     attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
+use rigger_conductor::prompt_surface::REVIEW_ANSWER;
 use rigger_domain::prompt_surface::{
     fill, ACCOUNT_REFUSED_FILES, PART_BESIDE, PART_CANNOT_TELL, PART_CHANGES, PART_CHANGES_UNTOLD,
     PART_CONFIRMED, PART_DISPUTED, PART_GENERATED, PART_GONE, PART_NOT_RECORDED, PART_ONLY,
@@ -820,7 +821,8 @@ fn a_writer_in_its_pieces_own_tree_answers_about_the_account_that_stands() {
 
 /// GIVEN a file whose account stands on the main line and a writer's own tree in which it has another name,
 /// WHEN the writer says there that the account holds, through `rigger emit` or its session's `rigger_emit`,
-/// THEN the account of the file's old path is recorded as the one it answered about.
+/// THEN the account of the file's old path is recorded as the one it answered about; and WHEN git cannot tell
+/// what that tree renamed, THEN it is recorded that which one existed could not be told.
 #[test]
 fn a_renamed_files_answer_is_of_the_account_of_its_old_path() {
     let (dir, _) = project_on_main();
@@ -841,6 +843,12 @@ fn a_renamed_files_answer_is_of_the_account_of_its_old_path() {
     for (surface, held) in [("rigger emit", by_emit), ("rigger_emit", by_tool)] {
         assert_eq!(existed(&held), [that_of(["u", "one"])], "{surface}");
     }
+
+    // Git stages no tree that holds a repository with no commit.
+    std::fs::create_dir(tree.join("nested")).unwrap();
+    git_ok_with_identity(tree.join("nested"), &["init", "-q"]);
+    let holds = json!([{"path": "renamed", "holds": true}]);
+    assert_eq!(existed(&run.tells_in(&tree, writer, holds)), [UNTOLD]);
 }
 
 /// GIVEN two clones on one record, WHEN a run of the first has landed and its watch found that, THEN the
@@ -1780,5 +1788,98 @@ fn a_writer_cannot_confirm_one_of_two_accounts_with_no_order_and_writes_its_own(
     assert!(silent.contains(PART_CANNOT_TELL), "{silent}");
     for words in has {
         assert!(silent.contains(words), "{words} in {silent}");
+    }
+}
+
+/// GIVEN a file with an account on the main line, which one piece of a real run renames and writes an account
+/// of anew, and the next renames again and says holds, WHEN the writer of a third renames it once more and
+/// says that the account holds, THEN the first piece's is the one each of them answered about and no
+/// hand-back is refused; and who reviews what the run landed reads it beneath each of their answers.
+#[test]
+fn a_file_two_pieces_of_its_run_renamed_has_the_account_the_first_of_them_wrote() {
+    let stage = |name: &str, needs: &str| {
+        format!(
+            "  {name}:\n    needs: [{needs}]\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n"
+        )
+    };
+    let stages = [("one", ""), ("two", "one"), ("three", "two")];
+    let stages = stages.map(|(name, needs)| stage(name, needs)).concat();
+    let workflow = format!(
+        "defaults:\n  grounder: nop\ngates:\n  ok: {{ run: \"true\", kind: core }}\nstages:\n{stages}  \
+         audit:\n    needs: [three]\n    agents: [lens]\n    adjudicator: judge\n    gates: [ok]\n    \
+         on_pass: none\n"
+    );
+    let agents = [
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, &workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    init_event_log(root);
+    let before = Run::of(root, "before");
+    before.builds("u", json!([{"path": "before-u", "account": "The rates."}]));
+    before.reaches_main();
+
+    let says = |unit: &str, answer: Value| emit_answers(unit, &json!([answer]));
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    case "$RIGGER_SPAWN" in
+    one/*) git mv before-u first; {anew} ;;
+    two/*) git mv first second; {still} ;;
+    *) git mv second third; {holds} ;;
+    esac
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        anew = says(
+            "one",
+            json!({"path": "first", "account": "What we charge."})
+        ),
+        still = says("two", json!({"path": "second", "holds": true})),
+        holds = says("three", json!({"path": "third", "holds": true})),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the three land: {out}\n{err}");
+    let events = read_run_events(root);
+    assert_eq!(lacked(&events, "infra-retry"), [Value::Null; 0]);
+    let start = events
+        .iter()
+        .rfind(|e| e.type_ == TYPE_RUN_STARTED)
+        .unwrap();
+    let run = start.decode::<Value>().unwrap()["run"].clone();
+    let told = |unit: &str| {
+        let is_its = |e: &&Event| {
+            let by = e.meta.get(META_SPAWN).and_then(|by| unit_of(by));
+            e.type_ == TYPE_DECISION_MADE && by == Some(unit)
+        };
+        existed(events.iter().find(is_its).unwrap())
+    };
+    let of_the_first = that_of(["one", run.as_str().unwrap()]);
+    assert_eq!(told("one"), [that_of(["u", "before"])]);
+    for unit in ["two", "three"] {
+        assert_eq!(told(unit), std::slice::from_ref(&of_the_first), "{unit}");
+    }
+
+    let given = recorded_task(&fake.path().join("bin").join("lens"));
+    for path in ["second", "third"] {
+        let held = [
+            ("path", path),
+            ("key", "holds"),
+            ("words", ""),
+            ("account", ""),
+        ];
+        let (_, account) = given.split_once(&fill(REVIEW_ANSWER, &held)).expect(&given);
+        let account = account.lines().next().unwrap();
+        assert!(account.contains("What we charge."), "{path}: {account}");
     }
 }

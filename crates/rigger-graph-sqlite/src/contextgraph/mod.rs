@@ -605,7 +605,7 @@ mod tests {
 
         // The file the last answer is about has the account of the path its writer renamed it from.
         let renamed = LineSeen {
-            in_tree: vec![("untold.rs", "told.rs")],
+            in_tree: vec![("", vec![("untold.rs", "told.rs")])],
             brought: line.brought.clone(),
             history: line.history.clone(),
             ..LineSeen::default()
