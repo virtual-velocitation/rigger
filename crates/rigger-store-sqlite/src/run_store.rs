@@ -1468,6 +1468,7 @@ mod tests {
             run: run.to_string(),
             base: "main".to_string(),
             commit: "c".to_string(),
+            pieces: vec![],
         };
         let start = run_started("r", &[]);
         let found = |run: &str| landing::entry(&run_started(run, &[]), &landed(run));

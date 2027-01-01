@@ -324,6 +324,78 @@ pub fn facts_view(facts: Vec<rigger::code_facts::FileFacts>) -> rigger::code_vie
     rigger::code_view::FactsView::new(view_stamp("facts", 0, 1), facts)
 }
 
+/// The code view of a tree by the parts its code and its documents are in: `groups` and `concepts`, each by
+/// its members, named by the first of them and numbered in their order; `cites`, each a document or a comment
+/// with what it cites; and `others`, which are in no part. Every file of any of these ids holds each
+/// definition, document and comment that one of them names in it; one that ends `.md` is a document's.
+pub fn view_of_parts(
+    groups: &[&[&str]],
+    concepts: &[&[&str]],
+    cites: &[(&str, &str)],
+    others: &[&str],
+) -> rigger::code_view::FactsView {
+    use rigger::code_facts::{DocConcept, DocLink, FileFacts, Half};
+    use rigger::code_view::{Cluster, Groupings};
+    use rigger::contextgraph::query::{referenced_id, split_id};
+    let held = groups.concat().into_iter().chain(concepts.concat());
+    let held = held.chain(cites.iter().map(|(from, _)| *from));
+    let mut of_file: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for id in held.chain(others.iter().copied()) {
+        if referenced_id(id) == id {
+            let file = split_id(id).0.split('#').next().unwrap();
+            let ids = of_file.entry(file).or_default();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let facts = of_file.into_iter().map(|(file, ids)| {
+        let defs = ids
+            .iter()
+            .filter_map(|id| Some((split_id(id).1?, "function")));
+        let is_document = file.ends_with(".md");
+        let told = ids.iter().filter(|id| is_document || id.contains('#'));
+        let links = cites.iter().filter(|(from, _)| ids.contains(from));
+        FileFacts {
+            half: if is_document {
+                Half::Design
+            } else {
+                Half::Code
+            },
+            doc_concepts: told
+                .map(|id| DocConcept {
+                    kind: rigger::contextgraph::KIND_DESIGN_DOC.to_string(),
+                    id: id.to_string(),
+                    title: id.to_string(),
+                })
+                .collect(),
+            doc_links: links
+                .map(|(from, to)| DocLink {
+                    from: from.to_string(),
+                    rel: rigger::contextgraph::REL_SPECIFIES.to_string(),
+                    to: to.to_string(),
+                })
+                .collect(),
+            ..planted_file(file, &defs.collect::<Vec<_>>(), &[], &[])
+        }
+    });
+    let numbered = |kind: &str, parts: &[&[&str]]| {
+        let part = |(at, members): (usize, &&[&str])| Cluster {
+            id: format!("{kind}/1/{at}"),
+            label: members[0].to_string(),
+            resolution: 1.0,
+            hash: String::new(),
+            members: members.iter().map(|member| member.to_string()).collect(),
+        };
+        parts.iter().enumerate().map(part).collect()
+    };
+    let groupings = Groupings {
+        communities: numbered("community", groups),
+        concepts: numbered("concept", concepts),
+    };
+    facts_view(facts.collect()).with_groupings(groupings)
+}
+
 /// A planted Rust file at `path`, as its extractor would read it: each `(leaf, kind)` of `defs` a
 /// file-level definition on its own line from line 1, each `(caller, callee)` of `calls` a call to
 /// `callee` inside the definition named `caller` on that definition's line, and each of `refs` a
@@ -594,6 +666,11 @@ pub fn matching_head(view: rigger::code_view::FactsView) -> rigger::code_view::H
         worktree: std::path::PathBuf::new(),
         extract: None,
     }
+}
+
+/// What opens the code view for an emit that needs none.
+pub fn no_head() -> Result<rigger::code_view::Head, String> {
+    panic!("the code view was opened")
 }
 
 /// `head` as opened for `worktree`: a double's [`OpenGraph::head_in`] over the head it opens.

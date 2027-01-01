@@ -97,8 +97,8 @@ pub struct Unit {
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
     /// the conductor's own closed-vocabulary tag (`reject`, `gate:<name>`,
-    /// `integrate-conflict`, `git-refused`, `infra:<kind>`) for WHY this attempt failed, stamped at the
-    /// branch that failed it, never inferred downstream. Raw passthrough (mirrors
+    /// `integrate-conflict`, `git-refused`, `unanswered`, `infra:<kind>`) for WHY this attempt
+    /// failed, stamped at the branch that failed it, never inferred downstream. Raw passthrough (mirrors
     /// `attempts`: each `UnitFailed` unconditionally overwrites it), so it always
     /// reflects the LATEST failure. Empty on a unit that has never failed, or on a
     /// cause-less prior event (additive, serde-defaulted) - readers default an empty
@@ -123,6 +123,10 @@ pub struct Unit {
     /// unit's own work, which no gate or review judged. Raw passthrough like `cause`; empty when
     /// that failure was no refusal.
     pub refusal: String,
+    /// The files the most recent `UnitFailed` says the builder changed in the unit's meeting and never
+    /// answered for (spec 221), by path. Raw passthrough like `cause`; empty when that failure was none
+    /// of that.
+    pub unanswered: Vec<String>,
     /// The most recent `UnitFailed`'s review reason: the adjudicator's rejection reasoning
     /// (its raw output) when review rejected that attempt, or the conductor's own refusal of
     /// a plan-stage commit. Raw passthrough like `cause`; empty when that failure was no
@@ -818,6 +822,10 @@ pub const STATUS_ANSWERED: &str = "answered";
 /// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
 /// leaves the unit's as it was.
 pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
+/// The `UnitStatus.status` token of the mark that a unit's work was merged into its run's branch, whose
+/// evidence names the commit it landed as, `sha`, and where that branch stood before, `pre_merge`
+/// ([`crate::run::landing::merged`]). Not a [`Status`]: it leaves the unit's as it was.
+pub const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 /// The `UnitStatus.status` token of the mark recorded before the first gate of an attempt's checks,
 /// those its review waits for, so a run that stopped before any of them gave a verdict tells they were
 /// under way. Not a [`Status`]: it leaves the unit's as it was.
@@ -848,6 +856,21 @@ pub const STATUS_FIRST_CHECKS_OVER: &str = "first-checks-over";
 /// replanning the whole spec. Body: `{unit, attempts_granted, by: "operator"}`.
 pub const TYPE_UNIT_RESUMED: &str = "UnitResumed";
 pub const TYPE_UNIT_INTEGRATED: &str = "UnitIntegrated";
+/// The `commit` value a standalone review-only stage records when it reaches its
+/// DAG-terminal state (item 7). A review stage integrates NO code artifact, so
+/// rather than fabricating an integration with an empty commit hash - which reads
+/// as a dropped/missing value - it records this EXPLICIT marker, truthfully saying
+/// "this stage reviewed; it produced no artifact to commit".
+pub const REVIEW_ONLY_NO_ARTIFACT: &str = "(review-only: no integrated artifact)";
+/// The metadata key naming the integrating commit(s) a COMPENSATION reverted (spec 12,
+/// unit 4): a comma-separated list of the reverted commit shas, stamped on the `UnitFailed`
+/// event that re-enters a compensated unit into remediation. This is the `UnitCompensated`
+/// record - it rides the EXISTING `UnitFailed` vocabulary as metadata (no new event type,
+/// spec 12's Global constraints), naming exactly which integrating commits were rolled back
+/// so the rollback is self-provenanced and a resumed run re-reads them (and so never
+/// re-reverts a commit already compensated - the replay-idempotency guard). Present ONLY on
+/// a compensation's `UnitFailed`; an ordinary remediation `UnitFailed` omits it.
+pub const META_COMPENSATED: &str = "compensated_commits";
 /// A gate's trust moving up or down, as older records hold it (the conductor re-exports these as
 /// `conductor::TYPE_GATE_PROMOTED` and `conductor::TYPE_GATE_DEMOTED`, the single source of each
 /// string). Both are read and neither is emitted.
@@ -954,6 +977,8 @@ pub(crate) struct UnitFailed {
     gate_evidence: Vec<String>,
     #[serde(default)]
     refusal: String,
+    #[serde(default)]
+    unanswered: Vec<String>,
     #[serde(default)]
     review_reason: String,
     #[serde(default)]
@@ -1206,6 +1231,7 @@ impl RunState {
                 u.max_retries = p.max_retries;
                 u.gate_evidence = p.gate_evidence;
                 u.refusal = p.refusal;
+                u.unanswered = p.unanswered;
                 u.review_reason = p.review_reason;
                 u.required = p.required;
                 u.keep(p.kept);

@@ -10,6 +10,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -18,19 +19,23 @@ use serde_json::{json, Value};
 use crate::contextgraph::query::whole_graph_degree;
 use crate::contextgraph::{
     answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
-    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
+    Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold, KIND_ARTIFACT,
 };
 use crate::eventstore::{from_rfc3339, Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
 use crate::prompt_surface;
 use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
-use rigger_domain::code_view::{Tests, ViewFilter};
+use rigger_domain::code_view::{Head, Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
 use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
+use rigger_domain::run::accounts::{is_a_path, PartKind};
+use rigger_domain::run::part_accounts::count::FileLine;
+use rigger_domain::run::part_accounts::parts::{self, Asked as AskedOf, Part, Parts};
+use rigger_domain::run::part_accounts::{FileAccount, MainLine};
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
@@ -136,6 +141,14 @@ pub struct Server<'a> {
     run: Option<String>,
     /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
     gone: fn(&str, &str) -> bool,
+    /// What of every run's work is on the main line, by which `rigger_emit` and the `show` of
+    /// `rigger_graph` tell which account of a file stands and that show what reached the file since, and
+    /// the caller's tree, whose files such a show
+    /// answers of though the graph holds no node of one: both wired via
+    /// [`with_main_line`](Server::with_main_line). With none wired git shows nothing and the tree holds
+    /// no file.
+    line: &'a dyn FileLine,
+    tree: Option<PathBuf>,
 }
 
 /// The tool surface a [`Server`] instance answers - computed once by
@@ -174,7 +187,17 @@ impl<'a> Server<'a> {
             spawn: None,
             run: None,
             gone: |_, _| false,
+            line: &rigger_worktree_git::worktree::InRepo(""),
+            tree: None,
         }
+    }
+
+    /// Wire what of every run's work is on the main line, and the working tree at `tree` a caller asks
+    /// about the files of (spec 221).
+    pub fn with_main_line(mut self, line: &'a dyn FileLine, tree: PathBuf) -> Self {
+        self.line = line;
+        self.tree = Some(tree);
+        self
     }
 
     /// Wire how `rigger_peers` tells that the clone of a run on the record, named by its path and its
@@ -442,7 +465,9 @@ impl<'a> Server<'a> {
     /// be told - and, for a claim that a question holds a piece, what that claim holds
     /// ([`Emitted::claim`]) under `claim`.
     fn emit(&self, args: &Value) -> Result<Value, ToolError> {
-        let emitted = emit_event(self.store, &self.stream, || wired(self.graph), args)?;
+        let graph = || wired(self.graph);
+        let head = || self.context.ok_or(NO_GRAPH_WIRED)?.head();
+        let emitted = emit_event(self.store, &self.stream, self.line, &head, graph, args)?;
         let mut reply = match emitted.fold {
             Fold::Folded => json!({"position": emitted.position, "folded": true}),
             Fold::NotFolded(reason) => {
@@ -775,7 +800,11 @@ impl<'a> Server<'a> {
     /// `around` answers show's not-found ([`none_answer`]) with empty `nodes` and `edges`. Each carries
     /// `tests_hidden`: for a show, a candidates or a not-found answer the test hits the `tests`
     /// filter hid ([`crate::contextgraph::show_tests_hidden`]), for a neighbourhood the hidden
-    /// test entities calling the nodes shown ([`crate::contextgraph::Around::tests_hidden`]).
+    /// test entities calling the nodes shown ([`crate::contextgraph::Around::tests_hidden`]). A show of
+    /// a file carries what that file is for besides, as `account` ([`what_for`]), and is "one" for it
+    /// where the graph holds no node of it, with the `group` and the `concepts` it is in, each by its `id`
+    /// and its `name`. So does a show of a group or a concept, by its id, of the system, by `.`, and of an
+    /// earlier account of one, by its address.
     fn graph_answer(
         &self,
         graph: &dyn ContextGraph,
@@ -788,7 +817,13 @@ impl<'a> Server<'a> {
             let tests_hidden = crate::contextgraph::show_tests_hidden(graph, show, &located)
                 .map_err(|e| e.to_string())?;
             let label = graph.stamp_label().to_string();
-            return Ok(match located {
+            let parts = graph.code_view().map(Parts::of);
+            let read = |asked: &AskedOf| {
+                parts::show(self.store, &self.stream, self.line, parts.as_ref(), asked)
+                    .map_err(|e| e.to_string())
+            };
+            let told = what_for(parts.as_ref(), self.tree.as_deref(), show, &located, read)?;
+            let mut answer = match located {
                 // A record the graph no longer holds (pruned by `rigger reset --runs`, whose log
                 // keeps every decision, lesson and finding) is read from the run store's log by its
                 // id, an obligation, a question and what is recorded to one included, which `rigger
@@ -803,7 +838,15 @@ impl<'a> Server<'a> {
                         "note": crate::sidecar::LOGGED_SITE_NOTE,
                         "tests_hidden": tests_hidden,
                     }),
-                    None => none_answer(graph, show, label, tests_hidden)?,
+                    None => match &told {
+                        Some(told) => json!({
+                            "label": label,
+                            "status": "one",
+                            (if told.around.is_some() { "file" } else { "part" }): show,
+                            "tests_hidden": tests_hidden,
+                        }),
+                        None => none_answer(graph, show, label, tests_hidden)?,
+                    },
                 },
                 Located::Many(cands) => many_answer(label, &cands, tests_hidden),
                 Located::One(site) => {
@@ -820,7 +863,25 @@ impl<'a> Server<'a> {
                         "tests_hidden": tests_hidden,
                     })
                 }
-            });
+            };
+            let Some(WhatFor { account, around }) = told else {
+                return Ok(answer);
+            };
+            answer["account"] = json!(account);
+            let named = |of: PartKind| -> Vec<Value> {
+                let those = around.iter().flatten().filter(|part| part.of == of);
+                let those = those.filter_map(|part| part.cluster);
+                let named = those.map(|of| json!({"id": of.id, "name": of.label}));
+                named.collect()
+            };
+            if let Some(group) = named(PartKind::Group).pop() {
+                answer["group"] = group;
+            }
+            let concepts = named(PartKind::Concept);
+            if !concepts.is_empty() {
+                answer["concepts"] = json!(concepts);
+            }
+            return Ok(answer);
         }
         let answer =
             crate::contextgraph::around_answer(graph, around, depth).map_err(|e| e.to_string())?;
@@ -1004,6 +1065,58 @@ fn lookup_terms(arg: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// What a `show` says something is for ([`what_for`]).
+pub struct WhatFor<'v> {
+    /// What is told of it, line by line.
+    pub account: Vec<String>,
+    /// The group and the concepts a file is in; `None` where it is itself a part of the project.
+    pub around: Option<Vec<Part<'v>>>,
+}
+
+/// WHAT A `show` OF `asked` SAYS THAT IS FOR (spec 221), on both surfaces, the `show` of `rigger_graph` and
+/// `rigger graph --show`; `None` where `asked` names neither a part of the project in `graph`, nor an account
+/// of one, nor a file. It names a file where the working tree at `tree` holds it, whatever the graph `located`
+/// by that name; and where that tree does not, as it does not a file another branch made or one deleted
+/// since, a path some record answers about, whether the graph located nothing or the node of that very path,
+/// which each decision that names one leaves. `read` answers what is on record of what is asked for
+/// ([`parts::show`]), and is asked of nothing else.
+pub fn what_for<'v, E>(
+    graph: Option<&Parts<'v>>,
+    tree: Option<&Path>,
+    asked: &str,
+    located: &Located,
+    read: impl FnOnce(&AskedOf) -> Result<Option<Vec<String>>, E>,
+) -> Result<Option<WhatFor<'v>>, E> {
+    if let Some(part) = AskedOf::of(graph, asked) {
+        let told = |account| WhatFor {
+            account,
+            around: None,
+        };
+        return Ok(read(&part)?.map(told));
+    }
+    if !is_a_path(asked) {
+        return Ok(None);
+    }
+    let is_held = tree.is_some_and(|tree| tree.join(asked).is_file());
+    let may_be_told = match located {
+        Located::None => true,
+        Located::One(node) => {
+            let is_named = node.id == asked && node.kind == KIND_ARTIFACT;
+            is_named || node.file.as_deref() == Some(asked)
+        }
+        Located::Many(_) => false,
+    };
+    if !is_held && !may_be_told {
+        return Ok(None);
+    }
+    let told = read(&AskedOf::File(asked))?;
+    let told = told.or_else(|| is_held.then(|| FileAccount::default().lines()));
+    Ok(told.map(|account| WhatFor {
+        account,
+        around: Some(graph.map_or(Vec::new(), |graph| graph.around(&[asked]))),
+    }))
+}
+
 /// The shared core of `rigger_emit` (the MCP tool) and `rigger emit` (the CLI):
 /// append `{type, data}` (plus optional `meta`/`valid_from`) to the event store on
 /// `stream` AND fold it into the live context graph, EXACTLY as the MCP tool does.
@@ -1053,13 +1166,20 @@ pub struct Emitted {
 ///
 /// What a claim holds is read back off the log after the append, for a claim alone, and a read that
 /// fails is told as that, never as a failed emit.
+///
+/// `line` shows what of every run's work is on the main line, by which an account that answers about
+/// files or tells what parts of the project are for is recorded with which account of each existed, and
+/// `head` opens the code view of the emitter's tree, which the last of these alone reads, for the members
+/// each part has ([`check_emit`](rigger_graph_sqlite::contextgraph::check_emit)).
 pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
     store: &dyn EventStore,
     stream: &str,
+    line: &dyn MainLine,
+    head: &dyn Fn() -> Result<Head, String>,
     graph: impl FnOnce() -> Result<G, crate::contextgraph::Error>,
     args: &Value,
 ) -> Result<Emitted, String> {
-    let event = append_emit(store, stream, args)?;
+    let event = append_emit(store, stream, line, head, args)?;
     let read = || questions::read_log(store, stream).map_err(|e| e.to_string());
     Ok(Emitted {
         position: event.position,
@@ -1071,7 +1191,13 @@ pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
 /// The append half of [`emit_event`]: refuse what the emit surface refuses, append the event, and
 /// return it carrying the position the store issued and the stream it was appended to, so its fold
 /// reads it as the log does (spec 124, THE APPENDER).
-fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Event, String> {
+fn append_emit(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    head: &dyn Fn() -> Result<Head, String>,
+    args: &Value,
+) -> Result<Event, String> {
     let typ = args
         .get("type")
         .and_then(Value::as_str)
@@ -1117,7 +1243,7 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
     }
     // The one emit guard every emit surface runs, on the event as built with its stamps and
     // BEFORE the append, so what it refuses lands nothing.
-    rigger_graph_sqlite::contextgraph::check_emit(store, stream, &event)
+    rigger_graph_sqlite::contextgraph::check_emit(store, stream, &mut event, line, head)
         .map_err(|e| format!("rigger_emit: {e}"))?;
 
     let position = store
@@ -1352,11 +1478,13 @@ fn none_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contextgraph::{Node, KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_DECISION};
     use crate::eventstore::sqlite::Store;
     use crate::eventstore::{Direction, Filter};
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, registry_test, GroupPicks};
-    use crate::test_support::stemmed_texts;
+    use crate::test_support::{no_head, stemmed_texts};
+    use rigger_worktree_git::worktree::InRepo;
     use std::io::Cursor;
 
     /// Send one JSON-RPC request line to `server` and parse its one reply.
@@ -1375,6 +1503,101 @@ mod tests {
             "params": {"name": name, "arguments": arguments},
         })
         .to_string()
+    }
+
+    /// A `show` says what a part of the project is for, by its id, by `.` and by the address of an account;
+    /// and what a file is for, by its path, of one the working tree holds, whatever the graph
+    /// located by that name, and of one that is on record alone, with the group and the concepts it is in. A directory, a path out of the tree and the name of a
+    /// definition is none of these, and nothing is asked of these last two.
+    #[test]
+    fn a_show_says_what_a_file_and_a_part_is_for_and_nothing_else() {
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tree.path().join("src")).unwrap();
+        std::fs::write(tree.path().join("src/a.rs"), "").unwrap();
+        std::fs::write(tree.path().join("limit"), "").unwrap();
+        let absolute = tree.path().join("limit").to_str().unwrap().to_string();
+        let located = || Located::Many(Vec::new());
+        let node = |kind: &str, id: &str| {
+            let node = Node {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                attrs: Default::default(),
+            };
+            Located::One(entity_site(&node, 1))
+        };
+        let named = |path: &str| node(KIND_ARTIFACT, path);
+        // What is told of a part, and of a file that is in the parts whose ids are `around`.
+        let part = || Some(None);
+        let file = |around: &[&str]| Some(Some(around.iter().map(|id| id.to_string()).collect()));
+        // (the name asked, what the graph located, whether some record tells of it, what is told and whether
+        // that was asked)
+        type Row<'a> = (&'a str, Located, bool, Option<Option<Vec<String>>>, bool);
+        let rows: [Row; 20] = [
+            (".", Located::None, true, part(), true),
+            ("community/1/0", named("x"), true, part(), true),
+            ("community/1/1", Located::None, false, None, true),
+            ("account:r/u/1", Located::None, true, part(), true),
+            ("account:r/u/2", Located::None, false, None, true),
+            (
+                "src/a.rs",
+                Located::None,
+                false,
+                file(&["community/1/0", "concept/1/0"]),
+                true,
+            ),
+            ("limit", located(), false, file(&[]), true),
+            ("gone.rs", Located::None, true, file(&[]), true),
+            ("gone.rs", Located::None, false, None, true),
+            ("gone", located(), true, None, false),
+            ("gone.rs", named("gone.rs"), true, file(&[]), true),
+            ("gone.rs", named("gone.rs"), false, None, true),
+            ("LICENSE", named("LICENSE"), true, file(&[]), true),
+            (
+                "a.md",
+                node(KIND_ARCH_DECISION, "a.md"),
+                true,
+                file(&[]),
+                true,
+            ),
+            (
+                "gone",
+                node(KIND_CODE_ENTITY, "src/a.rs::gone"),
+                true,
+                None,
+                false,
+            ),
+            ("d-1", node(KIND_DECISION, "d-1"), true, None, false),
+            ("src", Located::None, false, None, true),
+            ("src/../limit", Located::None, true, None, false),
+            (&absolute, Located::None, true, None, false),
+            ("community/1/0x", located(), true, None, false),
+        ];
+        let view = crate::test_support::view_of_parts(
+            &[&["src/a.rs", "src/b.rs"]],
+            &[&["d.md", "src/a.rs"]],
+            &[("d.md", "src/a.rs")],
+            &[],
+        );
+        let graph = Parts::of(&view);
+        for (asked, located, is_told, expected, is_read) in rows {
+            let reads = Cell::new(0);
+            let read = |of: &AskedOf| {
+                assert!(!matches!(of, AskedOf::File(path) if *path != asked));
+                reads.set(reads.get() + 1);
+                Ok::<_, ()>(is_told.then(|| FileAccount::default().lines()))
+            };
+            let told = what_for(Some(&graph), Some(tree.path()), asked, &located, read);
+            let told = told.unwrap().map(|WhatFor { account, around }| {
+                assert_eq!(account, FileAccount::default().lines(), "{asked}");
+                let ids = |parts: Vec<Part>| {
+                    let clusters = parts.iter().filter_map(|part| part.cluster);
+                    clusters.map(|of| of.id.clone()).collect::<Vec<_>>()
+                };
+                around.map(ids)
+            });
+            assert_eq!(told, expected, "{asked}");
+            assert_eq!(reads.get(), usize::from(is_read), "{asked}");
+        }
     }
 
     /// A sign-off mark a reviewer sets through `rigger_emit` reaches the log with its finding, so
@@ -1569,8 +1792,15 @@ mod tests {
 
         // The CLI path: call the shared core directly.
         let cli_store = Store::open(":memory:").unwrap();
-        let emitted =
-            emit_event(&cli_store, "run", || wired(None), &args).expect("the core must append");
+        let emitted = emit_event(
+            &cli_store,
+            "run",
+            &InRepo(""),
+            &no_head,
+            || wired(None),
+            &args,
+        )
+        .expect("the core must append");
         assert_eq!(
             emitted.fold,
             Fold::NotFolded(crate::test_support::unwired()),
@@ -1615,7 +1845,7 @@ mod tests {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": typ, "data": {"id": "x"} });
 
-            let err = emit_event(&store, "run", || wired(None), &args)
+            let err = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args)
                 .expect_err("a conductor-owned type must be refused, never appended");
 
             // The error names the offending type and points at the right tool.
@@ -1656,7 +1886,7 @@ mod tests {
         ] {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": "LessonLearned", "data": data });
-            let err = emit_event(&store, "run", || wired(None), &args)
+            let err = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args)
                 .expect_err("a payload the fold cannot apply must be refused");
             assert!(
                 err.contains(&format!("`{field}`")) && err.contains(shape),
@@ -1680,7 +1910,7 @@ mod tests {
         let emitting = |key: &str, value: &str| {
             let store = Store::open(":memory:").unwrap();
             let args = json!({ "type": "DecisionMade", "data": {"id": "d"}, "meta": {key: value} });
-            let answer = emit_event(&store, "run", || wired(None), &args);
+            let answer = emit_event(&store, "run", &InRepo(""), &no_head, || wired(None), &args);
             let landed = store.read_stream("run", 0, Direction::Forward).unwrap();
             (
                 answer.map(drop),
@@ -1746,7 +1976,7 @@ mod tests {
         if let Some(spawn) = spawn {
             args["meta"][crate::conductor::META_SPAWN] = json!(spawn);
         }
-        emit_event(store, "run", || wired(None), &args)
+        emit_event(store, "run", &InRepo(""), &no_head, || wired(None), &args)
     }
 
     /// The records of the three graph record types `store` holds on `run`.
@@ -1892,8 +2122,15 @@ mod tests {
             "type": "LessonLearned",
             "data": {"id": "l1", "summary": "s", "about": ["src/main.rs"]},
         });
-        let emitted = emit_event(&store, "run", || wired(Some(&graph)), &args)
-            .expect("a well-shaped lesson is appended");
+        let emitted = emit_event(
+            &store,
+            "run",
+            &InRepo(""),
+            &no_head,
+            || wired(Some(&graph)),
+            &args,
+        )
+        .expect("a well-shaped lesson is appended");
         let events = store
             .read_all(0, Direction::Forward, &Filter::default())
             .unwrap();
@@ -1936,11 +2173,18 @@ mod tests {
                     "type": "DecisionMade",
                     "data": obligation_payload(owed),
                 });
-                let outcome =
-                    emit_event(&store, "run", || wired(Some(&graph)), &args).map(|emitted| {
-                        let decisions = graph.nodes_of_kind("decision").unwrap();
-                        (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
-                    });
+                let outcome = emit_event(
+                    &store,
+                    "run",
+                    &InRepo(""),
+                    &no_head,
+                    || wired(Some(&graph)),
+                    &args,
+                )
+                .map(|emitted| {
+                    let decisions = graph.nodes_of_kind("decision").unwrap();
+                    (emitted.fold, decisions.into_iter().map(|n| n.id).collect())
+                });
                 let appended = store
                     .read_all(0, Direction::Forward, &Filter::default())
                     .unwrap()
@@ -2558,6 +2802,8 @@ mod tests {
         let message = emit_event(
             &crate::eventstore::SilentStore,
             "run",
+            &InRepo(""),
+            &no_head,
             || wired(None),
             &args,
         )

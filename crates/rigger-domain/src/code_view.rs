@@ -238,6 +238,11 @@ pub trait CodeView: Send + Sync {
     fn overlaid(&self) -> Vec<(String, Option<String>)> {
         Vec::new()
     }
+    /// The view of the stamped tree alone, which [`Self::groupings`] are of, where this one takes files
+    /// from a worktree over it. None by default, for a view that is that one.
+    fn stamped(&self) -> Option<&dyn CodeView> {
+        None
+    }
 }
 
 /// The proof calls a [`Settled`] read selects.

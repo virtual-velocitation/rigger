@@ -169,6 +169,32 @@ impl RunCtx<'_> {
         }
     }
 
+    /// What the hand-back of `unit`'s lane at `attempt` lacked, nothing where it was taken: what the
+    /// group's records `run` say where it was judged before ([`STATUS_LANE_HAND_BACK`]), else what `judge`
+    /// says of it now, recorded. So a group entered again, a step of its run later or by a relaunch, loses
+    /// the lane again for what it lacked then, though its tree is gone, and asks nothing of one that was
+    /// taken, though its test author has changed its tree since.
+    pub(super) fn lane_hand_back(
+        &self,
+        run: &[Event],
+        unit: &str,
+        attempt: u32,
+        judge: impl FnOnce() -> Result<Option<HandoverMiss>, Error>,
+    ) -> Result<Missing, Error> {
+        let key = mark_key(unit, STATUS_LANE_HAND_BACK, attempt);
+        if let Some(mark) = logged_under(run, &key) {
+            return Ok(Missing::on(mark));
+        }
+        let missing = judge()?.map(|miss| miss.missing).unwrap_or_default();
+        self.mark(
+            unit,
+            STATUS_LANE_HAND_BACK,
+            attempt,
+            json!({ MISSING: missing }),
+        )?;
+        Ok(missing)
+    }
+
     /// The isolated worktree for speculation candidate `lane` (spec 13, unit 3). Candidate 0
     /// uses the unit's CANONICAL deterministic worktree/branch, so a lane-0 winner integrates
     /// exactly as the single-lane path; each candidate `lane > 0` gets a deterministic

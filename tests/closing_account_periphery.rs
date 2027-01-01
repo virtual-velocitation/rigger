@@ -2,7 +2,8 @@
 //! hands back with no closing account, then with one its review sends back, then with one it approves,
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
-//! nobody or never came, or whose one piece's account serves for one; one whose check-in has one
+//! nobody or never came, or whose one piece's account serves for one; one whose check-in leaves one of its
+//! two fixes unanswered (spec 221), and one whose check-in says what the system is for; one whose check-in has one
 //! reviewer, or the default panel, that refuses its account; one whose check-in never records any
 //! until it is released and driven again; and one whose check-in's stage sets a racing width. One more
 //! is watched for the order its check-in works in (spec 310): its gates on the merged tree, then its
@@ -12,12 +13,13 @@
 
 use crate::common;
 use common::cli::{
-    append_whole_events, courier_project, loaded_config, project_of_agents, read_run_events,
-    run_on_arms, run_on_arms_beside, run_rigger_envs, run_rigger_ok, started_run,
+    answer_given, append_whole_events, closers_ask, courier_project, loaded_config,
+    project_of_agents, read_run_events, run_on_arms, run_on_arms_beside, run_rigger_envs,
+    run_rigger_ok, squash, started_run, told_silent,
 };
 use common::fixtures::{
-    closing_account, ev_value, git_out, item_tree, read_text, recorded_task, released_event,
-    status_markers,
+    closing_account, ev_value, git_ok, git_out, item_tree, lacked, read_text, recorded_task,
+    released_event,
 };
 use common::mcp::McpSession;
 
@@ -27,6 +29,13 @@ use rigger::ledger::TYPE_UNIT_FAILED;
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_STARTED};
 use rigger::spawn::META_SPAWN;
 use rigger::wave::{recorded_workflow, unit_slug};
+use rigger_conductor::prompt_surface::{
+    FILE_ON_RECORD, MISSED_ANSWERS, MISSED_CLOSING_ACCOUNT, PARTS_KNOWN, REVIEW_ANSWERS,
+    REVIEW_PART, REVIEW_PARTS,
+};
+use rigger_domain::prompt_surface::{
+    fill, PART_NOT_RECORDED, PART_REPLACED, PART_STANDS, PART_SYSTEM, PART_UNSEEN, PART_WHOLE,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -213,33 +222,19 @@ fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_
         "\n\nTHIS RUN, which its closing account is of, set out to do:\n- work can be asked for\n- \
          work is answered\nIts plan's pieces, each with its writer's account:\n{pieces}"
     );
-    let asked = format!(
-        "\n\nBefore you hand your work over, record the run's closing account by calling the \
-         rigger_emit tool with type \"DecisionMade\" and data:\n{{\"id\":\"closing-account-{run}\",\
-         \"summary\":\"<the whole run in a few sentences>\",\"account\":{{\"of\":\"run\",\"run\":\
-         \"{run}\",\"planned\":\"<what the run set out to do>\",\"delivered\":\"<what of it is \
-         done>\",\"changed\":\"<what was changed or dropped on the way, or that nothing was>\"}}}}\n"
-    );
+    let asked = closers_ask(run);
     let first = told("closer-1");
     assert!(first.contains(&(given.clone() + &asked)), "{first}");
     // Its session goes on, which still holds what the run set out to do.
     let sent_back = told("closer-3");
     assert!(sent_back.contains(&asked), "{sent_back}");
     let again = told("closer-2");
-    let missed = "Your last result came with no closing account of the run, so rigger has not taken \
-                  it. Finish the work if it is unfinished, record the closing account, then hand it \
-                  over.";
-    assert!(again.starts_with(&format!("{missed}{asked}")), "{again}");
+    let silent = told_silent(&again, MISSED_CLOSING_ACCOUNT, &asked);
+    assert_eq!(silent, [""; 0], "{again}");
     assert!(!fake.path().join("bin").join("closer-4").exists());
 
-    let refusals: Vec<String> = status_markers(&events, "infra-retry")
-        .map(|mark| mark.decode::<Value>().unwrap()["evidence"]["infra-retry"].to_string())
-        .collect();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    let missing =
-        "the session ended without handing over (no closing account of the run); its last \
-                   line \\\"RIGGER-HANDOVER\\\"";
-    assert!(refusals[0].contains(missing), "{refusals:?}");
+    let refused = json!({"line": false, "account": "run", "files": []});
+    assert_eq!(lacked(&events, "infra-retry"), [refused]);
 
     for (attempt, telling) in [(0, 2), (1, 3)] {
         let account = format!(
@@ -267,6 +262,151 @@ fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_
     for listing in [&["peers"][..], &["prime"]] {
         let listed = run_rigger_ok(root, listing);
         assert!(!listed.contains("Work can be"), "{listing:?}");
+    }
+}
+
+/// The closer changes two files. It answers for the first at its first launch, and for both at its second;
+/// each launch leaves what it was told in the directory of the stand-in.
+const ANSWERS_FOR_ONE_FIX_OF_TWO: &str = r#"  *"Close the run."*)
+    own_account=1
+    if [ -e "$here/closer-1" ]; then
+        printf '%s\n' "$first" > "$here/closer-2"
+        last=',{"path":"wide.md","account":"What the limit is."}'
+    else
+        printf '%s\n' "$first" > "$here/closer-1"
+        echo "It reads." > reads.md
+        echo "It is bounded." > wide.md
+    fi
+    run=$(account_asked "$first" run run)
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"It is written down.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing.","files":[{"path":"reads.md","account":"How it reads."}'"${last-}"']}}' >&2
+    ;;
+"#;
+
+/// GIVEN a run whose piece landed and whose check-in changes two files, WHEN it hands back with an answer
+/// for one, THEN the hand-back is refused naming the other alone, and no file of the piece, and the run
+/// lands once it answers for both; each of its reviewers is given those two answers and no other.
+#[test]
+fn a_check_in_answers_for_each_of_its_own_fixes_and_for_no_file_of_the_pieces() {
+    let project = project(CHECKS_IN, &["work can be asked for"]);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = reviewing(0) + ANSWERS_FOR_ONE_FIX_OF_TWO;
+    let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+    assert!(ok, "the run lands: {out}\n{err}");
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
+    let events = read_run_events(root);
+    let refused = json!({"line": false, "account": null, "files": ["wide.md"]});
+    assert_eq!(lacked(&events, "infra-retry"), [refused]);
+    let start = events.iter().find(|e| e.type_ == TYPE_RUN_STARTED).unwrap();
+    let run = start.decode::<Value>().unwrap()["run"].clone();
+    let again = told("closer-2");
+    let silent = told_silent(&again, MISSED_ANSWERS, &closers_ask(run.as_str().unwrap()));
+    assert_eq!(silent, ["wide.md"]);
+
+    let answers = [
+        answer_given("reads.md", "How it reads."),
+        answer_given("wide.md", "What the limit is."),
+    ];
+    let given = fill(
+        REVIEW_ANSWERS,
+        &[("unit", "checkin"), ("answers", &answers.concat())],
+    );
+    for reviewer in ["lens-0", "inspector-0"] {
+        let told = told(reviewer);
+        assert!(told.contains(&given), "{reviewer}: {told}");
+    }
+    let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+    assert_eq!(landed.count(), 2);
+}
+
+/// The worker says what its file is for, and what the system is.
+const TELLS_OF_THE_SYSTEM: &str = r#"  *"Do the unit."*)
+    own_account=1
+    unit=${RIGGER_SPAWN%%/*}
+    echo "pub fn work() {}" > work.rs
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$unit"'","summary":"Work is let in.","account":{"of":"piece","unit":"'"$unit"'","not_done":"","files":[{"path":"work.rs","account":"Work."}],"parts":[{"of":"system","account":"It lets work in."}]}}' >&2
+    ;;
+"#;
+
+/// The closer leaves what it was told in the directory of the stand-in, does `FIXES` and says anew in its
+/// closing account, which answers `FILES`, what the system is.
+const CLOSES_TELLING_OF_THE_SYSTEM: &str = r#"  *"Close the run."*)
+    own_account=1
+    printf '%s\n' "$first" > "$here/closer"
+    FIXES
+    run=$(account_asked "$first" run run)
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Done.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing.","files":FILES,"parts":[{"of":"system","account":"It lets work in and closes it."}]}}' >&2
+    ;;
+"#;
+
+/// GIVEN a run whose piece said what the system is, WHEN its check-in, which changes nothing or a file, says so
+/// anew in its closing account, THEN the check-in was given the piece's as it was launched, and its reviewers are
+/// given what it wrote beside that; and once the run's branch is merged `rigger graph --show .` reads the
+/// closing account's, which replaced the piece's in sight of it.
+#[test]
+fn a_closing_account_says_what_the_system_is_for() {
+    // (what the check-in does, what it answers about the files that left changed)
+    let cases = [
+        (":", "[]"),
+        (
+            "echo fixed > fix.txt",
+            r#"[{"path":"fix.txt","account":"A fix."}]"#,
+        ),
+    ];
+    for (fixes, files) in cases {
+        let closes = CLOSES_TELLING_OF_THE_SYSTEM
+            .replace("FIXES", fixes)
+            .replace("FILES", files);
+        let project = project(CHECKS_IN, &["work can be asked for"]);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        git_ok(root, &["branch", "-M", "main"]);
+        let arms = TELLS_OF_THE_SYSTEM.to_string() + &closes + &reviewing(0);
+        let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "the run lands: {out}\n{err}");
+
+        let whole =
+            |called: &str, words: &str| fill(PART_WHOLE, &[("account", called), ("words", words)]);
+        let (of_piece, of_run) = ("It lets work in.", "It lets work in and closes it.");
+        let told = format!("  {}\n", whole(PART_STANDS, of_piece));
+        let on_record = fill(FILE_ON_RECORD, &[("path", PART_SYSTEM), ("told", &told)]);
+        let written = [
+            ("unit", "checkin"),
+            ("part", PART_SYSTEM),
+            ("words", of_run),
+        ];
+        let written = fill(REVIEW_PART, &written);
+        let reviewed = fill(
+            REVIEW_PARTS,
+            &[("written", &written), ("parts", &on_record)],
+        );
+        let known = fill(PARTS_KNOWN, &[("parts", &on_record)]);
+        for (who, given) in [
+            ("closer", &known),
+            ("lens-0", &reviewed),
+            ("inspector-0", &reviewed),
+        ] {
+            let told = recorded_task(&fake.path().join("bin").join(who));
+            assert!(told.contains(given), "{who}: {given}\nin\n{told}");
+        }
+
+        let called = || -> Vec<String> {
+            let printed = run_rigger_ok(root, &["graph", "--show", "."]);
+            let lines = printed.lines().filter(|line| !line.starts_with(' '));
+            let lines = lines.skip_while(|line| !line.starts_with(PART_STANDS));
+            lines.map(str::to_string).collect()
+        };
+        assert_eq!(
+            called()[0],
+            PART_NOT_RECORDED,
+            "{fixes}: not on the main line"
+        );
+        squash(root, "rigger/item/spec");
+        let expected = [whole(PART_STANDS, of_run), whole(PART_REPLACED, of_piece)];
+        assert_eq!(called(), expected, "the check-in did {fixes:?}");
+        let printed = run_rigger_ok(root, &["graph", "--show", "."]);
+        let (unseen, _) = PART_UNSEEN.split_once('{').unwrap();
+        assert!(!printed.contains(unseen), "{printed}");
     }
 }
 
@@ -363,8 +503,8 @@ fn a_check_in_that_never_records_a_closing_account_is_not_integrated_until_it_do
 
     let (out, err, ok, fake) = drive(NEVER_CLOSES);
     assert!(!ok, "the run halts: {out}\n{err}");
-    let missing = "the session ended without handing over (no closing account of the run)";
-    assert!(err.contains(missing), "{err}");
+    let missing = json!({"line": false, "account": "run", "files": []});
+    assert_eq!(lacked(&read_run_events(root), "infra-halt"), [missing]);
     let bin = fake.path().join("bin");
     assert_eq!(read_text(&bin.join("closer")), "launched\n".repeat(3));
     for reviewer in ["lens-0", "inspector-0"] {

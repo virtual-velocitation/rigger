@@ -315,6 +315,9 @@ impl CodeView for Overlay {
             })
             .collect()
     }
+    fn stamped(&self) -> Option<&dyn CodeView> {
+        Some(&*self.view.base)
+    }
 }
 
 impl Settled for Overlay {
@@ -1070,6 +1073,31 @@ mod tests {
         );
         let want = format!("describes W ({c1} + 1 file); groupings describe {c1}");
         assert_eq!(answer(&head).1, want);
+    }
+
+    /// An overlay gives the view it lies over: GIVEN a worktree that modifies one file, deletes one and adds
+    /// one, WHEN the head is read for it, THEN the stamped view holds the commit's files and not the
+    /// worktree's, beside the same groupings; and a head of a worktree that matches its commit gives none,
+    /// being that view itself.
+    #[test]
+    fn an_overlay_gives_the_view_of_the_stamped_commit() {
+        let fx = Fixture::new(FILES);
+        let memo = Memo::new(Memo::BOUND);
+        assert!(fx.head(&[], &memo).view.stamped().is_none());
+        let changes: Changes = &[
+            ("src/a.rs", Some("def gamma\n")),
+            ("src/b.rs", None),
+            ("src/c.rs", Some("def delta\n")),
+        ];
+        let head = fx.head(changes, &memo);
+        let stamped = head.view.stamped().expect("the worktree differs");
+        let files = |view: &dyn CodeView| -> Vec<String> {
+            view.files().map(|file| file.path.to_string()).collect()
+        };
+        assert_eq!(files(&*head.view), ["src/a.rs", "src/c.rs", "tests/t.rs"]);
+        assert_eq!(files(stamped), ["src/a.rs", "src/b.rs", "tests/t.rs"]);
+        assert_eq!(stamped.def_leaves(), ["alpha", "beta", "check"]);
+        assert_eq!(stamped.groupings(), head.view.groupings());
     }
 
     /// A proof lookup over the overlay reads only its hits, as the snapshot's do: GIVEN an overlay

@@ -20,7 +20,10 @@ use crate::eventstore::{Event, EventStore, TypeSelection};
 use crate::spawn::{unit_role_of, META_SPAWN};
 pub use rigger_domain::contextgraph::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::run;
+use rigger_domain::{
+    code_view::Head,
+    run::{self, accounts::PartKind, part_accounts::parts},
+};
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 #[derive(Deserialize)]
@@ -175,7 +178,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
 /// then a decision whose `account` is malformed, blank, or not its piece's writer's or its run's
-/// check-in's ([`rigger_domain::run::accounts::refuse_emit`]),
+/// check-in's, or whose answers about files or accounts of parts of the project cannot be read
+/// ([`rigger_domain::run::accounts::refuse_emit`]),
 /// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
 /// ([`rigger_domain::run::landing::refuse_emit`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
@@ -186,7 +190,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// that lacks a part, claims or rules something, takes the id of any record or names no question,
 /// and a claim on one already asked that names no question, rules something or takes the id of any
 /// record ([`rigger_domain::questions::refuse_emit`]),
-/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
+/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), and last an
+/// account of a part that names a member of none, or of several, or the part of another
+/// ([`run::part_accounts::parts::recorded`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
@@ -197,8 +203,22 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// or not, read those of its own id and of the question's it names
 /// ([`run::read::read_records`]). A landing reads every run's start. Any other emit reads nothing. The error reads "refusing to
 /// emit ..."; each surface prefixes its own name.
+///
+/// Of an account it refuses nothing of that answers about files, it records with each answer which account of
+/// that file existed for its writer ([`run::accounts::say_what_existed`]), as `line` shows what of every
+/// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
+/// told of those files besides ([`run::part_accounts::existing`]). So of one that tells what parts of the
+/// project are for, with the members each group and concept has ([`run::accounts::say_of_parts`]) in the
+/// writer's tree, what its work added included ([`run::part_accounts::parts::Tree`]), by the graph, which
+/// `head` opens for that emit alone; where it cannot be read the emit is taken and says so.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
+pub fn check_emit(
+    store: &dyn EventStore,
+    stream: &str,
+    event: &mut Event,
+    line: &dyn run::part_accounts::MainLine,
+    head: &dyn Fn() -> Result<Head, String>,
+) -> Result<(), String> {
     if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
     {
         return Err(format!(
@@ -226,10 +246,39 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
     rigger_domain::obligations::refuse_emit(event, run)?;
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
-    match read {
-        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, events, starts),
-        None => Ok(()),
+    // An account is a run's spawn's, so what it says is of the run read.
+    let (answers, told) = (
+        run::accounts::answers_of(event),
+        run::accounts::parts_of(event),
+    );
+    let writer = (!answers.is_empty() || !told.is_empty())
+        .then(|| run::part_accounts::Writer::of(line, run.unwrap_or_default()));
+    if let Some((emitter, events)) = read {
+        refuse_another_authors_id(&emitter, event, events, starts)?;
     }
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    if !told.is_empty() {
+        let has_members = told.iter().any(|one| one.of != PartKind::System);
+        let head = has_members.then(head).and_then(Result::ok);
+        let tree = head.as_ref().and_then(parts::Tree::of);
+        let parts = tree.as_ref().map(parts::Tree::parts);
+        let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
+        let recorded = recorded.map_err(|e| e.to_string())?;
+        let recorded = recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?;
+        run::accounts::say_of_parts(event, &recorded);
+    }
+    if !answers.is_empty() {
+        let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
+        let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
+        let exists = exists.map_err(|e| e.to_string())?;
+        run::accounts::say_what_existed(event, |path| {
+            let at = paths.iter().position(|of| *of == path);
+            at.map_or_else(Default::default, |at| exists[at].existed())
+        });
+    }
+    Ok(())
 }
 
 /// The `{unit}/{role}` seat of `event`'s [`META_SPAWN`] stamp ([`unit_role_of`]), the attempt
@@ -376,6 +425,19 @@ mod tests {
         );
     }
 
+    /// What the emit guard says of `event`, which needs no graph, over `log`, no run's work being on the
+    /// main line.
+    fn judge(log: &dyn EventStore, event: &Event) -> Result<(), String> {
+        let line = crate::test_support::LineSeen::default();
+        check_emit(
+            log,
+            "run",
+            &mut event.clone(),
+            &line,
+            &crate::test_support::no_head,
+        )
+    }
+
     /// A RECORD IS A JSON OBJECT: the emit guard refuses a payload that is any other value, an
     /// array the fold would read by position included, since no by-id read finds the id in one. So
     /// it refuses it for a type the fold never reads, and lands an object as before.
@@ -383,9 +445,8 @@ mod tests {
     fn an_emit_whose_payload_is_no_json_object_is_refused() {
         let log = crate::test_support::HandBuiltLog::new("run", vec![]);
         for type_ in [TYPE_DECISION_MADE, "UnitProposed"] {
-            let judged = |payload: &str| {
-                check_emit(&log, "run", &Event::new(type_, payload.as_bytes().to_vec()))
-            };
+            let judged =
+                |payload: &str| judge(&log, &Event::new(type_, payload.as_bytes().to_vec()));
             for payload in crate::test_support::NOT_OBJECTS {
                 let refusal = crate::test_support::not_an_object(type_);
                 assert_eq!(judged(payload), Err(refusal), "{type_} of {payload}");
@@ -451,7 +512,7 @@ mod tests {
             ),
         ] {
             let event = Event::new(type_, payload.as_bytes().to_vec());
-            assert_eq!(check_emit(&log, "run", &event), outcome, "{row}");
+            assert_eq!(judge(&log, &event), outcome, "{row}");
         }
     }
 
@@ -479,13 +540,9 @@ mod tests {
         let ours = of_run(decided("u1/adversary#0"), "b-1", "/b");
         assert_eq!(
             [
-                check_emit(&log(vec![start("b-1", "/b")]), "run", &ours),
-                check_emit(
-                    &log(vec![start("a-2", "/a"), start("b-1", "/b")]),
-                    "run",
-                    &ours
-                ),
-                check_emit(&log(vec![start("b-1", "/b"), ours.clone()]), "run", &ours),
+                judge(&log(vec![start("b-1", "/b")]), &ours),
+                judge(&log(vec![start("a-2", "/a"), start("b-1", "/b")]), &ours),
+                judge(&log(vec![start("b-1", "/b"), ours.clone()]), &ours),
             ],
             [
                 Err(
@@ -499,6 +556,219 @@ mod tests {
                 Ok(()),
             ]
         );
+    }
+
+    /// WHICH ACCOUNT OF A FILE EXISTED IS RECORDED BY THE EMIT THAT ANSWERS ABOUT IT (spec 221): that emit
+    /// says it of each of its answers, and reads the decisions of every run, and the records of those
+    /// that told of its files, beside what every agent's emit reads; an account that answers about no file,
+    /// and one the guard refuses, is left as it was given and reads none of that.
+    #[test]
+    fn an_account_that_answers_about_files_is_told_which_account_of_each_existed() {
+        use crate::test_support::{
+            of_run, run_started, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
+        };
+        use rigger_domain::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_STATUS};
+        use serde_json::{json, Value};
+        let record = |type_: &str, body: &Value| Event::new(type_, body.to_string().into_bytes());
+        let account = |id: &str, files: Value| {
+            let mut account = json!({"of": "piece", "unit": "u", "not_done": ""});
+            if !files.is_null() {
+                account["files"] = files;
+            }
+            let body = json!({"id": id, "summary": "s", "account": account});
+            record(TYPE_DECISION_MADE, &body).with_meta(META_SPAWN, "u/implementer#0")
+        };
+        let green = record(TYPE_UNIT_STATUS, &json!({"id": "u", "status": "green"}))
+            .with_meta(crate::eventstore::META_REPLAY_KEY, "u/green#0");
+        let theirs = [
+            run_started("a-1", &[]),
+            account(
+                "a",
+                json!([{"path": "told.rs", "account": "x", "over": "none"}]),
+            ),
+            green,
+            record(TYPE_UNIT_INTEGRATED, &json!({"id": "u", "commit": "tip"})),
+        ];
+        let mut events = theirs.map(|event| of_run(event, "a-1", "/a")).to_vec();
+        events.push(of_run(run_started("b-1", &[]), "b-1", "/b"));
+        let log = HandBuiltLog::new("run", events);
+        let line = LineSeen {
+            brought: vec![("tip", "merge")],
+            history: vec!["tip", "merge"],
+            ..LineSeen::default()
+        };
+        let asked = |counting: &ReadCountingStore| -> Vec<CountedRead> {
+            let reads = counting.reads();
+            reads.iter().map(CountedRead::uncounted).collect()
+        };
+        // What the guard says of our account answering `files`, the answers it then holds, and its reads.
+        let emitted = |files: Value| {
+            let counting = ReadCountingStore::new(&log);
+            let mut event = of_run(account("b", files), "b-1", "/b");
+            let said = check_emit(
+                &counting,
+                "run",
+                &mut event,
+                &line,
+                &crate::test_support::no_head,
+            );
+            let body: Value = event.decode().unwrap();
+            (said, body["account"]["files"].clone(), asked(&counting))
+        };
+
+        let (said, files, as_every_emit) = emitted(Value::Null);
+        assert_eq!((said, files), (Ok(()), Value::Null));
+
+        let answers = |over: [Option<Value>; 2]| {
+            let mut answers = [
+                json!({"path": "told.rs", "holds": true}),
+                json!({"path": "untold.rs", "account": "y"}),
+            ];
+            for (answer, over) in answers.iter_mut().zip(over) {
+                if let Some(over) = over {
+                    answer["over"] = over;
+                }
+            }
+            json!(answers)
+        };
+        let (said, files, reads) = emitted(answers([None, None]));
+        let existed = json!({"account": {"run": "a-1", "unit": "u"}});
+        let recorded = answers([Some(existed), Some(json!("none"))]);
+        assert_eq!((said, files), (Ok(()), recorded));
+        let paths = ["told.rs", "untold.rs"];
+        let counting = ReadCountingStore::new(&log);
+        run::part_accounts::Accounts::read(&counting, "run", &line, &paths).unwrap();
+        assert_eq!(reads, [as_every_emit.clone(), asked(&counting)].concat());
+
+        // The file the last answer is about has the account of the path its writer renamed it from.
+        let renamed = LineSeen {
+            in_tree: vec![("", vec![("untold.rs", "told.rs")])],
+            brought: line.brought.clone(),
+            history: line.history.clone(),
+            ..LineSeen::default()
+        };
+        let mut event = of_run(account("b", answers([None, None])), "b-1", "/b");
+        check_emit(
+            &log,
+            "run",
+            &mut event,
+            &renamed,
+            &crate::test_support::no_head,
+        )
+        .unwrap();
+        let body: Value = event.decode().unwrap();
+        let of_the_old = json!({"account": {"run": "a-1", "unit": "u"}});
+        let recorded = answers([Some(of_the_old.clone()), Some(of_the_old)]);
+        assert_eq!(body["account"]["files"], recorded);
+
+        let refused = json!([{"path": "told.rs"}]);
+        let (said, files, reads) = emitted(refused.clone());
+        assert!(said.is_err(), "an answer that says nothing is refused");
+        assert_eq!((files, reads), (refused, as_every_emit));
+    }
+
+    /// WHAT A PART HELD AND WHICH ACCOUNT OF IT EXISTED IS RECORDED BY THE EMIT THAT TELLS WHAT IT IS FOR (spec
+    /// 221): that emit opens the writer's graph once, where it tells of a group or a concept, and else not at
+    /// all; where the graph cannot be read, or does not describe the writer's tree, it is taken and says so;
+    /// and one that names a member of no such part is refused, and left as it was given.
+    #[test]
+    fn an_account_of_a_part_is_recorded_with_its_members_and_the_account_that_existed() {
+        use crate::test_support::{
+            matching_head, of_run, run_started, view_of_parts, HandBuiltLog, LineSeen,
+        };
+        use rigger_domain::code_view::Compared;
+        use rigger_domain::prompt_surface::{
+            fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_PART, ACCOUNT_REFUSED_PARTS,
+        };
+        use serde_json::{json, Value};
+        let account = |parts: &Value| {
+            let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": parts});
+            let body = json!({"id": "b", "summary": "s", "account": account}).to_string();
+            let event = Event::new(TYPE_DECISION_MADE, body.into_bytes());
+            event.with_meta(META_SPAWN, "u/implementer#0")
+        };
+        let head = || {
+            let groups: [&[&str]; 1] = [&["src/a.rs", "src/a.rs::f"]];
+            matching_head(view_of_parts(&groups, &[], &[], &["src/b.rs"]))
+        };
+        let withheld = || Head {
+            compared: Compared::Uncomparable,
+            ..head()
+        };
+        let group = |member: &str| json!({"of": "group", "member": member, "account": "x"});
+        let system = || json!({"of": "system", "account": "x"});
+        let with = |mut entry: Value, members: Value| {
+            entry["over"] = json!("none");
+            if !members.is_null() {
+                entry["members"] = members;
+            }
+            entry
+        };
+        let unread = || json!("could not be read");
+        let slots = [("member", "src/b.rs"), ("of", "group")];
+        let why = fill(ACCOUNT_REFUSED_IN_NONE, &slots);
+        let why = fill(ACCOUNT_REFUSED_PART, &[("at", "1"), ("why", &why)]);
+        let refusal = fill(ACCOUNT_REFUSED_PARTS, &[("id", "b"), ("why", &why)]);
+        // (what is told, what opening the graph answers, what is then recorded or why it is refused, how many
+        // times the graph was opened)
+        let cases = [
+            (
+                json!([system()]),
+                Ok(head()),
+                Ok(json!([with(system(), Value::Null)])),
+                0,
+            ),
+            (
+                json!([group("src/a.rs"), system()]),
+                Ok(head()),
+                Ok(json!([
+                    with(group("src/a.rs"), json!(["src/a.rs", "src/a.rs::f"])),
+                    with(system(), Value::Null),
+                ])),
+                1,
+            ),
+            (
+                json!([group("src/b.rs")]),
+                Err("no graph".to_string()),
+                Ok(json!([with(group("src/b.rs"), unread())])),
+                1,
+            ),
+            (
+                json!([group("src/b.rs")]),
+                Ok(withheld()),
+                Ok(json!([with(group("src/b.rs"), unread())])),
+                1,
+            ),
+            (
+                json!([system(), group("src/b.rs")]),
+                Ok(head()),
+                Err(refusal),
+                1,
+            ),
+        ];
+        let start = of_run(run_started("b-1", &[]), "b-1", "/b");
+        let log = HandBuiltLog::new("run", vec![start]);
+        let line = LineSeen::default();
+        for (parts, opened, expected, times) in cases {
+            let mut event = of_run(account(&parts), "b-1", "/b");
+            let (opened, asked) = (
+                std::cell::RefCell::new(Some(opened)),
+                std::cell::Cell::new(0),
+            );
+            let open = || {
+                asked.set(asked.get() + 1);
+                opened.take().expect("the graph is opened once")
+            };
+            let said = check_emit(&log, "run", &mut event, &line, &open);
+            let body: Value = event.decode().unwrap();
+            let held = body["account"]["parts"].clone();
+            let (recorded, said_of_it) = match expected {
+                Ok(recorded) => (recorded, Ok(())),
+                Err(why) => (parts.clone(), Err(why)),
+            };
+            assert_eq!((said, held), (said_of_it, recorded), "{parts}");
+            assert_eq!(asked.get(), times, "{parts}");
+        }
     }
 
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose

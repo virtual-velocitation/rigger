@@ -1575,8 +1575,14 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         let talk = talk::ThisSession {
             spawn: spawn.clone(),
         };
+        let (repo, here) = (loc.repo_root(), tree.to_string_lossy().into_owned());
+        let line = rigger::worktree::InTree {
+            repo: &repo,
+            tree: &here,
+        };
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
             .with_gone(clone_is_gone)
+            .with_main_line(&line, tree)
             .with_graph(&graph)
             .with_context(&context)
             .with_lookup(&lookup)

@@ -1281,6 +1281,7 @@ fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained
                     run: "r1".to_string(),
                     base: "rigger-run".to_string(),
                     commit: git_out(root, &["rev-parse", "rigger-run"]),
+                    pieces: vec![],
                 };
                 seed_on_the_run(root, rigger::run::landing::entry(start, &landed));
             }

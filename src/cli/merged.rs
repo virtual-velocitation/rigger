@@ -2,7 +2,8 @@
 //! `rigger run` (spec 318) withhold the release-ready handoff on: its landing is on record (spec 311),
 //! or git shows its item merged (spec 206); and what git shows of a run's work on its base (spec 218):
 //! of its item, and of what the run's own pieces landed, which `rigger status` tells and `rigger watch`
-//! records once the whole of it is there ([`Landings::record_found`]).
+//! records once the whole of it is there, with the commit that brought each piece
+//! ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
@@ -24,14 +25,14 @@ struct ItemAt {
 impl ItemAt {
     /// Where the item of the run whose events are `run` stands in the repository at `repo`, and
     /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
-    /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
+    /// last commit the run landed ([`landing::last_landed_commit`]). A run that recorded no start
     /// reads as started at its tip. `None` when the repository does not hold the base or the tip.
     fn of(repo: &str, run: &[Event], base: &str) -> Result<Option<ItemAt>, Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
         let item = conductor::current_run_item(run);
         let tip = match commit(&format!("refs/heads/{item}"))? {
             Some(tip) => Some(tip),
-            None => match conductor::last_landed_commit(run) {
+            None => match landing::last_landed_commit(run) {
                 Some(landed) => commit(&landed)?,
                 None => None,
             },
@@ -164,7 +165,7 @@ impl Landings {
         run: &[Event],
         base: &str,
     ) -> Result<Option<(Landing, String)>, Error> {
-        let landed: Vec<String> = conductor::landed_commits(run).collect();
+        let landed: Vec<String> = landing::landed_commits(run).collect();
         if landed.is_empty() {
             return Ok(None);
         }
@@ -209,10 +210,11 @@ impl Landings {
     }
 
     /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
-    /// repository of the store at `loc`, and record the landing of each whose whole work is there
-    /// ([`rigger::run_store::record_landing`]). A run is judged done by the log and the episode archive
-    /// beside it, where an ended run's plan is, so an archive that cannot be read, or is not that log's, is an
-    /// error. `store` is what the watch reads the log through.
+    /// repository of the store at `loc`, and record the landing of each whose whole work is there, with
+    /// what [`brought`](rigger::worktree::brought) each of its pieces ([`rigger::run_store::record_landing`]). A
+    /// run is judged done by the log and the episode archive beside it, where an ended run's plan is, so
+    /// an archive that cannot be read, or is not that log's, is an error. `store` is what the watch reads
+    /// the log through.
     pub(super) fn record_found(
         &self,
         store: &mut KeptStore,
@@ -250,7 +252,15 @@ impl Landings {
             }
             if let Shown::There(commit) = self.shown(&repo, &records, |_| None) {
                 let base = runscope::current_run_base(&records).unwrap_or_default();
-                let landed = Landed { run, base, commit };
+                // Where git fails it names none: a reader asks git of a piece it does not name.
+                let pieces =
+                    rigger::worktree::brought(&repo, &records, &commit).unwrap_or_default();
+                let landed = Landed {
+                    run,
+                    base,
+                    commit,
+                    pieces,
+                };
                 on_the_run(|_, store| {
                     Ok(rigger::run_store::record_landing(store, start, &landed)?)
                 })?;
