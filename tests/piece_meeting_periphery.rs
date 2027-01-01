@@ -13,10 +13,11 @@
 
 use crate::common;
 use common::cli::{
-    answer_given, emit_answers, emit_decision, emit_unit_proposed, hold_the_run, init_event_log,
-    install_fake_claude, project_of_agents, read_run_events, run_payloads, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_until_refused, seed_on_the_run,
-    temp_project, widget_unit, write_scaffold, LiveCall, NO_SPEC_ITEM,
+    answer_given, emit_answers, emit_answers_and_system, emit_decision, emit_unit_proposed,
+    hold_the_run, init_event_log, install_fake_claude, project_of_agents, read_run_events,
+    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    run_until_refused, seed_on_the_run, temp_project, widget_unit, write_scaffold, LiveCall,
+    NO_SPEC_ITEM,
 };
 use common::fixtures::{
     a_harm, a_question, claiming, commit_definitions, ev_value, git_answer, git_commit_all, git_ok,
@@ -38,9 +39,11 @@ use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
-use rigger_conductor::prompt_surface::{FILES_SILENT, PRIOR_UNANSWERED, REVIEW_ANSWER};
+use rigger_conductor::prompt_surface::{
+    FILES_SILENT, FILE_ON_RECORD, PRIOR_UNANSWERED, REVIEW_ANSWER, REVIEW_PART, REVIEW_PARTS,
+};
 use rigger_domain::agent::{CONDUCTOR_FAULT, FAULT_RECURRED};
-use rigger_domain::prompt_surface::fill;
+use rigger_domain::prompt_surface::{fill, PART_STANDS, PART_SYSTEM, PART_WHOLE};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -123,7 +126,7 @@ struct Play<'a> {
     /// Whether every session of a seat ends by itself after each turn.
     ends_each_turn: bool,
     /// Whether a piece that landed before, `base`, wrote the account of `base.rs`, which `solo` changes too
-    /// and says still holds.
+    /// and says still holds, each of the two saying besides what the system is for.
     confirms: bool,
 }
 
@@ -164,13 +167,13 @@ fn set_up(play: Play) -> Met {
             "base",
             format!(
                 "own_account=1; echo more >> base.rs; {}",
-                emit_answers("solo", &answers_in_the_room())
+                emit_answers_and_system("solo", &answers_in_the_room(), SYSTEM_NOW)
             ),
         ),
         false => ("", "", ":".to_string()),
     };
     let founded = json!([{"path": "base.rs", "account": "It keeps the counts."}]);
-    let founded = emit_answers("base", &founded);
+    let founded = emit_answers_and_system("base", &founded, SYSTEM_BEFORE);
     let workflow = format!(
         r#"defaults:
   grounder: nop
@@ -458,6 +461,10 @@ fn answers_in_the_room() -> Value {
     ])
 }
 
+/// What the piece `base` says the system is for, and then the builder of `solo`.
+const SYSTEM_BEFORE: &str = "It counts.";
+const SYSTEM_NOW: &str = "It counts to seven.";
+
 /// The id of the turn `turn` of `seat` at `attempt`.
 fn turn(seat: &str, attempt: u32, turn: u32) -> String {
     format!("solo/{seat}#{attempt}~turn{turn}")
@@ -635,6 +642,46 @@ fn every_seat_and_the_decider_are_given_each_answer_and_the_account_one_confirms
         let (_, account) = given.split_once(&holds).expect(&given);
         let account = account.lines().next().unwrap();
         assert!(account.contains("It keeps the counts."), "{who}: {account}");
+    }
+}
+
+/// GIVEN a piece whose builder says what the system is for, as an earlier piece of its run did, WHEN its
+/// meeting goes to the decider, THEN every reviewer as it is seated and the decider are given what it wrote
+/// and, as what is on record, the earlier piece's.
+#[test]
+fn every_seat_and_the_decider_are_given_what_the_parts_of_the_project_are_for() {
+    let met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[HELD])],
+        verdict: APPROVES,
+        confirms: true,
+        ..Play::default()
+    });
+    assert!(met.landed(), "{}", met.output);
+    let stands = [("account", PART_STANDS), ("words", SYSTEM_BEFORE)];
+    let told = format!("  {}\n", fill(PART_WHOLE, &stands));
+    let on_record = fill(FILE_ON_RECORD, &[("path", PART_SYSTEM), ("told", &told)]);
+    let written = [
+        ("unit", "solo"),
+        ("part", PART_SYSTEM),
+        ("words", SYSTEM_NOW),
+    ];
+    let written = fill(REVIEW_PART, &written);
+    let expected = fill(
+        REVIEW_PARTS,
+        &[("written", &written), ("parts", &on_record)],
+    );
+    let seated = |seat| (seat, critique_stub_given(met.seats.path(), seat, 0));
+    let decides = (
+        "the decider",
+        served_task(&met.launches(), "solo/adjudicator#0"),
+    );
+    for (who, given) in REVIEWERS.map(seated).into_iter().chain([decides]) {
+        assert_eq!(
+            given.matches(&expected).count(),
+            1,
+            "{who}: {expected}\nin\n{given}"
+        );
     }
 }
 

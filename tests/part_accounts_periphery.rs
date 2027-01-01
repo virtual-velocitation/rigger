@@ -140,10 +140,15 @@ impl<'p> Run<'p> {
 
     /// The same, recorded by the `rigger_emit` of the session's own server.
     fn tells_by_its_tool(&self, tree: &Path, spawn: &str, files: Value) -> Event {
+        self.records_by_its_tool(tree, spawn, Self::answering(spawn, files))
+    }
+
+    /// The writer `spawn` records `account` by the `rigger_emit` of its session's own server, in the tree at
+    /// `tree`, and the record that is.
+    fn records_by_its_tool(&self, tree: &Path, spawn: &str, account: Value) -> Event {
         let (envs, scratch) = (handed(self.whose(), spawn), tempfile::tempdir().unwrap());
         let session = rigger_command(tree, &["mcp", "--spawn", spawn], &envs, scratch.path());
         let mut session = McpSession::from_command(session);
-        let account = Self::answering(spawn, files);
         let asked = json!({"type": TYPE_DECISION_MADE, "data": account});
         session.tool_call("rigger_emit", asked);
         session.finish_cleanly();
@@ -2759,4 +2764,97 @@ stages:
     let reviewed = fill(REVIEW_PARTS, &[("written", &written), ("parts", &parts)]);
     let given = task("lens-tells");
     assert!(given.contains(&reviewed), "{reviewed}\nin\n{given}");
+}
+
+/// GIVEN two runs side by side whose writers each say what one group and the system are for, the first's in
+/// its second attempt, its first having told of a concept and been sent back, and a third run's writer whose
+/// account of them is sent back, WHEN the first two reach the main line, THEN the later stands and says that
+/// it was written without sight of the other, which it replaced, the third's is pending and says who refused
+/// it, and no account of the concept is left; the same once the ended runs are off the log. WHEN a commit
+/// then changes one file, adds one and deletes one, THEN each part says how many of the files it holds
+/// changed.
+#[test]
+fn an_account_of_a_part_is_reviewed_and_replaced_as_a_files_is() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    let concept = concept_of(root, "docs/rates.md");
+    let [one, two] = ["one", "two"].map(|id| Run::on(root, [id, "here"], "main", judged()));
+    let both = |words: &str| {
+        json!([
+            part_is_for("group", "src/rates.rs", words),
+            {"of": "system", "account": words},
+        ])
+    };
+
+    let of_concept = json!([part_is_for("concept", "docs/rates.md", "What a price is.")]);
+    let sent_back = one.tells_of_parts(root, "u/implementer#0", of_concept);
+    one.hands_back("u/implementer#0");
+    one.is_sent_back("u/implementer#0");
+    let words = "What a price is.";
+    let refused_first = account(PART_PENDING, PART_WHOLE, words, &sent_back, &[refused()]);
+    assert_eq!(read(root, &concept), none_recorded(&[refused_first]));
+    let earlier = one.tells_of_parts(root, "u/implementer#1", both("As one has it."));
+    one.is_whole("u/implementer#1");
+
+    let writer = "v/implementer#0";
+    let later = Run::telling_parts(writer, both("As two has it."));
+    let later = two.records_by_its_tool(root, writer, later);
+    assert_eq!(told_of_parts(&later, "over"), ["none", "none"]);
+    assert_eq!(members(&later), [json!(members_of_rates()), Value::Null]);
+    two.is_whole(writer);
+    one.reaches_main();
+    two.reaches_main();
+
+    let three = Run::on(root, ["three", "here"], "main", judged());
+    let writer = "w/implementer#0";
+    let refused_last = three.tells_of_parts(root, writer, both("As three has it."));
+    assert_eq!(
+        told_of_parts(&refused_last, "over"),
+        vec![that_of(["v", "two"]); 2]
+    );
+    three.hands_back(writer);
+    three.is_sent_back(writer);
+
+    let expected = |members: Option<[usize; 3]>, files: [usize; 2]| {
+        let more = [approved(), unseen(["u", "one"])];
+        [
+            of_part("As two has it.", &later, &more, members, files),
+            account(
+                PART_PENDING,
+                PART_WHOLE,
+                "As three has it.",
+                &refused_last,
+                &[refused()],
+            ),
+            account(
+                PART_REPLACED,
+                PART_WHOLE,
+                "As one has it.",
+                &earlier,
+                &[approved()],
+            ),
+        ]
+        .concat()
+    };
+    let reads = |when: &str, [in_group, in_system]: [usize; 2]| {
+        let group = read(root, &group_of(root, "src/rates.rs"));
+        assert_eq!(group, expected(Some([10, 10, 0]), [in_group, 2]), "{when}");
+        let files = git_out(root, &["ls-files"]).lines().count();
+        assert_eq!(
+            read(root, "."),
+            expected(None, [in_system, files]),
+            "{when}"
+        );
+        let concept = read(root, &concept_of(root, "docs/rates.md"));
+        assert_eq!(concept, none_recorded(&[]), "{when}");
+    };
+    reads("before the reset", [0, 0]);
+    reset_runs(root, "here");
+    reads("after the reset", [0, 0]);
+
+    let rates = git_out(root, &["show", "main:src/rates.rs"]);
+    let changed = ("src/rates.rs".to_string(), format!("{rates}\n// more\n"));
+    let added = ("docs/new.txt".to_string(), "new\n".to_string());
+    holds(root, &[changed, added], &["docs/mail.md"]);
+    reads("after a change", [1, 2]);
 }

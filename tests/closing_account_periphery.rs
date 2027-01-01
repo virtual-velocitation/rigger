@@ -3,7 +3,7 @@
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
 //! nobody or never came, or whose one piece's account serves for one; one whose check-in leaves one of its
-//! two fixes unanswered (spec 221); one whose check-in has one
+//! two fixes unanswered (spec 221), and one whose check-in says what the system is for; one whose check-in has one
 //! reviewer, or the default panel, that refuses its account; one whose check-in never records any
 //! until it is released and driven again; and one whose check-in's stage sets a racing width. One more
 //! is watched for the order its check-in works in (spec 310): its gates on the merged tree, then its
@@ -15,10 +15,11 @@ use crate::common;
 use common::cli::{
     answer_given, append_whole_events, closers_ask, courier_project, loaded_config,
     project_of_agents, read_run_events, run_on_arms, run_on_arms_beside, run_rigger_envs,
-    run_rigger_ok, started_run, told_silent,
+    run_rigger_ok, squash, started_run, told_silent,
 };
 use common::fixtures::{
-    closing_account, ev_value, git_out, item_tree, lacked, read_text, recorded_task, released_event,
+    closing_account, ev_value, git_ok, git_out, item_tree, lacked, read_text, recorded_task,
+    released_event,
 };
 use common::mcp::McpSession;
 
@@ -28,8 +29,13 @@ use rigger::ledger::TYPE_UNIT_FAILED;
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_STARTED};
 use rigger::spawn::META_SPAWN;
 use rigger::wave::{recorded_workflow, unit_slug};
-use rigger_conductor::prompt_surface::{MISSED_ANSWERS, MISSED_CLOSING_ACCOUNT, REVIEW_ANSWERS};
-use rigger_domain::prompt_surface::fill;
+use rigger_conductor::prompt_surface::{
+    FILE_ON_RECORD, MISSED_ANSWERS, MISSED_CLOSING_ACCOUNT, PARTS_KNOWN, REVIEW_ANSWERS,
+    REVIEW_PART, REVIEW_PARTS,
+};
+use rigger_domain::prompt_surface::{
+    fill, PART_NOT_RECORDED, PART_REPLACED, PART_STANDS, PART_SYSTEM, PART_UNSEEN, PART_WHOLE,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -311,6 +317,97 @@ fn a_check_in_answers_for_each_of_its_own_fixes_and_for_no_file_of_the_pieces() 
     }
     let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
     assert_eq!(landed.count(), 2);
+}
+
+/// The worker says what its file is for, and what the system is.
+const TELLS_OF_THE_SYSTEM: &str = r#"  *"Do the unit."*)
+    own_account=1
+    unit=${RIGGER_SPAWN%%/*}
+    echo "pub fn work() {}" > work.rs
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$unit"'","summary":"Work is let in.","account":{"of":"piece","unit":"'"$unit"'","not_done":"","files":[{"path":"work.rs","account":"Work."}],"parts":[{"of":"system","account":"It lets work in."}]}}' >&2
+    ;;
+"#;
+
+/// The closer leaves what it was told in the directory of the stand-in, does `FIXES` and says anew in its
+/// closing account, which answers `FILES`, what the system is.
+const CLOSES_TELLING_OF_THE_SYSTEM: &str = r#"  *"Close the run."*)
+    own_account=1
+    printf '%s\n' "$first" > "$here/closer"
+    FIXES
+    run=$(account_asked "$first" run run)
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Done.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing.","files":FILES,"parts":[{"of":"system","account":"It lets work in and closes it."}]}}' >&2
+    ;;
+"#;
+
+/// GIVEN a run whose piece said what the system is, WHEN its check-in, which changes nothing or a file, says so
+/// anew in its closing account, THEN the check-in was given the piece's as it was launched, and its reviewers are
+/// given what it wrote beside that; and once the run's branch is merged `rigger graph --show .` reads the
+/// closing account's, which replaced the piece's in sight of it.
+#[test]
+fn a_closing_account_says_what_the_system_is_for() {
+    // (what the check-in does, what it answers about the files that left changed)
+    let cases = [
+        (":", "[]"),
+        (
+            "echo fixed > fix.txt",
+            r#"[{"path":"fix.txt","account":"A fix."}]"#,
+        ),
+    ];
+    for (fixes, files) in cases {
+        let closes = CLOSES_TELLING_OF_THE_SYSTEM
+            .replace("FIXES", fixes)
+            .replace("FILES", files);
+        let project = project(CHECKS_IN, &["work can be asked for"]);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        git_ok(root, &["branch", "-M", "main"]);
+        let arms = TELLS_OF_THE_SYSTEM.to_string() + &closes + &reviewing(0);
+        let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "the run lands: {out}\n{err}");
+
+        let whole =
+            |called: &str, words: &str| fill(PART_WHOLE, &[("account", called), ("words", words)]);
+        let (of_piece, of_run) = ("It lets work in.", "It lets work in and closes it.");
+        let told = format!("  {}\n", whole(PART_STANDS, of_piece));
+        let on_record = fill(FILE_ON_RECORD, &[("path", PART_SYSTEM), ("told", &told)]);
+        let written = [
+            ("unit", "checkin"),
+            ("part", PART_SYSTEM),
+            ("words", of_run),
+        ];
+        let written = fill(REVIEW_PART, &written);
+        let reviewed = fill(
+            REVIEW_PARTS,
+            &[("written", &written), ("parts", &on_record)],
+        );
+        let known = fill(PARTS_KNOWN, &[("parts", &on_record)]);
+        for (who, given) in [
+            ("closer", &known),
+            ("lens-0", &reviewed),
+            ("inspector-0", &reviewed),
+        ] {
+            let told = recorded_task(&fake.path().join("bin").join(who));
+            assert!(told.contains(given), "{who}: {given}\nin\n{told}");
+        }
+
+        let called = || -> Vec<String> {
+            let printed = run_rigger_ok(root, &["graph", "--show", "."]);
+            let lines = printed.lines().filter(|line| !line.starts_with(' '));
+            let lines = lines.skip_while(|line| !line.starts_with(PART_STANDS));
+            lines.map(str::to_string).collect()
+        };
+        assert_eq!(
+            called()[0],
+            PART_NOT_RECORDED,
+            "{fixes}: not on the main line"
+        );
+        squash(root, "rigger/item/spec");
+        let expected = [whole(PART_STANDS, of_run), whole(PART_REPLACED, of_piece)];
+        assert_eq!(called(), expected, "the check-in did {fixes:?}");
+        let printed = run_rigger_ok(root, &["graph", "--show", "."]);
+        let (unseen, _) = PART_UNSEEN.split_once('{').unwrap();
+        assert!(!printed.contains(unseen), "{printed}");
+    }
 }
 
 /// GIVEN a check-in that changes nothing and whose closing account is refused by an item marked no

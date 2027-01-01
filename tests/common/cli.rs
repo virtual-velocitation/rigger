@@ -246,8 +246,25 @@ pub fn emit_unit_proposed(unit: &serde_json::Value) -> String {
 /// The shell an arm of [`install_fake_claude`] runs to record, as the running spawn, the account of the
 /// piece `unit` with the answers `files`, each an entry of the account's `files`.
 pub fn emit_answers(unit: &str, files: &serde_json::Value) -> String {
+    emit_account(&account_answering(unit, files))
+}
+
+/// The same with what the account says the system is for, `words`.
+pub fn emit_answers_and_system(unit: &str, files: &serde_json::Value, words: &str) -> String {
+    let mut account = account_answering(unit, files);
+    account["account"]["parts"] = serde_json::json!([{"of": "system", "account": words}]);
+    emit_account(&account)
+}
+
+/// The account of the piece `unit` with the answers `files`.
+fn account_answering(unit: &str, files: &serde_json::Value) -> serde_json::Value {
     let mut account = super::fixtures::piece_account(unit, "The system behaves as before.", "");
     account["account"]["files"] = files.clone();
+    account
+}
+
+/// The shell that records `account` as the running spawn.
+fn emit_account(account: &serde_json::Value) -> String {
     format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{account}' >&2"#)
 }
 
