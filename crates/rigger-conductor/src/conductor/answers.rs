@@ -56,7 +56,8 @@ impl RunCtx<'_> {
     }
 
     /// What the writer of `st` at `dir` is asked about the files its work changes, and what is on record of
-    /// each file it is grounded on that has an account: the one that exists for it, with any dispute on it.
+    /// each file it is grounded on that has an account, or may: the one that exists for it, with any dispute
+    /// on it, or that it could not be told.
     pub(super) fn files_ask(&self, st: &Stage, run: &[Event], dir: &str) -> Result<String, Error> {
         let seed = self.grounded_seed(st);
         let paths: Vec<&str> = seed.iter().map(String::as_str).collect();
@@ -131,7 +132,7 @@ impl RunCtx<'_> {
 
     /// What a reviewer of `unit`'s change in the tree at `dir` is given of the `answers` its writer gave
     /// about the files it changed: each, and beneath one that its account holds or holds no longer, that
-    /// account. Empty for none.
+    /// account, by the path the piece left the file at where it has landed. Empty for none.
     pub(super) fn answers_block(
         &self,
         run: &[Event],
@@ -143,7 +144,7 @@ impl RunCtx<'_> {
             return Ok(String::new());
         }
         let line = self.line_in(dir);
-        let writer = Writer::of(&line, run);
+        let writer = Writer::of(&line, run).once_landed(unit);
         let of = part_accounts::answered(self.deps.store, STREAM, &line, &writer, answers)
             .map_err(infra_fault)?;
         let told = answers.iter().zip(of).map(|(answer, of)| {

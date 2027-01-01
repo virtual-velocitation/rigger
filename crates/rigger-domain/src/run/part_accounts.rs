@@ -34,7 +34,7 @@ use crate::prompt_surface::{
     fill, PART_BESIDE, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED,
     PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED,
     PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS,
-    PART_UNORDERED, PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+    PART_UNORDERED, PART_UNSEEN, PART_UNTOLD, PART_WHOLE, PART_WRITTEN,
 };
 use crate::reply::unbroken;
 use crate::spawn::TYPE_SPAWN_RESULT;
@@ -53,12 +53,10 @@ pub trait MainLine {
     fn brought(&self, run: &[Event]) -> Option<Vec<Brought>>;
     /// Whether `commit` is, or has in its history, `earlier`.
     fn holds(&self, commit: &str, earlier: &str) -> Option<bool>;
-    /// Each file renamed in the tree of a writer of the run whose records are `run`, its path now and the one
-    /// it had where the writer's branch began or, before that, where the run did, the nearest first. None
-    /// where no writer's tree is shown, or git cannot tell.
-    fn renamed(&self, _run: &[Event]) -> Vec<(String, String)> {
-        Vec::new()
-    }
+    /// What each step to the tree of a writer of the run whose records are `run` renamed, the latest first:
+    /// the writer's own work, each piece of the run that landed in that tree, and last what the run began
+    /// with that its base did not hold. One that shows no writer's tree cannot tell.
+    fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>>;
     /// The names the file at `path` of the main line `base`, or the last that was there, has had on that
     /// line's own commits, its latest first: `path` itself where that line never renamed it.
     fn names(&self, base: &str, path: &str) -> Option<Vec<Named>>;
@@ -70,6 +68,15 @@ pub trait MainLine {
 pub struct Named {
     pub path: String,
     pub since: Option<String>,
+}
+
+/// What one step to a writer's tree renamed ([`MainLine::renamed`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renames {
+    /// The piece that landed by it, none where none did.
+    pub by: Option<String>,
+    /// Each file's path before it, and after.
+    pub files: Vec<(String, String)>,
 }
 
 /// The types of a run's records this reads beside its decisions.
@@ -109,7 +116,8 @@ pub enum Standing {
     #[default]
     NotRecorded,
     /// None of these: neither git nor a landing on record tells which is the latest on the main line, or,
-    /// of one, that it is there.
+    /// of one, that it is there. Of none, git does not tell a writer what the file was called before, by
+    /// which it may have one.
     CannotTell(Vec<Account>),
     Stands(Stands),
 }
@@ -165,11 +173,11 @@ pub struct Told {
     pub at: SystemTime,
 }
 
-/// A writer, as what exists for it depends on it: its run, and the files renamed in its tree
+/// A writer, as what exists for it depends on it: its run, and what each step to its tree renamed
 /// ([`MainLine::renamed`]).
 pub struct Writer {
     run: String,
-    renamed: Vec<(String, String)>,
+    renamed: Option<Vec<Renames>>,
 }
 
 impl Writer {
@@ -181,17 +189,68 @@ impl Writer {
         }
     }
 
-    /// Every path the file at `path` has had in its tree, `path` first.
+    /// The writer of the piece `unit` of that run as its tree was once the piece had landed in it, where it
+    /// has: what landed in the tree since is no step of its.
+    pub fn once_landed(mut self, unit: &str) -> Self {
+        let since = self.landing_of(unit).unwrap_or_default();
+        if let Some(steps) = &mut self.renamed {
+            steps.drain(..since);
+        }
+        self
+    }
+
+    fn steps(&self) -> &[Renames] {
+        self.renamed.as_deref().unwrap_or_default()
+    }
+
+    /// Which of its steps the piece `unit` landed by, if any.
+    fn landing_of(&self, unit: &str) -> Option<usize> {
+        let mut steps = self.steps().iter();
+        steps.position(|step| step.by.as_deref() == Some(unit))
+    }
+
+    /// The path the file at `path` of its tree had after each step to that tree, and last before the first of
+    /// them, the latest first. Before a step that renamed another file away from its path it was not there; but
+    /// by a path its own work renamed a file away from, that file is asked about.
     fn names<'p>(&'p self, path: &'p str) -> Vec<&'p str> {
-        let had = self.renamed.iter().filter(|(now, _)| now == path);
-        iter::once(path).chain(had.map(|(_, was)| &**was)).collect()
+        let mut steps = self.steps().iter().enumerate();
+        let before = |name: &&'p str| {
+            let (at, Renames { files, .. }) = steps.next()?;
+            let renamed = files.iter().find(|(_, now)| now == name);
+            let is_anothers = || at > 0 && files.iter().any(|(was, _)| was == name);
+            let was = renamed.map(|(was, _)| &**was);
+            was.or_else(|| (!is_anothers()).then_some(*name))
+        };
+        iter::successors(Some(path), before).collect()
+    }
+
+    /// The one of its `names` the file had once the piece `unit` of its run had landed; for one that did not
+    /// land in its tree, the one it had as its own work began.
+    fn called<'p>(&self, names: &[&'p str], unit: &str) -> Option<&'p str> {
+        let began = self.steps().len().min(1);
+        names.get(self.landing_of(unit).unwrap_or(began)).copied()
+    }
+
+    /// The one of its `names` the file had where the run left the main line.
+    fn on_main<'p>(&self, names: &[&'p str]) -> Option<&'p str> {
+        names.get(self.steps().len()).copied()
+    }
+
+    /// What exists for it of a file of which no account is found.
+    fn none_found(&self) -> Standing {
+        match self.renamed {
+            Some(_) => Standing::NotRecorded,
+            None => Standing::CannotTell(Vec::new()),
+        }
     }
 }
 
 /// WHICH ACCOUNT OF EACH FILE OF `paths` EXISTS FOR `writer`, by what the runs on `stream` of `store` say,
 /// `line` answering what git shows: that of the last piece of its own run to have landed one on the run's
-/// branch, a whole one where any did, else the one that stands on the main line, under any path the file
-/// had; with the disputes on it that are on the main line or that its own run landed.
+/// branch, a whole one where any did, else the one that stands on the main line, each by the path the file
+/// had there; with the disputes on it that are on the main line or that its own run landed. Where git
+/// cannot tell what was renamed, one found by the path it has now is its own, and whether there is another
+/// cannot be told.
 pub fn existing(
     store: &dyn EventStore,
     stream: &str,
@@ -203,7 +262,7 @@ pub fn existing(
     let told = Accounts::read(store, stream, line, &names.concat())?;
     let exists = |names: &Vec<&str>| {
         let told = told.as_ref().map(|told| told.for_writer(writer, names));
-        told.unwrap_or_default()
+        told.unwrap_or_else(|| writer.none_found())
     };
     Ok(names.iter().map(exists).collect())
 }
@@ -228,7 +287,7 @@ pub fn answered(
     let of = |answer: &Answer| {
         let told = told.as_ref().filter(|_| is_of_one(&answer))?;
         let names = writer.names(&answer.path);
-        let said = told.said_of(&names);
+        let said = told.said_to(writer, &names);
         let recorded = |one: &&Said| match &answer.over {
             Existed::Account(whose) => one.whose() == *whose,
             _ => false,
@@ -258,7 +317,7 @@ impl Changed {
     /// that exists holds, or holds no longer, fits where one existed; what is known of the file, or that it
     /// is left without an account, where none did and the file was there before; any other answer fits. Which
     /// existed is what was recorded with the answer, and what exists now only where that could not be told:
-    /// of two with no order none is there to confirm and none is wanting, and one that only may be there is
+    /// of two with no order none is there to confirm and none is wanting, and that one only may be there is
     /// held against no answer.
     pub fn is_silent(&self, answers: &[Answer], exists: &Standing) -> bool {
         if matches!(exists, Standing::Stands(stands) if stands.account.form == Form::Generated) {
@@ -510,6 +569,7 @@ impl<'l> Accounts<'l> {
         if answered.is_empty() {
             return Ok(None);
         }
+        let paths: BTreeSet<&str> = paths.iter().copied().collect();
         let starts = TypeSelection::Only(&[TYPE_RUN_STARTED]);
         let starts = store.read_stream_typed(stream, 0, starts)?;
         let newest = standing_starts(&starts, |_, _| false);
@@ -616,22 +676,23 @@ impl<'l> Accounts<'l> {
         }
     }
 
-    /// What exists for `writer` ([`existing`]) of the file that has had the paths `names`, each one of those
-    /// read.
+    /// What exists for `writer` ([`existing`]) of the file that has had `names` in its tree
+    /// ([`Writer::names`]), each one of those read.
     fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
-        let said = self.said_of(names);
+        let said = self.said_to(writer, names);
         let told = said.iter().filter(|one| one.account().is_some());
         let landed = told.filter_map(|one| Some((one.landed_in(&writer.run)?, one)));
         let last = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at));
         if let Some(account) = last.and_then(|(_, last)| last.account()) {
             return Standing::Stands(self.given(writer, account, Sight::Clear, &said));
         }
-        let standing = names.iter().map(|name| self.of(name).standing);
-        match standing.into_iter().find(|of| *of != Standing::NotRecorded) {
-            Some(Standing::Stands(Stands { account, sight, .. })) => {
+        let standing = writer.on_main(names).map(|name| self.of(name).standing);
+        match standing.unwrap_or_default() {
+            Standing::Stands(Stands { account, sight, .. }) => {
                 Standing::Stands(self.given(writer, account, sight, &said))
             }
-            standing => standing.unwrap_or_default(),
+            Standing::NotRecorded => writer.none_found(),
+            untold => untold,
         }
     }
 
@@ -649,10 +710,21 @@ impl<'l> Accounts<'l> {
         }
     }
 
-    /// What the last hand-back of each piece of every run answers about the file that has had the paths
-    /// `names`.
-    fn said_of(&self, names: &[&str]) -> Vec<Said<'_>> {
-        names.iter().flat_map(|name| self.said(name)).collect()
+    /// What the last hand-back of each piece of every run answers about the file that has had `names` in the
+    /// tree of `writer`: of its own run by the one it had once that piece had landed, of another by the one
+    /// it had on the main line.
+    fn said_to(&self, writer: &Writer, names: &[&str]) -> Vec<Said<'_>> {
+        let is_own = |run: &Run| run.id == writer.run;
+        let on_main = writer.on_main(names).map(|name| self.said(name));
+        let mut said = on_main.unwrap_or_default();
+        said.retain(|one| !is_own(one.run));
+        for name in names.iter().copied().collect::<BTreeSet<_>>() {
+            let own = self.runs.iter().filter(|run| is_own(run));
+            let own = own.flat_map(|run| run.said(self.line, &only(name)));
+            let called = |one: &Said| writer.called(names, &one.handed_back.unit) == Some(name);
+            said.extend(own.filter(called));
+        }
+        said
     }
 
     /// What the last hand-back of each piece of every run answers about the file `path`.
@@ -715,12 +787,15 @@ impl<'l> Accounts<'l> {
 fn names_of(line: &dyn MainLine, base: &str, path: &str) -> Vec<Named> {
     let is_one = !base.is_empty() && !names_an_item(base);
     let named = is_one.then(|| line.names(base, path)).flatten();
-    named.unwrap_or_else(|| {
-        vec![Named {
-            path: path.to_string(),
-            since: None,
-        }]
-    })
+    named.unwrap_or_else(|| only(path))
+}
+
+/// The names of a file that had none but `path`.
+fn only(path: &str) -> Vec<Named> {
+    vec![Named {
+        path: path.to_string(),
+        since: None,
+    }]
 }
 
 /// What the writer of `one` saw of `before`, the latest of those it replaced.
@@ -785,11 +860,12 @@ impl Standing {
         }
     }
 
-    /// What a reader is told of it, line by line: the account, or that there is none, or none that is
-    /// known to be the latest, and each that may be.
+    /// What a reader is told of it, line by line: the account, or that there is none, or that whether there
+    /// is one could not be told, or none that is known to be the latest, and each that may be.
     pub fn lines(&self) -> Vec<String> {
         match self {
             Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
+            Standing::CannotTell(each) if each.is_empty() => vec![PART_UNTOLD.to_string()],
             Standing::CannotTell(each) => {
                 let none = vec![PART_CANNOT_TELL.to_string()];
                 [none, lines_of(PART_UNORDERED, each)].concat()

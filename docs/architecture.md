@@ -487,9 +487,11 @@ the account it has still `holds`, which part of that one holds `no_longer` and w
 a file that has none (`only`), that it is left without one (`not_recorded`), or that nobody writes it
 (`generated`). The emit guard refuses a list it cannot read, and records with each answer which account of
 the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
-writer's own run to land there left, else the one that stands on the main line, under the path the file had
-where that run or the writer renamed it (`worktree::InTree`), or that it could not be told. So no reader works that out from times, and an emit that carries no answers reads no other run's
-records for it.
+writer's own run to land there left, else the one that stands on the main line, each by the path the file had
+there, which is followed through what the writer and each piece that landed in its tree renamed
+(`worktree::InTree`); or that it could not be told, as where git does not show what was renamed and no account
+is found by the path the file has now. So no reader works that out from times, and an emit that carries no
+answers reads no other run's records for it.
 
 `run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
 alike, for a path the graph holds no node of too. A piece speaks by the last hand-back taken of it, with what

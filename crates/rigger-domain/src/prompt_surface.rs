@@ -392,6 +392,12 @@ pub const PART_CANNOT_TELL: &str =
     "account: none stands, since neither git nor a landing on record \
      tells which of these is the latest on the main line";
 
+/// FRAMING: what a file reads as for a writer whose tree git cannot tell the renames of, where no account
+/// is found under the path the file has now (spec 221).
+pub const PART_UNTOLD: &str =
+    "account: none is recorded under the path the file has now, and whether \
+     one is under another could not be told, since git does not show what was renamed";
+
 /// FRAMING: an account of what a file is for (spec 221): what it is in `{account}`, one of
 /// [`PART_STANDS`], [`PART_PENDING`], [`PART_REPLACED`] and [`PART_UNORDERED`], and its words in
 /// `{words}`.
@@ -1140,6 +1146,7 @@ pub fn prompt_groups() -> &'static [Group] {
             PART_BESIDE,
             PART_UNORDERED,
             PART_CANNOT_TELL,
+            PART_UNTOLD,
             PART_WHOLE,
             PART_ONLY,
             PART_GENERATED,
