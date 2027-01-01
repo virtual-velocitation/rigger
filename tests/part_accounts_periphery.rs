@@ -3015,7 +3015,7 @@ fn rates_with_a_levy() -> Vec<(String, String)> {
 #[test]
 fn the_account_of_a_part_its_own_piece_grew_or_made_is_that_parts() {
     let doc = |file: &str, title: &str, cites: &[&str]| {
-        let cites: String = cites.iter().map(|of| format!("- `{of}`\n")).collect();
+        let cites: String = cites.iter().map(|of| format!("- [it]({of})\n")).collect();
         (file.to_string(), format!("# {title}\n\n{cites}"))
     };
     let ships = || calling_each_other(&[("src/ship.rs", &["ship", "pack", "send"])]);
@@ -3042,8 +3042,8 @@ fn the_account_of_a_part_its_own_piece_grew_or_made_is_that_parts() {
             13,
         ),
         ("group", "src/ship.rs", ships(), None, 4),
-        ("concept", "docs/rates.md", wider.clone(), Some(4), 8),
-        ("concept", "docs/plan-3.md", wider, Some(4), 8),
+        ("concept", "docs/rates.md", wider.clone(), Some(3), 7),
+        ("concept", "docs/plan-3.md", wider, Some(3), 7),
         (
             "concept",
             "docs/ship.md",
