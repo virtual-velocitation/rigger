@@ -130,21 +130,26 @@ fn admits(types: TypeSelection, type_: &str) -> bool {
 
 /// Seal `rows`, handed in log order, into the blocks of the file `archive` writes to, making the tables
 /// where there are none. A row whose position is sealed already is passed over, whatever its id: the log's
-/// row at a sealed position is the sealed record only where `sealed` holds its id there.
+/// row at a sealed position is the sealed record only where `sealed` holds its id there, and then it is
+/// passed over only once the block that holds it has opened and been found to hold it still
+/// ([`still_holds`]). So each row handed in whose position and id are in `sealed` afterwards reads from a
+/// block, and its log may let it go.
 ///
 /// A block takes records until its bytes before compression reach `limit`, which the last of them may
 /// pass, and the next begins. The newest block of a kind, where it has not reached `limit`, is taken into
 /// the first block written of that kind, its records among the rows in log order. Each block is read back
 /// and found equal to the records it was made of before the block it takes the place of is removed.
 ///
-/// Nothing stands until the caller commits. On an error, a block to take in that does not open among
-/// them, the caller lets the transaction go, and the file is as it was.
+/// Nothing stands until the caller commits. On an error, a block to take in that does not open and a row
+/// sealed earlier that no longer reads among them, the caller lets the transaction go, and the file is as
+/// it was.
 pub fn seal(
     archive: &Transaction,
     rows: impl IntoIterator<Item = Result<Event, Error>>,
     limit: usize,
 ) -> Result<(), Error> {
     archive.execute_batch(TABLES).map_err(be)?;
+    let mut standing: Vec<Standing> = blocks(archive)?.into_iter().map(|b| (b, None)).collect();
     let mut of_starts = None;
     let mut of_others = None;
     for row in rows {
@@ -152,6 +157,10 @@ pub fn seal(
         let sql = "INSERT OR IGNORE INTO sealed (position, id) VALUES (?1, ?2)";
         let place = params![row.position, row.id];
         if archive.execute(sql, place).map_err(be)? == 0 {
+            let sql = "SELECT id = ?2 FROM sealed WHERE position = ?1";
+            if archive.query_row(sql, place, |r| r.get(0)).map_err(be)? {
+                still_holds(archive, &mut standing, &row)?;
+            }
             continue;
         }
         let starts = row.type_ == TYPE_SPAWN_REQUESTED;
@@ -170,6 +179,45 @@ pub fn seal(
         filling.finish()?;
     }
     Ok(())
+}
+
+/// A block the file held before a sealing and, once a row was looked for in it, its records or why it
+/// does not open.
+type Standing = (Block, Option<Result<Vec<Event>, Error>>);
+
+/// That a block of `standing` opens and holds `row`, which an earlier sealing sealed, as the log does. A
+/// block that does not open refuses the row only where no other holds it. The rows are asked about in log
+/// order, and a block whose last record is before `row` is let go. An error ends the sealing.
+fn still_holds(
+    archive: &Connection,
+    standing: &mut Vec<Standing>,
+    row: &Event,
+) -> Result<(), Error> {
+    let at = row.position;
+    let types = [row.type_.as_str()];
+    let may_hold = |block: &Block| {
+        block.first <= at && block.may_hold(Some(named_run(row)), TypeSelection::Only(&types))
+    };
+    standing.retain(|(block, _)| block.last >= at);
+    for (block, opened) in standing.iter_mut().filter(|(block, _)| may_hold(block)) {
+        opened.get_or_insert_with(|| records(archive, block));
+    }
+    let held = standing.iter().find_map(|(block, opened)| {
+        let records = opened.as_ref()?.as_ref().ok()?;
+        let found = records.binary_search_by_key(&at, |record| record.position);
+        Some((block, &records[found.ok()?]))
+    });
+    match held {
+        Some((_, record)) if record == row => Ok(()),
+        Some((Block { id, .. }, _)) => Err(be(format!(
+            "block {id} does not hold the record at {at} as the log does"
+        ))),
+        None => {
+            let mut asked = standing.drain(..).filter(|(block, _)| may_hold(block));
+            let unread = asked.find_map(|(_, opened)| opened?.err());
+            Err(unread.unwrap_or_else(|| be(format!("no block holds the record sealed at {at}"))))
+        }
+    }
 }
 
 /// The block of one kind that is being filled.
