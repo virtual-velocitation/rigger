@@ -55,7 +55,7 @@ use common::repo::{
     critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
     end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
     hold_critique_stub, hold_critique_turns, hook_words, stub_path, words_in,
-    write_critique_stub_reporting, StubEnds, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
+    write_critique_stub_reporting, StubEnds, StubHold, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
     SILENT_PAST_THE_POLL,
 };
 use common::workflow_probe::{rigger_dir, write_workflow};
@@ -3115,6 +3115,20 @@ fn a_seat_that_dies_in_mid_turn_is_started_again_once_and_twice_running_ends_the
     }
 }
 
+/// Wait until the host of a call under `root` says `words` in its progress.
+fn await_progress(root: &Path, words: &str) {
+    let is_said = || {
+        let said = progress_events(root);
+        let mut said = said.iter().map(|e| String::from_utf8_lossy(&e.data));
+        said.any(|said| said.contains(words))
+    };
+    assert!(wait_until_for(2400, is_said), "the host says {words:?}");
+}
+
+/// What the host says as it stops a session silent for 3 s, before it waits for that session to wind down,
+/// which one held by the stub does once it is released.
+const STOPPED_FOR_SILENCE: &str = "its agent stream stayed silent for 3s";
+
 /// A SEAT SILENT IN A LATER TURN (spec 238): given a session that has answered once and then stays silent past
 /// its seat's bound, when the host stops it, then that later turn is on record as failed with the reason the
 /// call printed, beside the words of the first, and the seat is started again and the text settled.
@@ -3132,16 +3146,7 @@ fn a_session_stopped_for_silence_in_a_later_turn_leaves_that_turn_failed_on_the_
     assert!(wait_until_for(2400, has_spoken), "the critic's first turn");
     let critic = hold_critique_turns(work.path(), Some("critic"));
     builder.release();
-    // The host says the stop before it waits for the session to wind down, which the release lets it do.
-    let is_stopped = || {
-        let said = progress_events(root);
-        let mut said = said.iter().map(|e| String::from_utf8_lossy(&e.data));
-        said.any(|said| said.contains("its agent stream stayed silent for 3s"))
-    };
-    assert!(
-        wait_until_for(2400, is_stopped),
-        "the silent session is stopped"
-    );
+    await_progress(root, STOPPED_FOR_SILENCE);
     critic.release();
     let (out, err, ok) = call.ended();
 
@@ -3162,6 +3167,73 @@ fn a_session_stopped_for_silence_in_a_later_turn_leaves_that_turn_failed_on_the_
     assert!(why.contains("stayed silent for 3s"), "{why}");
     let came = [None, Some(why.clone()), None];
     assert_eq!(came_to(root, "critic"), came);
+}
+
+/// A SEAT THAT HAD FAILED AS ANOTHER'S SECOND LOSS ENDS THE CALL (spec 238): given one seat's session being
+/// stopped for silence in a later turn and a third seat at work, when another seat's session dies twice
+/// running, then the call ends with that second loss as its error, and the stopped session, which is over only
+/// past that end, still leaves its turn failed on the record with the reason the call printed, while the seat
+/// the call itself ended leaves its request with no result and is told of by nothing.
+#[test]
+fn a_seat_stopped_as_another_is_lost_twice_is_on_the_record_and_one_still_at_work_is_not() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    bound_seat(root, ("critic", CRITIC), 3);
+    let scratch = root.join("scratch");
+    let (work, path) = seats_stub(&[("lens", &[REMARK])]);
+    critique_stub_dies(work.path(), "builder", &[0, 0]);
+    let [builder, tester, lens] =
+        ["builder", "tester", "lens"].map(|seat| hold_critique_turns(work.path(), Some(seat)));
+    let call = live_critique(root, &path, &scratch);
+    [&builder, &tester, &lens]
+        .into_iter()
+        .for_each(StubHold::await_held);
+    let has_spoken = || said_turns(root) == as_said(&[("critic", NOTHING)]);
+    assert!(wait_until_for(2400, has_spoken), "the critic's first turn");
+    let critic = hold_critique_turns(work.path(), Some("critic"));
+    lens.release();
+    await_progress(root, STOPPED_FOR_SILENCE);
+    builder.release();
+    // The call ends its sessions, the one at work among them.
+    await_progress(root, "its room ended the session with a turn under way");
+    critic.release();
+    let (out, err, ok) = call.ended();
+
+    let of_the_builder = losses_told(&err, "builder");
+    assert_eq!(of_the_builder.len(), 2, "{err}");
+    let second = format!(
+        "{}no turn of builder was recorded - {}",
+        verb_head(SPEC_HASH),
+        of_the_builder[1]
+    );
+    assert_eq!(failure_line(ok, &err), Some(refusal_line(&second)), "{err}");
+    let of_the_critic = losses_told(&err, "critic");
+    let [why] = &of_the_critic[..] else {
+        panic!("the critic is lost once:\n{err}");
+    };
+    assert!(why.contains("stayed silent for 3s"), "{why}");
+    assert_eq!(losses_told(&err, "tester"), [""; 0], "{err}");
+
+    let builders: Vec<_> = of_the_builder.iter().cloned().map(Some).collect();
+    assert_eq!(came_to(root, "builder"), builders);
+    assert_eq!(came_to(root, "critic"), [None, Some(why.clone())]);
+    assert_eq!(came_to(root, "lens"), [None]);
+    let of_the_tester = came_to(root, "tester");
+    assert!(of_the_tester.is_empty(), "{of_the_tester:?}");
+    let recorded = spawn_events(&critique_events(root));
+    let (of, id) = recorded.last().unwrap();
+    assert_eq!(of, TYPE_SPAWN_RESULT);
+    assert!(id.contains("/seat:critic#"), "it is over past the end");
+    let said = [("critic", NOTHING), ("lens", REMARK)];
+    assert_eq!(said_turns(root), as_said(&said));
+    let printed = said.map(|(seat, words)| format!("{seat}: {words}"));
+    assert_eq!(out.lines().collect::<Vec<_>>(), printed);
+    assert_eq!(
+        session_seats(work.path()),
+        ["builder", "builder", "critic", "lens", "tester"]
+    );
+    assert_eq!(session_files(&scratch).len(), 0, "nothing is left");
 }
 
 /// THE AUTHOR ANSWERS BY A DECISION (spec 229): given a meeting an ended call left with one seat's
