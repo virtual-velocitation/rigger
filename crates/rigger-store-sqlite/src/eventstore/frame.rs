@@ -27,6 +27,11 @@ pub(crate) fn framed_long(data: &[u8]) -> Result<Vec<u8>> {
     compressor.compress(data)
 }
 
+/// Whether `data` opens as every zstd frame does.
+pub(crate) fn is_frame(data: &[u8]) -> bool {
+    data.starts_with(&zstd::zstd_safe::MAGICNUMBER.to_le_bytes())
+}
+
 /// The data [`framed`] or [`framed_long`] made `frame` of, or an error where the frame is cut short or
 /// its checksum does not hold.
 pub(crate) fn opened(frame: &[u8]) -> Result<Vec<u8>> {

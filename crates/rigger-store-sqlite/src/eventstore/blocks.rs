@@ -402,8 +402,18 @@ pub(super) struct Sealed {
     archive: Mutex<Connection>,
     /// The run whose records are wanted, with those that name none ([`read`]); `None` for every run.
     run: Option<String>,
-    /// Where the last page ended, for the next to go on from.
-    paged: Mutex<Option<Walk>>,
+    /// The last page, for the next to go on from.
+    paged: Mutex<Option<Paged>>,
+}
+
+/// Where a page of a [`Sealed`] ended. The walk may be past that place, over records the page did not hand
+/// over: those of another run, which no page does, and those its filter refuses, which only a page under
+/// the same filter does not either.
+struct Paged {
+    /// The place of the last record handed over, or the one the page was asked from where it held none.
+    end: Position,
+    filter: Filter,
+    walk: Walk,
 }
 
 impl Sealed {
@@ -476,8 +486,8 @@ impl EventStore for Sealed {
         Ok(directed(events, dir))
     }
 
-    /// A page asked from where the last one ended goes on in the blocks that one had open, so a file
-    /// read whole by pages is opened a block at a time and each block once.
+    /// A page asked from where the last one ended, under the same filter, goes on in the blocks that one
+    /// had open ([`Paged`]), so a file read by pages is opened a block at a time and each block once.
     fn read_all_page(
         &self,
         from: Position,
@@ -487,8 +497,8 @@ impl EventStore for Sealed {
         let archive = self.archive.lock().unwrap();
         let run = self.run.as_deref();
         let mut paged = self.paged.lock().unwrap();
-        let mut walk = match paged.take_if(|walk| walk.past == from) {
-            Some(walk) => walk,
+        let mut walk = match paged.take_if(|last| last.end == from && last.filter == *filter) {
+            Some(last) => last.walk,
             None => Walk::from(&archive, from, run)?,
         };
         let mut page = Vec::new();
@@ -500,7 +510,11 @@ impl EventStore for Sealed {
                 page.push(event);
             }
         }
-        *paged = Some(walk);
+        *paged = Some(Paged {
+            end: page.last().map_or(from, |event| event.position),
+            filter: filter.clone(),
+            walk,
+        });
         Ok(page)
     }
 
@@ -1180,7 +1194,7 @@ mod tests {
                     |place: &Position| blocks.iter().any(|b| b.first <= last && holds(b, *place));
                 let to_come = (last + 1..=9).filter(reached);
                 let held = sealed.paged.lock().unwrap();
-                let held = held.as_ref().unwrap().held.keys().copied();
+                let held = held.as_ref().unwrap().walk.held.keys().copied();
                 assert_eq!(
                     held.collect::<Vec<_>>(),
                     to_come.collect::<Vec<_>>(),

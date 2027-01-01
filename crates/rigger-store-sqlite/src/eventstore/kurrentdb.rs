@@ -13,7 +13,8 @@
 //! stored as one zstd frame ([`super::frame::framed`]), which the envelope says. Every read opens it
 //! ([`to_event`]), so a caller is handed the data as it was appended, and a frame that does not open
 //! fails the read, naming the record. A start whose envelope says no frame, as an older rigger wrote
-//! it, is handed over as it stands.
+//! it, is handed over as it stands, but for one whose data is a frame all the same: its envelope is
+//! damaged, and it fails the read too.
 //!
 //! This backend implements NO content-identity suppression - it has no index over
 //! event metadata to seek - so it appends every event through, which is the fail-safe
@@ -300,7 +301,8 @@ fn delivered(stream: &str, event_type: &str, filter: &Filter) -> bool {
 
 /// Convert a recorded event, skipping every record [`delivered`] refuses. Data stored as a frame is
 /// opened, and one that does not open is an error naming the record: the client's own for a record it
-/// cannot read, so each read reports it as it does a failed pull.
+/// cannot read, so each read reports it as it does a failed pull. So is a start whose data is a frame
+/// its envelope does not speak of, since no start's own data, which is JSON, opens as a frame does.
 fn to_event<'a>(
     rec: impl Into<Record<'a>>,
     filter: &Filter,
@@ -309,14 +311,18 @@ fn to_event<'a>(
     if !delivered(rec.stream, rec.event_type, filter) {
         return Ok(None);
     }
+    let does_not_open = |why: &dyn std::fmt::Display| {
+        kurrentdb::Error::InternalParsingError(format!(
+            "the {} {} at revision {} of {:?} does not open: {why}",
+            rec.event_type, rec.id, rec.revision, rec.stream
+        ))
+    };
     let env = envelope(rec.custom_metadata);
     let data = if env.zstd {
-        super::frame::opened(rec.data).map_err(|e| {
-            kurrentdb::Error::InternalParsingError(format!(
-                "the {} {} at revision {} of {:?} does not open: {e}",
-                rec.event_type, rec.id, rec.revision, rec.stream
-            ))
-        })?
+        super::frame::opened(rec.data).map_err(|e| does_not_open(&e))?
+    } else if rec.event_type == TYPE_SPAWN_REQUESTED && super::frame::is_frame(rec.data) {
+        let why = "it is a zstd frame and its envelope does not say so";
+        return Err(does_not_open(&why));
     } else {
         rec.data.to_vec()
     };
@@ -687,9 +693,9 @@ impl Store {
 
     /// THE FORWARD READ: the ONE forward read of a stream this adapter drives - `stream`'s
     /// records from revision `from` (inclusive) on, through the one puller ([`Store::pull`]), so a
-    /// consumer holds no more than it keeps: the events of the interface's `read_stream`,
-    /// `read_stream_batched` and the few the append's position read-back and a typed read's anchor
-    /// need ([`Store::forward_events`]), and the positions of `read_stream_positions`. A stream the
+    /// consumer holds no more than it keeps: the events of the interface's `read_stream` and
+    /// `read_stream_batched` ([`Store::forward_events`]), and the positions of `read_stream_positions`,
+    /// of the append's read-back and of a typed read's anchor ([`Store::forward_positions`]). A stream the
     /// server does not know, at the open or mid-stream, reads as ending there; any other failure is
     /// the read's error.
     fn forward_records(
@@ -730,17 +736,20 @@ impl Store {
             })
     }
 
-    /// The first `limit` events of `stream` from revision `from` (inclusive), pulled no further
-    /// ([`Store::forward_events`]): the interface's `read_stream` passes `usize::MAX` (no bound), and
-    /// the append's position read-back and a typed read's anchor pass the few events they need,
-    /// so neither ever walks a whole stream.
-    fn read_forward(
+    /// The positions the server issued for the records of `stream` from revision `from` (inclusive) on,
+    /// each read off its record as the forward read ([`Store::forward_records`]) pulls it: no event is
+    /// built and no payload or metadata is decoded, so a record whose data does not open has its place
+    /// all the same.
+    fn forward_positions(
         &self,
         stream: &str,
         from: Revision,
-        limit: usize,
-    ) -> Result<Vec<Event>, Error> {
-        self.forward_events(stream, from).take(limit).collect()
+    ) -> impl Iterator<Item = Result<Position, Error>> + '_ {
+        self.forward_records(stream, from).filter_map(|pulled| {
+            pulled
+                .map(|ev| original(&ev).map(|rec| rec.position.commit as Position))
+                .transpose()
+        })
     }
 
     /// The global positions the server issued for the `n` events a just-committed
@@ -759,9 +768,10 @@ impl Store {
     ) -> Result<Vec<Position>, Error> {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            let got = self.read_forward(stream, first, n)?;
+            let got: Vec<Position> =
+                (self.forward_positions(stream, first).take(n)).collect::<Result<_, _>>()?;
             if got.len() == n {
-                return Ok(got.into_iter().map(|e| e.position).collect());
+                return Ok(got);
             }
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Backend(format!(
@@ -801,8 +811,8 @@ enum AckPlacement {
 ///   applied ledger then marks applied FOREVER, swallowing the genuine event recorded
 ///   there;
 /// - a fabricated revision under-runs the batch's first revision into the NEGATIVE, and
-///   `read_forward`'s `revision >= from` test admits a negative `from` from the stream's
-///   start - so the read-back would return the stream's FIRST `n` events and report some
+///   the forward read takes a negative `from` for the stream's start ([`stream_position`]),
+///   so the read-back would return the stream's FIRST `n` events and report some
 ///   earlier append's placements as this one's.
 ///
 /// Neither is ever resolved by GUESSING. The batch case resolves it by ASKING - the
@@ -815,8 +825,8 @@ enum AckPlacement {
 ///
 /// What remains refused is the shape no read-back can resolve: an ack whose revision is
 /// absent under a BATCH under-runs the batch's first revision into the NEGATIVE, and
-/// `read_forward`'s `revision >= from` test admits a negative `from` from the stream's
-/// start - so the read would return the stream's FIRST `n` events and report some
+/// the forward read takes a negative `from` for the stream's start ([`stream_position`]),
+/// so the read would return the stream's FIRST `n` events and report some
 /// earlier append's placements as this one's. The refusal says the write LANDED and only
 /// the reporting failed - the same shape [`Store::read_back_positions`] uses for a
 /// read-back it cannot resolve. A refusal is recoverable; a fabricated position is not.
@@ -956,7 +966,7 @@ impl Store {
             // `next_expected_version` - never invented. That arithmetic has the same
             // absent-value hazard: an ack carrying no stream revision renders as zero,
             // which for a batch computes a NEGATIVE first revision, and a negative
-            // `from` is admitted by `read_forward`'s `revision >= from` test - so the
+            // `from` is the stream's start to the forward read ([`stream_position`]) - so the
             // read-back would return the stream's FIRST n events and report another
             // append's placements as this one's. A first revision below zero is
             // therefore refused rather than read.
@@ -1004,7 +1014,9 @@ impl EventStore for Store {
         from: Revision,
         dir: Direction,
     ) -> Result<Vec<Event>, Error> {
-        let mut out = self.read_forward(stream, from, usize::MAX)?;
+        let mut out: Vec<Event> = self
+            .forward_events(stream, from)
+            .collect::<Result<_, _>>()?;
         if matches!(dir, Direction::Backward) {
             out.reverse();
         }
@@ -1146,12 +1158,7 @@ impl EventStore for Store {
         from: Revision,
         selection: TypeSelection,
     ) -> Result<Vec<Event>, Error> {
-        let anchor = || {
-            Ok(self
-                .read_forward(stream, from, 1)?
-                .first()
-                .map(|event| event.position))
-        };
+        let anchor = || self.forward_positions(stream, from).next().transpose();
         let Some(start) = typed_read_start(from, anchor)? else {
             return Ok(Vec::new());
         };
@@ -1168,23 +1175,16 @@ impl EventStore for Store {
         records_of(pulls, stream, |ev| event_of(ev, &Filter::default()))
     }
 
-    /// The forward read of the whole stream ([`Store::forward_records`]), each record reduced to
-    /// the position the server issued for it as it is pulled: no event is built and no payload or
-    /// metadata is decoded or handed on. The server's read protocol has no positions-only form, so
-    /// each record's bytes still cross the wire; they are dropped as the record is read, never held
-    /// past it. A stream the server does not know hands nothing.
+    /// The positions of the whole stream ([`Store::forward_positions`]). The server's read protocol
+    /// has no positions-only form, so each record's bytes still cross the wire; they are dropped as the
+    /// record is read, never held past it. A stream the server does not know hands nothing.
     fn read_stream_positions(
         &self,
         stream: &str,
         batch: usize,
         sink: &mut dyn FnMut(&[Position]) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let positions = self.forward_records(stream, 0).filter_map(|pulled| {
-            pulled
-                .map(|ev| original(&ev).map(|rec| rec.position.commit as Position))
-                .transpose()
-        });
-        super::in_batches(positions, batch, sink)
+        super::in_batches(self.forward_positions(stream, 0), batch, sink)
     }
 
     /// The stream's head is its newest event's position, read newest-first and stopping at the

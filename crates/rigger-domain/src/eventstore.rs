@@ -75,7 +75,7 @@ impl ExpectedRevision {
 }
 
 /// A read/subscription filter over the global log.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub stream_prefix: Option<String>,
 }
