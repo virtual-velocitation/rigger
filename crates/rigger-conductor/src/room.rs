@@ -300,6 +300,9 @@ impl Host<'_, '_> {
 
 /// The conversation of one meeting. Each pass asks the meeting what it does next; gives every turn it
 /// asks for; and then hears: a turn that ended, a session that is over, or, [`RECORD_POLL`] on, nothing.
+/// Once its host parked a session ([`is_parked`]) nothing more is asked for, since no session of the run
+/// starts until it is let go on: each turn under way is heard to its end, and the meeting ends with that
+/// park.
 fn converse<M: Meeting>(
     meeting: &mut M,
     host: &Host,
@@ -309,9 +312,21 @@ fn converse<M: Meeting>(
 ) -> Result<M::Record, Error> {
     // The seats whose last turn under way was lost, with none recorded since.
     let mut lost = HashSet::new();
+    let mut parked: Option<Error> = None;
     loop {
-        let (read, step) = meeting.step(record, seated)?;
-        record = read;
+        if speaking(seated).is_empty() {
+            if let Some(why) = parked {
+                return Err(why);
+            }
+        }
+        let step = match &parked {
+            Some(_) => Step::Hear,
+            None => {
+                let (read, step) = meeting.step(record, seated)?;
+                record = read;
+                step
+            }
+        };
         match step {
             Step::Ask(asked) => {
                 for turn in asked {
@@ -337,7 +352,12 @@ fn converse<M: Meeting>(
             record = read;
         }
         for heard in heard {
-            hear(meeting, heard, &record, seated, &mut lost)?;
+            if let Err(why) = hear(meeting, heard, &record, seated, &mut lost) {
+                if !is_parked(&why) {
+                    return Err(why);
+                }
+                parked.get_or_insert(why);
+            }
         }
     }
 }
@@ -349,9 +369,8 @@ fn converse<M: Meeting>(
 /// asked anew; and otherwise the turn is lost, and the meeting's log says why. A session that lost its
 /// turn is over, one that ended it wordless too, so its seat, asked anew while it owes a turn, is
 /// started again. `lost` holds the seats whose last turn was lost: a second loss of a seat's with no turn
-/// between ends the meeting with it. So does a session the host parked ([`is_parked`]), at once and as
-/// that park, since no session of the run starts until it is let go on. A panic a session ended in is
-/// raised again here.
+/// between ends the meeting with it. A session the host parked ([`is_parked`]) took no turn, and that park
+/// is the error. A panic a session ended in is raised again here.
 fn hear<M: Meeting>(
     meeting: &M,
     heard: Heard,
@@ -383,11 +402,12 @@ fn hear<M: Meeting>(
         return Ok(());
     }
     session.open = !is_over;
+    let turn = session.turn.take();
     let failed = match failed {
         Some(why) if is_parked(&why) => return Err(why),
         failed => failed.map(|why| meeting.cause(&why)),
     };
-    let Some(turn) = session.turn.take() else {
+    let Some(turn) = turn else {
         return Ok(());
     };
     let seat = &session.seat;
