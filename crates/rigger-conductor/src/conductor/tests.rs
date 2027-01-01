@@ -23472,6 +23472,112 @@ fn a_runs_pieces_are_those_whose_landing_stands() {
     }
 }
 
+/// WHAT OF A RUN'S WORK IS ON THE MAIN LINE ([`InRepo`]) is read off the repository: what its records say
+/// landed, and, on the base it recorded, the commit that brought each piece this clone has and that base
+/// holds. A base the clone lacks, and a repository that is none, cannot tell; a base that names an item is
+/// no main line, so nothing is there.
+#[test]
+fn what_of_a_runs_work_is_on_the_main_line_is_read_off_its_base() {
+    use crate::run::part_accounts::MainLine;
+    let repo = temp_git_project_with_commit();
+    let root = repo.path();
+    git_ok(root, &["branch", "-M", "main"]);
+    let head = || git_out(root, &["rev-parse", "HEAD"]);
+    let commit = |file: &str| {
+        std::fs::write(root.join(file), file).unwrap();
+        crate::test_support::commit_tree(root);
+        head()
+    };
+    let start = head();
+    git_ok(root, &["checkout", "-qb", "work"]);
+    let (one, two) = (commit("one"), commit("two"));
+    git_ok(root, &["checkout", "-q", "main"]);
+    git_ok(root, &["merge", "-q", "--no-ff", "--no-edit", &one]);
+    let merge = head();
+
+    let lacked = "1".repeat(40);
+    let piece = |unit: &str, commit: &str| Brought {
+        unit: unit.to_string(),
+        commit: commit.to_string(),
+    };
+    let run = |base: &str| -> Vec<Event> {
+        let started = crate::run::RunStarted {
+            run: "r".to_string(),
+            base: base.to_string(),
+            ..Default::default()
+        };
+        let landed = |(unit, commit): (&str, &String)| {
+            let body = json!({"id": unit, "commit": commit}).to_string();
+            Event::new(ledger::TYPE_UNIT_INTEGRATED, body.into_bytes())
+        };
+        let landings = [("lacked", &lacked), ("u", &one), ("v", &two)].map(landed);
+        [vec![started.to_event().unwrap()], landings.to_vec()].concat()
+    };
+    let here = root.to_str().unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    let nowhere = nowhere.path().to_str().unwrap();
+    // (the case, the repository, the base the run recorded, the pieces that base holds)
+    let rows = [
+        ("merged", here, "main", Some(vec![piece("u", &merge)])),
+        ("a base the clone lacks", here, "origin/main", None),
+        ("an item", here, "rigger/item/x", Some(Vec::new())),
+        ("no base recorded", here, "", None),
+        ("no repository", nowhere, "main", None),
+        ("none named", "", "main", None),
+    ];
+    for (row, repo, base, brought) in rows {
+        assert_eq!(InRepo(repo).brought(&run(base)), brought, "{row}");
+        let landed = [piece("lacked", &lacked), piece("u", &one), piece("v", &two)];
+        assert_eq!(InRepo(repo).landed(&run(base)), landed, "{row}");
+    }
+
+    // (the case, the repository, a commit, one that may be in its history)
+    let rows = [
+        ("before it", here, &merge, &start, Some(true)),
+        ("itself", here, &merge, &merge, Some(true)),
+        ("after it", here, &start, &merge, Some(false)),
+        ("on a branch apart", here, &merge, &two, Some(false)),
+        ("one the clone lacks", here, &merge, &lacked, None),
+        ("none named", "", &merge, &start, None),
+    ];
+    for (row, repo, commit, earlier, held) in rows {
+        assert_eq!(InRepo(repo).holds(commit, earlier), held, "{row}");
+    }
+}
+
+/// WHICH ACCOUNT OF A FILE EXISTED FOR A WRITER IS RECORDED BY THE DRIVER'S OWN EMIT (spec 221), as by the
+/// two a session makes: none for the first piece of a run, and for the next, which answers of the same
+/// file, the one the first told once it landed, though nothing of the run is on its base.
+#[test]
+fn an_answer_recorded_in_process_says_which_account_of_its_file_existed() {
+    let answers = |unit: &str, says: &str, words: Value| {
+        let mut account = piece_account(unit, SAME_AS_BEFORE, "");
+        account["account"]["files"] = json!([{"path": "src/x.rs", says: words}]);
+        vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)]
+    };
+    let [one, two] = ["a", "b"].map(|unit| spawn_id(unit, ROLE_IMPLEMENTER, 0));
+    let driver = Stub {
+        write_file: Some("x.rs".to_string()),
+        emits_by_spawn_id: HashMap::from([
+            (one.clone(), answers("a", "account", json!("x"))),
+            (two.clone(), answers("b", "holds", json!(true))),
+        ]),
+        ..Stub::new()
+    };
+    let mut cfg = pieces_cfg(&["a", "b"]);
+    for stage in cfg.workflow.stages.values_mut() {
+        stage.on_pass = "merge".to_string();
+    }
+    let (run, events) = run_withholding_accounts(&cfg, &[], &driver, &[one, two], |_| ());
+    let run_id = run.unwrap().run_id;
+    let existed: Vec<Value> = (events.iter())
+        .filter(|event| event.type_ == contextgraph::TYPE_DECISION_MADE)
+        .map(|event| event.decode::<Value>().unwrap()["account"]["files"][0]["over"].clone())
+        .collect();
+    let of_the_first = json!({"account": {"run": run_id, "unit": "a"}});
+    assert_eq!(existed, [json!("none"), of_the_first]);
+}
+
 /// What [`REJECT_FEATURE`] leaves a piece to repair.
 fn rejected_feature() -> PriorFailure {
     PriorFailure {
@@ -29724,10 +29830,11 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
         assert_eq!(shown["question"]["spec"], json!(asked), "{case}");
         let guard = Store::open(":memory:").unwrap();
         let judged = |data: Value, spawn: &str| {
-            let raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data)
+            let mut raised = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, data)
                 .with_meta(META_SPAWN, spawn);
             let asks = rigger_domain::questions::is_question(&raised);
-            crate::contextgraph::check_emit(&guard, STREAM, &raised).map(|()| asks)
+            let guarded = crate::contextgraph::check_emit(&guard, STREAM, &mut raised, &InRepo(""));
+            guarded.map(|()| asks)
         };
         let by_spawn = judged(shown.clone(), "s/implementer#0");
         assert_eq!(by_spawn, Ok(true), "{case}");

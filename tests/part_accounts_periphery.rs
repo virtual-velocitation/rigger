@@ -195,7 +195,7 @@ fn result_of(spawn: &str) -> Event {
 /// The mark that `unit` came to `status` in its attempt `attempt`.
 fn status(unit: &str, status: &str, attempt: u32) -> Event {
     ev_value(TYPE_UNIT_STATUS, json!({"id": unit, "status": status}))
-        .with_meta(META_REPLAY_KEY, &format!("{unit}/{status}#{attempt}"))
+        .with_meta(META_REPLAY_KEY, format!("{unit}/{status}#{attempt}"))
 }
 
 /// A panel of a lens whose judge decides.

@@ -30660,6 +30660,7 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
         let emitted = rigger::mcpserver::emit_event(
             &store,
             "run",
+            &rigger::conductor::InRepo(""),
             || rigger::contextgraph::wired(None),
             &args,
         )
@@ -40541,7 +40542,8 @@ fn mcp_survives_a_malformed_json_line_and_keeps_answering_afterward() {
 /// Spec 119, SHOW IS ONE RENDERER: GIVEN a committed tree holding a const, a field, a function,
 /// an architecture decision and a design-doc section, and a finding in the record half, WHEN the
 /// operator runs `rigger graph --show` on each exact id, THEN a node with a file prints today's
-/// `site:` header line, one line per remaining `site_fields` entry and its body or note, while
+/// `site:` header line, one line per remaining `site_fields` entry and its body or note, an id that is
+/// a file's path that no account of it is recorded after them (spec 221), while
 /// the finding prints its kind, degree, `by`, `unit` and `summary` with no `site:`, no body and
 /// no note; and each output's header and entry lines, read back as ordered entry and value
 /// pairs, equal `site_fields` of the located site after the CLI's newline transform. The cases the
@@ -40569,6 +40571,10 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
     let shown = SHOWN_TREE_IDS.map(|id| common::cli::graph_ok(root, &["graph", "--show", id]));
     let stale =
         |at: &str| format!("  (source unavailable at {at}; the recorded location may be stale)\n");
+    let untold = |at: &str| {
+        let none = rigger_domain::prompt_surface::PART_NOT_RECORDED;
+        format!("{}{none}\n", stale(at))
+    };
     assert_eq!(
         shown,
         [
@@ -40601,7 +40607,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 title One renderer\n\
              \x20 doc docs/decisions/one-renderer.md\n"
                 .to_string()
-                + &stale("docs/decisions/one-renderer.md:0"),
+                + &untold("docs/decisions/one-renderer.md:0"),
             "show docs/x.md#sec\n\
              \x20 site: docs/x.md:0   kind design-doc   degree 0\n\
              \x20 title Sec\n\
@@ -40613,7 +40619,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 lang rust\n\
              \x20 doc_comment limits\n"
                 .to_string()
-                + &stale("src/limits.rs:0"),
+                + &untold("src/limits.rs:0"),
         ],
         "each node's show output"
     );

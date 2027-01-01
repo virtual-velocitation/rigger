@@ -73,6 +73,8 @@ use rigger_domain::agent::{
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
+use rigger_domain::run::landing::Brought;
+use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
@@ -2982,10 +2984,11 @@ pub struct Deps<'a> {
     /// wired graph it could not make. The composition root wires it to stderr.
     pub log: &'a (dyn Fn(&str) + Sync),
     /// THE ONE EMIT GUARD every emit surface runs: judges an event an agent's spawn emits, built
-    /// with its stamps, against the store BEFORE it is appended, answering why it refuses one;
-    /// its home's doc is the one list of what it refuses. Injected because
-    /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
-    /// name (the dependency direction the boundary audit enforces): the composition root binds it.
+    /// with its stamps, against the store BEFORE it is appended, answering why it refuses one, and
+    /// records what an answer about a file does not say of itself; its home's doc is the one list of
+    /// what it refuses and records. Injected because its home, the graph adapter's
+    /// `contextgraph::check_emit`, is a crate the conductor may not name (the dependency direction the
+    /// boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
     /// The host values every spawn of the run carries, filled by the command that built these
     /// deps as [`SpawnHost`]'s doc states, and only read here.
@@ -2999,9 +3002,11 @@ pub struct Deps<'a> {
     pub code_store: Option<&'a dyn AdvanceCodeStore>,
 }
 
-/// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream,
-/// and the event as built with its stamps, answering why it is refused.
-pub type EmitGuard = dyn Fn(&dyn EventStore, &str, &Event) -> Result<(), String> + Sync;
+/// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream, the
+/// event as built with its stamps, which the guard completes where it answers about files, and what of
+/// every run's work is on the main line, answering why it is refused.
+pub type EmitGuard =
+    dyn Fn(&dyn EventStore, &str, &mut Event, &dyn MainLine) -> Result<(), String> + Sync;
 
 impl<'a> Deps<'a> {
     /// The store every event the run appends goes through: [`Deps::store`], folding each append
@@ -11236,6 +11241,56 @@ pub fn landed_pieces(events: &[Event]) -> Vec<(String, worktree::PieceWork)> {
     (pieces.into_iter())
         .map(|(_, unit, work)| (unit, work))
         .collect()
+}
+
+/// The commit that brought each piece of the run whose events are `run` whose work stands on its branch
+/// ([`landed_pieces`]) to the base at `commit`, in the repository at `repo`, in the order they landed. One
+/// git shows no such commit of is left out, and so is one whose own commit that repository lacks.
+pub fn brought(repo: &str, run: &[Event], commit: &str) -> Result<Vec<Brought>, worktree::Error> {
+    let mut held = Vec::new();
+    for (unit, work) in landed_pieces(run) {
+        if worktree::ref_commit(repo, &work.tip)?.is_some() {
+            held.push((unit, work));
+        }
+    }
+    let (units, works): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let places = worktree::places(repo, &works, commit)?;
+    let by = |(unit, commit): (_, Option<_>)| commit.map(|commit| Brought { unit, commit });
+    Ok(units.into_iter().zip(places).filter_map(by).collect())
+}
+
+/// WHAT OF EVERY RUN'S WORK IS ON THE MAIN LINE ([`MainLine`]), as the repository at this path shows it;
+/// an empty path names none, which shows nothing.
+pub struct InRepo<'r>(pub &'r str);
+
+impl MainLine for InRepo<'_> {
+    fn landed(&self, run: &[Event]) -> Vec<Brought> {
+        let as_it_landed = |(unit, work): (_, worktree::PieceWork)| Brought {
+            unit,
+            commit: work.tip,
+        };
+        landed_pieces(run).into_iter().map(as_it_landed).collect()
+    }
+
+    /// A base that names an item ([`ledger::names_an_item`]) is no main line, so nothing is there.
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>> {
+        let base = crate::run::current_run_base(run)?;
+        if ledger::names_an_item(&base) {
+            return Some(Vec::new());
+        }
+        let InRepo(repo) = self;
+        if repo.is_empty() {
+            return None;
+        }
+        let commit = worktree::ref_commit(repo, &base).ok()??;
+        brought(repo, run, &commit).ok()
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        let InRepo(repo) = self;
+        let is_held = || worktree::in_history(repo, earlier, commit).ok();
+        (!repo.is_empty()).then(is_held)?
+    }
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,

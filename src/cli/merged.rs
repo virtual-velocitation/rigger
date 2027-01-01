@@ -7,7 +7,7 @@
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
-use rigger_domain::run::landing::{self, Brought, Landed, Shown};
+use rigger_domain::run::landing::{self, Landed, Shown};
 use rigger_domain::run::RunStarted;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -205,9 +205,10 @@ impl Landings {
 
     /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
     /// repository of the store at `loc`, and record the landing of each whose whole work is there, with
-    /// what [`brought`] each of its pieces ([`rigger::run_store::record_landing`]). A run is judged done by
-    /// the log and the episode archive beside it, where an ended run's plan is, so an archive that cannot
-    /// be read, or is not that log's, is an error. `store` is what the watch reads the log through.
+    /// what [`brought`](conductor::brought) each of its pieces ([`rigger::run_store::record_landing`]). A
+    /// run is judged done by the log and the episode archive beside it, where an ended run's plan is, so
+    /// an archive that cannot be read, or is not that log's, is an error. `store` is what the watch reads
+    /// the log through.
     pub(super) fn record_found(
         &self,
         store: &mut KeptStore,
@@ -245,7 +246,8 @@ impl Landings {
             }
             if let Shown::There(commit) = self.shown(&repo, &records, |_| None) {
                 let base = runscope::current_run_base(&records).unwrap_or_default();
-                let pieces = brought(&repo, &records, &commit);
+                // Where git fails it names none: a reader asks git of a piece it does not name.
+                let pieces = conductor::brought(&repo, &records, &commit).unwrap_or_default();
                 let landed = Landed {
                     run,
                     base,
@@ -278,24 +280,6 @@ impl Landings {
         held.insert(of.to_string(), (at, landing));
         landing
     }
-}
-
-/// The commit that brought each piece of the run whose events are `run` whose work stands on its branch
-/// ([`conductor::landed_pieces`]) to the base at `commit`, in the repository at `repo`, in the order they
-/// landed. One git shows no such commit of is left out, as all are where git fails: a reader of the
-/// landing asks git of a piece it does not name.
-fn brought(repo: &str, run: &[Event], commit: &str) -> Vec<Brought> {
-    let (units, works): (Vec<_>, Vec<_>) = conductor::landed_pieces(run).into_iter().unzip();
-    let places = rigger::worktree::places(repo, &works, commit).unwrap_or_default();
-    let named = units.into_iter().zip(places);
-    named
-        .filter_map(|(unit, commit)| {
-            Some(Brought {
-                unit,
-                commit: commit?,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
