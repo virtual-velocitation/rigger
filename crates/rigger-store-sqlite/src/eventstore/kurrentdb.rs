@@ -3818,8 +3818,9 @@ mod type_links {
 
     /// WHEN A READ LINKS: once it has passed over 100 records after the mark, all of them from right
     /// after it, and a read after it passes over none. Each row is how many records stand after the mark,
-    /// how far past the mark the read is asked from and whether it links; over a log with no mark, whose
-    /// mark is before its first record, and over one with a mark, twice over.
+    /// how far past the mark the read is asked from and whether it links, where one that does not appends
+    /// nothing; over a log with no mark, whose mark is before its first record, and over one whose mark
+    /// stands a few records before a thousand, and over each again once it has linked.
     #[test]
     fn a_read_links_the_stretch_after_the_mark_once_it_has_passed_over_a_hundred_records() {
         for (after, past, links) in [
@@ -3832,51 +3833,62 @@ mod type_links {
             (101, 2, true),
             (101, 3, false),
         ] {
-            let mut log = Log::default();
-            for before in [0, after] {
-                let case = format!("{after} after {before}, from {past} past the mark");
-                log.grow(OWN, grown(after));
-                let mark = before as Revision - 1;
-                assert_eq!(log.mark(&case), mark, "{case}: premise");
-                let from = mark + past;
-                let asked = after - (past.max(1) - 1) as usize;
-                let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
-                assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
-                // One from later than right after the mark reads on from the mark itself.
-                let again = if links && past > 1 { after } else { 0 };
-                assert_eq!(passed, asked + again, "{case}");
+            for standing in [0, 950] {
+                let mut log = Log::of(grown(standing));
+                log.read(1, 0, &["B"]).0.unwrap();
+                for before in [standing, standing + after] {
+                    let case = format!("{after} after {before}, from {past} past the mark");
+                    log.grow(OWN, grown(after));
+                    let mark = before as Revision - 1;
+                    assert_eq!(log.mark(&case), mark, "{case}: premise");
+                    let appends = log.appends;
+                    let from = mark + past;
+                    let asked = after - (past.max(1) - 1) as usize;
+                    let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
+                    assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
+                    // One from later than right after the mark reads on from the mark itself.
+                    let again = if links && past > 1 { after } else { 0 };
+                    assert_eq!(passed, asked + again, "{case}");
+                    assert_eq!(log.appends > appends, links, "{case}");
 
-                let marked = if links {
-                    mark + after as Revision
-                } else {
-                    mark
-                };
-                assert_eq!(log.mark(&case), marked, "{case}");
-                let appends = log.appends;
-                let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
-                assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
-                assert_eq!(passed, if links { 0 } else { asked }, "{case}");
-                assert_eq!(log.appends, appends, "{case}");
-                if !links {
-                    break;
+                    let marked = if links {
+                        mark + after as Revision
+                    } else {
+                        mark
+                    };
+                    assert_eq!(log.mark(&case), marked, "{case}");
+                    let appends = log.appends;
+                    let (read, passed) = log.read(LINKED_AFTER, from, &["B"]);
+                    assert_eq!(read.unwrap(), log.cut(from, &["B"]), "{case}");
+                    assert_eq!(passed, if links { 0 } else { asked }, "{case}");
+                    assert_eq!(log.appends, appends, "{case}");
+                    if !links {
+                        break;
+                    }
                 }
             }
         }
     }
 
-    /// A linking goes 1,000 records at a time, moving the mark after each, and the rest at its end.
+    /// A linking goes 1,000 records at a time, counted from the mark it goes on from, moving the mark after
+    /// each, and the rest at its end. Each row is how many records are linked before, how many stand after
+    /// them, and the marks.
     #[test]
     fn a_log_is_linked_a_thousand_records_at_a_time() {
-        for (records, marks) in [
-            (1_000, &[999][..]),
-            (1_001, &[999, 1_000]),
-            (2_500, &[999, 1_999, 2_499]),
+        for (before, after, marks) in [
+            (0, 1_000, &[999][..]),
+            (0, 1_001, &[999, 1_000]),
+            (0, 2_500, &[999, 1_999, 2_499]),
+            (950, 1_000, &[949, 1_949]),
+            (950, 1_100, &[949, 1_949, 2_049]),
         ] {
-            let mut log = Log::of(grown(records));
+            let mut log = Log::of(grown(before));
+            log.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+            log.grow(OWN, grown(after));
             let (_, passed) = log.read(LINKED_AFTER, 0, &["A"]);
-            assert_eq!(passed, records, "one pass over the stream");
+            assert_eq!(passed, after, "one pass over what stands after the mark");
             assert_eq!(log.named(&mark_stream(OWN)), marks);
-            assert_eq!(log.mark("linked"), records as Revision - 1);
+            assert_eq!(log.mark("linked"), (before + after) as Revision - 1);
         }
     }
 
