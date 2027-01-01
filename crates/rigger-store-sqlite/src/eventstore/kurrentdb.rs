@@ -41,9 +41,11 @@
 //! A read of named types ([`EventStore::read_stream_typed`], spec 243) is answered from one TYPE STREAM
 //! per type of a stream (`rigger-type/<stream>/<type>`), holding a link to each record of the type, in
 //! order, and from the stream itself past its MARK: the revision up to which every record has its link,
-//! which the newest link of `rigger-typed/<stream>` names. No append writes either. A read that passes
-//! over [`LINKED_AFTER`] records or more past the mark links them ([`ByType`]), so a record an older
-//! rigger wrote is read, and then linked, like any other.
+//! which the newest link of `rigger-typed/<stream>` names. That link, and one for every [`PAGE`] records
+//! in `rigger-type-pages/<stream>`, also say how many links each type has up to there ([`Page`]), so a
+//! read from a later revision asks each type for the links it hands back and no other. No append writes
+//! any of them. A read that passes over [`LINKED_AFTER`] records or more past the mark links them
+//! ([`ByType`]), so a record an older rigger wrote is read, and then linked, like any other.
 //!
 //! ## Boundary normalization
 //!
@@ -109,7 +111,10 @@ const LINKED_AFTER: usize = 100;
 
 /// How many records are linked at most before the mark moves past them, so that a linking ended halfway
 /// loses no more than these.
-const LINKED_AT_ONCE: usize = 1_000;
+const LINKED_AT_ONCE: Revision = 1_000;
+
+/// How many records a [`Page`] covers. A read from a later revision reads one page, however many.
+const PAGE: Revision = 100;
 
 /// Store is the KurrentDB-backed EventStore.
 pub struct Store {
@@ -378,14 +383,25 @@ fn mark_stream(stream: &str) -> String {
     format!("rigger-typed/{stream}")
 }
 
-/// The metadata key under which a link carries the id of the event it names.
+/// The stream of the links that say where the links of each type of `stream` stand, one link for each
+/// whole [`Page`], in order (spec 243).
+fn pages_stream(stream: &str) -> String {
+    format!("rigger-type-pages/{stream}")
+}
+
+/// The metadata key under which a group link carries the id of the event it reserves.
 const META_LINKED_ID: &str = "linked-id";
 
-/// The link event naming the event at `revision` of `stream`: the server's own `$>` link, whose
-/// data is `<revision>@<stream>`, carrying the `id` of that event, which a group link reserves the
-/// revision for.
+/// The link naming the event at `revision` of `stream`: the server's own `$>` link, whose data is
+/// `<revision>@<stream>`.
+fn link_to(stream: &str, revision: Revision) -> Event {
+    Event::new("$>", format!("{revision}@{stream}").into_bytes())
+}
+
+/// The link of a group stream: the one naming the event at `revision` of `stream` ([`link_to`]),
+/// carrying the `id` of the event it reserves that revision for.
 fn link_event(stream: &str, revision: Revision, id: &str) -> Event {
-    Event::new("$>", format!("{revision}@{stream}").into_bytes()).with_meta(META_LINKED_ID, id)
+    link_to(stream, revision).with_meta(META_LINKED_ID, id)
 }
 
 /// The id a group link reserved, read from the link record's custom metadata.
@@ -393,7 +409,7 @@ fn linked_id(custom_metadata: &[u8]) -> Option<String> {
     envelope(custom_metadata).meta.remove(META_LINKED_ID)
 }
 
-/// The revision a link's data names ([`link_event`]), if `link` is one.
+/// The revision a link's data names ([`link_to`]), if `link` is one.
 fn linked_revision(link: Record) -> Option<Revision> {
     let (revision, _) = std::str::from_utf8(link.data).ok()?.split_once('@')?;
     revision.parse().ok()
@@ -569,14 +585,90 @@ fn group_past(
     Ok(members)
 }
 
+/// Where the links of each type of a stream stand once every record up to the revision `end` has one: for
+/// each type, how many of them stand before the page `end` is in, a page being [`PAGE`] records, and the
+/// revisions of the records of that page they name. A stream's mark is one, and so is each link of its
+/// [`pages_stream`]. What it says is true of the stream's records alone, whatever is linked.
+#[derive(Clone)]
+struct Page {
+    end: Revision,
+    types: BTreeMap<String, (Revision, Vec<Revision>)>,
+}
+
+impl Page {
+    /// Of a stream with no record linked: the mark before its first record.
+    fn none() -> Self {
+        Page {
+            end: NO_STREAM,
+            types: BTreeMap::new(),
+        }
+    }
+
+    /// Take in the stream's next record, of type `type_` at `revision`.
+    fn add(&mut self, type_: &str, revision: Revision) {
+        if revision % PAGE == 0 {
+            for (before, here) in self.types.values_mut() {
+                *before += here.len() as Revision;
+                here.clear();
+            }
+        }
+        let (_, here) = self.types.entry(type_.to_string()).or_default();
+        here.push(revision);
+        self.end = revision;
+    }
+
+    /// How many links of `type_` name a record before `revision`, one of this page or the next after it.
+    fn links_before(&self, type_: &str, revision: Revision) -> Revision {
+        self.types.get(type_).map_or(0, |(before, here)| {
+            before + here.iter().filter(|at| **at < revision).count() as Revision
+        })
+    }
+
+    /// It as a link to the record at its end of `stream`, saying of each type how many links stand before
+    /// the page and then the revisions in it.
+    fn link(&self, stream: &str) -> Event {
+        let types = self.types.iter();
+        types.fold(
+            link_to(stream, self.end),
+            |link, (type_, (before, here))| {
+                let numbers = [before].into_iter().chain(here);
+                let numbers: Vec<_> = numbers.map(Revision::to_string).collect();
+                link.with_meta(type_, numbers.join(" "))
+            },
+        )
+    }
+
+    /// What [`Page::link`] wrote, and nothing for a link that does not account for every record up to its
+    /// end: a read that believed it would leave records out.
+    fn of(link: Record) -> Option<Self> {
+        let types = envelope(link.custom_metadata).meta.into_iter();
+        let types = types.map(|(type_, numbers)| {
+            let numbers = numbers.split(' ').map(|number| number.parse().ok());
+            let mut numbers = numbers.collect::<Option<Vec<Revision>>>()?;
+            Some((type_, (numbers.remove(0), numbers)))
+        });
+        let page = Page {
+            types: types.collect::<Option<_>>()?,
+            end: linked_revision(link)?,
+        };
+        let types = page.types.values();
+        let held: Revision = types.map(|(n, here)| n + here.len() as Revision).sum();
+        (held == page.end + 1).then_some(page)
+    }
+}
+
 /// The calls a read of named types and its linking ([`ByType`]) make of a server, so that both hold
 /// without one.
 trait Streams {
     /// A record as the server holds it.
     type Stored;
 
-    /// The last record of `stream`, a link as it stands.
-    fn last(&self, stream: &str) -> Result<Option<Self::Stored>, kurrentdb::Error>;
+    /// The one record of `stream` at `at`, a link as it stands.
+    fn one(
+        &self,
+        stream: &str,
+        at: StreamPosition<u64>,
+    ) -> Result<Option<Self::Stored>, kurrentdb::Error>;
 
     /// The records of `stream` from revision `from` (inclusive) on; none of a stream that does not
     /// exist.
@@ -586,13 +678,13 @@ trait Streams {
         from: Revision,
     ) -> impl Iterator<Item = Result<Self::Stored, kurrentdb::Error>>;
 
-    /// The links of `stream`, newest first, each with the record it names, for a caller that stops at
-    /// the first to name `from` or a revision before it.
-    fn links(
+    /// The records that `count` links of `stream` name, from the one at revision `first` of it on.
+    fn linked(
         &self,
         stream: &str,
-        from: Revision,
-    ) -> impl Iterator<Item = Result<(Self::Stored, Option<Self::Stored>), kurrentdb::Error>>;
+        first: Revision,
+        count: Revision,
+    ) -> impl Iterator<Item = Result<Self::Stored, kurrentdb::Error>>;
 
     /// Make each append, its stream, the end expected of it and the events, in no order: an error where
     /// one of them fails, once all have ended.
@@ -605,10 +697,10 @@ trait Streams {
 /// A STREAM'S RECORDS BY TYPE (spec 243): the read of named types and the linking it does on the way.
 ///
 /// The links of a type stand in the order of the log, and its newest one says that every earlier record
-/// of the type has one. Two rules keep that so, whoever links and wherever a linking ends: a linking
-/// starts right after the mark, whatever revision its read was asked from, and it appends to a type's
-/// links only records past the newest link there, on the condition that it still is the newest. The mark
-/// moves once every link up to it has landed, so it says no more than is true.
+/// of the type has one; so do the links of the pages. Two rules keep that so, whoever links and wherever
+/// a linking ends: a linking starts right after the mark, whatever revision its read was asked from, and
+/// it appends to a stream of links only those past the newest one there, on the condition that it still
+/// is the newest. The mark moves once every link up to it has landed, so it says no more than is true.
 struct ByType<'a, S> {
     server: &'a S,
     stream: &'a str,
@@ -617,46 +709,82 @@ struct ByType<'a, S> {
 }
 
 /// What a linking holds from one record to the next.
-#[derive(Default)]
 struct Linking {
-    /// The records passed over and not linked yet: the type, revision and id of each.
-    waiting: Vec<(String, Revision, Uuid)>,
-    /// Where the links of each type met so far end: the newest one's revision in its own stream, and the
-    /// revision it names.
+    /// Where the links stand once the records passed over are linked.
+    page: Page,
+    /// The links not appended yet: for each its stream, the revision it names and itself.
+    waiting: Vec<(String, Revision, Event)>,
+    /// Where each stream of links met so far ends: the revision of its newest link, and the one that link
+    /// names.
     ends: BTreeMap<String, (Revision, Revision)>,
     /// Whether it ended early: another reader was quicker, or a call failed.
     stopped: bool,
+}
+
+impl Linking {
+    /// One that goes on from `mark`.
+    fn from(mark: Page) -> Self {
+        Linking {
+            page: mark,
+            waiting: Vec::new(),
+            ends: BTreeMap::new(),
+            stopped: false,
+        }
+    }
 }
 
 impl<S: Streams> ByType<'_, S>
 where
     for<'r> &'r S::Stored: Into<Record<'r>>,
 {
-    /// The revision up to which every record has its link, or [`NO_STREAM`], before the first record,
-    /// where no mark was made.
-    fn mark(&self) -> Result<Revision, kurrentdb::Error> {
-        let newest = self.server.last(&mark_stream(self.stream))?;
-        let marked = newest.and_then(|link| linked_revision((&link).into()));
-        Ok(marked.unwrap_or(NO_STREAM))
+    /// The page the link of `links` at `at` is ([`Page::of`]).
+    fn page(&self, links: &str, at: StreamPosition<u64>) -> Result<Option<Page>, kurrentdb::Error> {
+        let link = self.server.one(links, at)?;
+        Ok(link.and_then(|link| Page::of((&link).into())))
+    }
+
+    /// The mark: the revision up to which every record has its link, and where the links stand there.
+    fn mark(&self) -> Result<Page, kurrentdb::Error> {
+        let mark = self.page(&mark_stream(self.stream), StreamPosition::End)?;
+        Ok(mark.unwrap_or_else(Page::none))
+    }
+
+    /// The page that holds the revision `from`, at or before `mark`, nothing where no page is kept for it.
+    fn page_of(&self, from: Revision, mark: &Page) -> Result<Option<Page>, kurrentdb::Error> {
+        let number = from / PAGE;
+        if from == 0 {
+            return Ok(Some(Page::none()));
+        }
+        if number == mark.end / PAGE {
+            return Ok(Some(mark.clone()));
+        }
+        let at = StreamPosition::Position(number as u64);
+        let page = self.page(&pages_stream(self.stream), at)?;
+        Ok(page.filter(|page| page.end == (number + 1) * PAGE - 1))
     }
 
     /// The events of `types` from revision `from` (inclusive) on, in order: those up to the mark from
     /// their types' links, and those past it from the stream itself. The mark is read first, so one that
-    /// moves meanwhile hides no record, and the links before this read adds any. A linking that fails
-    /// leaves the answer as it is, and only a record handed over is opened.
+    /// moves meanwhile hides no record. A linking that fails leaves the answer as it is, and only a record
+    /// handed over is opened.
     fn read(&self, from: Revision, types: &[&str]) -> Result<Vec<Event>, kurrentdb::Error> {
-        let mark = self.mark()?;
+        let from = from.max(0);
+        let mut mark = self.mark()?;
         let mut linked = Vec::new();
-        if from <= mark {
-            for type_ in BTreeSet::from_iter(types) {
-                let links = type_stream(self.stream, type_);
-                first_picked(self.server.links(&links, from), |(link, record)| {
-                    let revision = linked_revision((&link).into())?;
-                    if (from..=mark).contains(&revision) {
-                        linked.extend(record);
+        if from <= mark.end {
+            if let Some(page) = self.page_of(from, &mark)? {
+                for type_ in BTreeSet::from_iter(types) {
+                    let first = page.links_before(type_, from);
+                    let count = mark.links_before(type_, mark.end + 1) - first;
+                    if count > 0 {
+                        let links = type_stream(self.stream, type_);
+                        for record in self.server.linked(&links, first, count) {
+                            linked.push(record?);
+                        }
                     }
-                    (revision <= from).then_some(())
-                })?;
+                }
+            } else {
+                mark = Page::none();
             }
         }
         linked.sort_by_key(|record| Into::<Record>::into(record).revision);
@@ -665,14 +793,15 @@ where
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, _>>()?;
 
-        let start = from.max(mark + 1);
-        let (mut linking, mut passed) = (Linking::default(), 0);
+        let start = from.max(mark.end + 1);
+        let from_the_mark = start == mark.end + 1;
+        let (mut linking, mut passed) = (Linking::from(mark.clone()), 0);
         let pulled = self.server.forward(self.stream, start).map(|pulled| {
             let stored = pulled?;
             passed += 1;
             let record: Record = (&stored).into();
             let asked = types.contains(&record.event_type);
-            if start == mark + 1 {
+            if from_the_mark {
                 self.pass(&mut linking, record);
             }
             if asked {
@@ -685,7 +814,7 @@ where
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, _>>();
         if passed >= self.links_after {
-            if start == mark + 1 {
+            if from_the_mark {
                 self.link(&mut linking);
             } else {
                 self.link_after(mark);
@@ -696,9 +825,10 @@ where
     }
 
     /// Link every record past `mark`, the stream's mark: a pass of its own, for a read that began later.
-    fn link_after(&self, mark: Revision) {
-        let mut linking = Linking::default();
-        for record in self.server.forward(self.stream, mark + 1) {
+    fn link_after(&self, mark: Page) {
+        let after = mark.end + 1;
+        let mut linking = Linking::from(mark);
+        for record in self.server.forward(self.stream, after) {
             match record {
                 Ok(record) if !linking.stopped => self.pass(&mut linking, (&record).into()),
                 _ => return,
@@ -707,47 +837,49 @@ where
         self.link(&mut linking);
     }
 
-    /// Take `record`, the next one of the stream, into `linking`, which links [`LINKED_AT_ONCE`]
-    /// together.
+    /// Take `record`, the next one of the stream, into `linking`, which links once it has passed a whole
+    /// [`LINKED_AT_ONCE`], so as many together at most.
     fn pass(&self, linking: &mut Linking, record: Record) {
-        let revision = record.revision as Revision;
-        let waits = (record.event_type.to_string(), revision, record.id);
-        linking.waiting.push(waits);
-        if linking.waiting.len() == LINKED_AT_ONCE {
+        if linking.stopped {
+            return;
+        }
+        let (type_, at) = (record.event_type, record.revision as Revision);
+        linking.page.add(type_, at);
+        let link = link_to(self.stream, at);
+        let links = type_stream(self.stream, type_);
+        linking.waiting.push((links, at, link));
+        if (at + 1) % PAGE == 0 {
+            let page = linking.page.link(self.stream);
+            let pages = pages_stream(self.stream);
+            linking.waiting.push((pages, at, page));
+        }
+        if (at + 1) % LINKED_AT_ONCE == 0 {
             self.link(linking);
         }
     }
 
-    /// Link the records that wait in `linking` and move the mark to the last of them, unless it stopped
-    /// before; where a call fails, it stops here.
+    /// Append the links that wait in `linking` and then the mark, unless it stopped before; where a call
+    /// fails, it stops here.
     fn link(&self, linking: &mut Linking) {
-        let waiting = std::mem::take(&mut linking.waiting);
-        if !linking.stopped {
-            linking.stopped = self.link_all(waiting, &mut linking.ends).is_err();
+        if !linking.stopped && !linking.waiting.is_empty() {
+            linking.stopped = self.link_all(linking).is_err();
         }
     }
 
-    /// Append the links of `waiting` to their types' streams, where they end as `ends` says or, for a
-    /// type not met before, as the server does; then the mark, whatever mark stands.
-    fn link_all(
-        &self,
-        mut waiting: Vec<(String, Revision, Uuid)>,
-        ends: &mut BTreeMap<String, (Revision, Revision)>,
-    ) -> Result<(), Error> {
-        let link = |revision, id: &Uuid| link_event(self.stream, revision, &id.to_string());
-        let Some(mark) = waiting.last().map(|(_, last, id)| link(*last, id)) else {
-            return Ok(());
-        };
-        // A stable sort, so the records of a type keep their order.
+    /// Append the links that wait to their streams, where each ends as `linking` holds or, for one not met
+    /// before, as the server says; then the mark, whatever mark stands.
+    fn link_all(&self, linking: &mut Linking) -> Result<(), Error> {
+        let mut waiting = std::mem::take(&mut linking.waiting);
+        // A stable sort, so the links of a stream keep their order.
         waiting.sort_by(|(a, ..), (b, ..)| a.cmp(b));
         let mut appends = Vec::new();
-        for records in waiting.chunk_by(|(a, ..), (b, ..)| a == b) {
-            let type_ = &records[0].0;
-            let links = type_stream(self.stream, type_);
-            let (end, newest) = match ends.get(type_) {
+        for links in waiting.chunk_by(|(a, ..), (b, ..)| a == b) {
+            let stream = &links[0].0;
+            let (end, newest) = match linking.ends.get(stream) {
                 Some(ends) => *ends,
                 None => {
-                    let last = self.server.last(&links).map_err(|e| failed("link", e))?;
+                    let last = self.server.one(stream, StreamPosition::End);
+                    let last = last.map_err(|e| failed("link", e))?;
                     last.and_then(|last| {
                         let last = Into::<Record>::into(&last);
                         Some((last.revision as Revision, linked_revision(last)?))
@@ -755,16 +887,19 @@ where
                     .unwrap_or((NO_STREAM, NO_STREAM))
                 }
             };
-            let missing = records.iter().filter(|(_, revision, _)| *revision > newest);
-            let missing: Vec<_> = missing.map(|(_, at, id)| link(*at, id)).collect();
-            if let Some((_, last, _)) = records.last().filter(|_| !missing.is_empty()) {
-                ends.insert(type_.clone(), (end + missing.len() as Revision, *last));
-                appends.push((links, ExpectedRevision::after(end), missing));
+            let missing = links.iter().filter(|(_, names, _)| *names > newest);
+            let missing: Vec<Event> = missing.map(|(.., link)| link.clone()).collect();
+            if let Some((_, last, _)) = links.last().filter(|_| !missing.is_empty()) {
+                let ends = (end + missing.len() as Revision, *last);
+                linking.ends.insert(stream.clone(), ends);
+                appends.push((stream.clone(), ExpectedRevision::after(end), missing));
             }
         }
         self.server.append_each(appends)?;
-        let mark = (mark_stream(self.stream), ExpectedRevision::Any, vec![mark]);
-        self.server.append_each(vec![mark])
+        let mark = vec![linking.page.link(self.stream)];
+        let marks = mark_stream(self.stream);
+        self.server
+            .append_each(vec![(marks, ExpectedRevision::Any, mark)])
     }
 }
 
@@ -1212,8 +1347,13 @@ impl Store {
 impl Streams for Store {
     type Stored = RecordedEvent;
 
-    fn last(&self, stream: &str) -> Result<Option<RecordedEvent>, kurrentdb::Error> {
-        first_picked(self.last_record(stream), |ev| ev.event)
+    fn one(
+        &self,
+        stream: &str,
+        at: StreamPosition<u64>,
+    ) -> Result<Option<RecordedEvent>, kurrentdb::Error> {
+        let asked = from_the_end().position(at).max_count(1);
+        first_picked(self.pull(stream, asked), |ev| ev.event)
     }
 
     fn forward(
@@ -1225,35 +1365,19 @@ impl Streams for Store {
             .filter_map(|pulled| pulled.map(|ev| ev.event).transpose())
     }
 
-    /// From the stream's start every link is wanted, and one read takes them all. From a later revision
-    /// they are asked for by count, since a server sends on while its caller looks at what came: by 32,
-    /// which a server reads at a time, then by 64 and by 96, so that few calls read many links and a read
-    /// of them passes over fewer than 100 records from before the revision.
-    fn links(
+    fn linked(
         &self,
         stream: &str,
-        from: Revision,
-    ) -> impl Iterator<Item = Result<(RecordedEvent, Option<RecordedEvent>), kurrentdb::Error>>
-    {
-        let stream = stream.to_string();
-        let mut next = Some(StreamPosition::End);
-        let reads = (1..).map_while(move |read: usize| {
-            let count = if from > 0 {
-                32 * read.min(3)
-            } else {
-                usize::MAX
-            };
-            let asked = from_the_end().resolve_link_tos().max_count(count);
-            let pulled = self.pull(&stream, asked.position(next.take()?));
-            let links: Vec<_> = pulled.collect();
-            let oldest = links.last()?.as_ref().ok().and_then(|ev| ev.link.as_ref());
-            next = oldest
-                .and_then(|link| Some(StreamPosition::Position(link.revision.checked_sub(1)?)));
-            Some(links)
-        });
-        reads
-            .flatten()
-            .filter_map(|pulled| pulled.map(|ev| Some((ev.link?, ev.event))).transpose())
+        first: Revision,
+        count: Revision,
+    ) -> impl Iterator<Item = Result<RecordedEvent, kurrentdb::Error>> {
+        let asked = ReadStreamOptions::default()
+            .position(stream_position(first))
+            .forwards()
+            .resolve_link_tos()
+            .max_count(count as usize);
+        self.pull(stream, asked)
+            .filter_map(|pulled| pulled.map(|ev| ev.event).transpose())
     }
 
     /// Every append is on its way at once, since a call to the server takes far longer than its work
@@ -1801,7 +1925,7 @@ mod tests {
         let work = [(0, b"{}".to_vec()), (4, b"{}".to_vec())];
         assert_eq!(read(0, "KWork").unwrap(), work);
         let ends = |stream: String| -> Option<(Revision, Revision)> {
-            let last = Streams::last(store, &stream).unwrap()?;
+            let last = store.one(&stream, StreamPosition::End).unwrap()?;
             Some((last.revision as Revision, linked_revision((&last).into())?))
         };
         assert_eq!(ends(mark_stream(stream)), Some((0, 4)), "one mark, past it");
@@ -3478,36 +3602,53 @@ mod type_links {
         }
 
         /// The mark, once what it says is held true: the links of each type name its first records, each
-        /// once, in order and by its id, and every one up to the mark; and no other stream is a type's.
+        /// once and in order, and every one up to the mark; those of the pages name the last record of each
+        /// page so; the mark and each page say how many links name a record before any revision of theirs;
+        /// and no other stream is a type's.
         fn mark(&self, case: &str) -> Revision {
-            let mark = self.named(&mark_stream(OWN)).last().copied();
-            let mark = mark.unwrap_or(NO_STREAM);
-            let mut of_type: BTreeMap<String, Vec<&Stored>> = BTreeMap::new();
+            let marks = self.records(&mark_stream(OWN)).iter();
+            let pages = self.records(&pages_stream(OWN)).iter();
+            let says = |link: &Stored| Page::of(link.into()).expect("a page");
+            let mark = marks.last().map_or_else(Page::none, says);
+            let mut of_links: BTreeMap<String, Vec<Revision>> = BTreeMap::new();
             for stored in self.records(OWN) {
+                let at = stored.revision as Revision;
                 let links = type_stream(OWN, &stored.event_type);
-                of_type.entry(links).or_default().push(stored);
+                of_links.entry(links).or_default().push(at);
+                if (at + 1) % PAGE == 0 {
+                    of_links.entry(pages_stream(OWN)).or_default().push(at);
+                }
+            }
+            for page in pages.map(says).chain([mark.clone()]) {
+                for (type_, at) in self
+                    .records(OWN)
+                    .iter()
+                    .map(|r| (&r.event_type, r.revision))
+                {
+                    let at = at as Revision;
+                    if (page.end.max(0) / PAGE * PAGE..=page.end).contains(&at) {
+                        for from in [at, at + 1] {
+                            let records = of_links[&type_stream(OWN, type_)].iter();
+                            let before = records.filter(|named| **named < from).count() as Revision;
+                            assert_eq!(page.links_before(type_, from), before, "{case}: {type_}");
+                        }
+                    }
+                }
             }
             let linked = |stream: &&String| stream.starts_with(&type_stream(OWN, ""));
             for links in self.streams.keys().filter(linked) {
-                assert!(of_type.contains_key(links), "{case}: {links}");
+                assert!(of_links.contains_key(links), "{case}: {links}");
             }
-            for (links, records) in of_type {
-                let held: Vec<_> = (self.records(&links).iter())
-                    .map(|l| {
-                        (
-                            linked_revision(l.into()).unwrap(),
-                            linked_id(&l.custom_metadata),
-                        )
-                    })
-                    .collect();
-                let first: Vec<_> = (records.iter().take(held.len()))
-                    .map(|r| (r.revision as Revision, Some(r.id.to_string())))
-                    .collect();
-                assert_eq!(held, first, "{case}: {links}");
-                let marked = (records.iter()).filter(|r| r.revision as Revision <= mark);
-                assert!(marked.count() <= held.len(), "{case}: {links} below {mark}");
+            for (links, records) in of_links {
+                let held = self.named(&links);
+                assert!(records.starts_with(&held), "{case}: {links}: {held:?}");
+                let marked = records.iter().filter(|at| **at <= mark.end);
+                assert!(
+                    marked.count() <= held.len(),
+                    "{case}: {links} below the mark"
+                );
             }
-            mark
+            mark.end
         }
     }
 
@@ -3548,8 +3689,20 @@ mod type_links {
     impl Streams for Reader<'_> {
         type Stored = Stored;
 
-        fn last(&self, stream: &str) -> Result<Option<Stored>, kurrentdb::Error> {
-            Ok(self.call(|log| log.records(stream).last().cloned()))
+        fn one(
+            &self,
+            stream: &str,
+            at: StreamPosition<u64>,
+        ) -> Result<Option<Stored>, kurrentdb::Error> {
+            Ok(self.call(|log| {
+                let records = log.records(stream);
+                let record = match at {
+                    StreamPosition::Start => records.first(),
+                    StreamPosition::Position(at) => records.get(at as usize),
+                    StreamPosition::End => records.last(),
+                };
+                record.cloned()
+            }))
         }
 
         fn forward(
@@ -3565,23 +3718,21 @@ mod type_links {
             })
         }
 
-        fn links(
+        fn linked(
             &self,
             stream: &str,
-            _: Revision,
-        ) -> impl Iterator<Item = Result<(Stored, Option<Stored>), kurrentdb::Error>> {
-            let resolved = |log: &Log, link: &Stored| {
-                let at = linked_revision(link.into()).unwrap();
-                let named = log.records(OWN).get(at as usize).cloned();
-                Ok((link.clone(), named))
-            };
-            let links: Vec<_> = self.call(|log| {
-                let links = log.records(stream).iter().rev();
-                links.map(|link| resolved(log, link)).collect()
+            first: Revision,
+            count: Revision,
+        ) -> impl Iterator<Item = Result<Stored, kurrentdb::Error>> {
+            let named = self.call(|log| {
+                let links = log.named(stream);
+                let asked = &links[first as usize..(first + count) as usize];
+                let records = asked
+                    .iter()
+                    .map(|at| log.records(OWN)[*at as usize].clone());
+                records.collect::<Vec<_>>()
             });
-            let unknown = links.is_empty();
-            let unknown = unknown.then_some(Err(kurrentdb::Error::ResourceNotFound));
-            links.into_iter().chain(unknown)
+            named.into_iter().map(Ok)
         }
 
         fn append_each(
@@ -3655,13 +3806,14 @@ mod type_links {
     }
 
     #[test]
-    fn a_types_links_and_the_mark_stand_in_streams_named_for_the_projects() {
+    fn a_types_links_the_mark_and_the_pages_stand_in_streams_named_for_the_projects() {
         let own = "proj-x-rigger";
         assert_eq!(
             type_stream(own, "DecisionMade"),
             "rigger-type/proj-x-rigger/DecisionMade"
         );
         assert_eq!(mark_stream(own), "rigger-typed/proj-x-rigger");
+        assert_eq!(pages_stream(own), "rigger-type-pages/proj-x-rigger");
     }
 
     /// WHEN A READ LINKS: once it has passed over 100 records after the mark, all of them from right
@@ -3745,9 +3897,9 @@ mod type_links {
         }
         // The mark of a slower reader, moved back after a quicker one's.
         let mut moved_back = with(linked(), OWN).linked_by(4);
-        let back = link_event(OWN, 2, &moved_back.records(OWN)[2].id.to_string());
-        let any = ExpectedRevision::Any;
-        moved_back.append(&mark_stream(OWN), any, &[back]).unwrap();
+        let back = moved_back.records(&mark_stream(OWN))[0].clone();
+        let (id, meta) = (Uuid::new_v4(), envelope(&back.custom_metadata));
+        moved_back.put(&mark_stream(OWN), "$>", id, back.data, meta);
         for (log, mark, case) in [
             (Log::default(), -1, "an empty log"),
             (Log::of(types), -1, "one with no links"),
@@ -3759,7 +3911,7 @@ mod type_links {
                 5,
                 "links past the mark, and an older rigger's records after them",
             ),
-            (moved_back, 2, "a mark that says less than is true"),
+            (moved_back, 5, "a mark that says less than is true"),
             (shared.clone(), -1, "two projects, none linked"),
             (with(shared.linked_by(4), OWN), 11, "two, one linked"),
         ] {
@@ -3781,6 +3933,79 @@ mod type_links {
         }
     }
 
+    /// The same over three pages, two of them whole, and a tail past the mark: a read from each revision,
+    /// whichever page it is in, is handed the links of its types from there on and passes over no record of
+    /// the stream but the tail. So it is for one of a type recorded in the first page alone.
+    #[test]
+    fn a_read_from_any_page_is_handed_its_types_links_from_there_on_and_passes_over_the_tail_alone()
+    {
+        let types = (0..240).map(|n| match n {
+            n if n < 60 && n % 20 == 7 => "Early",
+            n if n % 3 == 2 => "B",
+            _ => "A",
+        });
+        let mut log = Log::of(types);
+        log.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+        log.grow(OWN, ["A", "Late", "B"]);
+        assert_eq!(log.mark("premise"), 239);
+        assert_eq!(log.named(&pages_stream(OWN)), [99, 199]);
+        for from in 0..=244 {
+            for asked in [&["A"][..], &["Early", "B"], &["Late", "Never", "Early"]] {
+                let (handed, passed) = log.read(LINKED_AFTER, from, asked);
+                assert_eq!(
+                    handed.unwrap(),
+                    log.cut(from, asked),
+                    "{asked:?} from {from}"
+                );
+                let tail = 243 - from.max(240);
+                assert_eq!(passed as Revision, tail.max(0), "{asked:?} from {from}");
+            }
+        }
+        assert_eq!(log.appends, 5, "the pages, A, B, Early and the mark");
+    }
+
+    /// AN INDEX THAT DOES NOT ADD UP IS NOT USED: where the mark, or the page a read needs, says less than
+    /// every record up to its revision or nothing that reads, or another page stands in its place, the
+    /// read is answered from the stream, and hands back every record.
+    #[test]
+    fn a_mark_or_a_page_that_does_not_account_for_each_record_costs_a_read_no_record() {
+        let mut whole = Log::of(grown(250));
+        whole.read(LINKED_AFTER, 0, &["A"]).0.unwrap();
+        let (marks, pages) = (mark_stream(OWN), pages_stream(OWN));
+        for (stream, at) in [(&marks, 0), (&pages, 0), (&pages, 1)] {
+            let link = whole.records(stream)[at].clone();
+            let saying = |says: &dyn Fn(&mut BTreeMap<String, String>)| {
+                let mut envelope = envelope(&link.custom_metadata);
+                says(&mut envelope.meta);
+                let custom_metadata = serde_json::to_vec(&envelope).unwrap();
+                Stored {
+                    custom_metadata,
+                    ..link.clone()
+                }
+            };
+            let other = whole.records(&pages)[1 - at].clone();
+            for (damage, link) in [
+                ("short", saying(&|types| drop(types.remove("B")))),
+                (
+                    "unreadable",
+                    saying(&|types| drop(types.insert("B".into(), "33 x".into()))),
+                ),
+                ("silent", saying(&BTreeMap::clear)),
+                ("another", other),
+            ] {
+                let mut log = whole.clone();
+                log.streams.get_mut(stream).unwrap()[at] = link;
+                for from in [0, 1, 99, 100, 101, 199, 200, 249, 250] {
+                    for asked in [&["A"][..], &["B", "A"]] {
+                        let case = format!("{damage} at {at} of {stream}: {asked:?} from {from}");
+                        let (handed, _) = log.clone().read(LINKED_AFTER, from, asked);
+                        assert_eq!(handed.unwrap(), log.cut(from, asked), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A LINKING THAT ENDS ANYWHERE: with the appends from any one on refused, as where the reader was
     /// stopped there, or any one of them alone, the read answers as it does, the record reads the same,
     /// and the next read links the rest. So for a read from before the mark's place and one from later.
@@ -3793,8 +4018,8 @@ mod type_links {
             _ => "A",
         });
         let whole = Log::of(types);
-        // A, B and the mark; A, B, C and the mark; A and the mark.
-        const APPENDS: usize = 9;
+        // The pages, A, B and the mark; the pages, A, B, C and the mark; the pages, A and the mark.
+        const APPENDS: usize = 12;
         let asked = ["B", "C"];
         for from in [0, 1_200] {
             let alone = (0..APPENDS).map(|at| at..at + 1);
@@ -3805,9 +4030,9 @@ mod type_links {
                 let (read, _) = log.read(LINKED_AFTER, from, &asked);
                 assert_eq!(read.unwrap(), log.cut(from, &asked), "{case}");
                 let mark = match refuses.start {
-                    0..3 => NO_STREAM,
-                    3..7 => 999,
-                    7..9 => 1_999,
+                    0..4 => NO_STREAM,
+                    4..9 => 999,
+                    9..12 => 1_999,
                     _ => 2_099,
                 };
                 assert_eq!(log.mark(&case), mark, "{case}");
@@ -3827,10 +4052,19 @@ mod type_links {
     /// and the next read finds every record linked or links it.
     #[test]
     fn two_readers_that_link_at_once_answer_rightly_and_leave_each_link_once_in_every_order() {
-        let log = Log::of(["A", "B", "B", "A"]);
-        // Each reads the mark and the stream, where the links of both types end, and appends to both and
+        two_readers_link_in_every_order(Log::of(["A", "B", "B", "A"]), 0);
+        // One type, and a page that ends among the records both link.
+        let mut paged = Log::of(vec!["B"; 98]).linked_by(2);
+        paged.grow(OWN, vec!["B"; 4]);
+        two_readers_link_in_every_order(paged, 98);
+    }
+
+    /// Two readers of `log`, one from `start`, right after its mark, and one from two records later, with
+    /// their calls taken in every order there is.
+    fn two_readers_link_in_every_order(log: Log, start: Revision) {
+        // Each reads the mark and the stream, where the two streams of links end, and appends to both and
         // then the mark; the later one reads the stream again, from the mark.
-        let readers = [(0, 7), (2, 8)];
+        let readers = [(start, 7), (start + 2, 8)];
         for (me, (from, calls)) in readers.into_iter().enumerate() {
             let mut alone = log.clone();
             alone.order = VecDeque::from(vec![me; 99]);
@@ -3861,13 +4095,13 @@ mod type_links {
                 (read(0), later.join().unwrap())
             });
             let mut log = server.log.into_inner().unwrap();
-            assert_eq!(first, log.cut(0, &["B"]), "{case}");
-            assert_eq!(later, log.cut(2, &["B"]), "{case}");
+            assert_eq!(first, log.cut(start, &["B"]), "{case}");
+            assert_eq!(later, log.cut(start + 2, &["B"]), "{case}");
             log.mark(&case);
             conflicts += log.conflicts;
             log.order.clear();
-            assert_eq!(log.read(1, 0, &["B"]).0.unwrap(), first, "{case}");
-            assert_eq!(log.mark(&case), 3, "{case}");
+            assert_eq!(log.read(1, start, &["B"]).0.unwrap(), first, "{case}");
+            assert_eq!(log.mark(&case), start + 3, "{case}");
         }
         assert!(conflicts > 0, "premise: in some order one was quicker");
     }
