@@ -471,24 +471,29 @@ fn with_no_log_there_is_no_message_and_none_of_another_record_is_held() {
 /// one of them in a meeting, when the record's file is made anew with fewer, as many or more, or an earlier
 /// copy of it is put back, as another file or over it in place, or begun again with none, then the dash answers what
 /// one started there just now does, of the messages and of the meetings, and so it does once one more is
-/// recorded. Where a later copy of the same record is put there, all it held still stands and the rest is read.
+/// recorded; also where the copy holds every message and lacks a turn of the meeting alone. Where a later copy of the same record is put there, all it held still stands and the rest is read.
 #[test]
 fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() {
     let docs = [(ORCHESTRATOR, "docs")];
     let say = |root: &Path, text: &str| say_with(root, &docs, &[], &["spec:9"], text);
+    // A turn of a meeting on a text of `hash`.
+    let take_a_turn = |root: &Path, hash: &str, attempt: u32| {
+        let (spec, seats, seat) = ("specs/9-a.md", &["critic"][..], "critic");
+        let turn = SeatTurn {
+            spec,
+            hash,
+            seats,
+            seat,
+            attempt,
+        };
+        seed_turn(root, turn, REMARK);
+    };
     // A record of a meeting on a text of `hash` and of `texts` said in it.
     let of_a_meeting = |hash: &str, texts: &[&str]| {
         let dir = temp_rigger_project();
         pin_identity(dir.path(), "one-project");
         init_event_log(dir.path());
-        let turn = SeatTurn {
-            spec: "specs/9-a.md",
-            hash,
-            seats: &["critic"],
-            seat: "critic",
-            attempt: 0,
-        };
-        seed_turn(dir.path(), turn, REMARK);
+        take_a_turn(dir.path(), hash, 0);
         for text in texts {
             say(dir.path(), text);
         }
@@ -505,17 +510,17 @@ fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() 
         copy
     };
 
-    type Put<'a> = &'a dyn Fn(&Path, &Path, &Path);
+    type Put<'a> = &'a dyn Fn(&Path, [&Path; 3]);
     let as_another = |texts: &'static [&'static str]| {
-        move |root: &Path, _: &Path, _: &Path| copy_record(anew(texts).path(), root)
+        move |root: &Path, _: [&Path; 3]| copy_record(anew(texts).path(), root)
     };
     let (shorter, as_long, longer) = (
         as_another(&["new one"]),
         as_another(&["new one", "new two"]),
         as_another(&["new one", "new two", "new three"]),
     );
-    // (the case, what puts the record there, given the one of one message and the one of three, the messages)
-    let cases: [(&str, Put, &[&str]); 8] = [
+    // (the case, what puts the record there, given the copies of one message, of two and of three, the messages)
+    let cases: [(&str, Put, &[&str]); 9] = [
         ("made anew, shorter", &shorter, &["new one"]),
         ("made anew, as long", &as_long, &["new one", "new two"]),
         (
@@ -525,27 +530,32 @@ fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() 
         ),
         (
             "made anew, over it in place",
-            &|root, _, _| over_it(anew(&["new one", "new two"]).path(), root),
+            &|root, _| over_it(anew(&["new one", "new two"]).path(), root),
             &["new one", "new two"],
         ),
         (
             "an earlier copy",
-            &|root, one, _| copy_record(one, root),
+            &|root, [one, _, _]| copy_record(one, root),
             &["old one"],
         ),
         (
             "an earlier copy, over it in place",
-            &|root, one, _| over_it(one, root),
+            &|root, [one, _, _]| over_it(one, root),
             &["old one"],
         ),
         (
+            "an earlier copy that lacks a turn alone",
+            &|root, [_, two, _]| copy_record(two, root),
+            &["old one", "old two"],
+        ),
+        (
             "removed and begun again with no message",
-            &|root, _, _| copy_record(anew(&[]).path(), root),
+            &|root, _| copy_record(anew(&[]).path(), root),
             &[],
         ),
         (
             "a later copy of the same record",
-            &|root, _, three| copy_record(three, root),
+            &|root, [_, _, three]| copy_record(three, root),
             &["old one", "old two", "old three"],
         ),
     ];
@@ -555,9 +565,11 @@ fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() 
         let one = earlier(root);
         say(root, "old two");
         let two = earlier(root);
+        take_a_turn(root, "00000000000000aa", 1);
+        let read = earlier(root);
         say(root, "old three");
         let three = earlier(root);
-        copy_record(two.path(), root);
+        copy_record(read.path(), root);
 
         let state = tempfile::tempdir().unwrap();
         let (_dash, served) = dash_over(root, state.path());
@@ -573,7 +585,7 @@ fn a_record_replaced_while_nobody_asks_is_answered_as_a_fresh_dash_answers_it() 
             "{case}"
         );
 
-        put(root, one.path(), three.path());
+        put(root, [&one, &two, &three].map(|copy| copy.path()));
         let mut texts = texts.to_vec();
         for more in [None, Some("one more")] {
             if let Some(more) = more {
