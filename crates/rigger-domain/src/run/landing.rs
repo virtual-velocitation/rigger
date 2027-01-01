@@ -1130,4 +1130,65 @@ mod tests {
             assert_eq!(landed_pieces(&events), pieces, "{row}");
         }
     }
+
+    /// THE UNITS THAT LANDED, in the order they came onto their run's branch: one that changed nothing has no
+    /// work there, and its place is that of its record; where it had landed work before, which stands, that is
+    /// its landing still.
+    #[test]
+    fn a_unit_that_changed_nothing_landed_with_no_work() {
+        let record =
+            |type_: &str, body: Value| Event::new(type_, serde_json::to_vec(&body).unwrap());
+        let landed = |unit: &str, commit: &str| {
+            let body = json!({"id": unit, "commit": commit});
+            record(ledger::TYPE_UNIT_INTEGRATED, body)
+        };
+        let merged = |unit: &str, sha: &str| {
+            let evidence = json!({"sha": sha, "pre_merge": "s"});
+            let body = json!({"id": unit, "status": STATUS_INTEGRATE_LANDED, "evidence": evidence});
+            record(ledger::TYPE_UNIT_STATUS, body)
+        };
+        let taken_back = |unit: &str| {
+            let failed = record(ledger::TYPE_UNIT_FAILED, json!({"id": unit, "attempts": 1}));
+            failed.with_meta(META_COMPENSATED, "a")
+        };
+        // (the case, the run's records, each unit with the commit it landed as, empty where it changed nothing)
+        let rows: [(&str, Vec<Event>, &[(&str, &str)]); 6] = [
+            ("alone", vec![landed("u", "")], &[("u", "")]),
+            (
+                "between two others",
+                vec![landed("u", "a"), landed("v", ""), landed("w", "b")],
+                &[("u", "a"), ("v", ""), ("w", "b")],
+            ),
+            (
+                "after one merged and not yet recorded as landed",
+                vec![merged("u", "a"), landed("v", ""), landed("u", "a")],
+                &[("u", "a"), ("v", "")],
+            ),
+            (
+                "after work of its own",
+                vec![landed("u", "a"), landed("v", "b"), landed("u", "")],
+                &[("u", "a"), ("v", "b")],
+            ),
+            (
+                "after work of its own that was taken back",
+                vec![landed("u", "a"), taken_back("u"), landed("u", "")],
+                &[("u", "")],
+            ),
+            (
+                "before work of its own",
+                vec![landed("u", ""), landed("v", "b"), landed("u", "a")],
+                &[("v", "b"), ("u", "a")],
+            ),
+        ];
+        for (row, events, units) in rows {
+            let landed = landed_units(&events).into_iter();
+            let landed: Vec<(String, String)> = landed
+                .map(|(unit, work)| (unit, work.map(|work| work.tip).unwrap_or_default()))
+                .collect();
+            let units = units
+                .iter()
+                .map(|(unit, tip)| (unit.to_string(), tip.to_string()));
+            assert_eq!(landed, units.collect::<Vec<_>>(), "{row}");
+        }
+    }
 }

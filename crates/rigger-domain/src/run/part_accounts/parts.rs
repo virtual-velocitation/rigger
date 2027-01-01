@@ -752,7 +752,7 @@ impl Entry<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{began, landing, log, over, telling, tells};
+    use super::super::tests::{began, landing, log, of, over, telling, tells};
     use super::super::{Renames, LIFE_TYPES};
     use super::*;
     use crate::code_view::FactsView;
@@ -762,7 +762,7 @@ mod tests {
         PART_WHOLE, PART_WITH, PART_WRITTEN,
     };
     use crate::run::accounts::Says;
-    use crate::run::{STREAM, TYPE_RUN_STARTED};
+    use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
     use crate::test_support::{view_of_parts, CountedRead, LineSeen, ReadCountingStore};
     use serde_json::{json, Value};
 
@@ -1100,6 +1100,182 @@ mod tests {
                 let told = read(events, &line, Some(&graph), id);
                 assert_eq!(told, Some(expected), "{of}: {case}");
             }
+        }
+    }
+
+    /// A piece that landed having changed nothing is where the work it landed on is: the last before it in its
+    /// run that stands, or, where there is none, what its run began with; and so is its account. It is later
+    /// than what the commit its run began at brought, and than that of another such piece of a run that began
+    /// there where its writer was given that one.
+    #[test]
+    fn the_account_of_a_piece_that_changed_nothing_is_where_what_it_landed_on_is() {
+        let tells = |named: &str, given: Option<&str>, tip: &str| {
+            let given = given.map_or(json!("none"), over);
+            let told = json!([{"of": "system", "account": named, "over": given}]);
+            telling(named, ("parts", told), Some(tip))
+        };
+        let on_an_item = RunStarted {
+            run: "r".to_string(),
+            base: "rigger/item/x".to_string(),
+            base_tip: "m0".to_string(),
+            ..RunStarted::default()
+        };
+        let on_an_item = of("r", on_an_item.to_event().unwrap());
+        let (not_recorded, cannot_tell) = (PART_NOT_RECORDED, PART_CANNOT_TELL);
+        // (the case, the runs that began, the commits that brought work, what each piece tells, the landings on
+        // record, what is told: that none stands, or each account as it is called and whose it is)
+        let cases = [
+            (
+                "after work that is there",
+                vec![began("r", "m0")],
+                vec![("a", "m1")],
+                vec![tells("r/u", None, "a"), tells("r/w", Some("r/u"), "")],
+                vec![],
+                (None, vec![(PART_STANDS, "r/w"), (PART_REPLACED, "r/u")]),
+            ),
+            (
+                "after work that is not",
+                vec![began("r", "m0")],
+                vec![],
+                vec![tells("r/u", None, "a"), tells("r/w", Some("r/u"), "")],
+                vec![],
+                (
+                    Some(not_recorded),
+                    vec![(PART_PENDING, "r/w"), (PART_PENDING, "r/u")],
+                ),
+            ),
+            (
+                "after work a landing on record names",
+                vec![began("r", "m0")],
+                vec![],
+                vec![tells("r/u", None, "a"), tells("r/w", Some("r/u"), "")],
+                vec![landing("r", "m3", &[["u", "m2"]])],
+                (None, vec![(PART_STANDS, "r/w"), (PART_REPLACED, "r/u")]),
+            ),
+            (
+                "after another that changed nothing",
+                vec![began("r", "m0")],
+                vec![("a", "m1")],
+                vec![
+                    tells("r/u", None, "a"),
+                    tells("r/v", None, ""),
+                    tells("r/w", None, ""),
+                ],
+                vec![],
+                (
+                    None,
+                    vec![
+                        (PART_STANDS, "r/w"),
+                        (PART_REPLACED, "r/v"),
+                        (PART_REPLACED, "r/u"),
+                    ],
+                ),
+            ),
+            (
+                "alone in its run",
+                vec![began("r", "m0")],
+                vec![],
+                vec![tells("r/w", None, "")],
+                vec![],
+                (None, vec![(PART_STANDS, "r/w")]),
+            ),
+            (
+                "before work that is there",
+                vec![began("r", "m0")],
+                vec![("a", "m1")],
+                vec![tells("r/w", None, ""), tells("r/u", None, "a")],
+                vec![],
+                (None, vec![(PART_STANDS, "r/u"), (PART_REPLACED, "r/w")]),
+            ),
+            (
+                "of a run that began at the squash or the merge that brought another's",
+                vec![began("r", "m0"), began("s", "m1")],
+                vec![("a", "m1")],
+                vec![tells("r/u", None, "a"), tells("s/w", None, "")],
+                vec![],
+                (None, vec![(PART_STANDS, "s/w"), (PART_REPLACED, "r/u")]),
+            ),
+            (
+                "of a run that began at the very commit another's landed as",
+                vec![began("r", "m0"), began("s", "m1")],
+                vec![("m1", "m1")],
+                vec![tells("r/u", None, "m1"), tells("s/w", None, "")],
+                vec![],
+                (None, vec![(PART_STANDS, "s/w"), (PART_REPLACED, "r/u")]),
+            ),
+            (
+                "of two runs that began at one commit, the second given the first's",
+                vec![began("r", "m1"), began("s", "m1")],
+                vec![],
+                vec![tells("r/u", None, ""), tells("s/w", Some("r/u"), "")],
+                vec![],
+                (None, vec![(PART_STANDS, "s/w"), (PART_REPLACED, "r/u")]),
+            ),
+            (
+                "of two runs that began at one commit, neither given the other's",
+                vec![began("r", "m1"), began("s", "m1")],
+                vec![],
+                vec![tells("r/u", None, ""), tells("s/w", None, "")],
+                vec![],
+                (
+                    Some(cannot_tell),
+                    vec![(PART_UNORDERED, "s/w"), (PART_UNORDERED, "r/u")],
+                ),
+            ),
+            (
+                "of a run that began with what the main line does not hold",
+                vec![began("r", "ahead")],
+                vec![],
+                vec![tells("r/w", None, "")],
+                vec![],
+                (Some(not_recorded), vec![(PART_PENDING, "r/w")]),
+            ),
+            (
+                "of such a run, whose landing is on record",
+                vec![began("r", "ahead")],
+                vec![],
+                vec![tells("r/w", None, "")],
+                vec![landing("r", "m3", &[])],
+                (None, vec![(PART_STANDS, "r/w")]),
+            ),
+            (
+                "of a run that began at a commit this clone lacks",
+                vec![began("r", "gone")],
+                vec![],
+                vec![tells("r/w", None, "")],
+                vec![],
+                (Some(cannot_tell), vec![(PART_UNORDERED, "r/w")]),
+            ),
+            (
+                "of a run on an item",
+                vec![on_an_item],
+                vec![],
+                vec![tells("r/w", None, "")],
+                vec![],
+                (Some(not_recorded), vec![(PART_PENDING, "r/w")]),
+            ),
+        ];
+        for (case, runs, brought, pieces, landings, (none, each)) in cases {
+            let line = LineSeen {
+                brought,
+                history: vec![
+                    "m0",
+                    "a",
+                    "m1",
+                    "m2",
+                    "m3",
+                    "main",
+                    "rigger/item/x",
+                    "ahead",
+                ],
+                ..LineSeen::default()
+            };
+            let events = [runs, pieces.concat(), landings].concat();
+            let mut told = read(events, &line, None, ".").unwrap();
+            told.retain(|line| !line.starts_with(' '));
+            let each = each.iter().map(|(called, whose)| account(called, whose));
+            let expected: Vec<String> = none.map(str::to_string).into_iter().chain(each).collect();
+            assert_eq!(told, expected, "{case}");
         }
     }
 

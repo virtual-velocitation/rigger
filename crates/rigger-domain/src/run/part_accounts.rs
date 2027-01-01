@@ -1519,6 +1519,12 @@ mod tests {
                 of("r/w"),
             ),
             (
+                "its own run's last, of a piece that changed nothing",
+                [tells("r/u", "b"), tells("r/w", "")].concat(),
+                line(&[]),
+                of("r/w"),
+            ),
+            (
                 "its own run's whole one, and not a later piece's that knew a part",
                 [
                     tells("r/u", "b"),
