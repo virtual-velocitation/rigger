@@ -1,5 +1,5 @@
 //! Periphery (contract / API / integration) tests for spec 101 criterion 2: ONE-SHOT COMMANDS READ
-//! FROM THE BOUNDARY. `rigger status`, `rigger watch`, the dash's state, the side-car behind
+//! FROM THE BOUNDARY. `rigger status`, `rigger watch`, the first read of the dash's state, the side-car behind
 //! `rigger peers`, the MCP tools, the worker couriers (`result`, `hook stop-failure`,
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
 //! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
@@ -558,10 +558,15 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     // `rigger watch --once`: a healthy run reports nothing.
     assert_eq!(rigger_ok(root, &["watch", "--once"]), "");
 
-    // The dash's state and its events: the current run alone.
-    let (served, err, ok) = common::cli::dash_answers(root, ["/api/state", "/api/events"]);
-    assert!(ok, "rigger dash must succeed; stderr:\n{err}");
-    let served = served.map(|view| view.to_string()).concat();
+    // The dash's state and its events: the current run alone. Each is asked of a dash of its own, whose
+    // first answer it is: the next goes on by the stream from the last record of it, and so reads the
+    // perception events after that one once (spec 242).
+    let served = ["/api/state", "/api/events"].map(|view| {
+        let ([served], err, ok) = common::cli::dash_answers(root, [view]);
+        assert!(ok, "rigger dash must succeed; stderr:\n{err}");
+        served.to_string()
+    });
+    let served = served.concat();
     assert!(
         served.contains("run-c") && served.contains("the current campaign"),
         "the dash shows the current run: {served}"
