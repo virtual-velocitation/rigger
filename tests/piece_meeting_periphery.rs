@@ -91,6 +91,9 @@ struct Play<'a> {
     /// driver: the log then takes them, an operator releases the run, and a second driver goes on from the
     /// record.
     refused: Option<&'a str>,
+    /// The spawn the API refuses to start, which holds the run and ends its driver as a write the log refuses
+    /// does, and is gone on from as that is.
+    api_refuses: Option<&'a str>,
     /// Whether an outage is on record by then, so that the second driver has the piece at its next rerun.
     outage: bool,
     /// What a turn leaves in its tree: the seat, which of its turns over every attempt, counted from 0,
@@ -111,7 +114,7 @@ fn meet(play: Play) -> Met {
     met
 }
 
-/// `solo` as `play` says, its run started where a write of it is `refused`, and [`Met::drive`] to go on with.
+/// `solo` as `play` says, its run started where a write or a spawn of it is refused, and [`Met::drive`] to go on with.
 fn set_up(play: Play) -> Met {
     let Play {
         max_retries,
@@ -120,6 +123,7 @@ fn set_up(play: Play) -> Met {
         first_verdict,
         claims,
         refused,
+        api_refuses,
         outage,
         leaves,
         is_raced,
@@ -178,6 +182,9 @@ stages:
         r#"  *"Take your part."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
     'solo/lens:arch#0~turn1') {claim} ;;
+    '{api_refuses}')
+        echo '{{"type":"assistant","message":{{"content":[]}},"error":"invalid_request"}}' >&3
+        exit 1 ;;
     esac
     case "$RIGGER_SPAWN" in
     *'~turn'*)
@@ -195,6 +202,7 @@ stages:
     ;;
 "#,
         seats = bin.join("claude").display(),
+        api_refuses = api_refuses.unwrap_or("none"),
     );
     let (fake, path) = install_fake_claude(&arms);
     let scratch = tempfile::tempdir().unwrap();
@@ -208,7 +216,8 @@ stages:
         scratch,
     };
     let (root, envs) = (met.project.path(), met.envs());
-    if let Some(refused) = refused {
+    if refused.is_some() || api_refuses.is_some() {
+        let refused = refused.unwrap_or("none");
         let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
         log.execute_batch(&format!(
             "CREATE TRIGGER refuse BEFORE INSERT ON events
@@ -217,7 +226,7 @@ stages:
         ))
         .unwrap();
         let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
-        assert!(!ok, "the refused write ends the driver: {out}\n{err}");
+        assert!(!ok, "the refusal ends the driver: {out}\n{err}");
         assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
         log.execute_batch("DROP TRIGGER refuse").unwrap();
         seed_on_the_run(root, released_event(HOLD_BY_OPERATOR, 0));
@@ -1016,54 +1025,76 @@ fn a_meeting_outlives_the_sessions_of_its_seats() {
 }
 
 /// GIVEN a meeting whose driver dies with a reviewer at work, with the builder's change in the tree and in no
-/// commit, with a gate at work on that change, or with its decider still to be called, WHEN the operator runs
+/// commit, with a gate at work on that change, or with its decider still to be called, or whose driver ends as
+/// the API refuses a reviewer's turn, which holds the run until its release, WHEN the operator runs
 /// the project again, THEN it ends as an unbroken run does: the change lands by the one decider, uncharged,
 /// no turn that has its words is asked again, no gate that has its verdict on that commit runs again, a
 /// seat that has spoken goes on in its session, and `rigger status` lists no agent at work.
 #[test]
 fn a_meeting_outlives_its_driver() {
     let decides = "solo/adjudicator#0".to_string();
+    let refused = turn("lens:sdet", 0, 1);
     let built = || [vec![format!("solo/{BUILDER}#0")], green(), reviewers(1)].concat();
     let answers = |n| vec![turn(BUILDER, 0, n)];
     let others_again = || ["lens:arch", "adversary"].map(|seat| goes_on(seat, 2));
     let all_again = || REVIEWERS.map(|seat| goes_on(seat, 2)).to_vec();
+    /// What ends the driver.
+    enum Ends<'a> {
+        /// Its death with this seat at work, or this gate, and these turns on record.
+        AtWork(&'a str, Vec<String>),
+        /// The log's refusal of its request of this spawn.
+        Asking(&'a str),
+        /// The API's refusal to start this spawn.
+        Refused(&'a str),
+    }
     struct Row<'a> {
         name: &'a str,
-        /// The seat that is at work, or the gate, as the driver dies, and the turns on record by then; or
-        /// none, and it dies as it asks for its decider.
-        at_work: Option<(&'a str, Vec<String>)>,
+        ends: Ends<'a>,
         /// What ran on the piece and who was asked, in order, before the decider was.
         told: Vec<String>,
         again: Vec<(String, String)>,
     }
+    // Where `lens:sdet` lost its first turn and is asked anew.
+    let told_anew = || {
+        [
+            built(),
+            vec![turn("lens:sdet", 0, 2)],
+            answers(1),
+            green(),
+            [("lens:arch", 2), ("lens:sdet", 3), ("adversary", 2)]
+                .map(|(seat, n)| turn(seat, 0, n))
+                .to_vec(),
+        ]
+        .concat()
+    };
+    let seated_anew = || {
+        [
+            &others_again()[..],
+            &[(turn("lens:sdet", 0, 2), String::new())],
+        ]
+        .concat()
+    };
     let rows = [
         Row {
+            name: "a reviewer's turn refused by the API",
+            ends: Ends::Refused(&refused),
+            told: told_anew(),
+            again: seated_anew(),
+        },
+        Row {
             name: "a reviewer at work",
-            at_work: Some((
+            ends: Ends::AtWork(
                 "lens:sdet",
                 ["lens:arch", "adversary"]
                     .map(|seat| turn(seat, 0, 1))
                     .to_vec(),
-            )),
-            told: [
-                built(),
-                vec![turn("lens:sdet", 0, 2)],
-                answers(1),
-                green(),
-                [("lens:arch", 2), ("lens:sdet", 3), ("adversary", 2)]
-                    .map(|(seat, n)| turn(seat, 0, n))
-                    .to_vec(),
-            ]
-            .concat(),
-            again: [
-                &others_again()[..],
-                &[(turn("lens:sdet", 0, 2), String::new())],
-            ]
-            .concat(),
+            ),
+            told: told_anew(),
+            again: seated_anew(),
         },
         Row {
             name: "the change in no commit",
-            at_work: Some((BUILDER, reviewers(1))),
+            ends: Ends::AtWork(BUILDER, reviewers(1)),
             told: [built(), answers(1), green(), answers(2), reviewers(2)].concat(),
             again: [
                 all_again(),
@@ -1073,28 +1104,34 @@ fn a_meeting_outlives_its_driver() {
         },
         Row {
             name: "a gate at work on the change",
-            at_work: Some(("mended", vec![turn(BUILDER, 0, 1)])),
+            ends: Ends::AtWork("mended", vec![turn(BUILDER, 0, 1)]),
             told: [built(), answers(1), green(), reviewers(2)].concat(),
             again: all_again(),
         },
         Row {
             name: "the decider still to be called",
-            at_work: None,
+            ends: Ends::Asking(&decides),
             told: [built(), answers(1), green(), reviewers(2)].concat(),
             again: vec![],
         },
     ];
     for row in rows {
         let name = row.name;
+        let (refused, api_refuses) = match row.ends {
+            Ends::AtWork(..) => (None, None),
+            Ends::Asking(spawn) => (Some(spawn), None),
+            Ends::Refused(spawn) => (None, Some(spawn)),
+        };
         let mut met = set_up(Play {
             max_retries: 1,
             says: &[("lens:arch", &[POINT, HELD]), (BUILDER, &[ANSWER])],
             verdict: APPROVES,
             leaves: MENDS,
-            refused: row.at_work.is_none().then_some(&*decides),
+            refused,
+            api_refuses,
             ..Play::default()
         });
-        if let Some((at_work, spoken)) = &row.at_work {
+        if let Ends::AtWork(at_work, spoken) = &row.ends {
             let hold = hold_critique_turns(met.seats.path(), Some(at_work));
             let driver = met.drive_until(&hold, spoken);
             let pid = hold.pid().unwrap();
