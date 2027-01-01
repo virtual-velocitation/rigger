@@ -310,16 +310,16 @@ once, and the unit's builder; the adjudicator is the decider. It goes in exchang
 is started at once in a session that stays open (section 6) and speaks: first whether the code
 delivers the criterion, then what is wrong in it. When none is at work and any reviewer's last word
 is a remark, the builder is given every remark in one message, in the session that built the unit,
-and answers each by changing the code or by saying why it stands. A change is committed and the
-unit's gates run on it before anyone else is asked, a red one going back to the builder there,
-uncharged. Every reviewer is then given the others' words, the answer and the change, and owes a
+and answers each by changing the code or by saying why it stands. A change is committed, a file it
+leaves with no answer (section 4.1) is asked of the builder alone, and then the unit's gates run on it
+before anyone else is asked, a red one going back to the builder there, uncharged. Every reviewer is then given the others' words, the answer and the change, and owes a
 turn. The unit is approved, with no adjudicator called, when every reviewer's last word, said with
 everything on record before it, is that it has nothing to add. A point a reviewer holds for the decider,
 a reviewer with no asks left that has not settled, or a claim that waits for a verdict calls the
 adjudicator once the room is quiet, given the conversation, to rule on what is open alone. Its
 reject is charged as any other, and the next attempt's review is a new meeting. A seat is asked at
-most eight times in an attempt, and a builder whose asks run out on a red gate fails the attempt on
-that gate. No finding is recorded and no note is left. Who is asked next is one rule, which a spec's
+most eight times in an attempt, and a builder whose asks run out on a red gate, or on a file it has not
+answered for, fails the attempt on that gate or that file. No finding is recorded and no note is left. Who is asked next is one rule, which a spec's
 meeting is read by too (`crates/rigger-domain/src/review.rs`), over the turns on the run's
 record, so nothing a meeting needs to go on lives only in a process. `rigger validate` refuses a
 meeting with no reviewer, with no adjudicator, with `later_rounds: finders` or on a stage no
@@ -535,9 +535,15 @@ writer counting as none (`Changed::is_silent`). A hand-back that leaves one is r
 is: its writer goes on in its session, uncharged, told each such file with what is on record of it, and where
 an earlier attempt answered for it, that a rejected attempt's answers do not count. A speculation lane that
 leaves one loses, and the others go on; where no lane wins, the escalation names the files each left so. A
-hand-back once taken is judged again by no later drive of the run. Every reviewer, of a panel or a meeting,
-and its decider read each answer with the account, and beneath one that says an account still holds or holds
-no longer, that account.
+hand-back once taken is judged again by no later drive of the run. Each turn the builder takes in a meeting
+is judged the same way, before any gate runs on what it left (`UnitMeeting::take_in`), by the newest account
+of its session, which that turn may have told again, whole. A file it leaves with no answer is asked of it
+alone, again after every turn that does not answer, with what is on record of it; one that has no ask left
+fails the attempt (cause `unanswered`), its failure and the next attempt's prompt naming the files, and one of
+a speculation lane loses it. A turn whose gates were started is judged by no later drive either. Every
+reviewer, of a panel or a meeting, and its decider read each answer with the account, and beneath one that
+says an account still holds or holds no longer, that account; a meeting's reviewers are given both again once
+the builder has told its account again.
 
 ```mermaid
 flowchart LR
@@ -1437,6 +1443,7 @@ structurally.
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
 | A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
+| The builder leaves a file it changed in its unit's meeting with no answer about it | It alone is asked for it, before any gate runs or any reviewer is asked, charged nothing; where its asks run out the attempt fails naming the file (cause `unanswered`), or its speculation candidate loses its lane |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A session is lost in the meeting that reviews a unit | The seat is started again when it is next asked, continuing its recorded session where the host can; lost twice with no turn between, it is an outage of the attempt, uncharged, whose rerun asks no turn on record again |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
