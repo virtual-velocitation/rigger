@@ -1,0 +1,1053 @@
+//! WHAT A FILE IS FOR (spec 221), the one read of it: of the accounts the writers of any run told of a
+//! file ([`Answer`]), the one that stands, which is the latest on the main line whenever rigger found it
+//! there, with who reviewed it, who confirmed it since and the disputes standing on it; those that are
+//! pending, not being on the main line; and those it replaced ([`Accounts::of`]). By the same rules it
+//! answers which account existed for a writer ([`Accounts::existed_for`]), which the emit guard records
+//! with each answer, so that no reader works it out from times. Where a piece's work came to be is read
+//! off its run's records and the landing on record, and, where that does not name it, off git, which is
+//! the caller's to ask ([`MainLine`]). What `rigger reset --runs` moves off the log changes no answer. It
+//! is pure and compiles in the `core` lane, so the terminal and an agent are told the same words
+//! ([`FileAccount::lines`]).
+
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+
+use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
+use super::landing::{self, Brought, Landed};
+use super::live::{records_of, said_run, standing_starts, started_run};
+use super::{read_decisions, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use crate::eventstore::{utc, Error, Event, EventStore, TypeSelection};
+use crate::ledger::{
+    TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::prompt_surface::{
+    fill, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED, PART_NOT_RECORDED,
+    PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED, PART_REVIEW_ENDED,
+    PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED,
+    PART_UNSEEN, PART_WHOLE, PART_WRITTEN,
+};
+use crate::reply::unbroken;
+use crate::spawn::TYPE_SPAWN_RESULT;
+
+/// What is known of the work of runs on the main line: what their records say landed on their own
+/// branches, and what git shows of that on the base each recorded. `None` is that git cannot tell, as
+/// where it fails or this clone lacks the base.
+pub trait MainLine {
+    /// The pieces of the run whose records are `run` whose work stands on that run's branch, in the order
+    /// they landed there, each with the commit it landed as. It is the records' to say, and not git's.
+    fn landed(&self, run: &[Event]) -> Vec<Brought>;
+    /// Each of those the run's base holds, with the commit of the base that brought it. One whose commit
+    /// this clone lacks is left out, as one is that git does not show there.
+    fn brought(&self, run: &[Event]) -> Option<Vec<Brought>>;
+    /// Whether `commit` is, or has in its history, `earlier`.
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool>;
+}
+
+/// The types of a run's records this reads beside its decisions.
+const LIFE_TYPES: [&str; 11] = [
+    TYPE_RUN_STARTED,
+    TYPE_RUN_HELD,
+    TYPE_RUN_RELEASED,
+    TYPE_DAG_RECORDED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_RESUMED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_SPAWN_RESULT,
+];
+
+/// What a file is for, as a person is told of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileAccount {
+    pub standing: Standing,
+    /// Those whose piece is not on the main line, the newest told first, as the next are.
+    pub pending: Vec<Account>,
+    pub replaced: Vec<Account>,
+}
+
+/// Which account of a file stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// None is on the main line.
+    #[default]
+    NotRecorded,
+    /// None of these: neither git nor a landing on record tells which is the latest on the main line, or,
+    /// of one, that it is there.
+    CannotTell(Vec<Account>),
+    Stands(Stands),
+}
+
+/// The account that stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stands {
+    pub account: Account,
+    /// What its writer saw of the account it replaced.
+    pub sight: Sight,
+    /// Who said since that it still holds, and who that a part of it does not, which, and why: each of a
+    /// piece that is on the main line, the newest told first.
+    pub confirmed: Vec<Told>,
+    pub disputed: Vec<(Told, String)>,
+}
+
+/// What the writer of an account saw of the one it replaced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sight {
+    /// It was given that one, or replaced none.
+    Clear,
+    /// It was given another or none, and not this one, or these where they have no order.
+    Without(Vec<Whose>),
+    /// Which one it was given could not be told when it wrote.
+    Untold,
+}
+
+/// An account of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub form: Form,
+    pub words: String,
+    pub told: Told,
+    pub review: Review,
+}
+
+/// What the words of an [`Account`] are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// What the file is for.
+    Whole,
+    /// What its writer knew of a file that had no account.
+    Only,
+    /// What the file says of itself, which nobody writes.
+    Generated,
+}
+
+/// Who told something of a file: whose piece it is of, by which session, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub whose: Whose,
+    pub by: String,
+    pub at: SystemTime,
+}
+
+/// What every run on the log that told something of some files says of them.
+pub struct Accounts<'l> {
+    line: &'l dyn MainLine,
+    runs: Vec<Run>,
+}
+
+/// A run that did.
+struct Run {
+    id: String,
+    records: Vec<Event>,
+    handed_back: Vec<HandedBack>,
+    landed: Vec<Brought>,
+    /// Its landing on record.
+    landing: Option<Landed>,
+    /// What git shows of it, once asked.
+    brought: OnceCell<Option<Vec<Brought>>>,
+}
+
+/// Where a piece is on the main line.
+enum Place {
+    /// This commit brought it.
+    At(String),
+    /// It was there by this commit, its run's landing says, and nothing says which brought it.
+    ByThen(String),
+    /// It may be there: git cannot tell.
+    Untold,
+}
+
+/// A piece that is on the main line, or may be: its place there, its place in the order its run landed
+/// its pieces in, and the commit it landed as.
+struct OnLine<'a> {
+    place: Place,
+    landed: usize,
+    tip: &'a str,
+}
+
+/// What one piece answers about a file.
+struct Said<'a> {
+    run: &'a Run,
+    handed_back: &'a HandedBack,
+    answer: &'a Answer,
+    /// Where the piece is on the main line, `None` where it is not.
+    on_line: Option<OnLine<'a>>,
+}
+
+impl Run {
+    /// The place of the piece `unit` in the order this run landed its pieces in, `None` for one that
+    /// landed in it no more.
+    fn landed(&self, unit: &str) -> Option<usize> {
+        self.landed.iter().position(|piece| piece.unit == unit)
+    }
+
+    /// Where the piece `unit` is on the main line: by the landing on record where that names it, else by
+    /// git; and where git does not show it there, by that landing, which says that the whole run is.
+    fn on_line(&self, line: &dyn MainLine, unit: &str) -> Option<OnLine<'_>> {
+        let landed = self.landed(unit)?;
+        let named = |pieces: &[Brought]| {
+            let piece = pieces.iter().find(|piece| piece.unit == unit);
+            piece.map(|piece| Place::At(piece.commit.clone()))
+        };
+        let on_record = self.landing.as_ref();
+        let by_then = || on_record.map(|landing| Place::ByThen(landing.commit.clone()));
+        let on_record_at = on_record.and_then(|landing| named(&landing.pieces));
+        let place = on_record_at.or_else(|| {
+            match self.brought.get_or_init(|| line.brought(&self.records)) {
+                Some(brought) => named(brought).or_else(by_then),
+                None => by_then().or(Some(Place::Untold)),
+            }
+        })?;
+        Some(OnLine {
+            place,
+            landed,
+            tip: &self.landed[landed].commit,
+        })
+    }
+
+    /// What the last hand-back of each piece of this run answers about the file `path`.
+    fn said<'a>(&'a self, line: &dyn MainLine, path: &str) -> Vec<Said<'a>> {
+        let of_piece = |handed_back: &'a HandedBack| {
+            let mut answers = handed_back.answers.iter();
+            Some(Said {
+                run: self,
+                handed_back,
+                answer: answers.find(|answer| answer.path == path)?,
+                on_line: self.on_line(line, &handed_back.unit),
+            })
+        };
+        self.handed_back.iter().filter_map(of_piece).collect()
+    }
+}
+
+impl Said<'_> {
+    /// The account of its file this gives, if any. What a writer knew of a file that had an account is no
+    /// answer at all.
+    fn account(&self) -> Option<Account> {
+        let had_one = matches!(self.answer.over, Existed::Account(_));
+        let (form, words) = match &self.answer.says {
+            Says::Account(words) => (Form::Whole, words),
+            Says::Only(words) if !had_one => (Form::Only, words),
+            Says::Generated(words) => (Form::Generated, words),
+            _ => return None,
+        };
+        Some(Account {
+            form,
+            words: words.clone(),
+            told: self.told(),
+            review: self.handed_back.review.clone(),
+        })
+    }
+
+    fn whose(&self) -> Whose {
+        Whose {
+            run: self.run.id.clone(),
+            unit: self.handed_back.unit.clone(),
+        }
+    }
+
+    fn told(&self) -> Told {
+        Told {
+            whose: self.whose(),
+            by: self.handed_back.by.clone(),
+            at: self.handed_back.at,
+        }
+    }
+
+    /// Whether its piece is known to be on the main line.
+    fn is_there(&self) -> bool {
+        (self.on_line.as_ref()).is_some_and(|on| !matches!(on.place, Place::Untold))
+    }
+}
+
+impl<'l> Accounts<'l> {
+    /// What the runs on `stream` of `store` say of the files `paths`, `line` answering what git shows;
+    /// `None` where no record answers about any of them. The decisions of the whole log are read, and, only
+    /// where one of them does, every run's start and the rest of the records from the first run that did.
+    pub fn read(
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+        paths: &[&str],
+    ) -> Result<Option<Self>, Error> {
+        let decisions = read_decisions(store, stream)?;
+        let is_asked = |answer: &Answer| paths.contains(&&*answer.path);
+        let answers = |event: &&Event| answers_of(event).iter().any(is_asked);
+        let answered: BTreeSet<&str> = (decisions.iter().filter(answers))
+            .filter_map(|event| said_run(event).flatten())
+            .collect();
+        if answered.is_empty() {
+            return Ok(None);
+        }
+        let starts = TypeSelection::Only(&[TYPE_RUN_STARTED]);
+        let starts = store.read_stream_typed(stream, 0, starts)?;
+        let newest = standing_starts(&starts, |_, _| false);
+        let named = (starts.iter()).filter_map(|start| Some((start, started_run(start)?)));
+        let started: Vec<(&Event, String)> =
+            named.filter(|(_, run)| answered.contains(&**run)).collect();
+        let Some((first, _)) = started.first() else {
+            return Ok(None);
+        };
+        let life = TypeSelection::Only(&LIFE_TYPES);
+        let mut events = store.read_stream_typed(stream, first.revision, life)?;
+        let since = decisions.iter().filter(|e| e.revision > first.revision);
+        events.extend(since.cloned());
+        events.sort_by_key(|event| event.position);
+        let run = |(start, id): (&Event, String)| {
+            let records = records_of(&events, &id);
+            Run {
+                handed_back: handed_back(&records, !newest.contains(&start)),
+                landed: line.landed(&records),
+                landing: landing::recorded(&decisions, &id).map(|found| found.landed),
+                brought: OnceCell::new(),
+                id,
+                records,
+            }
+        };
+        let runs = started.into_iter().map(run).collect();
+        Ok(Some(Accounts { line, runs }))
+    }
+
+    /// WHAT THE FILE `path`, one of those read, IS FOR.
+    pub fn of(&self, path: &str) -> FileAccount {
+        let said = self.said(path);
+        let (on_line, off): (Vec<_>, Vec<_>) = (said.iter())
+            .filter(|one| one.account().is_some())
+            .partition(|one| one.on_line.is_some());
+        let latest = self.latest(&on_line);
+        let is_latest = |one: &&Said| latest.iter().any(|other| std::ptr::eq(*other, *one));
+        let replaced: Vec<&Said> = on_line.into_iter().filter(|one| !is_latest(one)).collect();
+        let standing = match (&latest[..], newest_first(&latest).pop()) {
+            ([one], Some(account)) if one.is_there() => {
+                let (confirmed, disputed) = answers_to(one, &said);
+                Standing::Stands(Stands {
+                    account,
+                    sight: sight_of(one, &self.latest(&replaced)),
+                    confirmed,
+                    disputed,
+                })
+            }
+            ([], _) => Standing::NotRecorded,
+            _ => Standing::CannotTell(newest_first(&latest)),
+        };
+        FileAccount {
+            standing,
+            pending: newest_first(&off),
+            replaced: newest_first(&replaced),
+        }
+    }
+
+    /// WHICH ACCOUNT OF THE FILE `path`, one of those read, EXISTS FOR A WRITER of the run `run`: that of the
+    /// last piece of its own run to have landed one on the run's branch, else the one that stands on the
+    /// main line.
+    pub fn existed_for(&self, run: &str, path: &str) -> Existed {
+        let said = self.said(path);
+        let own = said.iter().filter(|one| one.run.id == run);
+        let own = own.filter(|one| one.account().is_some());
+        let landed = own.filter_map(|one| Some((one.run.landed(&one.handed_back.unit)?, one)));
+        if let Some((_, last)) = landed.max_by_key(|(at, _)| *at) {
+            return Existed::Account(last.whose());
+        }
+        match self.of(path).standing {
+            Standing::NotRecorded => Existed::None,
+            Standing::CannotTell(_) => Existed::Untold,
+            Standing::Stands(stands) => Existed::Account(stands.account.told.whose),
+        }
+    }
+
+    /// What the last hand-back of each piece of every run answers about the file `path`.
+    fn said(&self, path: &str) -> Vec<Said<'_>> {
+        let runs = self.runs.iter();
+        runs.flat_map(|run| run.said(self.line, path)).collect()
+    }
+
+    /// Those of `said` that none of them is known to be later than: one, unless the order of some cannot be
+    /// told.
+    fn latest<'s>(&self, said: &[&'s Said<'s>]) -> Vec<&'s Said<'s>> {
+        let mut latest: Vec<&Said> = Vec::new();
+        for one in said {
+            if !latest.iter().any(|kept| self.is_later(kept, one)) {
+                latest.retain(|kept| !self.is_later(one, kept));
+                latest.push(one);
+            }
+        }
+        latest
+    }
+
+    /// Whether the piece of `a` is known to be later on the main line than that of `b`: the commit that
+    /// brought it holds the other's in its history. Of two one commit brought, the one that landed later
+    /// in their run is, or, of two runs, the one whose own commit holds the other's.
+    fn is_later(&self, a: &Said, b: &Said) -> bool {
+        let (Some(on), Some(other)) = (&a.on_line, &b.on_line) else {
+            return false;
+        };
+        let holds = |commit: &str, earlier: &str| self.line.holds(commit, earlier) == Some(true);
+        match (&on.place, &other.place) {
+            (Place::At(at), Place::At(its)) if at != its => holds(at, its),
+            _ if a.run.id == b.run.id => on.landed > other.landed,
+            (Place::At(_), Place::At(_)) => holds(on.tip, other.tip),
+            (Place::At(at), Place::ByThen(its)) => at != its && holds(at, its),
+            _ => false,
+        }
+    }
+}
+
+/// What the writer of `one` saw of `before`, the latest of those it replaced.
+fn sight_of(one: &Said, before: &[&Said]) -> Sight {
+    let before = before.iter().map(|one| one.whose());
+    let was_given = |whose: &Whose| matches!(&one.answer.over, Existed::Account(of) if of == whose);
+    let unseen: Vec<Whose> = before.filter(|whose| !was_given(whose)).collect();
+    match one.answer.over {
+        _ if unseen.is_empty() => Sight::Clear,
+        Existed::Untold => Sight::Untold,
+        _ => Sight::Without(unseen),
+    }
+}
+
+/// Who among `said` confirmed the account of `one`, and who disputed it: each answered about that very
+/// account, and its piece is on the main line.
+fn answers_to(one: &Said, said: &[Said]) -> (Vec<Told>, Vec<(Told, String)>) {
+    let over = Existed::Account(one.whose());
+    let (mut confirmed, mut disputed) = (Vec::new(), Vec::new());
+    for answer in said {
+        match &answer.answer.says {
+            _ if !answer.is_there() || answer.answer.over != over => {}
+            Says::Holds => confirmed.push(answer.told()),
+            Says::NoLonger(part) => disputed.push((answer.told(), part.clone())),
+            _ => {}
+        }
+    }
+    confirmed.sort_by_key(|told| Reverse(told.at));
+    disputed.sort_by_key(|(told, _)| Reverse(told.at));
+    (confirmed, disputed)
+}
+
+/// The account each of `said` gives, the newest told first.
+fn newest_first(said: &[&Said]) -> Vec<Account> {
+    let mut accounts: Vec<Account> = said.iter().filter_map(|one| one.account()).collect();
+    accounts.sort_by_key(|account| Reverse(account.told.at));
+    accounts
+}
+
+impl FileAccount {
+    /// What a person at a terminal and an agent are told of it, line by line: the account that stands, or
+    /// that none does, then those pending, then those replaced, each with who wrote and reviewed it.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = match &self.standing {
+            Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
+            Standing::CannotTell(each) => {
+                let none = vec![PART_CANNOT_TELL.to_string()];
+                [none, lines_of(PART_UNORDERED, each)].concat()
+            }
+            Standing::Stands(stands) => stands.lines(),
+        };
+        lines.extend(lines_of(PART_PENDING, &self.pending));
+        lines.extend(lines_of(PART_REPLACED, &self.replaced));
+        lines
+    }
+}
+
+/// The lines of each of `accounts`, called `called`.
+fn lines_of(called: &str, accounts: &[Account]) -> Vec<String> {
+    accounts.iter().flat_map(|of| of.lines(called)).collect()
+}
+
+impl Stands {
+    fn lines(&self) -> Vec<String> {
+        let mut lines = self.account.lines(PART_STANDS);
+        match &self.sight {
+            Sight::Clear => {}
+            Sight::Without(unseen) => {
+                let unseen = unseen.iter().map(|Whose { run, unit }| {
+                    let slots = [("unit", &**unit), ("run", run)];
+                    fill(PART_UNSEEN, &slots)
+                });
+                lines.extend(unseen);
+            }
+            Sight::Untold => lines.push(PART_SIGHT_UNTOLD.to_string()),
+        }
+        let confirmed = self.confirmed.iter();
+        lines.extend(confirmed.map(|told| told.line(PART_CONFIRMED, "")));
+        let disputed = self.disputed.iter();
+        lines.extend(disputed.map(|(told, part)| told.line(PART_DISPUTED, part)));
+        lines
+    }
+}
+
+impl Account {
+    /// What it says and who wrote and reviewed it, called `called`.
+    fn lines(&self, called: &str) -> Vec<String> {
+        let form = match self.form {
+            Form::Whole => PART_WHOLE,
+            Form::Only => PART_ONLY,
+            Form::Generated => PART_GENERATED,
+        };
+        let by = |text: &str, who: &str| fill(text, &[("who", who)]);
+        let review = match &self.review {
+            Review::By(who) => by(PART_REVIEWED, who),
+            Review::RefusedBy(who) => by(PART_REFUSED, who),
+            Review::Undeclared => PART_REVIEW_UNDECLARED.to_string(),
+            Review::RunEnded => PART_REVIEW_ENDED.to_string(),
+            Review::ToCome => PART_REVIEW_TO_COME.to_string(),
+        };
+        let words = unbroken(&self.words);
+        let head = fill(form, &[("account", called), ("words", &words)]);
+        vec![head, self.told.line(PART_WRITTEN, ""), review]
+    }
+}
+
+impl Told {
+    /// `text` of who told it, and when, with `words`.
+    fn line(&self, text: &str, words: &str) -> String {
+        let slots = [
+            ("by", &*self.by),
+            ("run", &self.whose.run),
+            ("at", &utc(self.at)),
+            ("words", &unbroken(words)),
+        ];
+        fill(text, &slots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contextgraph::TYPE_DECISION_MADE;
+    use crate::eventstore::META_REPLAY_KEY;
+    use crate::run::{RunStarted, STREAM};
+    use crate::spawn::META_SPAWN;
+    use crate::test_support::{
+        at, ev_value, stamped, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
+    };
+    use serde_json::{json, Value};
+
+    /// The file each test here asks about.
+    const FILE: &str = "f";
+
+    /// The start of each of `runs`, each of a clone of its own, on `main`.
+    fn starts(runs: &[&str]) -> Vec<Event> {
+        let start = |run: &&str| {
+            let start = RunStarted {
+                run: run.to_string(),
+                base: "main".to_string(),
+                ..RunStarted::default()
+            };
+            of(run, start.to_event().unwrap())
+        };
+        runs.iter().map(start).collect()
+    }
+
+    /// `event` of the run `run`.
+    fn of(run: &str, event: Event) -> Event {
+        stamped(event, [run, run, "host", "ann"])
+    }
+
+    /// What the piece `piece`, a run and a unit, records as it says `says` of [`FILE`], over the account
+    /// `over`, hands that back, and lands as the commit `tip`, where it does.
+    fn piece(piece: &str, says: (&str, Value), over: Value, tip: Option<&str>) -> Vec<Event> {
+        let (run, unit) = piece.split_once('/').unwrap();
+        let (key, words) = says;
+        let files = json!([{"path": FILE, key: words, "over": over}]);
+        let account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+        let account = json!({"id": "d", "summary": "s", "account": account});
+        let green = json!({"id": unit, "status": "green"});
+        let mut events = vec![
+            ev_value(TYPE_DECISION_MADE, account)
+                .with_meta(META_SPAWN, format!("{unit}/implementer#0")),
+            ev_value(TYPE_UNIT_STATUS, green).with_meta(META_REPLAY_KEY, format!("{unit}/green#0")),
+        ];
+        let landed = tip.map(|tip| json!({"id": unit, "commit": tip}));
+        events.extend(landed.map(|landed| ev_value(TYPE_UNIT_INTEGRATED, landed)));
+        events.into_iter().map(|event| of(run, event)).collect()
+    }
+
+    /// The account the piece `named` tells of [`FILE`], in its own name, written over none, which lands as
+    /// `tip`.
+    fn tells(named: &str, tip: &str) -> Vec<Event> {
+        piece(named, ("account", json!(named)), json!("none"), Some(tip))
+    }
+
+    /// A landing on record of `run`, found with `main` at `commit`, which names `pieces`, each with the
+    /// commit that brought it.
+    fn landing(run: &str, commit: &str, pieces: &[[&str; 2]]) -> Event {
+        let brought = |[unit, commit]: &[&str; 2]| json!({"unit": unit, "commit": commit});
+        let pieces: Vec<Value> = pieces.iter().map(brought).collect();
+        let landed = json!({"run": run, "base": "main", "commit": commit, "pieces": pieces});
+        ev_value(TYPE_DECISION_MADE, json!({"id": "l", "landed": landed}))
+    }
+
+    /// Which account existed, said of `named`, a run and a unit.
+    fn over(named: &str) -> Value {
+        let (run, unit) = named.split_once('/').unwrap();
+        json!({"account": {"run": run, "unit": unit}})
+    }
+
+    /// What is read of [`FILE`] over `events`, recorded a second apart in their order.
+    fn read(events: Vec<Event>, line: &LineSeen) -> FileAccount {
+        let log = log(events);
+        let read = Accounts::read(&log, STREAM, line, &[FILE]).unwrap();
+        read.expect("some record answers about it").of(FILE)
+    }
+
+    fn log(mut events: Vec<Event>) -> HandBuiltLog {
+        for (n, event) in events.iter_mut().enumerate() {
+            event.recorded_at = at(n as u64);
+        }
+        HandBuiltLog::new(STREAM, events)
+    }
+
+    /// Whose `account` is, as its run and its unit.
+    fn named(Whose { run, unit }: &Whose) -> String {
+        format!("{run}/{unit}")
+    }
+
+    fn named_each(accounts: &[Account]) -> Vec<String> {
+        accounts.iter().map(|of| named(&of.told.whose)).collect()
+    }
+
+    /// WHAT STANDS is the latest on the main line: by the commit that brought its piece, as the landing on
+    /// record names it or else git shows; of two one commit brought, by the order they landed in their run,
+    /// or by whose own commit holds the other's. What no landing and no git puts there is pending, and where
+    /// neither tells the order, or git fails, none stands.
+    #[test]
+    fn the_latest_on_the_main_line_stands() {
+        // Two pieces of one run, landed in this order, and one of another that started after.
+        let (u, v, w) = (tells("r/u", "a"), tells("r/v", "b"), tells("s/w", "c"));
+        // `main` at its commits, each piece's own before them.
+        let history = vec!["a", "b", "c", "m1", "m2", "m3"];
+        let line = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: brought.to_vec(),
+            history: history.clone(),
+            ..LineSeen::default()
+        };
+        let fails = |run: &'static str, brought: &[(&'static str, &'static str)]| LineSeen {
+            fails_on: vec![run],
+            ..line(brought)
+        };
+        let over_each = |order: [&'static str; 2]| LineSeen {
+            history: [order, ["m1", "m2"]].concat(),
+            ..line(&[("a", "m1"), ("c", "m1")])
+        };
+        let taken_back = || {
+            let failed = ev_value(TYPE_UNIT_FAILED, json!({"id": "u", "attempts": 1}));
+            vec![of("r", failed.with_meta("compensated_commits", "a"))]
+        };
+        // (the case, the pieces that tell, what follows them, git, which stands or may, those pending and
+        // those replaced, the newest told first)
+        let none: [&str; 0] = [];
+        let stands = |one: &str| Ok(one.to_string());
+        let unsaid =
+            |each: &[&str]| Err(each.iter().map(|one| one.to_string()).collect::<Vec<_>>());
+        let cases = [
+            (
+                "none on the main line",
+                [&u[..], &w].concat(),
+                vec![],
+                line(&[]),
+                unsaid(&[]),
+                vec!["s/w", "r/u"],
+                none.to_vec(),
+            ),
+            (
+                "one of two",
+                [&u[..], &w].concat(),
+                vec![],
+                line(&[("a", "m1")]),
+                stands("r/u"),
+                vec!["s/w"],
+                vec![],
+            ),
+            (
+                "two runs, in the order they started",
+                [&u[..], &w].concat(),
+                vec![],
+                line(&[("a", "m1"), ("c", "m2")]),
+                stands("s/w"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "two runs, in the other order",
+                [&u[..], &w].concat(),
+                vec![],
+                line(&[("a", "m2"), ("c", "m1")]),
+                stands("r/u"),
+                vec![],
+                vec!["s/w"],
+            ),
+            (
+                "two runs one commit brought, the second's work on the first's",
+                [&u[..], &w].concat(),
+                vec![],
+                over_each(["a", "c"]),
+                stands("s/w"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "two runs one commit brought, the first's work on the second's",
+                [&u[..], &w].concat(),
+                vec![],
+                over_each(["c", "a"]),
+                stands("r/u"),
+                vec![],
+                vec!["s/w"],
+            ),
+            (
+                "two runs one commit brought, apart",
+                [&u[..], &w].concat(),
+                vec![],
+                over_each(["a", "a"]),
+                unsaid(&["s/w", "r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "two pieces of a run one commit brought",
+                [&u[..], &v].concat(),
+                vec![],
+                line(&[("a", "m1"), ("b", "m1")]),
+                stands("r/v"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "two pieces of a run, the first to land in it the later on the main line",
+                [&u[..], &v].concat(),
+                vec![],
+                line(&[("a", "m2"), ("b", "m1")]),
+                stands("r/u"),
+                vec![],
+                vec!["r/v"],
+            ),
+            (
+                "the landing on record says more than git",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m3", &[["u", "m2"]])],
+                line(&[("a", "m1"), ("c", "m1")]),
+                stands("r/u"),
+                vec![],
+                vec!["s/w"],
+            ),
+            (
+                "a landing on record where git fails",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m3", &[["u", "m2"]])],
+                fails("r", &[("c", "m1")]),
+                stands("r/u"),
+                vec![],
+                vec!["s/w"],
+            ),
+            (
+                "a landing that names no piece, which git shows",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m3", &[])],
+                line(&[("a", "m1"), ("c", "m2")]),
+                stands("s/w"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "a landing that names no piece and git does not show, one later than it",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m1", &[])],
+                line(&[("c", "m2")]),
+                stands("s/w"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "one brought by the very commit that landing was found at",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m1", &[])],
+                line(&[("c", "m1")]),
+                unsaid(&["s/w", "r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "one brought before it",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m2", &[])],
+                line(&[("c", "m1")]),
+                unsaid(&["s/w", "r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "two such landings",
+                [&u[..], &w].concat(),
+                vec![landing("r", "m1", &[]), landing("s", "m2", &[])],
+                line(&[]),
+                unsaid(&["s/w", "r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "such a landing alone, of two pieces, where git fails",
+                [&u[..], &v].concat(),
+                vec![landing("r", "m1", &[])],
+                fails("r", &[]),
+                stands("r/v"),
+                vec![],
+                vec!["r/u"],
+            ),
+            (
+                "git fails on the only one",
+                u.clone(),
+                vec![],
+                fails("r", &[]),
+                unsaid(&["r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "git fails on one of two",
+                [&u[..], &w].concat(),
+                vec![],
+                fails("r", &[("c", "m2")]),
+                unsaid(&["s/w", "r/u"]),
+                vec![],
+                vec![],
+            ),
+            (
+                "one taken back in its run",
+                [&u[..], &w].concat(),
+                taken_back(),
+                line(&[("a", "m2"), ("c", "m1")]),
+                stands("s/w"),
+                vec!["r/u"],
+                vec![],
+            ),
+        ];
+        for (case, pieces, after, line, standing, pending, replaced) in cases {
+            let told = read([starts(&["r", "s"]), pieces, after].concat(), &line);
+            let stood = match &told.standing {
+                Standing::NotRecorded => unsaid(&[]),
+                Standing::CannotTell(each) => Err(named_each(each)),
+                Standing::Stands(stands) => Ok(named(&stands.account.told.whose)),
+            };
+            assert_eq!(stood, standing, "{case}");
+            assert_eq!(named_each(&told.pending), pending, "{case}");
+            assert_eq!(named_each(&told.replaced), replaced, "{case}");
+        }
+    }
+
+    /// WHICH ACCOUNT EXISTS FOR A WRITER is that of the last piece of its own run to have landed one on the
+    /// run's branch, whether or not that is on the main line, else the one that stands there, else none;
+    /// one that is pending elsewhere, or not landed in its own run, is none to it.
+    #[test]
+    fn a_writer_is_given_its_own_runs_account_and_else_the_one_that_stands() {
+        let line = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: brought.to_vec(),
+            history: vec!["m1"],
+            ..LineSeen::default()
+        };
+        let fails = LineSeen {
+            fails_on: vec!["before"],
+            ..LineSeen::default()
+        };
+        let before = || tells("before/x", "a");
+        let of = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        let no_account = piece("r/v", ("holds", json!(true)), json!("none"), Some("c"));
+        // (the case, the pieces that tell, git, what exists for a writer of `r`)
+        let cases = [
+            ("pending in another run", before(), line(&[]), Existed::None),
+            (
+                "one that stands",
+                before(),
+                line(&[("a", "m1")]),
+                of("before/x"),
+            ),
+            ("git fails", before(), fails, Existed::Untold),
+            (
+                "its own run's, over the one that stands",
+                [before(), tells("r/u", "b")].concat(),
+                line(&[("a", "m1")]),
+                of("r/u"),
+            ),
+            (
+                "its own run's last, and not a later piece's that wrote none",
+                [tells("r/u", "b"), tells("r/w", "d"), no_account].concat(),
+                line(&[]),
+                of("r/w"),
+            ),
+            (
+                "one of its own run that has not landed",
+                piece("r/u", ("account", json!("x")), json!("none"), None),
+                line(&[("b", "m1")]),
+                Existed::None,
+            ),
+        ];
+        for (case, pieces, line, existed) in cases {
+            let log = log([starts(&["before", "r"]), pieces].concat());
+            let read = Accounts::read(&log, STREAM, &line, &[FILE]).unwrap();
+            let read = read.expect("some record answers about it");
+            assert_eq!(read.existed_for("r", FILE), existed, "{case}");
+        }
+    }
+
+    /// An answer counts for the account it was given over alone, and once its own piece is on the main line;
+    /// what a writer knew of a file that had an account is no answer; and an account says what of the one it
+    /// replaced its writer did not see.
+    #[test]
+    fn an_answer_is_of_the_account_recorded_with_it() {
+        let line = || LineSeen {
+            brought: vec![("a", "m1"), ("b", "m2"), ("c", "m3")],
+            history: vec!["m1", "m2", "m3"],
+            fails_on: vec!["lost"],
+        };
+        let said = |(key, words): (&str, Value), over: Value, tip: &str| {
+            piece("s/w", (key, words), over, Some(tip))
+        };
+        let is_so = || ("holds", json!(true));
+        let moved = || ("no_longer", json!("it moved"));
+        let read = |more: Vec<Event>| {
+            let (first, second) = (tells("q/x", "a"), tells("r/u", "b"));
+            read(
+                [starts(&["q", "r", "s", "lost"]), first, second, more].concat(),
+                &line(),
+            )
+        };
+        // (the case, the last piece's records, who confirms the account that stands, who disputes it)
+        let at_last = || over("r/u");
+        let cases = [
+            ("confirmed", said(is_so(), at_last(), "c"), 1, vec![]),
+            (
+                "disputed",
+                said(moved(), at_last(), "c"),
+                0,
+                vec!["it moved"],
+            ),
+            (
+                "confirmed over the one before",
+                said(is_so(), over("q/x"), "c"),
+                0,
+                vec![],
+            ),
+            (
+                "disputed over the one before",
+                said(moved(), over("q/x"), "c"),
+                0,
+                vec![],
+            ),
+            (
+                "confirmed over none",
+                said(is_so(), json!("none"), "c"),
+                0,
+                vec![],
+            ),
+            (
+                "confirmed over one that could not be told",
+                said(is_so(), json!("could not be told"), "c"),
+                0,
+                vec![],
+            ),
+            (
+                "confirmed off the main line",
+                said(is_so(), at_last(), "d"),
+                0,
+                vec![],
+            ),
+            (
+                "disputed where git fails",
+                piece("lost/w", moved(), at_last(), Some("c")),
+                0,
+                vec![],
+            ),
+            (
+                "what was known of a file that had an account",
+                said(("only", json!("x")), at_last(), "c"),
+                0,
+                vec![],
+            ),
+        ];
+        for (case, records, confirmed, disputed) in cases {
+            let Standing::Stands(stands) = read(records).standing else {
+                panic!("{case}: one stands");
+            };
+            assert_eq!(named(&stands.account.told.whose), "r/u", "{case}");
+            assert_eq!(stands.confirmed.len(), confirmed, "{case}");
+            let words: Vec<&str> = stands.disputed.iter().map(|(_, part)| &**part).collect();
+            assert_eq!(words, disputed, "{case}");
+        }
+
+        let whose = |named: &str| {
+            let (run, unit) = named.split_once('/').unwrap();
+            Whose {
+                run: run.to_string(),
+                unit: unit.to_string(),
+            }
+        };
+        let untold = || json!("could not be told");
+        // (the case, the last account's own records, what its writer saw of the one before)
+        let cases = [
+            (
+                "given it",
+                said(("account", json!("x")), at_last(), "c"),
+                Sight::Clear,
+            ),
+            (
+                "given another",
+                said(("account", json!("x")), over("q/x"), "c"),
+                Sight::Without(vec![whose("r/u")]),
+            ),
+            (
+                "given none",
+                said(("generated", json!("x")), json!("none"), "c"),
+                Sight::Without(vec![whose("r/u")]),
+            ),
+            (
+                "knew a part of it, and it could not be told what it was given",
+                said(("only", json!("x")), untold(), "c"),
+                Sight::Untold,
+            ),
+        ];
+        for (case, records, sight) in cases {
+            let Standing::Stands(stands) = read(records).standing else {
+                panic!("{case}: one stands");
+            };
+            assert_eq!(named(&stands.account.told.whose), "s/w", "{case}");
+            assert_eq!(stands.sight, sight, "{case}");
+        }
+        let alone = piece("s/w", ("account", json!("x")), untold(), Some("c"));
+        let alone = super::tests::read([starts(&["s"]), alone].concat(), &line());
+        let Standing::Stands(alone) = alone.standing else {
+            panic!("it stands");
+        };
+        assert_eq!(alone.sight, Sight::Clear, "it replaced none");
+    }
+
+    /// A file nobody answers about is told by the decisions alone; one somebody does by every run's start
+    /// and the records from the first run that did beside them, and no earlier one's.
+    #[test]
+    fn the_rest_of_the_record_is_read_only_where_a_decision_answers_about_the_file() {
+        let events = [starts(&["before", "r"]), tells("r/u", "a")].concat();
+        let (log, line) = (log(events), LineSeen::default());
+        let typed = |from, types: &[&str], materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only: true,
+            types: types.iter().map(|type_| type_.to_string()).collect(),
+            materialized,
+        };
+        let decisions = || typed(0, &[TYPE_DECISION_MADE], 1);
+        let rest = [
+            decisions(),
+            typed(0, &[TYPE_RUN_STARTED], 2),
+            typed(1, &LIFE_TYPES, 3),
+        ];
+        // (the file asked about, whether anything was told of it, the reads that took)
+        let cases = [("g", false, vec![decisions()]), (FILE, true, rest.to_vec())];
+        for (path, is_told, reads) in cases {
+            let counted = ReadCountingStore::new(&log);
+            let told = Accounts::read(&counted, STREAM, &line, &[path]).unwrap();
+            assert_eq!(told.is_some(), is_told, "{path}");
+            assert_eq!(counted.reads(), reads, "{path}");
+        }
+    }
+}

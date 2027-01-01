@@ -1852,3 +1852,51 @@ pub fn seed_one_shot_progress(store: &dyn EventStore, current: usize) {
     report("run-b", 2);
     report("run-c", current);
 }
+
+/// What of every run's work is on the main line, as a test says it: a piece landed in its run as the
+/// commit its `UnitIntegrated` names, until a failure that took that back.
+#[derive(Default)]
+pub struct LineSeen {
+    /// The commit of the main line that brought each commit a piece landed as, for those it holds.
+    pub brought: Vec<(&'static str, &'static str)>,
+    /// The commits of this repository, each after every one it holds in its history.
+    pub history: Vec<&'static str>,
+    /// The runs whose base git fails on.
+    pub fails_on: Vec<&'static str>,
+}
+
+impl rigger_domain::run::part_accounts::MainLine for LineSeen {
+    fn landed(&self, run: &[Event]) -> Vec<rigger_domain::run::landing::Brought> {
+        let mut landed: Vec<rigger_domain::run::landing::Brought> = Vec::new();
+        for event in run {
+            let said: serde_json::Value = event.decode().unwrap_or_default();
+            let unit = said["id"].as_str().unwrap_or_default().to_string();
+            if event.meta.contains_key("compensated_commits") {
+                landed.retain(|piece| piece.unit != unit);
+            } else if event.type_ == rigger_domain::contextgraph::TYPE_UNIT_INTEGRATED {
+                let commit = said["commit"].as_str().unwrap().to_string();
+                landed.push(rigger_domain::run::landing::Brought { unit, commit });
+            }
+        }
+        landed
+    }
+
+    fn brought(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::landing::Brought>> {
+        let id = rigger_domain::run::current_run_id(run)?;
+        if self.fails_on.iter().any(|fails| *fails == id) {
+            return None;
+        }
+        let mut pieces = self.landed(run);
+        pieces.retain_mut(|piece| {
+            let by = self.brought.iter().find(|(tip, _)| *tip == piece.commit);
+            by.map(|(_, commit)| piece.commit = commit.to_string())
+                .is_some()
+        });
+        Some(pieces)
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        let at = |of: &str| self.history.iter().position(|commit| *commit == of);
+        Some(at(earlier)? <= at(commit)?)
+    }
+}

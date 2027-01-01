@@ -747,8 +747,8 @@ pub fn path_field(path: &serde_path_to_error::Path) -> Option<String> {
 }
 
 /// `value`, what a record carries under a key of its own, as a `T`: the one shape check the emit
-/// guard's steps for an obligation, an account and a landing share, its error naming the field it met when it
-/// met one. It holds `value` to a JSON object before it builds `T`, whose derived parse would also
+/// guard's steps for an obligation, an account, an account's answer about a file and a landing share,
+/// its error naming the field it met when it met one. It holds `value` to a JSON object before it builds `T`, whose derived parse would also
 /// read an array by position.
 pub(crate) fn object_of<T: serde::de::DeserializeOwned>(
     value: serde_json::Value,
