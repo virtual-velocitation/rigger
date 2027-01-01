@@ -341,6 +341,11 @@ impl Asked {
             .filter_map(|claim| claim.piece.as_deref())
             .collect()
     }
+
+    /// Those pieces ([`held`](Self::held)) as a person is told them, empty where the claims hold none.
+    fn held_by_name(&self) -> String {
+        self.held().into_iter().collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
@@ -923,7 +928,7 @@ pub fn left_to_answer(read: &[Event]) -> Option<String> {
     let questions: Vec<String> = (asked.iter())
         .filter(|question| question.is_open())
         .filter_map(|question| {
-            let pieces = question.held().into_iter().collect::<Vec<_>>().join(", ");
+            let pieces = question.held_by_name();
             let shown = [("question", &*question.id), ("pieces", &pieces)];
             (!pieces.is_empty()).then(|| fill(WAITING_QUESTION, &shown))
         })
@@ -998,22 +1003,28 @@ pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
 /// asked them: `read` holds every run's questions, as [`crate::run::read::read_run_with_questions`]'s
 /// does. `None` for a run started with no spec, and with no run started, of which nothing is said.
 pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
+    let is_about_it = is_about_the_run(read, root)?;
+    let mut open = open(read);
+    open.retain(is_about_it);
+    Some(open)
+}
+
+/// THE TEST OF WHETHER A QUESTION IS ABOUT THE SPEC of `read`'s current run ([`is_about`]), `None` for a
+/// run started with no spec, and with no run started, which no question is about.
+fn is_about_the_run<'a>(read: &[Event], root: &'a Path) -> Option<impl Fn(&Asked) -> bool + 'a> {
     let spec = crate::run::current_run_spec_path(read);
-    if spec.is_empty() {
-        return None;
-    }
-    Some(about(open(read), &spec, root))
+    (!spec.is_empty()).then_some(move |asked: &Asked| is_about(asked, &spec, root))
 }
 
 /// The [`open`] questions a person is to be shown in the list of what needs one (spec 241), in the order
 /// they were asked: each that is the owner's ([`Asked::the_owners_since`]), whatever spec it is about, and
-/// each other about the spec of `read`'s current run, as [`open_about_run`] tells them. `read` is any it
-/// reads.
+/// each other that [`open_about_run`] gives, by the one test both read ([`is_about_the_run`]). `read` is
+/// any it reads.
 pub fn open_for_a_person(read: &[Event], root: &Path) -> Vec<Asked> {
-    let spec = crate::run::current_run_spec_path(read);
+    let is_about_it = is_about_the_run(read, root);
     let mut open = open(read);
     open.retain(|asked| {
-        asked.the_owners_since().is_some() || (!spec.is_empty() && is_about(asked, &spec, root))
+        asked.the_owners_since().is_some() || is_about_it.as_ref().is_some_and(|is| is(asked))
     });
     open
 }
@@ -1532,7 +1543,7 @@ pub fn to_decide(asked: &[Asked], piece: &str) -> String {
 /// 241): its [`one_line`], then what follows while nobody answers it, the pieces of the run its claims hold
 /// ([`QUESTION_WAITED_ON`]) or that none waits on it ([`QUESTION_WAITED_ON_BY_NONE`]).
 pub fn owners_entry(asked: &Asked) -> String {
-    let pieces = asked.held().into_iter().collect::<Vec<_>>().join(", ");
+    let pieces = asked.held_by_name();
     let waits = match pieces.is_empty() {
         true => QUESTION_WAITED_ON_BY_NONE.to_string(),
         false => unbroken(&fill(QUESTION_WAITED_ON, &[("pieces", &pieces)])),
