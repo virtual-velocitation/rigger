@@ -1413,6 +1413,47 @@ fn asked_again_the_dash_reads_no_event_of_a_meeting_it_has_read() {
     assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
 }
 
+/// WHAT IS RECORDED BEFORE A MEETING BEGINS IS SHOWN ONCE IT DOES, by the dash that was up all along: given
+/// one asked after each of a decision about the spec, a question about it and its answer, each with a record
+/// no meeting hears after it, when the first turn is taken then the three stand before it, and a dash started
+/// then tells the same. Until then there is no meeting.
+#[test]
+fn an_open_room_shows_a_new_meeting_with_what_was_recorded_before_it_began() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let none = json!({"meetings": [], "meeting": null});
+    for heard in [
+        deciding("d-1", "it renders once"),
+        asking_about("q-1", SPEC_REL),
+        answering("a-1", "q-1", "go on"),
+    ] {
+        emit_decision(root, &heard);
+        emit_decision(root, &json!({"id": "d-0", "summary": "of nothing"}));
+        seed_old_pass(root, SPEC_REL, SPEC_HASH);
+        assert_eq!(json_at(&served, ROOM), none, "after {heard}");
+    }
+
+    seed_turn(root, of_the_pair("critic", 0), REMARK);
+    let room = json_at(&served, ROOM);
+    let held: Vec<Value> = (told(root, &room).iter())
+        .map(|entry| json!([entry["kind"], entry["id"], entry["words"]]))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            json!(["decision", "d-1", null]),
+            json!(["question", "q-1", null]),
+            json!(["answer", "a-1", null]),
+            json!(["turn", null, REMARK]),
+        ]
+    );
+    assert_eq!(room, room_of(root, None), "a dash started now");
+}
+
 /// AT A MOMENT the dash tells what was recorded by then and nothing later. Given a meeting settled by its
 /// second turn and another begun after it, then at the first turn the room holds that turn and not the
 /// second, the meeting as open, and not the other; at the place before it that turn is still awaited; at the
