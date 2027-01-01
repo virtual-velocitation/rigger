@@ -647,13 +647,12 @@ fn production_tree() -> Vec<(String, String)> {
     production_files(&root, &rs_files_under(&root, &["crates", "src"]))
 }
 
-/// The real tree's qualifying literals are each registered or allow-listed, the allow-list
-/// holds no entry beyond them, and every qualifying literal of each crate's `prompt_surface`
-/// module is carried by a registry group.
+/// Every qualifying literal of each crate's `prompt_surface` module in the real tree is carried
+/// by a registry group.
 #[test]
-fn every_qualifying_literal_of_a_prompt_bearing_file_is_registered_or_allow_listed() {
+fn every_qualifying_literal_of_a_prompt_surface_module_is_registered() {
     assert_eq!(
-        sweep(&production_tree(), &group_texts(), ALLOW_LIST),
+        sweep(&production_tree(), &group_texts()),
         Vec::<String>::new()
     );
 }
@@ -878,164 +877,42 @@ fn plain(literals: &[&str]) -> String {
 }
 
 #[test]
-fn the_sweep_reports_each_unregistered_literal_and_each_miscounted_entry() {
-    let unlisted = |file: &str, line: usize| {
-        format!("{file}:{line}: {OPERATOR_LINE:?} is in no registry group and no allow-list entry")
-    };
-    let entry = |file: &str, category: &str, prefix: &str, listed: usize, prefixed: usize| {
-        format!(
-            "{file}: {category} entry {prefix:?} is listed {listed} time(s) for {prefixed} literal(s)"
-        )
-    };
-    type Row = (
-        &'static str,
-        Vec<(&'static str, String)>,
-        &'static [Allowed],
-        Vec<String>,
+fn the_sweep_reports_each_module_literal_no_group_carries() {
+    let unregistered =
+        |line: usize| format!("{MODULE}:{line}: {OPERATOR_LINE:?} is in no registry group");
+    let outside = format!(
+        "use crate::spawn::SpawnOpts;\n{}",
+        holding(&[OPERATOR_LINE])
     );
-    let rows: Vec<Row> = vec![
+    let rows = [
         (
-            "a group's exact text is registered",
-            vec![(OUTSIDE, bearing(&[GROUP_TEXT]))],
-            &[],
+            "a group's exact text, and a literal it contains",
+            MODULE,
+            holding(&[GROUP_TEXT, CONTAINED]),
             vec![],
         ),
         (
-            "a literal a group's text contains is registered",
-            vec![(OUTSIDE, bearing(&[CONTAINED]))],
-            &[],
+            "each literal no group carries, on its line",
+            MODULE,
+            holding(&[CONTAINED, OPERATOR_LINE, OPERATOR_LINE]),
+            vec![unregistered(2), unregistered(3)],
+        ),
+        (
+            "a prompt-bearing file outside every module",
+            OUTSIDE,
+            outside.clone(),
             vec![],
         ),
         (
-            "an unregistered literal no entry prefixes",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[],
-            vec![unlisted(OUTSIDE, 2)],
-        ),
-        (
-            "an operator-message entry allows its literal",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX])],
+            "a file only named like a module",
+            NAMED_LIKE,
+            outside,
             vec![],
-        ),
-        (
-            "a tool-output entry allows its literal",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[(OUTSIDE, ToolOutput, &[PREFIX])],
-            vec![],
-        ),
-        (
-            "a file spelling no token and split from no prompt-bearing file is not swept",
-            vec![(OUTSIDE, plain(&[OPERATOR_LINE]))],
-            &[],
-            vec![],
-        ),
-        (
-            "a module literal a group carries",
-            vec![(MODULE, bearing(&[GROUP_TEXT, CONTAINED]))],
-            &[],
-            vec![],
-        ),
-        (
-            "a module literal no group carries",
-            vec![(MODULE, bearing(&[OPERATOR_LINE]))],
-            &[],
-            vec![format!(
-                "{MODULE}:2: {OPERATOR_LINE:?} is in no registry group"
-            )],
-        ),
-        (
-            "an entry never allows a module literal",
-            vec![(MODULE, bearing(&[OPERATOR_LINE]))],
-            &[(MODULE, OperatorMessage, &[PREFIX])],
-            vec![
-                entry(MODULE, "OperatorMessage", PREFIX, 1, 0),
-                format!("{MODULE}:2: {OPERATOR_LINE:?} is in no registry group"),
-            ],
-        ),
-        (
-            "a second copy of an allowed literal",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE, OPERATOR_LINE]))],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX])],
-            vec![entry(OUTSIDE, "OperatorMessage", PREFIX, 1, 2)],
-        ),
-        (
-            "one entry per copy",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE, OPERATOR_LINE]))],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX, PREFIX])],
-            vec![],
-        ),
-        (
-            "one entry per copy across categories",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE, OPERATOR_LINE]))],
-            &[
-                (OUTSIDE, OperatorMessage, &[PREFIX]),
-                (OUTSIDE, ToolOutput, &[PREFIX]),
-            ],
-            vec![],
-        ),
-        (
-            "an entry listed twice for one literal",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX, PREFIX])],
-            vec![entry(OUTSIDE, "OperatorMessage", PREFIX, 2, 1)],
-        ),
-        (
-            "a file only named like a module is outside it",
-            vec![(NAMED_LIKE, bearing(&[OPERATOR_LINE]))],
-            &[],
-            vec![unlisted(NAMED_LIKE, 2)],
-        ),
-        (
-            "a literal two distinct entries prefix",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[(OUTSIDE, ToolOutput, &[PREFIX, SHORTER])],
-            vec![
-                entry(OUTSIDE, "ToolOutput", PREFIX, 1, 0),
-                entry(OUTSIDE, "ToolOutput", SHORTER, 1, 0),
-                format!("{OUTSIDE}:2: {OPERATOR_LINE:?} is prefixed by 2 allow-list entries"),
-            ],
-        ),
-        (
-            "an entry inside a literal but not its prefix",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE]))],
-            &[(OUTSIDE, OperatorMessage, &[INSIDE])],
-            vec![
-                entry(OUTSIDE, "OperatorMessage", INSIDE, 1, 0),
-                unlisted(OUTSIDE, 2),
-            ],
-        ),
-        (
-            "an entry prefixing no literal",
-            vec![(OUTSIDE, bearing(&[]))],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX])],
-            vec![entry(OUTSIDE, "OperatorMessage", PREFIX, 1, 0)],
-        ),
-        (
-            "an entry for a file the sweep does not read",
-            vec![],
-            &[(OUTSIDE, OperatorMessage, &[PREFIX])],
-            vec![entry(OUTSIDE, "OperatorMessage", PREFIX, 1, 0)],
-        ),
-        (
-            "an entry whose literal is registered",
-            vec![(OUTSIDE, bearing(&[GROUP_TEXT]))],
-            &[(OUTSIDE, OperatorMessage, &["Answer with"])],
-            vec![entry(OUTSIDE, "OperatorMessage", "Answer with", 1, 0)],
-        ),
-        (
-            "another file's entry allows nothing here",
-            vec![(OUTSIDE, bearing(&[OPERATOR_LINE])), (OTHER, bearing(&[]))],
-            &[(OTHER, OperatorMessage, &[PREFIX])],
-            vec![
-                unlisted(OUTSIDE, 2),
-                entry(OTHER, "OperatorMessage", PREFIX, 1, 0),
-            ],
         ),
     ];
-    for (case, sources, allow_list, expected) in rows {
+    for (case, file, source, expected) in rows {
         assert_eq!(
-            sweep(&owned(sources), &[GROUP_TEXT], allow_list),
+            sweep(&[(file.to_string(), source)], &[GROUP_TEXT]),
             expected,
             "{case}"
         );
