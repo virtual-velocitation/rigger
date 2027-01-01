@@ -709,28 +709,33 @@ pub(crate) fn append_at_head(
 
 /// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
 /// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
-/// answers what it is to be told now ([`telling::due`]), having recorded that it was
-/// ([`telling::entry`]). Both are decided in one compare-and-append ([`append_at_head`]), so of calls
-/// made at once one tells a record.
+/// answers what it is to be told now ([`telling::due`]), having recorded that it was, and which answers
+/// the look left out ([`telling::entry`], spec 242). What is told is decided in one compare-and-append
+/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
 /// records that concern a question only while one of them is an answer still to be told, and reads the run
-/// only once something is due. It never asks whether a run is live.
+/// only once something is due. An answer it leaves out with nothing due is entered with no read of the run,
+/// so one look reads the questions for it and no later one does. It never asks whether a run is live.
 pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
-    let at = hearer.at;
-    let mut since = read_decisions_from(store, STREAM, at.began_at)?;
+    let mut since = read_decisions_from(store, STREAM, hearer.at.began_at)?;
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
     let mut due = telling::due(&since, hearer);
     if due.is_empty() {
+        // Nothing to compare against: calls made at once enter the same answers left out, which is harmless.
+        if let Some(entry) = telling::entry(&since, &due, hearer) {
+            let appended = store.append(STREAM, ExpectedRevision::Any, &[entry])?;
+            appended.one("the answers a session at work left out")?;
+        }
         return Ok(due);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
         due = telling::due(read, hearer);
-        Ok(telling::entry(&due, hearer.spawn, at))
+        Ok(telling::entry(read, &due, hearer))
     })?;
     Ok(due)
 }
@@ -837,7 +842,7 @@ mod tests {
     use crate::test_support::{
         answering, asking_about, ev, insert_pre_ledger_rows, of_u1, payloads_of_type, run_started,
         seed_one_shot_fixture, stamped, started, types_of, CountedRead, LandsBehind,
-        ReadCountingStore,
+        ReadCountingStore, SilentAppends,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::labels::{Kind, Label};
@@ -1571,7 +1576,8 @@ mod tests {
         decision(serde_json::json!({"id": id, "governs": ["specs/run.md"]}))
     }
 
-    /// A CALL WITH NOTHING DUE READS LITTLE AND RECORDS NOTHING (spec 211): the decisions since the
+    /// A CALL WITH NOTHING DUE READS LITTLE (spec 211) AND RECORDS NOTHING BUT THE ANSWER IT LEAVES OUT (spec
+    /// 242): the decisions since the
     /// session began, none older, with the questions' records only beside an answer it was not told,
     /// here one about another spec, and in a run of no spec not then, and never the run; a message about another
     /// file, or a decision of an agent of its own piece, never told, costs no more than any decision (spec
@@ -1591,24 +1597,32 @@ mod tests {
         };
         const RUNS: &str = "specs/run.md";
         let answer = || Some(decision(answering("a", "q", "wait")));
-        // (the spec of the run, the decision recorded since the session began, the reads of one call)
+        // (the spec of the run, the decision recorded since the session began, the reads of one call,
+        // whether it enters an answer left out)
         let rows = [
-            (RUNS, None, vec![decisions(1)]),
+            (RUNS, None, vec![decisions(1)], false),
             (
                 RUNS,
                 Some(decision(serde_json::json!({"id": "d"}))),
                 vec![decisions(2)],
+                false,
             ),
-            (RUNS, Some(message_about("b.rs").1), vec![decisions(2)]),
+            (
+                RUNS,
+                Some(message_about("b.rs").1),
+                vec![decisions(2)],
+                false,
+            ),
             (
                 RUNS,
                 Some(decision_of("r", "u/reviewer#0")),
                 vec![decisions(2)],
+                false,
             ),
-            (RUNS, answer(), vec![decisions(2), questions]),
-            ("", answer(), vec![decisions(2)]),
+            (RUNS, answer(), vec![decisions(2), questions], true),
+            ("", answer(), vec![decisions(2)], false),
         ];
-        for (spec, since, reads) in rows {
+        for (spec, since, reads, enters) in rows {
             let asked = decision(asking_about("q", "specs/other.md"));
             let inner = run_holding(vec![asked, ruling("d-old")]);
             if let Some(since) = &since {
@@ -1619,7 +1633,126 @@ mod tests {
             let due = told_on(spec, &store, &working_since(2));
             assert_eq!(due, Vec::<String>::new(), "{spec} {since:?}");
             assert_eq!(store.reads(), reads, "{spec} {since:?}");
-            assert_eq!(stream(&inner), before, "{since:?}");
+            let mut recorded = stream(&inner);
+            if enters {
+                let entry = recorded.pop().unwrap();
+                assert!(telling::is_a_telling(&entry), "{since:?}");
+            }
+            assert_eq!(recorded, before, "{since:?}");
+        }
+    }
+
+    /// AN ANSWER A LOOK LEAVES OUT IS DEALT WITH (spec 242): the session's entry holds it apart from what
+    /// it was told, its summary too, and no later look of that session reads the log from before it began
+    /// for it. The session is still told each answer about its run's spec once, and another is told its own.
+    #[test]
+    fn an_answer_a_look_leaves_out_is_entered_and_costs_no_later_look_a_read_of_the_log() {
+        // (what is recorded after the launch, what the first look tells, what it leaves out, what another
+        // session is then told)
+        type Ids = &'static [&'static str];
+        let rows: [(Vec<Event>, Ids, Ids, Ids); 2] = [
+            (
+                vec![decision(answering("a-other", "q-other", "wait"))],
+                &[],
+                &["a-other"],
+                &[],
+            ),
+            (
+                vec![
+                    decision(answering("a-old", "q", "wait")),
+                    decision(answering("a-new", "q", "go on")),
+                ],
+                &["a-new"],
+                &["a-old"],
+                &["a-new"],
+            ),
+        ];
+        for (answers, tells, leaves_out, another_is_told) in rows {
+            let case = format!("{leaves_out:?} left out");
+            let asked = [
+                decision(asking_about("q-other", "specs/other.md")),
+                decision(asking_about("q", "specs/run.md")),
+            ];
+            let inner = run_holding(asked.to_vec());
+            inner
+                .append(STREAM, ExpectedRevision::Any, &answers)
+                .unwrap();
+            let named = |ids: &[&str]| -> Vec<serde_json::Value> {
+                let log = stream(&inner);
+                let at = |id: &str| {
+                    log.iter()
+                        .find(|e| crate::run::graph_node_id(e).as_deref() == Some(id))
+                };
+                ids.iter()
+                    .map(|id| serde_json::json!({"id": id, "position": at(id).unwrap().position}))
+                    .collect()
+            };
+            let (at, other) = (
+                working_since(2),
+                AtWork {
+                    session: "t".to_string(),
+                    sessions: vec!["t".to_string()],
+                    ..working_since(2)
+                },
+            );
+            let questions = |store: &ReadCountingStore| {
+                let reads = store.reads();
+                let whole =
+                    |read: &&CountedRead| matches!(read, CountedRead::QuestionRecords { .. });
+                reads.iter().filter(whole).count()
+            };
+            let since_it_began = |store: &ReadCountingStore| {
+                let reads = store.reads();
+                matches!(&reads[..], [CountedRead::Typed { from: 2, .. }])
+            };
+
+            let first = ReadCountingStore::new(&inner);
+            assert_eq!(told(&first, &at), tells, "{case}");
+            assert_eq!(questions(&first), 1, "{case}: {:?}", first.reads());
+            let entry = stream(&inner).pop().unwrap();
+            assert!(telling::is_a_telling(&entry), "{case}");
+            assert!(!telling::is_listed(&entry), "{case}");
+            let data: serde_json::Value = entry.decode().unwrap();
+            let holds = serde_json::json!({
+                "session": "s", "records": named(tells), "left_out": named(leaves_out),
+            });
+            assert_eq!(data["told"], holds, "{case}");
+            let summary = data["summary"].as_str().unwrap();
+            let (said_told, said_left) = summary.split_once(telling::LEFT_OUT_SUMMARY).unwrap();
+            assert_eq!(
+                said_told.contains(telling::TOLD_SUMMARY),
+                !tells.is_empty(),
+                "{summary}"
+            );
+            for id in leaves_out {
+                assert!(
+                    said_left.contains(id) && !said_told.contains(id),
+                    "{summary}"
+                );
+                assert!(!said_left.contains(telling::TOLD_SUMMARY), "{summary}");
+            }
+            for id in tells {
+                assert!(
+                    said_told.contains(id) && !said_left.contains(id),
+                    "{summary}"
+                );
+            }
+
+            let second = ReadCountingStore::new(&inner);
+            assert_eq!(told(&second, &at), Vec::<String>::new(), "{case}");
+            assert!(since_it_began(&second), "{case}: {:?}", second.reads());
+
+            assert_eq!(
+                told(&inner, &other),
+                another_is_told,
+                "{case}: another session"
+            );
+            let later = decision(answering("a-later", "q", "done"));
+            inner
+                .append(STREAM, ExpectedRevision::Any, &[later])
+                .unwrap();
+            assert_eq!(told(&inner, &at), ["a-later"], "{case}");
+            assert_eq!(told(&inner, &at), Vec::<String>::new(), "{case}: told once");
         }
     }
 
@@ -1708,6 +1841,27 @@ mod tests {
         (store.append(STREAM, ExpectedRevision::NoStream, &[ruling("d-1")])).unwrap();
         assert_eq!(told(&store, &at), ["d-1"]);
         assert!(told(&store, &at).is_empty());
+    }
+
+    /// AN ENTRY THE STORE DID NOT WRITE IS AN ERROR THE CALL REPORTS, whether it says what is told or only
+    /// what is left out: one lost in silence would have every later look read the questions again.
+    #[test]
+    fn an_entry_the_store_did_not_write_is_reported() {
+        for since in [ruling("d-1"), decision(answering("a-other", "q", "wait"))] {
+            let case = String::from_utf8_lossy(&since.data).into_owned();
+            let asked = decision(asking_about("q", "specs/other.md"));
+            let inner = run_holding(vec![asked, since]);
+            let hearer = Hearer {
+                spawn: "u/implementer#0",
+                run: "r",
+                at: &working_since(1),
+                spec: "specs/run.md",
+                root: Path::new("/p"),
+                listens: Default::default(),
+            };
+            let told = tell(&SilentAppends { inner: &inner }, &hearer);
+            assert!(matches!(told, Err(Error::Backend(_))), "{case}: {told:?}");
+        }
     }
 
     /// A hold-writer's lost append is an error the caller sees, never a hold it reports recorded.

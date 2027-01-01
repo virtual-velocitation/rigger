@@ -5,7 +5,8 @@
 //! reads of that with `rigger graph`. And for spec 225, criteria 2 and 3: the same hook, `rigger say --read`
 //! and the `rigger_messages` tool give an agent at work each message about a file its piece's criteria
 //! name, and each decision about one that an agent of another piece records. And for spec 314: which of
-//! the operator's decisions on its spec a launch sends its session, so that each is given once.
+//! the operator's decisions on its spec a launch sends its session, so that each is given once. And for
+//! spec 242, criterion 3: an answer a call leaves out is entered for its session apart from what it was told.
 //!
 //! Most tests stand the launches of a session on the progress store themselves; those of a driven run
 //! drive `rigger run`, whose own launch says where its session began.
@@ -39,6 +40,7 @@ use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
 use rigger::run::live::{Meeting, Piece};
 use rigger::run::stamp::Stamp;
 use rigger::spawn::META_SPAWN;
+use rigger_domain::telling::{LEFT_OUT_SUMMARY, TOLD_SUMMARY};
 use serde_json::{json, Value};
 
 const SPEC: &str = "specs/x.md";
@@ -329,6 +331,22 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
             ],
         ),
         (
+            "an answer left out is never told, and holds back no answer about this run's spec",
+            vec![
+                Operator(asking_about("q-other", "specs/y.md")),
+                begins(),
+                Starts(REVIEWER, 0, "r", None),
+                Operator(answering("a-other", "q-other", "wait")),
+                Call(BUILDER, &[]),
+                answer("a-1", "wait"),
+                Call(BUILDER, &["a-1"]),
+                Operator(answering("a-other-2", "q-other", "go on")),
+                Call(BUILDER, &[]),
+                Call(REVIEWER, &["a-1"]),
+                Call(REVIEWER, &[]),
+            ],
+        ),
+        (
             "each session at work is told for itself",
             vec![
                 begins(),
@@ -398,50 +416,89 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
     }
 }
 
-/// WHAT WAS TOLD IS ON THE RUN'S LOG: one decision of the agent's spawn, under an id of its own,
-/// naming the session and each record by id and position, and holding none of the operator's words.
-/// A call told nothing writes nothing.
+/// WHAT A SESSION'S LOOK DEALT WITH IS ON THE RUN'S LOG: one decision of the agent's spawn, under an id of
+/// its own, naming the session and each record by id and position, and holding none of the operator's words:
+/// those it was told, and apart from them, in its data and its summary, each answer the look left out (spec
+/// 242), one about another spec or one replaced. The call after it writes nothing.
 #[test]
-fn what_a_session_was_told_is_one_entry_on_the_runs_log() {
-    let project = a_run();
-    let root = project.path();
-    builder_starts(root);
-    operator(root, answering("a-1", "q", "wait"));
-    operator(root, governing("d-1", SPEC));
-    let before = read_run_events(root);
-    let at = |id: &str| recorded(&before, id).position;
-    let (answer, ruling) = (at("a-1"), at("d-1"));
-    call(root, BUILDER, "both due");
-    call(root, BUILDER, "nothing due");
-
-    let after = read_run_events(root);
-    let [entry] = &after[before.len()..] else {
-        panic!("one entry past {}: {after:?}", before.len());
-    };
-    assert_eq!(
+fn what_a_session_was_told_and_what_its_look_left_out_are_one_entry_on_the_runs_log() {
+    let answer = |id, question| answering(id, question, "wait");
+    let other = || answer("a-other", "q-other");
+    // (what the operator records once the session is at work, what it is told, what the look leaves out)
+    type Ids = &'static [&'static str];
+    let rows: [(Vec<Value>, Ids, Ids); 4] = [
         (
-            entry.type_.as_str(),
-            entry.meta.get(META_SPAWN).map(String::as_str),
-            entry.decode::<Value>().unwrap(),
+            vec![answer("a-1", "q"), governing("d-1", SPEC)],
+            &["a-1", "d-1"],
+            &[],
+        ),
+        (vec![other()], &[], &["a-other"]),
+        (
+            vec![answer("a-1", "q"), answer("a-2", "q")],
+            &["a-2"],
+            &["a-1"],
         ),
         (
-            TYPE_DECISION_MADE,
-            Some(BUILDER),
-            json!({
-                "id": format!("told-s-{ruling}"),
-                "summary": format!(
-                    "Told session s of {BUILDER}, at work: a-1 (position {answer}), d-1 (position \
-                     {ruling})"
-                ),
-                "told": {
-                    "session": "s",
-                    "records": [
-                        {"id": "a-1", "position": answer}, {"id": "d-1", "position": ruling},
-                    ],
-                },
-            }),
-        )
-    );
+            vec![answer("a-1", "q"), answer("a-2", "q"), other()],
+            &["a-2"],
+            &["a-1", "a-other"],
+        ),
+    ];
+    for (recorded_since, told, left_out) in rows {
+        let case = format!("{told:?} told, {left_out:?} left out");
+        let project = a_run();
+        let root = project.path();
+        operator(root, asking_about("q-other", "specs/y.md"));
+        builder_starts(root);
+        for data in recorded_since {
+            operator(root, data);
+        }
+        let before = read_run_events(root);
+        call(root, BUILDER, &case);
+        call(root, BUILDER, &case);
+
+        let after = read_run_events(root);
+        let [entry] = &after[before.len()..] else {
+            panic!("{case}: one entry past {}: {after:?}", before.len());
+        };
+        let at = |id: &str| recorded(&before, id).position;
+        let held = |ids: Ids| -> Vec<Value> {
+            let record = |id: &&str| json!({"id": id, "position": at(id)});
+            ids.iter().map(record).collect()
+        };
+        let said = |lead: &str, ids: Ids| {
+            let named: Vec<String> = (ids.iter())
+                .map(|id| format!("{id} (position {})", at(id)))
+                .collect();
+            let named = named.join(", ");
+            (!ids.is_empty()).then(|| format!("{lead} session s of {BUILDER}, at work: {named}"))
+        };
+        let summary: Vec<String> = [said(TOLD_SUMMARY, told), said(LEFT_OUT_SUMMARY, left_out)]
+            .into_iter()
+            .flatten()
+            .collect();
+        let id = match told.last() {
+            Some(last) => format!("told-s-{}", at(last)),
+            None => format!("left-out-s-{}", at(left_out.last().unwrap())),
+        };
+        let mut holds = json!({"session": "s", "records": held(told)});
+        if !left_out.is_empty() {
+            holds["left_out"] = json!(held(left_out));
+        }
+        assert_eq!(
+            (
+                entry.type_.as_str(),
+                entry.meta.get(META_SPAWN).map(String::as_str),
+                entry.decode::<Value>().unwrap(),
+            ),
+            (
+                TYPE_DECISION_MADE,
+                Some(BUILDER),
+                json!({"id": id, "summary": summary.join(". "), "told": holds}),
+            ),
+            "{case}"
+        );
+    }
 }
 
 /// A PERSON CAN SEE THAT AN ANSWER ARRIVED: GIVEN two sessions at work, one told a ruling and one
@@ -565,18 +622,25 @@ fn builders_of_one_name_in_two_live_runs_are_each_told_what_is_about_their_own_r
 }
 
 /// THE RECORD OF A TELLING IS NO RULING: `rigger peers` and `rigger prime` print the same before a
-/// session is told and after.
+/// session's look and after, whether it was told a ruling or only left an answer out (spec 242).
 #[test]
-fn what_a_session_was_told_is_not_listed_among_the_decisions() {
-    let project = a_run();
-    let root = project.path();
-    builder_starts(root);
-    operator(root, governing("d-1", SPEC));
-    let listed = || [["peers"], ["prime"]].map(|verb| run_rigger_ok(root, &verb));
-    let before = listed();
-    call(root, BUILDER, "told");
-    assert_eq!(read_run_events(root).len(), 4, "the telling is on the log");
-    assert_eq!(listed(), before);
+fn what_a_session_was_told_or_had_left_out_is_not_listed_among_the_decisions() {
+    for (case, data) in [
+        ("told", governing("d-1", SPEC)),
+        ("left out", answering("a-other", "q-other", "wait")),
+    ] {
+        let project = a_run();
+        let root = project.path();
+        operator(root, asking_about("q-other", "specs/y.md"));
+        builder_starts(root);
+        operator(root, data);
+        let listed = || [["peers"], ["prime"]].map(|verb| run_rigger_ok(root, &verb));
+        let before = listed();
+        call(root, BUILDER, case);
+        let entries = read_run_events(root).len();
+        assert_eq!(entries, 5, "{case}: the entry is on the log");
+        assert_eq!(listed(), before, "{case}");
+    }
 }
 
 /// CALLS MADE AT ONCE TELL A RECORD ONCE: of the hooks of several calls, one adds the words.
