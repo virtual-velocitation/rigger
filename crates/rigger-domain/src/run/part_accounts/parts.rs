@@ -21,7 +21,7 @@ use super::{is_a_main_line, lines_of, Accounts, MainLine, OnLine, Place, Run, Sa
 use super::{Touched, Writer};
 use crate::code_facts::Half;
 use crate::code_view::{Cluster, CodeView, Head};
-use crate::contextgraph::query::{entity_id, referenced_id, split_id};
+use crate::contextgraph::query::{entity_id, referenced_id, sans_anchor, split_id};
 use crate::eventstore::{Error, Event, EventStore};
 use crate::prompt_surface::{
     fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_IN_SEVERAL, ACCOUNT_REFUSED_PART,
@@ -206,8 +206,7 @@ impl<'v> Parts<'v> {
     /// The file the node `id` is, or is in, of those the tree holds.
     fn file_of(&self, id: &str) -> Option<&'v str> {
         let whole = referenced_id(split_id(id).0);
-        let before = whole.split_once('#').map_or(whole, |(file, _)| file);
-        let named = [whole, before].into_iter();
+        let named = [whole, sans_anchor(whole)].into_iter();
         { named }.find_map(|file| self.files.get(file).copied())
     }
 

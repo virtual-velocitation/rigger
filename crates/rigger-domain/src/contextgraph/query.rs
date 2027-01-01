@@ -158,14 +158,13 @@ pub fn member_file(node: &Node) -> Option<&str> {
 /// anchor or an artifact.
 ///
 /// An id is reduced to a file path by taking [`split_id`]'s file half, then stripping a rationale /
-/// doc-section `#...` suffix (a plain path id survives both untouched). The reduced path names a file
+/// doc-section `#...` suffix ([`sans_anchor`]; a plain path id survives both untouched). The reduced path names a file
 /// iff its LAST segment carries an extension: a `.` with a non-empty stem AND a non-empty suffix - so
 /// a dotfile like `.gitignore` (whose only `.` is leading) is NOT a file, and an extensionless
 /// path like `docs/README` never is either. A file path contains neither `::` nor `#`, so the
 /// cuts leave a plain path untouched. Pure and total.
 pub fn file_of(id: &str) -> Option<&str> {
-    let (file, _) = split_id(id);
-    let file = file.split_once('#').map_or(file, |(f, _)| f);
+    let file = sans_anchor(split_id(id).0);
     let last_segment = file.rsplit_once('/').map_or(file, |(_, seg)| seg);
     let names_a_file = last_segment
         .rsplit_once('.')
@@ -280,6 +279,12 @@ pub fn split_id(id: &str) -> (&str, Option<&str>) {
         Some((file, rest)) => (file, Some(rest)),
         None => (id, None),
     }
+}
+
+/// `file`, the file half of an id ([`split_id`]) or a path a document mentions, without the `#` and what
+/// follows it: a section of a document, or a line of a file.
+pub fn sans_anchor(file: &str) -> &str {
+    file.split_once('#').map_or(file, |(file, _)| file)
 }
 
 /// The leaf an id alone names (spec 119): [`split_id`]'s rest half less exactly one leading

@@ -35,7 +35,7 @@
 
 use std::collections::BTreeSet;
 
-use rigger_domain::contextgraph::query::sans_line_span;
+use rigger_domain::contextgraph::query::{sans_anchor, sans_line_span};
 use rigger_domain::spec::{code_spans, fenced_code_lines};
 
 use crate::grounder::design::model::{ConceptKind, DesignConcept, DesignLink, LinkRel};
@@ -381,12 +381,7 @@ fn is_repo_path(target: &str) -> bool {
     s.contains('/') || s.contains('.')
 }
 
-/// `s` (a path mention) without its `#anchor`: the path the mention names.
-fn sans_anchor(s: &str) -> &str {
-    s.split_once('#').map_or(s, |(path, _)| path)
-}
-
-/// The path a mention `s` names: `s` without its `#anchor` and without one trailing `:line` or
+/// The path a mention `s` names: `s` without its `#anchor` ([`sans_anchor`]) and without one trailing `:line` or
 /// `:line-line` suffix ([`sans_line_span`]). A suffix of any other shape is part of the path as
 /// written.
 fn named_path(s: &str) -> &str {
