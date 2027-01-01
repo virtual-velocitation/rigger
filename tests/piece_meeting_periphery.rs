@@ -80,8 +80,9 @@ struct Play<'a> {
     first_verdict: Option<&'a str>,
     /// Whether `arch` claims as it is first seated that a question holds the piece.
     claims: bool,
-    /// The type of event the log refuses, whose first holds the run and ends its driver: the log then takes
-    /// them, an operator releases the run, and a second driver goes on from the record.
+    /// The type of event the log refuses, or the replay key of one, whose first holds the run and ends its
+    /// driver: the log then takes them, an operator releases the run, and a second driver goes on from the
+    /// record.
     refused: Option<&'a str>,
     /// Whether an outage is on record by then, so that the second driver has the piece at its next rerun.
     outage: bool,
@@ -167,10 +168,11 @@ stages:
     let (fake, path) = install_fake_claude(&arms);
     let scratch = tempfile::tempdir().unwrap();
     let envs = common::cli::fake_claude_env(&path, scratch.path());
-    if let Some(type_) = refused {
+    if let Some(refused) = refused {
         let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
         log.execute_batch(&format!(
-            "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.type = '{type_}'
+            "CREATE TRIGGER refuse BEFORE INSERT ON events
+             WHEN NEW.type = '{refused}' OR instr(NEW.meta, '\"{refused}\"')
              BEGIN SELECT RAISE(ABORT, 'the log refuses it'); END;"
         ))
         .unwrap();
@@ -479,33 +481,45 @@ fn the_builder_is_given_every_point_at_once_and_each_reviewer_the_others_with_it
 /// open session and with what the gate said, until a change turns it green, uncharged, or its eight asks
 /// are spent, which fails the attempt on that gate with no decider called. Every reviewer, one that had
 /// nothing to add too, is then given the change at the commit that is approved and lands, and what a
-/// reviewer left in the tree, before the builder worked there and after, does not land.
+/// reviewer left in the tree, before the builder worked there and after, does not land. So it is where the
+/// log refused the mark that starts the gates on the change, or the one that says they are green on it, and
+/// a second driver goes on from the record: the change is not put back, nor is a gate run on it twice.
 #[test]
 fn what_the_builder_changes_is_gated_then_given_to_every_reviewer_and_lands() {
     let left = |turn, holds| (BUILDER, turn, "change.rs", holds);
     let probe = |seat, turn| (seat, turn, "probe.rs", "a probe\n");
     let (early, late) = (probe("lens:sdet", 0), probe("adversary", 1));
     // (what the turns leave, whether `mended` is green after each turn of the builder's that changed the
-    // tree, the turns the builder takes)
+    // tree, the turns the builder takes, the mark the log refuses at first)
+    let green = || vec![early, left(0, MENDED), late];
     let rows = [
-        (vec![early, left(0, MENDED), late], vec![true], 1),
+        (green(), vec![true], 1, None),
+        (green(), vec![true], 1, Some("solo/checks-start#0~turn1")),
+        (
+            green(),
+            vec![true],
+            1,
+            Some("solo/review-round-start#0~turn1"),
+        ),
         (
             vec![early, left(0, BROKEN), left(1, MENDED), late],
             vec![false, true],
             2,
+            None,
         ),
-        (vec![early, left(0, BROKEN)], vec![false], 8),
+        (vec![early, left(0, BROKEN)], vec![false], 8, None),
     ];
-    for (leaves, gated, answers) in rows {
+    for (leaves, gated, answers, refused) in rows {
         let met = meet(Play {
             max_retries: 1,
             says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
             verdict: APPROVES,
             leaves: &leaves,
+            refused,
             ..Play::default()
         });
         let is_mended = gated.last() == Some(&true);
-        let output = format!("{leaves:?}: {}", met.output);
+        let output = format!("{leaves:?}, refused: {refused:?}: {}", met.output);
         let charged = match is_mended {
             true => vec![],
             false => vec!["gate:mended".to_string()],
@@ -568,6 +582,42 @@ fn what_the_builder_changes_is_gated_then_given_to_every_reviewer_and_lands() {
                 assert!(given.contains(told), "{seat}: {told} is not in {given}");
             }
             assert!(!given.contains("BROKEN"), "{seat} was given {given}");
+        }
+    }
+}
+
+/// GIVEN a decider that rejects a piece whose reviewer kept its point through all eight asks, WHEN the run is
+/// driven, THEN each reviewer of the next meeting is given what the piece changed since it was last asked:
+/// what the builder left in its eighth answer, after which no reviewer was asked, and not what it left in
+/// its first, which they have read.
+#[test]
+fn the_next_meeting_gives_every_reviewer_the_change_none_was_asked_on() {
+    let points = [&[POINT; 8][..], &[NOTHING]].concat();
+    // (the answer that leaves the change, counted from 0, whether a reviewer was asked after it)
+    for (answer, is_read) in [(0, true), (7, false)] {
+        let met = meet(Play {
+            max_retries: 2,
+            says: &[("lens:arch", &points), (BUILDER, &[ANSWER])],
+            verdict: REJECT_FEATURE,
+            leaves: &[(BUILDER, answer, "change.rs", MENDED)],
+            ..Play::default()
+        });
+        let output = format!("left by answer {answer}: {}", met.output);
+        let charged = vec![CAUSE_REJECT.to_string()];
+        assert_eq!((met.landed(), met.charged()), (true, charged), "{output}");
+        let change = Some(MENDED.trim().to_string());
+        assert_eq!(met.holds(NO_SPEC_ITEM, "change.rs"), change, "{output}");
+        for seat in REVIEWERS {
+            let given = critique_stub_given(met.seats.path(), seat, 8);
+            // (a line a commit of the piece adds, whether the seat is given it)
+            for (line, is_given) in [
+                ("+it ends at seven", !is_read),
+                ("+// built by solo/implementer#1", true),
+                ("+// built by solo/implementer#0", false),
+            ] {
+                let name = format!("left by answer {answer}, {seat}: {line}");
+                assert_eq!(given.contains(line), is_given, "{name} in {given}");
+            }
         }
     }
 }
