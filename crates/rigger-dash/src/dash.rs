@@ -1963,12 +1963,15 @@ pub struct StatedView {
     pub place: Position,
     pub id: String,
     pub at: String,
-    pub from: &'static str,
+    pub from: serde_json::Value,
     pub by: Option<String>,
     pub agent: Option<serde_json::Value>,
     #[serde(flatten)]
     pub stated: Stated,
 }
+
+/// Who a [`StatedView`] is from where no agent asked or answered.
+const TERMINAL: &str = "terminal";
 
 /// What a [`StatedView`] asks or answers.
 #[derive(Debug, Serialize)]
@@ -2012,10 +2015,14 @@ impl From<messages::Row<'_>> for RowView {
                 is_agents,
             } => RowView::Stated(Box::new(StatedView {
                 place,
-                from: if is_agents { "agent" } else { "terminal" },
-                agent: is_agents.then(
-                    || serde_json::json!({"run": asked.run, "role": by, "piece": asked.piece}),
-                ),
+                from: match is_agents {
+                    true => serde_json::json!(messages::Sender::Agent),
+                    false => TERMINAL.into(),
+                },
+                agent: is_agents.then(|| {
+                    let [run, role, piece] = [&asked.run, &by, &asked.piece].map(Option::as_deref);
+                    messages::agent_view(run, role, piece)
+                }),
                 by,
                 at: utc(asked.at),
                 stated: Stated::Question {
@@ -2033,7 +2040,7 @@ impl From<messages::Row<'_>> for RowView {
                 by,
             } => RowView::Stated(Box::new(StatedView {
                 place,
-                from: "terminal",
+                from: TERMINAL.into(),
                 agent: None,
                 by,
                 at: utc(answer.at),

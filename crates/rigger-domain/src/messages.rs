@@ -665,7 +665,7 @@ pub fn view(message: &Message) -> Value {
     let (clone, host) = &message.clone;
     let agent = message.agent.as_ref().map(|agent| {
         let Agent { run, spawn, piece } = agent;
-        json!({"run": run, "role": spawn_role(spawn), "piece": piece})
+        agent_view(Some(run), Some(spawn_role(spawn)), piece.as_deref())
     });
     json!({
         "id": message.id,
@@ -681,6 +681,12 @@ pub fn view(message: &Message) -> Value {
         "typed": message.act.passes().map(|passed| utc(passed.at)),
         "text": message.text,
     })
+}
+
+/// An agent of the run `run` as a program reads it, by its role and the piece it works on, each null where
+/// that is not recorded or there is none.
+pub fn agent_view(run: Option<&str>, role: Option<&str>, piece: Option<&str>) -> Value {
+    json!({"run": run, "role": role, "piece": piece})
 }
 
 /// Whether `event`, a decision, is of what a [`Conversation`] reads: a message, one that may close an ask or

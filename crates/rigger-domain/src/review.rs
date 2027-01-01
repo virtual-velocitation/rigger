@@ -24,7 +24,7 @@ use crate::eventstore::{
 use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger;
-use crate::messages::{self, Message, Standing};
+use crate::messages::{self, Message, Sender, Standing};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN,
@@ -1230,7 +1230,7 @@ fn seat_of(id: &str) -> Option<&str> {
 
 /// Whether `message` is an orchestrator's own words, and none of an agent's, rigger's or the owner's.
 fn is_own_words(message: &Message) -> bool {
-    message.is_an_orchestrators() && !message.is_the_owners()
+    message.sender() == Sender::Orchestrator
 }
 
 /// Whether `message` is one the room shows of the meeting on `spec` when it was sent in mid meeting: an
