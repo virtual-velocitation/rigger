@@ -855,7 +855,7 @@ Its tab stands after the Conference room's.
    docs         orchestrator    tag:dash   14:02
                 May I take dash.rs for the next hour?
                 Asks. Answered by message-41c...
-   implementer  agent of run 0f85a1f5, on piece u90c2   file:src/cli/dashboard.rs   14:03
+   implementer  agent of run 0f85a1f5, working on u90c2   file:src/cli/dashboard.rs   14:03
                 The provider there has a new name.
  > 3 messages of rigger's own
    engine       orchestrator    14:05
@@ -890,8 +890,8 @@ said below. Opened at an older message's address it appends nothing and leaves t
 of the newer follows the record; once the reader has gone on to the newest it is live as above. An ask it shows
 changes its row when it is closed, also where no message was recorded. Rigger's own join the row of those before
 them, which stays open or closed as it stood, and one that stood alone in sight stays in sight. A read that
-fails leaves what is shown and says since when and why, and the next that succeeds shows all that was recorded
-meanwhile.
+fails leaves what is shown and says since when and why, below the last message and not over it for a reader who
+is there, and the next that succeeds shows all that was recorded meanwhile.
 
 With the slider back at a moment the view shows what was recorded by then and nothing later, each ask as it
 stood: the newest page of then where it showed the newest, and otherwise the page of its address. What lands

@@ -914,13 +914,17 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       },
       // What a view that is read again by itself owes the reader of its list: each row that reads as it did
       // stands (arrange, below), one at the last is kept there and one further up told of more (atTheLast,
-      // below), and a read that fails says since when and why (unreadText, below).
+      // below), and a read that fails says since when and why (reads, below).
       arrange: arrange,
       atTheLast: atTheLast,
-      unreadText: unreadText,
-      // What a question of the record asks, and what an answer to one says (questionWords and answerWords, below).
+      reads: reads,
+      // What a question of the record asks, what an answer to one says, and who a record names (questionWords,
+      // answerWords and byText, below).
       questionWords: questionWords,
       answerWords: answerWords,
+      byText: byText,
+      // What an address selects in the Conference room for a message of a meeting (messageAt, below).
+      messageAt: messageAt,
       // A list as a table, and one cell of one (table and cell, below).
       table: table,
       cell: cell,
@@ -1032,20 +1036,24 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // THE READER OF A LIST THAT GROWS AT ITS END: `list`, which `place` scrolls, and the button `more`, which
   // says that there is more below, goes to the last on a click, and is hidden once that is reached. `isThere`
-  // says whether the end of the last is in sight, and `go` brings it there. The last moves with nobody
+  // says whether the end of the last is in sight, and `go` brings it there, above `foot`, which stays at the
+  // end of `place` and stands over what is there. The last moves with nobody
   // scrolling where `place` is made smaller, as by the status line once it has words, and where the page's
   // fonts come after the first rows that use them: a reader who was there is then brought there again. So a
   // view that draws the list, or moves its reader, otherwise than by `go` calls `settle` after it, which takes
   // where the reader is from the list as it then stands.
-  function atTheLast(place, list, more) {
+  function atTheLast(place, list, more, foot) {
     var stays = false; // whether the reader is at the last, whatever moved that since with nobody scrolling
     var top = 0; // how far down the reader was when that was last told
     function isThere() {
       var last = list.lastElementChild;
-      return !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
+      return !place.hidden && !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
     }
     function go() {
-      list.lastElementChild.scrollIntoView({ block: "end" });
+      var last = list.lastElementChild;
+      last.scrollIntoView({ block: "end" });
+      var covered = last.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+      if (covered > 0) place.scrollTop += covered;
       stays = true;
       top = place.scrollTop;
     }
@@ -1072,11 +1080,43 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return { isThere: isThere, go: go, settle: settle };
   }
 
-  // That `what` could not be read since the moment `since`, in seconds, and why: `err`. Where `isRead`, what
-  // is shown stands from a read before.
-  function unreadText(what, since, err, isRead) {
-    return what + " could not be read since " + whenText(since) + ": " + err.message + "." +
-      (isRead ? " What is shown was read before." : "");
+  // THE READS OF `what` by a view that asks again and again, whose reader `last` follows (atTheLast). One that
+  // `failed` is said in the element `failedId`, with why and since the first that failed after the last
+  // `answered`, which says nothing there. Before any answer was `drawn`, the words in `noneId` go for it.
+  function reads(what, noneId, failedId, last) {
+    var hasRead = false; // whether an answer was ever drawn
+    var failing = null; // when the first of the reads that failed since the last answer did, in seconds
+    return {
+      failed: function (err) {
+        var isLed = failing === null && last.isThere();
+        failing = failing || Date.now() / 1000;
+        if (!hasRead) sayAt(noneId, "");
+        sayAt(
+          failedId,
+          what + " could not be read since " + whenText(failing) + ": " + err.message + "." +
+            (hasRead ? " What is shown was read before." : "")
+        );
+        if (isLed) last.go(); // from under those words
+      },
+      answered: function () {
+        failing = null;
+        sayAt(failedId, "");
+      },
+      drawn: function () {
+        hasRead = true;
+      },
+    };
+  }
+
+  // What an address selects in the Conference room for the message at the place `at` of the meeting on `spec`,
+  // whose path comes last, since it holds slashes.
+  function messageAt(at, spec) {
+    return ["message", String(at)].concat(spec.split("/"));
+  }
+
+  // Who a record names, `by` being null where it names nobody.
+  function byText(by) {
+    return by || "not recorded who";
   }
 
   // The words of `question`, each part on its own: what it asks, the words it is about, each choice with what
@@ -1920,7 +1960,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       var tag = (document.activeElement && document.activeElement.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === " " || e.code === "Space") {
-        if (tag === "BUTTON") return; // the browser presses the focused button with it
+        if (tag === "BUTTON" || tag === "SUMMARY") return; // the browser presses what is focused with it
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowLeft") {

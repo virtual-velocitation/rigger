@@ -50,7 +50,8 @@ view("messages", function (page) {
   var place = document.getElementById("messages"); // what a reader scrolls
   var list = document.getElementById("messagesList");
   var more = document.getElementById("messagesMore");
-  var last = page.atTheLast(place, list, more);
+  var last = page.atTheLast(place, list, more, document.getElementById("messagesFoot"));
+  var reads = page.reads("The messages", "messagesNone", "messagesFailed", last);
   var links = page.links();
 
   // What is shown: its `rows`, the oldest first, how many messages are `older` than they and how many `newer`,
@@ -69,8 +70,6 @@ view("messages", function (page) {
   var follows = false; // whether what is recorded joins the rows by itself: the newest were drawn live
   var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
   var isNotYet = false; // whether the message the address names was not recorded by the slider's moment
-  var hasRead = false; // whether an answer was ever drawn
-  var failing = null; // when the first of the reads that failed since the last answer did, in seconds
 
   var messages = page.asker(
     function () {
@@ -80,11 +79,7 @@ view("messages", function (page) {
       return MESSAGES + (asks && "?" + asks);
     },
     draw,
-    function (err) {
-      failing = failing || Date.now() / 1000;
-      if (!hasRead) page.sayAt("messagesNone", "");
-      page.sayAt("messagesFailed", page.unreadText("The messages", failing, err, hasRead));
-    },
+    reads.failed,
     page.askAgainMs
   );
 
@@ -125,8 +120,7 @@ view("messages", function (page) {
 
   function draw(answer) {
     if (place.hidden) return; // it is asked for again once the view is opened
-    failing = null;
-    page.sayAt("messagesFailed", "");
+    reads.answered();
     // The slider moved while this was awaited, and what it shows then is asked for next. Until that comes, a
     // whole page of a moment it has passed is drawn.
     var now = page.moment();
@@ -143,7 +137,7 @@ view("messages", function (page) {
       wanted = "opens";
       return messages.askAfter();
     }
-    hasRead = true;
+    reads.drawn();
     isPast = isOfNow && now !== null;
     if (isOfNow) wanted = "";
     var before = shown.rows;
@@ -337,7 +331,7 @@ view("messages", function (page) {
     return line(
       words,
       places.map(function (one) {
-        return links.lead(textEl("a", "mono", one[0]), ["message", String(one[1]), one[0]], "room");
+        return links.lead(textEl("a", "mono", one[0]), page.messageAt(one[1], one[0]), "room");
       })
     );
   }
@@ -350,7 +344,7 @@ view("messages", function (page) {
   }
 
   function whoText(row) {
-    if (row.question || row.answer) return row.by || "not recorded who";
+    if (row.question || row.answer) return page.byText(row.by);
     if (row.from === "agent") return row.agent.role;
     return row.from === "owner" ? "the owner" : row.orchestrator;
   }
@@ -363,9 +357,10 @@ view("messages", function (page) {
   function kindText(row) {
     switch (row.from) {
       case "agent":
-        var piece = row.agent.piece === null ? "no piece" : "piece " + row.agent.piece;
+        // A question's is the unit its agent was started for, which for one that plans is no piece.
+        var on = row.agent.piece === null ? "no piece" : row.agent.piece;
         var run = row.agent.run === null ? "a run not recorded" : "run " + row.agent.run;
-        return "agent of " + run + ", on " + piece;
+        return "agent of " + run + ", working on " + on;
       case "terminal":
         return "at a terminal";
       case "rigger":

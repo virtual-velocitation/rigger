@@ -78,7 +78,13 @@ view("room", function (page) {
   var textEl = page.textEl;
   var place = document.getElementById("room"); // what a reader scrolls
   var more = document.getElementById("roomMore");
-  var last = page.atTheLast(place, document.getElementById("roomTranscript"), more);
+  var last = page.atTheLast(
+    place,
+    document.getElementById("roomTranscript"),
+    more,
+    document.getElementById("roomFoot")
+  );
+  var reads = page.reads("The meetings", "roomNone", "roomFailed", last);
 
   // What the address names: the `spec`, "" where it names none, the place `at` of a message of its
   // meeting, null where it names none, and whether it `strays`, naming something that is neither.
@@ -103,7 +109,7 @@ view("room", function (page) {
     a.addEventListener("click", function () {
       bringIntoView(messages.get(String(at)));
     });
-    return links.lead(a, ["message", String(at)].concat(spec.split("/")));
+    return links.lead(a, page.messageAt(at, spec));
   }
 
   function bringIntoView(message) {
@@ -112,10 +118,8 @@ view("room", function (page) {
   }
 
   var askedAt = null; // the moment last asked for
-  var hasRead = false; // whether an answer was ever drawn
   var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
   var arriving = false; // whether the address was opened since an answer was last drawn
-  var failing = null; // when the first of the reads that failed since the last answer did, in seconds
   var upTo = { spec: null, at: 0 }; // the meeting drawn, and the place of the last of it
 
   var room = page.asker(
@@ -128,11 +132,7 @@ view("room", function (page) {
       return ROOM + (asks && "?" + asks);
     },
     draw,
-    function (err) {
-      failing = failing || Date.now() / 1000;
-      if (!hasRead) page.sayAt("roomNone", "");
-      page.sayAt("roomFailed", page.unreadText("The meetings", failing, err, hasRead));
-    },
+    reads.failed,
     page.askAgainMs
   );
 
@@ -172,12 +172,11 @@ view("room", function (page) {
 
   function draw(answer) {
     if (place.hidden) return; // it is asked for again once the room is shown
-    failing = null;
-    page.sayAt("roomFailed", "");
+    reads.answered();
     // The slider went back while this was awaited, and what it shows then is asked for next.
     var now = page.moment();
     if (now !== null && (askedAt === null || askedAt > now)) return;
-    hasRead = true;
+    reads.drawn();
     isPast = now !== null && askedAt === now;
     if (!answer.meetings.length) {
       return sayAlone(
@@ -264,7 +263,7 @@ view("room", function (page) {
     var link = li.appendChild(leadToMessage(links, textEl("a", "", ""), entry.at, spec));
     link.appendChild(textEl("span", "kind", kindText(entry)));
     link.appendChild(textEl("span", "summary", words(entry)[0] || ""));
-    li.appendChild(textEl("div", "hint", whoText(entry) + ", " + page.whenText(entry.when)));
+    li.appendChild(textEl("div", "hint", page.byText(entry.by) + ", " + page.whenText(entry.when)));
     return li;
   }
 
@@ -284,7 +283,7 @@ view("room", function (page) {
       head.appendChild(textEl("span", "hint", when));
       return li;
     }
-    head.appendChild(textEl("b", "", whoText(entry)));
+    head.appendChild(textEl("b", "", page.byText(entry.by)));
     head.appendChild(textEl("span", "kind", kindText(entry)));
     head.appendChild(leadToMessage(links, textEl("a", "hint", when), entry.at, spec));
     notes(entry).forEach(function (note) {
@@ -306,10 +305,6 @@ view("room", function (page) {
       said.appendChild(leadToMessage(links, textEl("a", "", word.seat), word.at, spec));
     });
     return said;
-  }
-
-  function whoText(entry) {
-    return entry.by || "not recorded who";
   }
 
   function markText(entry) {
