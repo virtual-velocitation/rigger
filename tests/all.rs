@@ -186,6 +186,7 @@ mod kurrentdb_always_available;
 mod kurrentdb_contract_test_surface;
 mod land_refused_names_its_paths_periphery;
 mod leaf_keys_resolution_periphery;
+mod matters_periphery;
 mod max_parallel_units_wave_width_periphery;
 mod messages_between_clones_periphery;
 mod metadata_card_periphery;
