@@ -4,8 +4,18 @@
 
 use serde::Serialize;
 
-use super::theater::DeclaredStage;
+use super::theater::{has_none_to_come, placed, DeclaredStage, Piece};
+use super::RunRead;
+use crate::blocker::{self, Kind};
 use crate::eventstore::Event;
+use crate::ledger::{
+    Status, STATUS_ANSWERED, TYPE_SPEC_DEFECT, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STATUS,
+};
+use crate::progress;
+use crate::questions::Waiting;
+use crate::run::accounts;
+use crate::spawn::{self, ReviewKind, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED};
 
 /// What [`next`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -93,11 +103,283 @@ pub struct Tally {
 /// What is next in the current run of `read`, in the stages `declared`, both as
 /// [`theater`](super::theater::theater) takes them.
 pub fn next(
-    _read: &[Event],
-    _configured_max_retries: u32,
-    _declared: Vec<DeclaredStage>,
+    read: &[Event],
+    configured_max_retries: u32,
+    declared: Vec<DeclaredStage>,
 ) -> Result<Next, serde_json::Error> {
-    Ok(Next::default())
+    of(&RunRead::current(read, configured_max_retries)?, declared)
+}
+
+/// What is next in the run `read`, in the stages `declared`, as [`next`] answers it.
+pub(super) fn of(read: &RunRead, declared: Vec<DeclaredStage>) -> Result<Next, serde_json::Error> {
+    let states = states_of(read);
+    if states.contains(&State::Done) || states.contains(&State::SpecDefect) {
+        return Ok(Next {
+            states,
+            ..Next::default()
+        });
+    }
+    let theater = placed(read, declared);
+    let fans_out = theater.stages.iter().find(|drawn| drawn.stage.fans_out);
+    let fans_out = fans_out.map(|drawn| drawn.stage.name.as_str());
+    // Each unit with its place in the run, in the Theater's order.
+    let staged = theater.stages.iter().flat_map(|drawn| {
+        let needs_the_pieces = (drawn.stage.needs.iter()).any(|need| Some(&**need) == fans_out);
+        let place = match (drawn.stage.fans_out, needs_the_pieces) {
+            (true, _) => Place::Piece,
+            (false, true) => Place::Closing,
+            (false, false) => Place::Stage,
+        };
+        drawn.pieces.iter().map(move |unit| (place, unit))
+    });
+    let unplaced = theater.unplaced.iter().map(|unit| (Place::Piece, unit));
+    let units: Vec<(Place, &Piece)> = (staged.chain(unplaced))
+        .map(|(place, unit)| match read.run.planning.contains(&unit.id) {
+            true => (Place::Planning, unit),
+            false => (place, unit),
+        })
+        .collect();
+
+    let walk = Walk::of(read, &units)?;
+    let of_units = units
+        .iter()
+        .filter_map(|(place, unit)| walk.entry_of(*place, unit));
+    let entries: Vec<Entry> = of_units.chain(walk.entry_of_the_run()).collect();
+    let at_work = |entry: &Entry| matches!(entry, Entry::JudgeRules { .. } | Entry::AtWork { .. });
+    let starts = |entry: &Entry| {
+        !matches!(
+            entry,
+            Entry::Waits { .. } | Entry::OnceEveryPieceLands { .. }
+        )
+    };
+    let at_hand = (entries.iter().position(at_work)).or_else(|| entries.iter().position(starts));
+    let standing = match states.is_empty() && entries.is_empty() {
+        true => blocker::lines(&read.blockers),
+        false => Vec::new(),
+    };
+    Ok(Next {
+        states,
+        entries,
+        at_hand,
+        standing,
+    })
+}
+
+/// What holds of the run `read` as a whole. It is stopped on a spec defect until an agent is asked for
+/// again, as one is once its workflow was amended: the run's own flag stands for good.
+fn states_of(read: &RunRead) -> Vec<State> {
+    let RunRead { events, run, .. } = read;
+    let since_the_defect = events
+        .rsplit(|event| event.type_ == TYPE_SPEC_DEFECT)
+        .next();
+    let goes_on = !spawn::recorded_lenient(since_the_defect.unwrap_or_default()).is_empty();
+    let stopped = run.spec_defect && !goes_on;
+    if run.done() && !stopped {
+        return vec![State::Done];
+    }
+    let held = run.hold.as_ref().map(|hold| State::Held {
+        by: hold.latest.by.clone(),
+    });
+    held.into_iter()
+        .chain(stopped.then_some(State::SpecDefect))
+        .collect()
+}
+
+/// The place a unit has in its run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The run plans in it, whichever stage names it.
+    Planning,
+    /// A piece of the work.
+    Piece,
+    /// The closing stage's own, which needs the stage the pieces are in.
+    Closing,
+    /// Any other stage's own.
+    Stage,
+}
+
+/// What the entries of a run are told from.
+struct Walk<'a> {
+    read: &'a RunRead<'a>,
+    /// The requests at work, in the order they were made.
+    at_work: Vec<WaveItem>,
+    /// The units paused for a person's review.
+    paused: Vec<&'a str>,
+    /// How many pieces landed, none while the plan is being made or holds none.
+    pieces: Option<Tally>,
+}
+
+impl<'a> Walk<'a> {
+    /// The walk over `units`, those of the run `read`.
+    fn of(read: &'a RunRead<'a>, units: &[(Place, &Piece)]) -> Result<Self, serde_json::Error> {
+        let RunRead { events, run, .. } = read;
+        let mut at_work = progress::requests_at_work(events, run)?;
+        let asked_at = |agent: &WaveItem| {
+            let asks = |event: &Event| {
+                event.type_ == TYPE_SPAWN_REQUESTED
+                    && SpawnRequest::from_event(event).is_ok_and(|request| request.id == agent.id)
+            };
+            events.iter().rposition(asks)
+        };
+        at_work.sort_by_cached_key(asked_at);
+        let is_planned = run.planning.iter().all(|unit| run.landed(unit));
+        let pieces = units.iter().filter(|(place, _)| *place == Place::Piece);
+        let landed = pieces
+            .clone()
+            .filter(|(_, unit)| run.landed(&unit.id))
+            .count();
+        let planned = pieces.count();
+        Ok(Walk {
+            read,
+            at_work,
+            paused: progress::paused(events, run),
+            pieces: (is_planned && planned > 0).then_some(Tally { landed, planned }),
+        })
+    }
+
+    /// Whether every piece landed.
+    fn all_landed(&self) -> bool {
+        self.pieces
+            .is_some_and(|tally| tally.landed == tally.planned)
+    }
+
+    /// The entry of the unit `piece`, which stands at `place`: the first of the lines spec 323's Notes
+    /// give that fits it. One that is over or waits for a person has none, nor has a piece that landed
+    /// or whose plan is being made; a stage's own that landed has one while an agent is at work on it.
+    fn entry_of(&self, place: Place, piece: &Piece) -> Option<Entry> {
+        let RunRead {
+            events,
+            run,
+            waiting,
+            blockers,
+        } = self.read;
+        let id = piece.id.as_str();
+        let unit = || id.to_string();
+        let attempt = piece.attempt.unwrap_or(1);
+        let started = run.units.get(id);
+        if place == Place::Piece && (self.pieces.is_none() || run.landed(id)) {
+            return None;
+        }
+        let is_over = started.is_some_and(|unit| {
+            unit.status == Status::Escalated || accounts::is_done_unmerged(events, unit)
+        });
+        if is_over || Waiting::waits(waiting, id) || self.paused.contains(&id) {
+            return None;
+        }
+
+        let agents = self.at_work.iter().filter(|agent| agent.unit == id);
+        let mut roles = agents.map(|agent| spawn::spawn_role(&agent.id));
+        let judges = |role| {
+            matches!(
+                spawn::review_step_of(role),
+                Some((ReviewKind::Adjudicator, _))
+            )
+        };
+        if roles.clone().any(judges) {
+            return Some(Entry::JudgeRules {
+                unit: unit(),
+                attempt,
+            });
+        }
+        if let Some(role) = roles.next_back() {
+            return Some(Entry::AtWork {
+                role: role.to_string(),
+                unit: unit(),
+                attempt,
+            });
+        }
+        if run.landed(id) {
+            return None;
+        }
+
+        let Some(started) = started else {
+            if place == Place::Closing && !self.all_landed() {
+                return Some(Entry::OnceEveryPieceLands {
+                    unit: unit(),
+                    pieces: self.pieces,
+                });
+            }
+            let needs = run.needs.get(id).into_iter().flatten();
+            let needs: Vec<String> = needs.filter(|need| !run.landed(need)).cloned().collect();
+            return Some(match needs.is_empty() {
+                true => Entry::ReadyToBuild { unit: unit() },
+                false => Entry::Waits {
+                    unit: unit(),
+                    needs,
+                },
+            });
+        };
+        let checking = |of: &blocker::Blocker| of.subject == id && of.kind == Kind::Checking;
+        if blockers.iter().any(checking) {
+            return None;
+        }
+        let is_asked = progress::asked_since(events, id, |event| opens_an_attempt(event, id));
+        match started.status {
+            _ if !is_asked && (started.status == Status::Failed || started.resumed.is_some()) => {
+                let goes_back = !has_none_to_come(started) && !self.re_plans(place);
+                goes_back.then(|| Entry::GoesBack {
+                    unit: unit(),
+                    attempt,
+                })
+            }
+            Status::Reviewed => Some(Entry::MergeNext {
+                unit: unit(),
+                attempt,
+            }),
+            Status::Pending | Status::Grounding | Status::Red | Status::Green if !is_asked => {
+                Some(Entry::ReadyToBuild { unit: unit() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a unit at `place`, nobody at work on it, is the plan's critique while the planner plans
+    /// again.
+    fn re_plans(&self, place: Place) -> bool {
+        let planning = &self.read.run.planning;
+        place == Place::Planning
+            && self
+                .at_work
+                .iter()
+                .any(|agent| planning.contains(&agent.unit))
+    }
+
+    /// The entry of the run as a whole: its gates that failed at its end, else those still to pass once
+    /// every piece landed, or every unit of a run that has no piece.
+    fn entry_of_the_run(&self) -> Option<Entry> {
+        let run = &self.read.run;
+        let gates: Vec<String> = (run.failed_at_the_end())
+            .map(|(gate, _)| gate.to_string())
+            .collect();
+        if !gates.is_empty() {
+            return Some(Entry::GatesFailed { gates });
+        }
+        let (landed, units) = run.unit_tally();
+        if !self.all_landed() && landed < units {
+            return None;
+        }
+        let gates: Vec<String> = run
+            .gates_to_pass()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        (!gates.is_empty()).then_some(Entry::GatesToPass { gates })
+    }
+}
+
+/// Whether `event` puts `unit` at an attempt no agent was asked for yet: its failure, its resume by
+/// hand, or the mark it goes on by with an answer.
+fn opens_an_attempt(event: &Event, unit: &str) -> bool {
+    let said = || event.decode::<serde_json::Value>().unwrap_or_default();
+    match event.type_.as_str() {
+        TYPE_UNIT_FAILED => said()["id"] == unit,
+        TYPE_UNIT_RESUMED => said()["unit"] == unit,
+        TYPE_UNIT_STATUS => {
+            let said = said();
+            said["id"] == unit && said["status"] == STATUS_ANSWERED
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

@@ -55,7 +55,12 @@ pub fn theater(
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
 ) -> Result<Theater, serde_json::Error> {
-    let read = RunRead::of(read, configured_max_retries)?;
+    let read = RunRead::current(read, configured_max_retries)?;
+    Ok(placed(&read, declared))
+}
+
+/// The run `read` in the stages `declared`, as [`theater`] draws it.
+pub(super) fn placed(read: &RunRead, declared: Vec<DeclaredStage>) -> Theater {
     let declared: BTreeMap<String, DeclaredStage> = (declared.into_iter())
         .map(|stage| (stage.name.clone(), stage))
         .collect();
@@ -71,9 +76,9 @@ pub fn theater(
         let own = stages.iter().position(|drawn| drawn.stage.name == id);
         let place = own.or_else(|| stages.iter().position(|drawn| drawn.stage.fans_out));
         let pieces = place.map_or(&mut unplaced, |at| &mut stages[at].pieces);
-        pieces.push(piece(&read, id));
+        pieces.push(piece(read, id));
     }
-    Ok(Theater { stages, unplaced })
+    Theater { stages, unplaced }
 }
 
 /// The piece `id` of the run `read`.
@@ -93,12 +98,17 @@ fn piece(read: &RunRead, id: &str) -> Piece {
 }
 
 /// The number, from 1, of the attempt `unit` is at. A failure moves it to the next attempt, which
-/// one out of attempts was never given, unless an answer gave it.
+/// one out of attempts was never given ([`has_none_to_come`]).
 fn attempt_of(unit: &Unit) -> u32 {
+    unit.at_attempt + u32::from(!has_none_to_come(unit))
+}
+
+/// Whether `unit` failed, or was handed back, with no attempt left to come: it is out of attempts, and
+/// no answer gave it one.
+pub(super) fn has_none_to_come(unit: &Unit) -> bool {
     let stopped = matches!(unit.status, Status::Failed | Status::Escalated);
     let answered = unit.free_attempt == Some(unit.at_attempt);
-    let ended = stopped && unit.out_of_attempts() && !answered;
-    unit.at_attempt + u32::from(!ended)
+    stopped && unit.out_of_attempts() && !answered
 }
 
 #[cfg(test)]

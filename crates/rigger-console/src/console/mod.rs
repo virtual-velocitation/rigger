@@ -262,9 +262,8 @@ pub struct ConsoleState {
     pub run: Option<RunName>,
 }
 
-/// What every reading here of a run-stream read starts from: its current run's events, their
-/// projection, what each piece that waits for its questions waits on, or went on with, and what
-/// each unfinished piece is at.
+/// What every reading here of a run starts from: its events, their projection, what each piece that
+/// waits for its questions waits on, or went on with, and what each unfinished piece is at.
 struct RunRead<'a> {
     events: Cow<'a, [Event]>,
     run: RunState,
@@ -273,10 +272,21 @@ struct RunRead<'a> {
 }
 
 impl<'a> RunRead<'a> {
-    fn of(read: &'a [Event], configured_max_retries: u32) -> Result<Self, serde_json::Error> {
-        let events = run::current_run(read);
-        let run = ledger::project(&events)?;
+    /// The current run of `read`, a run-stream read: its records alone, with what waits folded over the
+    /// whole of it, since a question may have been asked before the run started.
+    fn current(read: &'a [Event], configured_max_retries: u32) -> Result<Self, serde_json::Error> {
         let waiting = questions::waiting(read);
+        Self::of(run::current_run(read), waiting, configured_max_retries)
+    }
+
+    /// The run whose records are `events`, already cut to it, with what waits in it as `waiting` tells
+    /// ([`questions::waiting`]).
+    fn of(
+        events: Cow<'a, [Event]>,
+        waiting: BTreeMap<String, Waiting>,
+        configured_max_retries: u32,
+    ) -> Result<Self, serde_json::Error> {
+        let run = ledger::project(&events)?;
         let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
         Ok(RunRead {
             events,
@@ -309,7 +319,7 @@ pub fn fold(
         run,
         waiting,
         blockers,
-    } = RunRead::of(read, configured_max_retries)?;
+    } = RunRead::current(read, configured_max_retries)?;
     let open = questions::open_about_run(read, root).unwrap_or_default();
     let dock = dock(&run, &events, &waiting, &open);
     let statusline = statusline(&run, &blockers, &dock);
