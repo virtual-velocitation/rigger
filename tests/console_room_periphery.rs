@@ -16,9 +16,9 @@ use common::cli::spec_meeting::{
 };
 use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
-    read_run_events, rigger_file, say_with, seed_critique, seed_old_pass, seed_on_the_run,
-    seed_turn, seed_turn_start, temp_project, this_host, write_store_conn, LiveCall, SeatTurn,
-    ORCHESTRATOR,
+    read_run_events, rigger_db, rigger_file, say_with, seed_critique, seed_old_pass,
+    seed_on_the_run, seed_turn, seed_turn_start, temp_project, this_host, write_store_conn,
+    LiveCall, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, ev_value, sorted_dir_names, stamped, started, wait_until_for,
@@ -1369,6 +1369,42 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
         "##
     ));
     drive_page("#/room", "UTC", true, &drive, "a first read that fails");
+}
+
+/// ASKED AGAIN, THE DASH READS NO EVENT IT HAS READ. Given a meeting with a decision it has told of, and
+/// then every record of the log made one that no read can take in, it answers the same when nothing was
+/// recorded since and when a decision about something else was; a turn recorded then stands after what it
+/// held. A dash started now, which has to read them all, cannot answer.
+#[test]
+fn asked_again_the_dash_reads_no_event_of_a_meeting_it_has_read() {
+    let dir = a_meeting_under_way();
+    let root = dir.path();
+    emit_decision(root, &deciding("d-1", "it renders once"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let first = json_at(&served, ROOM);
+    assert_eq!(told(root, &first).len(), 2, "the turn and the decision");
+
+    let unreadable = "UPDATE events SET meta = X'ff'";
+    let log = rigger_db(root, "events.db");
+    assert!(log.execute(unreadable, []).unwrap() >= 3, "all of it");
+    assert_eq!(json_at(&served, ROOM), first, "nothing was recorded since");
+    let elsewhere = json!({"id": "d-2", "summary": "of another", "governs": [ANOTHER]});
+    seed_on_the_run(root, ev_value("DecisionMade", elsewhere));
+    assert_eq!(json_at(&served, ROOM), first, "a decision about another");
+
+    seed_turn(root, of_the_pair("builder", 0), NOTHING);
+    let room = json_at(&served, ROOM);
+    let entries = |room: &Value| room["meeting"]["entries"].as_array().unwrap().clone();
+    let (held, now) = (entries(&first), entries(&room));
+    assert_eq!(now[..held.len()], held, "what it held stands");
+    assert_eq!(now.len(), held.len() + 1, "and one turn after it");
+    assert_eq!([&now[2]["by"], &now[2]["words"]], ["builder", NOTHING]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_other, anew) = dash_over(root, state.path());
+    let refused = http_probe(&anew, ROOM).expect("the dash answers");
+    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
 }
 
 /// AT A MOMENT the dash tells what was recorded by then and nothing later. Given a meeting settled by its
