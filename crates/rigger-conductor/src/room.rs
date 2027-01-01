@@ -646,22 +646,34 @@ mod tests {
         }
     }
 
+    /// What the record of a meeting does beside keeping each loss.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Record<'a> {
+        Keeps,
+        /// It cannot take the loss of this turn.
+        Refuses(&'a str),
+        /// It cannot be read once the meeting has ended.
+        Unread,
+        /// It holds words of `other#0` once the meeting has ended.
+        HoldsWords,
+    }
+
     /// A meeting that asks each of its seats for a turn whenever it has no session at work, and keeps what it
     /// is told.
     struct Seats<'a> {
         seats: &'a [&'a str],
         fails: Fails,
         happened: &'a Happened,
-        /// The turn whose loss cannot be recorded.
-        refuses: &'a str,
+        record: Record<'a>,
         lost: RefCell<Vec<String>>,
         log: RefCell<Vec<String>>,
     }
 
     impl Meeting for Seats<'_> {
-        type Record = ();
+        /// Whether it was read once the meeting had ended.
+        type Record = bool;
 
-        fn step(&mut self, (): (), sessions: &[Session]) -> Result<((), Step), Error> {
+        fn step(&mut self, read: bool, sessions: &[Session]) -> Result<(bool, Step), Error> {
             let at_work = speaking(sessions);
             let owing = self
                 .seats
@@ -683,7 +695,7 @@ mod tests {
             });
             let asked: Vec<Asked> = asked.collect();
             if !asked.is_empty() {
-                return Ok(((), Step::Ask(asked)));
+                return Ok((read, Step::Ask(asked)));
             }
             let is_second = sessions.iter().any(|session| session.opts.id == "dead#1");
             if is_second && self.seats.len() > 1 && self.fails == Fails::BesideTheLoss {
@@ -691,19 +703,24 @@ mod tests {
                 // Both sessions' threads have a moment to tell the meeting, which then hears them at once.
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Ok(((), Step::Hear))
+            Ok((read, Step::Hear))
         }
 
-        fn read_again(&mut self, _: bool) -> Result<Option<()>, Error> {
-            Ok(None)
+        fn read_again(&mut self, _: bool) -> Result<Option<bool>, Error> {
+            let has_ended = self.lost.borrow().len() == 2;
+            match self.record {
+                Record::Unread if has_ended => Err(Error("the record is not read".to_string())),
+                _ => Ok(has_ended.then_some(true)),
+            }
         }
 
-        fn spoken(&self, (): &(), _: &str) -> Result<String, Option<String>> {
-            Err(None)
+        fn spoken(&self, read: &bool, id: &str) -> Result<String, Option<String>> {
+            let holds = *read && self.record == Record::HoldsWords && id == "other#0";
+            holds.then(|| "words".to_string()).ok_or(None)
         }
 
-        fn said(&self, _: &str, _: &str) {
-            unreachable!("no seat says a word")
+        fn said(&self, seat: &str, words: &str) {
+            self.log(&format!("{seat} said {words}"));
         }
 
         fn line(&self, id: &str, said: &str) -> String {
@@ -715,7 +732,7 @@ mod tests {
         }
 
         fn lost(&self, id: &str, why: &str) -> Result<(), Error> {
-            if id == self.refuses {
+            if self.record == Record::Refuses(id) {
                 return Err(Error(format!("{id} is not recorded")));
             }
             self.lost.borrow_mut().push(format!("{id}: {why}"));
@@ -728,6 +745,7 @@ mod tests {
     /// so, then each lost turn is noted once with its own reason, without the mark of its class, that reason
     /// said, and a session the meeting ended, or one that failed past that end, is no loss. A loss that cannot be recorded ends the meeting with why,
     /// every reason said first.
+    /// A record that cannot be read again is said, and words it holds by then are a turn.
     #[test]
     fn a_loss_that_ends_the_meeting_leaves_every_session_that_failed_by_itself_lost() {
         let all: &[&str] = &["dead", "other", "working"];
@@ -740,25 +758,25 @@ mod tests {
             "dead#1: dead#1 died",
             "other#0: other#0 died",
         );
-        // (the case, its seats, when the second fails, the turn whose loss is refused, the losses noted, the
+        // (the case, its seats, when the second fails, what its record does, the losses noted, the
         // log, what ends the meeting)
         type Row<'a> = (
             &'a str,
             &'a [&'a str],
             Fails,
-            &'a str,
+            Record<'a>,
             &'a [&'a str],
             &'a [&'a str],
             &'a str,
         );
         let (beside, told_late) = (Fails::BesideTheLoss, Fails::ToldPastTheEnd);
         let all_lost: &[&str] = &[d0, d1, o0];
-        let rows: [Row; 7] = [
+        let rows: [Row; 9] = [
             (
                 "beside the loss",
                 all,
                 beside,
-                "",
+                Record::Keeps,
                 all_lost,
                 &[first, again, other],
                 second,
@@ -767,7 +785,7 @@ mod tests {
                 "told past the end",
                 all,
                 told_late,
-                "",
+                Record::Keeps,
                 all_lost,
                 &[first, again, other],
                 second,
@@ -776,7 +794,7 @@ mod tests {
                 "past the end",
                 all,
                 Fails::PastTheEnd,
-                "",
+                Record::Keeps,
                 &[d0, d1],
                 &[first, again],
                 second,
@@ -785,16 +803,34 @@ mod tests {
                 "one seat",
                 &all[..1],
                 beside,
-                "",
+                Record::Keeps,
                 &[d0, d1],
                 &[first, again],
+                second,
+            ),
+            (
+                "a record not read past the end",
+                all,
+                beside,
+                Record::Unread,
+                &[d0, d1],
+                &[first, again, "the record is not read"],
+                second,
+            ),
+            (
+                "words on the record by the end",
+                all,
+                beside,
+                Record::HoldsWords,
+                &[d0, d1],
+                &[first, again, "other said words"],
                 second,
             ),
             (
                 "the first loss refused",
                 &all[..1],
                 beside,
-                "dead#0",
+                Record::Refuses("dead#0"),
                 &[],
                 &[first],
                 "dead#0 is not recorded",
@@ -803,7 +839,7 @@ mod tests {
                 "the second loss refused",
                 &all[..1],
                 beside,
-                "dead#1",
+                Record::Refuses("dead#1"),
                 &[d0],
                 &[first, again, second],
                 "dead#1 is not recorded",
@@ -812,13 +848,13 @@ mod tests {
                 "a loss past the second refused",
                 all,
                 told_late,
-                "other#0",
+                Record::Refuses("other#0"),
                 &[d0, d1],
                 &[first, again, other, second],
                 "other#0 is not recorded",
             ),
         ];
-        for (case, seats, fails, refuses, lost, log, ends) in rows {
+        for (case, seats, fails, record, lost, log, ends) in rows {
             let happened = Happened::default();
             if seats.len() == 1 {
                 happened.note("other#0 is at work".to_string());
@@ -827,7 +863,7 @@ mod tests {
                 seats,
                 fails,
                 happened: &happened,
-                refuses,
+                record,
                 lost: RefCell::default(),
                 log: RefCell::default(),
             };
@@ -835,7 +871,7 @@ mod tests {
                 fails,
                 happened: &happened,
             };
-            let (met, sessions) = hold(&mut meeting, &host, ());
+            let (met, sessions) = hold(&mut meeting, &host, false);
 
             assert_eq!(met.expect_err(case).0, ends, "{case}");
             assert_eq!(*meeting.lost.borrow(), lost, "{case}: noted");
