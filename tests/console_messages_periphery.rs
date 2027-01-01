@@ -1284,6 +1284,10 @@ fn newer_messages_that_join_below_a_reader_leave_them_where_they_are_when_the_pa
                     same(broughtIntoView === last, true, "a reader really at the last is brought back");
                     last.bottom = 500; broughtIntoView = null; await again({closed});
                     same(broughtIntoView === ({is_riggers} ? null : items()[3]), true, "and kept there as the last is closed");
+
+                    items().forEach(function(li){{ li.bottom = 900; }});
+                    location.hash = "#/messages/" + IDS[2]; await settle(); reached(IDS[2], "a link is followed from there");
+                    moved(); same(broughtIntoView === null, true, "and the reader stays where it leads");
                     "##,
                     ids = json!(ids),
                 );

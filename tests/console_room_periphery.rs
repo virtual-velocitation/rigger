@@ -1620,8 +1620,8 @@ fn an_addressed_message_is_gone_to_once_and_not_as_the_room_is_read_again() {
 }
 
 /// A READER TAKEN FURTHER UP IS NO LONGER AT THE LAST: given one at the last message of a meeting, when they open a
-/// message further up in a longer one, or in the same, and the view is then made smaller, then they stay at that
-/// message; at the last they are brought back to it.
+/// longer one, a message further up in it, or from its last one further up, and the view is then made smaller, then they stay where
+/// that led; at the last they are brought back to it.
 #[test]
 fn a_reader_who_opens_a_message_further_up_stays_there_as_the_room_is_made_smaller() {
     let message = |at: u64| {
@@ -1641,6 +1641,8 @@ fn a_reader_who_opens_a_message_further_up_stays_there_as_the_room_is_made_small
 
         // From here on what has no edge of its own ends below what is in sight.
         El.prototype.bottom = 900;
+        location.hash = "#/room/meeting/specs/2.md"; await last({long}); broughtIntoView = null; room.resized();
+        same(broughtIntoView === null, true, "a longer meeting is opened and nobody is taken to its end");
         location.hash = "#/room/message/6/specs/2.md"; await last({long});
         same(broughtIntoView === entries()[1], true, "a message further up in a longer one is opened");
         room.scrollTop = 200; room.fire("scroll"); broughtIntoView = null; room.resized();
