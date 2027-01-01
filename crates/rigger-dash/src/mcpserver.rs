@@ -601,7 +601,8 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`], and with
-    /// `owner` what `rigger say --json --owner` does (spec 227). On the spawn-bound surface it takes the same
+    /// `owner` what `rigger say --json --owner` does (spec 227), `answers` then naming the question the line
+    /// answers (spec 241). On the spawn-bound surface it takes the same
     /// arguments, so that one it does not list is refused as the command refuses it to an agent.
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let said: SayArgs = arguments("rigger_say", args)?;
@@ -614,10 +615,11 @@ impl<'a> Server<'a> {
         };
         if let Some(at) = owners {
             let labelled = said.about.is_some_and(|about| !about.is_empty());
-            if said.text.is_some() || labelled || asks || said.answers.is_some() {
+            if said.text.is_some() || labelled || asks {
                 return Err(refused(OWNER_BESIDE_ANOTHER.to_string()));
             }
-            return Ok(self.talk("rigger_say")?.pass_on(at.as_ref())?);
+            let answers = said.answers.as_deref();
+            return Ok(self.talk("rigger_say")?.pass_on(at.as_ref(), answers)?);
         }
         let act = Act::of(asks, said.answers).map_err(refused)?;
         let text = said.text.ok_or("missing field `text`".to_string());
@@ -902,7 +904,7 @@ impl<'a> Server<'a> {
 
 /// What `rigger_say` takes. An argument it does not know is refused: a label under another name would
 /// be lost, and the message sent to every clone. A `null` is an argument left out. It takes `text`, or
-/// `owner` and nothing beside it.
+/// `owner` and, beside it, `answers` alone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SayArgs {
@@ -922,7 +924,7 @@ enum Owner {
     At(String),
 }
 
-/// Why `rigger_say` refuses `owner` beside another argument.
+/// Why `rigger_say` refuses `owner` beside an argument that is not `answers`.
 pub const OWNER_BESIDE_ANOTHER: &str =
     "`owner` stands beside no other argument but `answers`: its words are the line a person typed";
 

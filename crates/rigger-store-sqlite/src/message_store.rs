@@ -2,20 +2,23 @@
 //! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
 //! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
-//! (spec 227), an agent's says the run it is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet and marks them given. What a
-//! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
+//! (spec 227), and once for each question on the record it answers (spec 241), an agent's says the run it
+//! is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet
+//! and marks them given. What a clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
 //! the last one read and those sent since ([`EventStore::read_group`]), never the record; and a page of
 //! them all asked for again and again costs what was recorded since the last asking ([`HeldMessages`],
 //! spec 321).
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::SystemTime;
 
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
 use rigger_domain::messages::{
     is_of_the_conversation, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
     GROUP,
 };
+use rigger_domain::questions::is_question;
 use rigger_domain::run::live::{meetings, piece_of, Piece};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
@@ -26,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::eventstore::{
-    newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Revision,
-    NO_STREAM,
+    newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Position,
+    Revision, NO_STREAM,
 };
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
@@ -38,10 +41,15 @@ const BATCH: usize = 500;
 /// What came of a message asked for ([`say`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// It is sent, under this id.
-    Sent(String),
+    /// It is sent, under this id, and landed at this place on the log.
+    Sent(String, Position),
     /// It answers no ask on the record, and is not sent.
     NoAsk,
+    /// It passes on the owner's answer to an id no question on the record has, and is not sent (spec 241).
+    NoQuestion,
+    /// The owner typed the line it passes on as his answer before the question was raised, which was then, and
+    /// it is not sent.
+    TypedBefore(SystemTime),
     /// It is an agent's whose run is not on the record, and is not sent.
     NoRun,
     /// The message of this id says it already, of what is said once ([`Act::is_said_once`]), and it is not
@@ -52,8 +60,11 @@ pub enum Said {
 /// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), for the agent of its run that is
 /// the spawn `spawn`, where one is named (spec 225), or for rigger itself, to each clone that listens to one of its labels, or with none to every clone that has recorded on the project. An
 /// answer goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`])
-/// is not sent. An ask stays one whatever closed it, so that is read once. Nor is a message of two pieces that
-/// meet, or of a line of the owner's, sent where the record holds one already: that is asked as it lands, since
+/// is not sent. An ask stays one whatever closed it, so that is read once. A line of the owner's that answers a
+/// question is sent where that question is on the record and was first raised by when he typed the line
+/// ([`raised_at`]), which no later record changes. Nor is a message of two pieces that
+/// meet, or of a line of the owner's, sent where the record holds one already, for the same question where it
+/// answers one: that is asked as it lands, since
 /// two may send it at once. An agent's run is read once, for the piece it works on ([`piece_of`]), and none is
 /// sent for an agent whose run is not on the record. A store that names nobody is refused.
 ///
@@ -86,6 +97,15 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
             asked => asked,
         },
     };
+    if let Act::Passes(passed) = &saying.act {
+        if let Some(question) = &passed.answers {
+            match raised_at(store, question)? {
+                None => return Ok(Said::NoQuestion),
+                Some(raised) if passed.at < raised => return Ok(Said::TypedBefore(raised)),
+                Some(_) => {}
+            }
+        }
+    }
     let (mut named, mut from) = named_by_the_newest(store)?;
     let mut last = NO_STREAM;
     let mut runs: Option<Vec<Event>> = None;
@@ -126,7 +146,7 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
         );
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
-            Ok(appended) => return appended.one("the message").map(|_| Said::Sent(id)),
+            Ok(appended) => return appended.one("the message").map(|at| Said::Sent(id, at)),
             Err(Error::Conflict { actual, .. }) => {
                 from = last + 1;
                 last = last.max(actual);
@@ -218,6 +238,13 @@ fn asker(store: &dyn EventStore, id: &str) -> Result<Option<CloneId>, Error> {
     let records = read_records(store, STREAM, id)?;
     let mut asks = records.iter().filter_map(message);
     Ok(asks.find(|sent| sent.act == Act::Asks).map(|ask| ask.clone))
+}
+
+/// When the question `id` was first raised; `None` where no question on the record has that id.
+fn raised_at(store: &dyn EventStore, id: &str) -> Result<Option<SystemTime>, Error> {
+    let records = read_records(store, STREAM, id)?;
+    let raised = records.iter().find(|record| is_question(record));
+    Ok(raised.map(|record| record.recorded_at))
 }
 
 /// Who has recorded on the project, each clone beside the name its orchestrator carries, read as [`say`]

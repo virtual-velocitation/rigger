@@ -3,7 +3,9 @@
 //! `DecisionMade` carrying `answer {question, says}`, `answer {question, unknown: true}` for an
 //! "I don't know", or `answer {question, for_the_owner}` to hand it to the owner with the reason (spec
 //! 241), recorded at the terminal alone. A question decides nothing, and an answer that says something
-//! settles the one question it names. An open question is the owner's to answer or the orchestrator's
+//! settles the one question it names. An answer is the owner's own where it is a line he typed, passed on as
+//! his word, or is given under his name ([`Answer::his`]), and any other is the orchestrator's. An open
+//! question is the owner's to answer or the orchestrator's
 //! ([`Asked::the_owners_since`]), and one raised at a terminal is marked as the owner's as it is
 //! recorded ([`raised_to_the_owner`]). A question can claim to hold a piece (spec 202): `claim
 //! {ground, ...}` beside `question`, or `claim {question, ground, ...}` on a later record of its own
@@ -36,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contextgraph::{superseded, META_ACTOR, TYPE_DECISION_MADE};
@@ -54,7 +56,7 @@ use crate::prompt_surface::{
     ANSWER_OTHER_CLONE, ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
     ANSWER_PIECE_GOES_ON, ANSWER_PIECE_GOING, ANSWER_PIECE_WAITS, ANSWER_REFUSED_HELD,
     ANSWER_REFUSED_LACKS, ANSWER_REFUSED_NO_QUESTION, ANSWER_REFUSED_RULES, ANSWER_REFUSED_SPAWN,
-    ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING, ANSWER_TOLD,
+    ANSWER_REFUSED_STANDS, ANSWER_REPLACED, ANSWER_STARTS_NOTHING, ANSWER_TOLD, ANSWER_TYPED_IN,
     ANSWER_UNKNOWN_LINE, ANSWER_UNKNOWN_TOLD, ANSWER_UNREAD, ANSWER_WAITS_CLAIM,
     ANSWER_WAITS_FINISH, ANSWER_WAITS_LAND, ANSWER_WAITS_QUESTION, ANY_ANSWER_DOES,
     CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING, CLAIM_AWAITS_VERDICT,
@@ -66,15 +68,16 @@ use crate::prompt_surface::{
     CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION, CLAIM_REFUSED_RULES,
     CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD, QUESTIONS_ASKED,
     QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS, QUESTION_CHOICE,
-    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE, QUESTION_REFUSED_ANSWERED,
-    QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS, QUESTION_REFUSED_REPLACES,
-    QUESTION_REFUSED_RULES, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS, QUESTION_WAITED_ON,
-    QUESTION_WAITED_ON_BY_NONE, TOLD_ROW, UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS,
-    UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS, WAITING_QUESTION,
+    QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_OWNER, QUESTION_PIECE,
+    QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
+    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES, QUESTION_THE_ORCHESTRATORS,
+    QUESTION_THE_OWNERS, QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE, TOLD_ROW,
+    UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD,
+    WAITING_OTHERS, WAITING_QUESTION,
 };
 use crate::reply::unbroken;
 use crate::run::live::{run_of_each, said_run};
-use crate::run::stamp::{clone_of, orchestrator_of, riggers_own};
+use crate::run::stamp::{clone_of, orchestrator_of, owned, riggers_own, CloneId};
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
@@ -86,7 +89,7 @@ use crate::spec_path::is_one_spec;
 /// The key a `DecisionMade` carries its question under, the one it carries its answer under and the
 /// one it carries its claim under.
 const QUESTION_KEY: &str = "question";
-const ANSWER_KEY: &str = "answer";
+pub const ANSWER_KEY: &str = "answer";
 const CLAIM_KEY: &str = "claim";
 
 /// The keys one of which every record that concerns a question ([`concerns_a_question`]) carries at
@@ -145,8 +148,8 @@ pub struct Stated {
     pub spec: String,
 }
 
-/// One answer to a question: its id, its `form`, who answered, the `by` it gives or
-/// [`QUESTION_NO_NAME`], when, and the log position of its record.
+/// One answer to a question: its id, its `form`, who answered, [`QUESTION_OWNER`] for one of his, else the `by`
+/// it gives or [`QUESTION_NO_NAME`], when it was recorded, and the log position of its record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub id: String,
@@ -154,6 +157,16 @@ pub struct Answer {
     pub form: Form,
     pub by: String,
     pub at: SystemTime,
+    /// When the owner typed it, where it is his own answer (spec 241); `None` for any other's.
+    pub his: Option<Typed>,
+}
+
+/// When the owner typed an answer of his: as he typed the line, in a session of the clone `clone`, for one an
+/// orchestrator passed on as his word, and as it was recorded, in no clone said, for one given under his name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+    pub at: SystemTime,
+    pub clone: Option<CloneId>,
 }
 
 /// THE THREE FORMS of an answer, of which it takes one.
@@ -330,14 +343,25 @@ impl Asked {
     }
 
     /// WHOSE THE QUESTION IS (spec 241): since when it is the owner's to answer, from when it was raised
-    /// where that was at a terminal ([`META_TO_THE_OWNER`]), else from when it was first handed to him.
-    /// `None` for an open one that is the orchestrator's, and for a settled one, which is nobody's. Neither
-    /// an "I don't know" nor stating it again moves it.
+    /// where that was at a terminal ([`META_TO_THE_OWNER`]), else from when it was handed to him, the first
+    /// time where it was handed over again while it was his. `None` for an open one that is the
+    /// orchestrator's, and for a settled one, which is nobody's. The owner's own "I don't know" gives it back
+    /// to the orchestrator, until it is handed over again, where he typed that no earlier than the question
+    /// was last raised to him or handed over: an older one passed on late changes nothing. Neither another's
+    /// nor stating the question again moves it.
     pub fn the_owners_since(&self) -> Option<SystemTime> {
-        let hands_over = |answer: &&Answer| matches!(answer.form, Form::ForTheOwner(_));
-        let handed = || self.answers.iter().find(hands_over).map(|answer| answer.at);
-        let raised = self.to_the_owner.then_some(self.at);
-        raised.or_else(handed).filter(|_| self.is_open())
+        // Since when it is his, beside when it was last raised to him or handed over.
+        let mut his = self.to_the_owner.then_some((self.at, self.at));
+        for answer in &self.answers {
+            match (&answer.form, &answer.his) {
+                (Form::ForTheOwner(_), _) => {
+                    his = Some((his.map_or(answer.at, |(since, _)| since), answer.at));
+                }
+                (Form::Unknown, Some(typed)) => his = his.filter(|(_, last)| typed.at < *last),
+                (Form::Unknown, None) | (Form::Says(_), _) => {}
+            }
+        }
+        his.map(|(since, _)| since).filter(|_| self.is_open())
     }
 
     /// The pieces the claims on the question hold now ([`ClaimState::Holds`]), once each, by name.
@@ -1170,11 +1194,20 @@ pub fn line(asked: &Asked) -> String {
     )
 }
 
-/// `answer` on its question's [`line`], with who and when: an "I don't know" through
+/// `answer` on its question's [`line`], with who and when, a line of the owner's passed on by when and in which
+/// clone he typed it ([`ANSWER_TYPED_IN`]): an "I don't know" through
 /// [`ANSWER_UNKNOWN_LINE`], a handing over to the owner with its reason through [`ANSWER_HANDED_LINE`],
 /// any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is not the one that `stands`.
 fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
-    let at = utc(answer.at);
+    let typed = answer.his.as_ref();
+    let typed = typed.and_then(|typed| Some((typed.at, typed.clone.as_ref()?)));
+    let at = match typed {
+        Some((at, (clone, host))) => {
+            let typed = [("at", &*utc(at)), ("clone", clone), ("host", host)];
+            fill(ANSWER_TYPED_IN, &typed)
+        }
+        None => utc(answer.at),
+    };
     let (id, by, at) = (("id", &*answer.id), ("by", &*answer.by), ("at", &*at));
     let says = match &answer.form {
         Form::Says(says) => says,
@@ -1852,20 +1885,57 @@ pub(crate) fn made_at_a_terminal(event: &Event) -> Option<Value> {
 /// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
 /// names: `None` for one that carries no `answer`, has no id or lacks a part ([`parse_answer`]),
 /// and for one a run's spawn stamped, which the guard refuses and no reader takes should it reach
-/// the log another way.
+/// the log another way. WHICH ANSWERS ARE THE OWNER'S is decided here alone (spec 241): a word of his that an
+/// orchestrator passed on ([`passed_on_at`]), and one whose `by` reads "owner" or "the owner", in any case of
+/// letters.
 fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
     if stamp(event).is_some() {
         return None;
     }
     let (question, form) = parse_answer(carried(payload, ANSWER_KEY)?).ok()?;
+    let by = name(payload);
+    let is_his_name = ["owner", "the owner"].contains(&&*by.trim().to_lowercase());
+    let his = match passed_on_at(payload) {
+        Some(at) => Some(Typed {
+            at,
+            clone: clone_of(event).map(owned),
+        }),
+        None => is_his_name.then_some(Typed {
+            at: event.recorded_at,
+            clone: None,
+        }),
+    };
     let answer = Answer {
         id: said(payload, "id")?,
         position: event.position,
         form,
-        by: name(payload),
+        by: match his {
+            Some(_) => QUESTION_OWNER.to_string(),
+            None => by,
+        },
         at: event.recorded_at,
+        his,
     };
     Some((question, answer))
+}
+
+/// When the owner typed the line that the `DecisionMade` of `payload` passes on as his word, as
+/// [`crate::messages::sent`] records it, `None` for any other record. It is read by its keys, since that module
+/// is in no `core` lane and this fold is.
+fn passed_on_at(payload: &Value) -> Option<SystemTime> {
+    SystemTime::deserialize(payload.pointer("/message/passes/at")?).ok()
+}
+
+/// The `answer` that says `says` to the question `question`, as [`parse_answer`] reads it.
+pub fn answer_saying(question: &str, says: &str) -> Value {
+    serde_json::json!({"question": question, "says": says})
+}
+
+/// The id of the question the `DecisionMade` of `payload` answers, `None` where it answers none.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn question_answered(payload: &Value) -> Option<String> {
+    let (question, _) = parse_answer(carried(payload, ANSWER_KEY)?).ok()?;
+    Some(question)
 }
 
 /// The payload of a `DecisionMade`; `None` for any other event, and one that does not decode.

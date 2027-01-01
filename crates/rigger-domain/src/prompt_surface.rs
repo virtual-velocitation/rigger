@@ -556,7 +556,7 @@ pub const QUESTION_WAITED_ON_BY_NONE: &str = "; no piece of this clone's run wai
 pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
 
 /// FRAMING: one answer on a question's line (spec 201): its id in `{id}`, who answered in `{by}`,
-/// when in `{at}`, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
+/// when in `{at}`, as [`ANSWER_TYPED_IN`] for a line of the owner's, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
 pub const ANSWER_LINE: &str = "; {id} answered by {by} at {at}: \"{says}\"{replaced}";
 
 /// FRAMING: when an answer was given, in the `{at}` of its line, where the owner typed it in a session
@@ -569,7 +569,7 @@ pub const ANSWER_TYPED_IN: &str = "{at}, typed in {clone} on {host}";
 pub const ANSWER_REPLACED: &str = " (replaced)";
 
 /// FRAMING: one "I don't know" on a question's line (spec 201): its id in `{id}`, who said it in
-/// `{by}` and when in `{at}`.
+/// `{by}` and when in `{at}`, as in [`ANSWER_LINE`].
 pub const ANSWER_UNKNOWN_LINE: &str =
     "; {id} \"I don't know\" said by {by} at {at}, which settles nothing";
 
@@ -917,8 +917,8 @@ pub const MESSAGE_ASKS: &str = "asks, answer with `{closes}` | ";
 /// none.
 pub const MESSAGE_ASKS_OTHERS: &str = "asks the orchestrators, not you | ";
 
-/// FRAMING: the mark of an answer (spec 222), the id of the ask it answers in `{ask}`, ahead of its words
-/// wherever they are shown.
+/// FRAMING: the mark of an answer (spec 222), the id of the ask it answers, or of the question a word of the
+/// owner's does (spec 241), in `{ask}`, ahead of its words wherever they are shown.
 pub const MESSAGE_ANSWERS: &str = "answers {ask} | ";
 
 /// FRAMING: the mark of the owner's word (spec 227), a line he typed that a seat passes on, ahead of his

@@ -545,8 +545,8 @@ pub(crate) enum CheckPoint {
 /// When the invocation `args` (the verb first) checks for a dead driver: the session start
 /// (`prime`) and `status` read by a person ([`status_read_by_a_person`]) before their verb;
 /// `release` and `resume-unit`, which change what a relaunch does, after it; every other verb,
-/// never, so it pays nothing for the check. An answer `emit` records makes its own
-/// ([`bring_back`]).
+/// never, so it pays nothing for the check. An answer, whether `emit` or `say` records it, makes its own
+/// ([`take_answer`]).
 pub(crate) fn check_point(args: &[String]) -> CheckPoint {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
@@ -652,6 +652,24 @@ fn a_hold_may_stand(loc: &StoreLocation, selection: &StoreSelection) -> bool {
     .unwrap_or(true)
 }
 
+/// AN ANSWER IS TAKEN, however it was given (spec 241): what whoever gave the answer the `DecisionMade` payload
+/// `record` carries, recorded at the position `at` of `store`, is told of each piece that waited for it
+/// ([`rigger::questions::told_of_answer`]), the run it frees, of the project whose store is at `dir`, brought
+/// back first ([`bring_back`]). `None` for a record that answers nothing or that no piece waited for. It prints
+/// nothing on stdout, which a server of `rigger mcp` answers on.
+pub(crate) fn take_answer(
+    store: &dyn EventStore,
+    dir: &Path,
+    record: &serde_json::Value,
+    at: Position,
+) -> Option<String> {
+    let read = || rigger::questions::read_log(store, conductor::STREAM).map_err(|e| e.to_string());
+    let met = rigger::questions::met_by_answer(record, at, read, || driver_at_work(dir))?;
+    let back = (met.frees.as_ref())
+        .map(|freed| bring_back(&Site::here(), dir, &freed.run, freed.claimed_at));
+    Some(rigger::questions::told_of_answer(&met, back))
+}
+
 /// AN ANSWER BRINGS ITS RUN BACK (spec 202): bring back `run`, the current run of the project at
 /// `site`, whose store is at `dir` and which is not going, as `rigger release` would, since an answer
 /// left a piece of it, claimed at `claimed_at`, with no open question
@@ -661,7 +679,7 @@ fn a_hold_may_stand(loc: &StoreLocation, selection: &StoreSelection) -> bool {
 /// it is ending). Its error is why nothing is started and what sets the piece going
 /// ([`what_sets_going`]): the run is held for another reason, its start is refused, in the words a
 /// release by hand would give, or it was stopped or had ended ([`why_it_stays`]).
-pub(crate) fn bring_back(
+fn bring_back(
     site: &Site,
     dir: &Path,
     run: &ledger::RunState,

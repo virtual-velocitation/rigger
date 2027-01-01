@@ -895,8 +895,8 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
 /// to stderr with a non-zero exit. After the emitted line, whoever claims that a question holds a
 /// piece, or answers one, is told what comes of it ([`rigger::questions::told_of_claim`],
-/// [`rigger::questions::told_of_answer`]), and an answer that leaves a piece of this clone's own run no
-/// open question brings that run back where it is not going ([`relaunch::bring_back`]).
+/// [`relaunch::take_answer`]), and an answer that leaves a piece of this clone's own run no
+/// open question brings that run back where it is not going.
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is
@@ -991,17 +991,11 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         }
         // Whoever answers a question is told at once of each piece that waited for it, and the answer
         // brings back a run that is not going.
-        let read =
-            || rigger::questions::read_log(store, conductor::STREAM).map_err(|e| e.to_string());
-        let driven = || relaunch::driver_at_work(&loc.dir);
         let decision = *typ == rigger::contextgraph::TYPE_DECISION_MADE;
-        let met = decision
-            .then(|| rigger::questions::met_by_answer(&data, emitted.position, read, driven));
-        if let Some(met) = met.flatten() {
-            let back = met.frees.as_ref().map(|freed| {
-                relaunch::bring_back(&Site::here(), &loc.dir, &freed.run, freed.claimed_at)
-            });
-            println!("{}", rigger::questions::told_of_answer(&met, back));
+        let told =
+            decision.then(|| relaunch::take_answer(store, &loc.dir, &data, emitted.position));
+        if let Some(told) = told.flatten() {
+            println!("{told}");
         }
         Ok(())
     })

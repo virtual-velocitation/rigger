@@ -151,7 +151,8 @@ thread_local! {
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
-/// `to_the_owner`, by which it says whose a question is (spec 241) - never
+/// `to_the_owner`, by which it says whose a question is (spec 241), and `nanos`, a decision's past its
+/// `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -178,6 +179,10 @@ struct WireEvent {
     // correctly; `scrub_track` degrades to no ticks rather than erroring on its absence.
     #[serde(default)]
     recorded_at: Option<u64>,
+    // The nanoseconds past that second, which a decision is sent with: the owner's "I don't know" gives a
+    // question back by when he typed it, which may be in the second the question was handed to him.
+    #[serde(default)]
+    nanos: Option<u32>,
     // The record's `META_SPAWN` stamp, absent on an unstamped one: a claim's piece is the piece
     // of the spawn that made it.
     #[serde(default)]
@@ -209,8 +214,9 @@ impl WireEvent {
         let mut e = Event::new(self.type_, bytes);
         e.position = self.position;
         if let Some(secs) = self.recorded_at {
+            let nanos = self.nanos.unwrap_or_default();
             e.recorded_at =
-                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos);
         }
         for (key, said) in [
             (META_SPAWN, self.spawn),

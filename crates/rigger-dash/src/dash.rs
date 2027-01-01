@@ -3855,7 +3855,9 @@ fn is_console_event(e: &Event) -> bool {
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
 /// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
-/// terminal, by which it says whose the question is (spec 241). The verdict of a gate at the run's end
+/// terminal, by which it says whose the question is (spec 241), and a decision's `nanos`, those past its
+/// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
+/// handing over as `rigger status` does. The verdict of a gate at the run's end
 /// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
@@ -3896,6 +3898,10 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
         }
+    }
+    if e.type_ == crate::contextgraph::TYPE_DECISION_MADE {
+        let since = e.recorded_at.duration_since(std::time::UNIX_EPOCH);
+        wire["nanos"] = serde_json::json!(since.map_or(0, |since| since.subsec_nanos()));
     }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
     let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;

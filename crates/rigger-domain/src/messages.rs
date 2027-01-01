@@ -7,9 +7,10 @@
 //! ([`Act`]). That two runs meet in a file is a message too, one no orchestrator sends: rigger itself does
 //! ([`Saying::of`]). And one passes on a line the owner typed in a session of its sender's clone (spec
 //! 227), his word and no peer's ([`Saying::passing_on`]), of the lines the session's host keeps
-//! ([`TypedLines`], [`chosen`]). The summary opens with the ask an answer names, with the labels and with
-//! the mark of the owner's word, so whatever shows a decision by its summary shows them. An agent of a run
-//! sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
+//! ([`TypedLines`], [`chosen`]), which may be his answer to a question too (spec 241): that message also
+//! carries the `answer` any answer does, which [`crate::questions`] reads. The summary opens with the ask an
+//! answer names, with the labels and with the mark of the owner's word and the question it answers, so
+//! whatever shows a decision by its summary shows them. An agent of a run sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
@@ -135,25 +136,34 @@ impl Act {
     }
 
     /// The line of the owner's it passes on.
-    fn passes(&self) -> Option<&Passed> {
+    pub fn passes(&self) -> Option<&Passed> {
         match self {
             Act::Passes(line) => Some(line),
             Act::Tells | Act::Asks | Act::Answers(_) | Act::Meets(_) => None,
         }
     }
 
+    /// The question the line of the owner's it passes on answers (spec 241).
+    pub fn answers_question(&self) -> Option<&str> {
+        self.passes()?.answers.as_deref()
+    }
+
     /// Whether it is said once on a record, however often it is asked for: that two pieces meet, and a line
-    /// the owner typed.
+    /// the owner typed, once for each question that line answers.
     pub fn is_said_once(&self) -> bool {
         self.meets().is_some() || self.passes().is_some()
     }
 
     /// Whether it says once more what `said` says, of what is said once: a line of the owner's is known by
-    /// its host's id for it, since he may type the same words again.
+    /// its host's id for it, since he may type the same words again. Passed on for a question, it repeats only
+    /// that line passed on for that question; passed on plainly, that line passed on in any way.
     pub fn repeats(&self, said: &Act) -> bool {
         match (self, said) {
             (Act::Meets(pieces), Act::Meets(told)) => pieces == told,
-            (Act::Passes(passed), Act::Passes(before)) => passed.line == before.line,
+            (Act::Passes(passed), Act::Passes(before)) => {
+                let answers_anew = passed.answers.is_some() && passed.answers != before.answers;
+                passed.line == before.line && !answers_anew
+            }
             _ => false,
         }
     }
@@ -334,8 +344,8 @@ impl Agent {
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
 /// each with its name ([`Named`]), none on one from before labels; what one with labels adds; the two
 /// pieces one of rigger's own says meet, by which a pair is known as told; the line an owner's word
-/// passes on, by which that line is known as passed on; and the piece the agent that sent it works on,
-/// whose run and spawn its record is stamped with. `recorded` is written still
+/// passes on, by which that line is known as passed on, the question it answers standing in the record's own
+/// `answer`; and the piece the agent that sent it works on, whose run and spawn its record is stamped with. `recorded` is written still
 /// because a rigger from before labels reads whom a message is for from it alone.
 #[derive(Serialize, Deserialize)]
 struct Sent {
@@ -426,8 +436,9 @@ pub enum Sender {
 /// to each clone that listens to one of its labels ([`Listens::hears`]), by `listening`, what each listens to,
 /// and to `asker`, the clone whose ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
 /// by the others, says who asked and how it is answered; an answer supersedes its ask; what rigger says is
-/// marked its own; an owner's word says that it is his, and where and when he typed it; and an agent's says
-/// who that is, and carries its spawn and its run.
+/// marked its own; an owner's word says that it is his, and where and when he typed it, and carries his
+/// `answer` where it answers a question ([`questions::answer_saying`]); and an agent's says who that is, and
+/// carries its spawn and its run.
 pub fn sent(
     saying: &Saying,
     by: &Stamp,
@@ -461,7 +472,12 @@ pub fn sent(
         MESSAGE_KEY: sent,
     });
     match act {
-        Act::Tells | Act::Passes(_) => {}
+        Act::Tells => {}
+        Act::Passes(passed) => {
+            if let Some(question) = &passed.answers {
+                data[questions::ANSWER_KEY] = questions::answer_saying(question, text);
+            }
+        }
         Act::Asks => data["owed"] = json!(owed(&id, by)),
         Act::Answers(ask) => data["supersedes"] = json!(ask),
         Act::Meets(_) => event = made_by_rigger(event),
@@ -502,7 +518,10 @@ pub fn message(event: &Event) -> Option<Message> {
     let supersedes = data.get("supersedes").and_then(Value::as_str);
     let act = match (sent.meets, sent.passes, supersedes.and_then(superseded)) {
         (Some(pieces), _, _) => Act::Meets(pieces),
-        (None, Some(line), _) => Act::Passes(line),
+        (None, Some(line), _) => Act::Passes(Passed {
+            answers: questions::question_answered(&data),
+            ..line
+        }),
         (None, None, Some(ask)) => Act::Answers(ask.to_string()),
         (None, None, None) if is_obligation(event) => Act::Asks,
         (None, None, None) => Act::Tells,
@@ -564,18 +583,16 @@ fn summary_opening(
 }
 
 /// What stands ahead of the words of a message from `clone` that does `act` about `about`, wherever they are
-/// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask it answers
-/// ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
+/// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask, or for his word the question,
+/// it answers ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
 fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> String {
-    let opens = match act {
-        Act::Passes(Passed { at, .. }) => {
-            let typed = [("typed", &*utc(*at)), ("clone", clone), ("host", host)];
-            fill(MESSAGE_OWNERS, &typed)
-        }
-        Act::Answers(ask) => fill(MESSAGE_ANSWERS, &[("ask", ask)]),
-        Act::Tells | Act::Asks | Act::Meets(_) => String::new(),
-    };
-    opens + &about_labels(about)
+    let owners = act.passes().map(|Passed { at, .. }| {
+        let typed = [("typed", &*utc(*at)), ("clone", clone), ("host", host)];
+        fill(MESSAGE_OWNERS, &typed)
+    });
+    let answers = act.answers().or(act.answers_question());
+    let answers = answers.map(|id| fill(MESSAGE_ANSWERS, &[("ask", id)]));
+    owners.unwrap_or_default() + &answers.unwrap_or_default() + &about_labels(about)
 }
 
 /// The labels `about` as a message is shown with them ([`MESSAGE_ABOUT`]), nothing for none.
@@ -667,7 +684,8 @@ pub(crate) fn in_parts(parts: [(&str, String); 2]) -> String {
 
 /// `message` as a program reads it, its words whole: the agent that sent it, by its run, its role and the
 /// piece it works on, null where no agent did, beside its run's orchestrator, whether it asks, the id of the
-/// ask it answers, null for none, whether its words are the owner's own and when he typed them, null for any other's.
+/// ask it answers or, for an owner's word, of the question, null for none, whether its words are the owner's
+/// own and when he typed them, null for any other's.
 pub fn view(message: &Message) -> Value {
     let (clone, host) = &message.clone;
     let agent = message.agent.as_ref().map(|agent| {
@@ -683,7 +701,7 @@ pub fn view(message: &Message) -> Value {
         "at": utc(message.at),
         "about": message.about,
         "asks": message.act == Act::Asks,
-        "answers": message.act.answers(),
+        "answers": message.act.answers().or(message.act.answers_question()),
         "owner": message.is_the_owners(),
         "typed": message.act.passes().map(|passed| utc(passed.at)),
         "text": message.text,
@@ -1021,8 +1039,9 @@ pub trait Talk {
     /// Say `saying`, as `rigger say --json` answers it.
     fn say(&self, saying: &Saying) -> Result<Value, String>;
     /// Pass on the newest line a person typed in this session, or the one typed at `at`, as the owner's
-    /// word, as `rigger say --json --owner` answers it (spec 227).
-    fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String>;
+    /// word, and as his answer to the question `answers` where that is one (spec 241), as `rigger say --json
+    /// --owner` answers it (spec 227).
+    fn pass_on(&self, at: Option<&ClockTime>, answers: Option<&str>) -> Result<Value, String>;
     /// Do what `asked` asks, as `rigger listen --json` answers it.
     fn listen(&self, asked: listening::Asked) -> Result<Value, String>;
     /// The [`words`] of the messages this clone was not given yet, given from now on, or in an agent's session
@@ -1832,7 +1851,8 @@ pub(crate) mod tests {
         let passes = |line: &str, secs: u64| {
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
             let line = line.to_string();
-            Act::Passes(Passed { line, at })
+            let answers = None;
+            Act::Passes(Passed { line, at, answers })
         };
         let meets = |unit: &str| {
             Act::Meets(["r-1", "r-2"].map(|run| Piece {

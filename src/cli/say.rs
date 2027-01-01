@@ -1,8 +1,8 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
 //! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
 //! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
-//! 227, [`pass_on`]), and reads what they told it. Inside a run it posts what the agent at work there has to
-//! say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
+//! 227, [`pass_on`]) and as his answer to a question (spec 241), and reads what they told it. Inside a run it
+//! posts what the agent at work there has to say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
 //! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
 //! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
@@ -15,24 +15,35 @@ use super::*;
 use rigger::claude_typed::TypedInSession;
 use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Said};
-use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
+use rigger::messages::{
+    self, Act, ClockTime, Message, Saying, TypedLine, TypedLines, ANSWERS_A_LATER_QUESTION,
+    ANSWERS_NO_QUESTION, ANSWERS_ONE_QUESTION, OWNER_TAKES, SAY_USAGE,
+};
+use rigger::questions;
+use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::one_line;
 use rigger_domain::telling;
 use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
-
-/// How `rigger say` is given.
-const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
-                         \"<text>\" | rigger say [--json] --owner [<time>] | rigger say --read [--json]";
+use std::time::SystemTime;
 
 /// What `rigger say` is asked to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
-    Send { saying: Saying, json: bool },
-    PassOn { at: Option<ClockTime>, json: bool },
-    Read { json: bool },
+    Send {
+        saying: Saying,
+        json: bool,
+    },
+    PassOn {
+        at: Option<ClockTime>,
+        answers: Option<String>,
+        json: bool,
+    },
+    Read {
+        json: bool,
+    },
 }
 
 /// What `args` ask, or why they ask nothing.
@@ -53,26 +64,32 @@ fn asked(args: &[String]) -> Result<Asked, String> {
 /// The flag that passes on the owner's word.
 const OWNER: &str = "--owner";
 
+/// The flag that names what is answered: an ask, or beside [`OWNER`] a question.
+const ANSWERS: &str = "--answers";
+
 /// The line of the owner's `args`, which hold [`OWNER`], ask to pass on: a time of day beside it names the
-/// line, and anything else would be words of the caller's, or about them.
+/// line, [`ANSWERS`] the question it answers (spec 241), and anything else would be words of the caller's, or
+/// about them.
 fn to_pass_on(args: &[String]) -> Result<Asked, String> {
     let mut at = None;
+    let mut answers = None;
     let mut json = false;
     let own = args.iter().position(|arg| arg == OWNER);
-    let beside = args.iter().enumerate().filter(|(i, _)| Some(*i) != own);
-    for (_, arg) in beside {
+    let mut beside = (args.iter().enumerate())
+        .filter(|(i, _)| Some(*i) != own)
+        .map(|(_, arg)| arg);
+    while let Some(arg) = beside.next() {
         match arg.parse() {
             _ if arg == "--json" => json = true,
+            _ if arg == ANSWERS => match beside.next() {
+                Some(id) if answers.is_none() => answers = Some(id.clone()),
+                _ => return Err(ANSWERS_ONE_QUESTION.to_string()),
+            },
             Ok(time) if at.is_none() => at = Some(time),
-            _ => {
-                return Err(format!(
-                    "{OWNER} takes a time of day, HH:MM or HH:MM:SS, or nothing, and no words: its \
-                     words are the line a person typed, not {arg:?}"
-                ))
-            }
+            _ => return Err(fill(OWNER_TAKES, &[("given", &format!("{arg:?}"))])),
         }
     }
-    Ok(Asked::PassOn { at, json })
+    Ok(Asked::PassOn { at, answers, json })
 }
 
 /// Why `arg` is refused.
@@ -96,7 +113,7 @@ fn to_send(args: &[String]) -> Result<Asked, String> {
                 about.insert(label.parse()?);
             }
             "--ask" => ask = true,
-            "--answers" => {
+            ANSWERS => {
                 let id = args.next().ok_or("--answers expects the id of an ask")?;
                 if answers.replace(id.clone()).is_some() {
                     return Err("--answers is given once, for one ask".to_string());
@@ -137,7 +154,8 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// `--about` for those alone whose clone listens to one of its labels, and prints the message's id
 /// ([`send`]); with `--ask` it asks them, which `rigger owed` lists until one of them answers it with
 /// `--answers <id>` or this one withdraws it so; `rigger say --owner` passes on the newest line a person
-/// typed in the session it is run in, or the one typed at the time given, as the owner's word ([`pass_on`]);
+/// typed in the session it is run in, or the one typed at the time given, as the owner's word, and with
+/// `--answers <question>` as his answer to that question ([`pass_on`]);
 /// `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
 /// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, `--owner` is
@@ -145,7 +163,10 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
         Asked::Send { saying, json } => (send(&saying, None)?, json),
-        Asked::PassOn { at, json } => (pass_on(at.as_ref(), TypedInSession::of_a_command)?, json),
+        Asked::PassOn { at, answers, json } => {
+            let typed_here = TypedInSession::of_a_command;
+            (pass_on(at.as_ref(), answers.as_deref(), typed_here)?, json)
+        }
         Asked::Read { json } => (read(IfMoved::Say, None)?, json),
     };
     did.print(json);
@@ -161,7 +182,7 @@ pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
     if agent.is_some() && matches!(saying.act, Act::Asks | Act::Answers(_)) {
         return Err(AN_AGENT_ASKS_NOTHING.into());
     }
-    let id = said(saying, agent.as_deref())?;
+    let (id, _) = said(saying, agent.as_deref())?;
     Ok(Done {
         words: format!("said {id}"),
         view: json!({ "id": id }),
@@ -169,11 +190,14 @@ pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
 }
 
 /// Pass on the newest line a person typed in the session `typed_here` reads, or the one typed at `at`, as the
-/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused inside a
-/// run ([`NO_OWNERS_WORD`]), before the host's record is looked for, where [`messages::chosen`] chooses no
-/// line, and where the line is passed on already.
+/// owner's word (spec 227), and as his answer to the question `answers` where that is one (spec 241): the
+/// message's id, with which line it is and when he typed it, and, as `told`, what an answer that a piece
+/// waited for tells whoever gives it. Refused inside a run ([`NO_OWNERS_WORD`]), before the host's record is
+/// looked for, where [`messages::chosen`] chooses no line, where the line is passed on already, for the same
+/// question where it answers one, and where it answers no question, or one raised after he typed it.
 pub(super) fn pass_on<L: TypedLines>(
     at: Option<&ClockTime>,
+    answers: Option<&str>,
     typed_here: impl FnOnce() -> L,
 ) -> Did {
     if relaunch::inside_a_run() {
@@ -182,27 +206,45 @@ pub(super) fn pass_on<L: TypedLines>(
     let line = typed_here().typed();
     let line = line.and_then(|lines| messages::chosen(lines, at));
     let line = line.map_err(|why| format!("say: {why}"))?;
-    let id = said(&Saying::passing_on(line.clone(), None), None)?;
+    let saying = Saying::passing_on(line.clone(), answers.map(String::from));
+    let (id, told) = said(&saying, None)?;
     let TypedLine {
         text, at, clock, ..
     } = line;
-    Ok(Done {
-        words: format!(
-            "said {id}, the line a person typed at {clock}: {}",
-            one_line(&text)
-        ),
-        view: json!({ "id": id, "typed": utc(at), "text": text }),
-    })
+    let mut words = format!(
+        "said {id}, the line a person typed at {clock}: {}",
+        one_line(&text)
+    );
+    let mut view = json!({ "id": id, "typed": utc(at), "text": text });
+    if let Some(told) = told {
+        words += &format!("\n{told}");
+        view["told"] = json!(told);
+    }
+    Ok(Done { words, view })
 }
 
-/// `saying` said on the project's record, by the spawn `agent` where that is one: its message's id, or why it
-/// is not sent.
-fn said(saying: &Saying, agent: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
-    on_the_run(|_, store| {
+/// `saying` said on the project's record, by the spawn `agent` where that is one: its message's id, with what
+/// whoever passes on an answer of the owner's is told of it ([`relaunch::take_answer`]), or why it is not sent.
+fn said(
+    saying: &Saying,
+    agent: Option<&str>,
+) -> Result<(String, Option<String>), Box<dyn std::error::Error>> {
+    on_the_run(|loc, store| {
         match message_store::say(store, saying, agent)? {
-        Said::Sent(id) => Ok(id),
+        Said::Sent(id, at) => {
+            let told = saying.act.answers_question().and_then(|question| {
+                let answer = questions::answer_saying(question, &saying.text);
+                let record = json!({ questions::ANSWER_KEY: answer });
+                relaunch::take_answer(store, &loc.dir, &record, at)
+            });
+            Ok((id, told))
+        }
         Said::NoRun => Err(OF_NO_RUN.into()),
         Said::NoAsk => Err(no_ask(saying.act.answers().unwrap_or_default()).into()),
+        Said::NoQuestion => Err(answers_nothing(ANSWERS_NO_QUESTION, saying, None).into()),
+        Said::TypedBefore(raised) => {
+            Err(answers_nothing(ANSWERS_A_LATER_QUESTION, saying, Some(raised)).into())
+        }
         Said::Already(first) => Err(format!(
             "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph \
              --show {first}` reads it"
@@ -210,6 +252,22 @@ fn said(saying: &Saying, agent: Option<&str>) -> Result<String, Box<dyn std::err
         .into()),
     }
     })
+}
+
+/// Why `saying`, a line of the owner's passed on for a question, is refused, by `why`, its question `raised`
+/// then where there is one.
+fn answers_nothing(why: &str, saying: &Saying, raised: Option<SystemTime>) -> String {
+    let question = format!("{:?}", saying.act.answers_question().unwrap_or_default());
+    let typed = (saying.act.passes())
+        .map(|line| utc(line.at))
+        .unwrap_or_default();
+    let raised = raised.map(utc).unwrap_or_default();
+    let slots = [
+        ("question", &*question),
+        ("typed", &typed),
+        ("raised", &raised),
+    ];
+    fill(why, &slots)
 }
 
 /// Why an answer to `id` is refused where no ask has that id.
