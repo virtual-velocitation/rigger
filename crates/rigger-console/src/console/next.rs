@@ -395,8 +395,8 @@ mod tests {
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        a_harm, a_question, claiming, ended_unmerged, ev_value, of_unit, raising, requested_spawn,
-        run_started, unit_status, verdict_at_the_end,
+        a_harm, a_question, answering, claiming, ended_unmerged, ev_value, of_unit, raising,
+        requested_spawn, run_started, unit_status, verdict_at_the_end,
     };
     use serde_json::json;
 
@@ -475,6 +475,19 @@ mod tests {
             "needs": {
                 "a": ["critique"], "b": ["critique"], "c": ["a", "b"],
                 "checkin": ["a", "b", "c"], "critique": ["plan"],
+            },
+            "deferred": ["e2e", "lint"],
+        });
+        ev_value(TYPE_DAG_RECORDED, plan)
+    }
+
+    /// [`plan`] made again with no piece `a`.
+    fn plan_without_a() -> Event {
+        let plan = json!({
+            "units": ["b", "c", "checkin", "critique", "plan"],
+            "planning": ["critique", "plan"],
+            "needs": {
+                "b": ["critique"], "c": ["b"], "checkin": ["b", "c"], "critique": ["plan"],
             },
             "deferred": ["e2e", "lint"],
         });
@@ -640,14 +653,49 @@ mod tests {
                 Some(back("a", 2)),
             ),
             (
-                "a request of a unit the latest plan does not name",
-                vec![asked("gone/implementer#0")],
-                Some(ready("a")),
-            ),
-            (
                 "its checks running",
                 vec![started("a"), unit_status("a", STATUS_FIRST_CHECKS_START)],
                 None,
+            ),
+            (
+                "its checks running after it was resumed by hand",
+                vec![
+                    started("a"),
+                    failed("a", 0),
+                    failed("a", 1),
+                    escalated("a"),
+                    resumed("a"),
+                    unit_status("a", STATUS_FIRST_CHECKS_START),
+                ],
+                None,
+            ),
+            (
+                "failed as its checks ran",
+                vec![
+                    started("a"),
+                    unit_status("a", STATUS_FIRST_CHECKS_START),
+                    failed("a", 0),
+                ],
+                Some(back("a", 2)),
+            ),
+            (
+                "resumed by hand after a hand-back as its checks ran",
+                vec![
+                    started("a"),
+                    unit_status("a", STATUS_FIRST_CHECKS_START),
+                    escalated("a"),
+                    resumed("a"),
+                ],
+                Some(back("a", 1)),
+            ),
+            (
+                "on with an answer since its checks were cut short",
+                vec![
+                    started("a"),
+                    unit_status("a", STATUS_FIRST_CHECKS_START),
+                    went_on("a", 1),
+                ],
+                Some(ready("a")),
             ),
             (
                 "failed, a builder at work again",
@@ -763,6 +811,32 @@ mod tests {
                 Some(ready("a")),
             ),
             (
+                "resumed and rebuilt, then on with an answer, nobody asked since",
+                vec![
+                    started("a"),
+                    failed("a", 0),
+                    failed("a", 1),
+                    escalated("a"),
+                    resumed("a"),
+                    asked("a/implementer#2"),
+                    answered("a/implementer#2"),
+                    went_on("a", 3),
+                ],
+                Some(ready("a")),
+            ),
+            (
+                "resumed, then on with an answer, nobody asked since the resume",
+                vec![
+                    started("a"),
+                    failed("a", 0),
+                    failed("a", 1),
+                    escalated("a"),
+                    resumed("a"),
+                    went_on("a", 3),
+                ],
+                Some(back("a", 4)),
+            ),
+            (
                 "in review, nobody at work",
                 vec![started("a"), unit_status("a", "verified")],
                 None,
@@ -808,20 +882,39 @@ mod tests {
     }
 
     /// A PIECE HELD FOR A QUESTION has no entry, whether the question was asked in the run or before
-    /// it, and whatever its status, here that of one resumed by hand before the claim.
+    /// it, and whatever its status, here that of one resumed by hand before the claim. Once it goes on
+    /// with the answer it has the entry of where it stands: none while its checks run.
     #[test]
-    fn a_piece_held_for_a_question_has_no_entry() {
+    fn a_piece_held_for_a_question_has_no_entry_until_it_goes_on_with_the_answer() {
         let question = ev_value(TYPE_DECISION_MADE, raising("q-1", "wait?", &a_question()));
         let claim = ev_value(TYPE_DECISION_MADE, claiming("c-1", "q-1", a_harm()))
             .with_meta(META_SPAWN, "a/implementer#0");
-        let held_back = [started("a"), escalated("a"), resumed("a"), claim];
+        let held_back = [started("a"), escalated("a"), resumed("a"), claim.clone()];
         let asked_in_it = planned([vec![question.clone()], held_back.to_vec()].concat());
-        let asked_before = [vec![question], planned(held_back.to_vec())].concat();
-        let others = vec![ready("b"), waits("c", &["a", "b"]), close(0)];
-        let want = goes_on(others, Some(0));
+        let asked_before = [vec![question.clone()], planned(held_back.to_vec())].concat();
+        let goes_on_then = |rest: Vec<Event>| {
+            let says = ev_value(TYPE_DECISION_MADE, answering("s-1", "q-1", "yes"));
+            let held = [
+                question.clone(),
+                started("a"),
+                claim.clone(),
+                escalated("a"),
+            ];
+            planned([held.to_vec(), vec![says, went_on("a", 1)], rest].concat())
+        };
+        let checks = unit_status("a", STATUS_FIRST_CHECKS_START);
+        let others = || vec![ready("b"), waits("c", &["a", "b"]), close(0)];
+        let others_alone = || goes_on(others(), Some(0));
+        let beside_a = goes_on([vec![ready("a")], others()].concat(), Some(0));
         let rows = vec![
-            ("asked in the run", asked_in_it, want.clone()),
-            ("asked before the run", asked_before, want),
+            ("asked in the run", asked_in_it, others_alone()),
+            ("asked before the run", asked_before, others_alone()),
+            ("on with the answer", goes_on_then(vec![]), beside_a),
+            (
+                "on with the answer, its checks running",
+                goes_on_then(vec![checks]),
+                others_alone(),
+            ),
         ];
         assert_next(&workflow(), rows);
     }
@@ -917,6 +1010,15 @@ mod tests {
                 "an agent asked for on a piece that landed",
                 planned(vec![landed("a"), asked("a/implementer#1")]),
                 goes_on(vec![ready("b"), waits("c", &["b"]), close(1)], Some(0)),
+            ),
+            (
+                "an agent asked for on a piece the latest plan does not name",
+                planned(vec![
+                    started("a"),
+                    asked("a/implementer#0"),
+                    plan_without_a(),
+                ]),
+                goes_on(vec![ready("b"), waits("c", &["b"]), close(0)], Some(0)),
             ),
             (
                 "one landed, one handed back",
