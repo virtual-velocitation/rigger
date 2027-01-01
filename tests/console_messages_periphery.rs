@@ -27,6 +27,9 @@ use std::time::{Duration, UNIX_EPOCH};
 /// The route the page asks for the messages.
 const MESSAGES: &str = "/api/console/messages";
 
+/// The route it asks for the specs' meetings, read from what the messages are read from.
+const ROOM: &str = "/api/console/room";
+
 /// What the dash at `served` answers of the messages of `root`'s record, asked `query`. Each of its rows is
 /// first held to be the record's message at the place it names, as `messages::view` gives it, and then
 /// stands as its words, who it is from, what closed it and the meetings it stands in.
@@ -237,6 +240,95 @@ fn a_message_says_whose_it_is_and_each_meeting_it_stands_in() {
     assert_eq!(said(5)["agent"], agent, "the agent's run and role");
     let passed_on = ["orchestrator", "typed"].map(|key| &said(7)[key]);
     assert_eq!(passed_on, ["docs", "1970-01-01T00:01:00Z"]);
+}
+
+/// A MESSAGE LEADS TO ITS PLACE IN THE CONFERENCE ROOM: one dash asked for the meetings and the messages in
+/// turn, whichever first, as meetings begin and messages are sent between, misses none of either. Each message
+/// stands in the meetings that the room shows it in, at the place the room shows it at, and in no other, by
+/// an earlier place too; and an answer names its ask.
+#[test]
+fn a_message_stands_where_the_room_shows_it_whichever_is_asked_for_first() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let (nine, ten) = ("specs/9-a.md", "specs/10-b.md");
+    let begin = |spec, hash| {
+        let (seats, seat) = (&["critic"][..], "critic");
+        let turn = SeatTurn {
+            spec,
+            hash,
+            seats,
+            seat,
+            attempt: 0,
+        };
+        seed_turn(root, turn, REMARK);
+    };
+    let say = |flags: &[&str], labels: &[&str], text: &str| {
+        say_with(root, &[(ORCHESTRATOR, "docs")], flags, labels, text)
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    // Each message the room shows in a meeting, by its place, its id and the meeting's spec.
+    let in_the_room = |at: &str| -> Vec<Value> {
+        let mut shown = Vec::new();
+        for spec in [ten, nine] {
+            let room = json_at(&served, &format!("{ROOM}?spec={spec}{at}"));
+            let entries = room["meeting"]["entries"].as_array().into_iter().flatten();
+            let said = entries.filter(|entry| entry["kind"] == "message");
+            shown.extend(said.map(|entry| json!([entry["at"], entry["id"], spec])));
+        }
+        shown
+    };
+    // The same of the messages, in the room's order.
+    let in_the_messages = |at: &str| -> Vec<Value> {
+        let answer = json_at(&served, &format!("{MESSAGES}?{at}"));
+        let rows = answer["messages"].as_array().unwrap();
+        let of = |spec: &'static str| {
+            let stands = move |row: &&Value| {
+                let meetings = row["meetings"].as_array().unwrap();
+                meetings.iter().any(|meeting| meeting == spec)
+            };
+            let rows = rows.iter().filter(stands);
+            rows.map(move |row| json!([row["place"], row["id"], spec]))
+        };
+        of(ten).chain(of(nine)).collect()
+    };
+    let standing = |of: &[(&str, &String, &str)]| -> Vec<Value> {
+        let of = of.iter();
+        of.map(|(text, id, spec)| json!([place_of(root, text), id, spec]))
+            .collect()
+    };
+
+    begin(nine, "00000000000000aa");
+    let ask = say(&["--ask"], &["spec:9", "spec:10"], "may I?");
+    let first = standing(&[("may I?", &ask, nine)]);
+    assert_eq!(in_the_messages(""), first, "the messages first");
+    assert_eq!(in_the_room(""), first, "and then the room");
+
+    begin(ten, "00000000000000bb");
+    let both = say(&[], &["spec:9", "spec:10"], "on both");
+    let answer = say(&["--answers", &ask], &[], "never mind");
+    say(&[], &["spec:11"], "on neither");
+    let then = standing(&[
+        ("on both", &both, ten),
+        ("may I?", &ask, nine),
+        ("on both", &both, nine),
+        ("never mind", &answer, nine),
+    ]);
+    assert_eq!(in_the_room(""), then, "the room first");
+    assert_eq!(in_the_messages(""), then, "and then the messages");
+
+    let by_then = format!("&at={}", place_of(root, "may I?"));
+    assert_eq!(in_the_messages(&by_then), first, "by the ask");
+    assert_eq!(in_the_room(&by_then), first, "by the ask, in the room");
+
+    let rows = json_at(&served, MESSAGES);
+    let answers = [0, 1, 2, 3].map(|n| rows["messages"][n]["answers"].clone());
+    assert_eq!(
+        answers,
+        [Value::Null, Value::Null, json!(ask), Value::Null],
+        "an answer names its ask"
+    );
 }
 
 /// A PAGE AT A TIME: of 450 messages the newest 200 are answered, oldest first, with how many the record
