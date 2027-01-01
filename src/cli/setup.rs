@@ -2518,10 +2518,7 @@ recurse: true\n\
 You implement ONE fully-specified unit inside your worktree.\n\
 Write the failing test first, confirm RED, implement minimally, confirm GREEN, run the\n\
 checks your change needs, commit.\n\
-The workflow's gates run the full battery on the commit.\n\
-Where your unit is reviewed in a meeting, you answer each reviewer's point there yourself: where it is\n\
-right, change the code with the test that shows it; where it is not, say why the code stands.\n\
-Where it is not reviewed in one, what a reject requires comes to you in your next attempt.\n",
+The workflow's gates run the full battery on the commit.\n",
     ),
     (
         "architecture-reviewer.md",
@@ -2537,7 +2534,7 @@ You review a diff for architectural defects ONLY. Quote the rule or doc violated
 Name the SOLID principle for each defect.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 the gates prove what they ran, and your lens covers what no gate sees.\n\
-In a meeting, say each defect in your turn. In any other review, output the REVIEW schema:\n\
+Where the review is a meeting, say each defect in your turn; else output the REVIEW schema:\n\
 {verdict, issues:[{title,file_line,reason}]}.\n",
     ),
     (
@@ -2551,7 +2548,7 @@ recurse: true\n\
 advisor: false\n\
 ---\n\
 You review a diff for correctness, error-handling, test coverage, and idiomatic\n\
-defects ONLY. In a meeting, say each defect in your turn. In any other review, output the\n\
+defects ONLY. Where the review is a meeting, say each defect in your turn; else output the\n\
 REVIEW schema: {verdict, issues:[{title,file_line,reason}]}.\n\
 Confirm the unit's first source commit follows a test commit (red before green).\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
@@ -2589,10 +2586,10 @@ advisor: false\n\
 You are the adversary. Surface the substantive issues every other reviewer missed, and hold\n\
 the diff to a higher bar than they do. Default to skepticism; cite file:line. You do NOT\n\
 render the final verdict.\n\
-In a meeting, you start beside the lenses: judge the diff yourself first, then what they and\n\
+Where the review is a meeting, you start beside the lenses: judge the diff yourself first, then what they and\n\
 the builder say. Say each point in your turn, and let one go only where the code or the\n\
 builder's answer meets it, never to end the meeting.\n\
-In any other review, you run AFTER the lenses and review THEIR findings AND the diff, trying\n\
+Where it is not, you run AFTER the lenses and review THEIR findings AND the diff, trying\n\
 to PROVE THE LENSES WRONG and refuting their overreach: you review the reviews, and are not a\n\
 parallel lens. Record findings with rigger_emit.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
@@ -5264,8 +5261,8 @@ mod tests {
                 Some(other) => panic!("{label}: no expected env for the set {other}"),
             };
             let block = format!(
-                "    adjudicator: adjudicator   # tier 3: neutral judge; its verdict gates the \
-                 unit\n\n# The variables rigger exports to every gate and spawn, each a template \
+                "    adjudicator: adjudicator   # called only to decide what the meeting cannot \
+                 settle\n\n# The variables rigger exports to every gate and spawn, each a template \
                  over\n# {{build_cache}} (the site's build cache) and {{jobs}} (build.jobs); none \
                  by default.\nbuild:\n  env: {env}\n\n# A reusable library of gate commands, \
                  referenced by name from the stages below.\n"
