@@ -1467,7 +1467,144 @@ mod tests {
             the_server_hands_a_typed_read_only_the_selected_types(&store);
             a_link_whose_revision_holds_another_event_is_skipped(&store);
             a_record_appended_as_recorded_keeps_the_time_it_had(&store);
+            // The last, since it leaves a record on the server that no read of the log opens.
+            a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(&store);
         });
+    }
+
+    /// A START ON A SERVER (spec 237): it takes under half its bytes in the stream, whichever append
+    /// wrote it, and what is stored is no start to a rigger that hands it on as it is. One written
+    /// with its data as it was reads the same beside it. One whose stored bytes are damaged fails each
+    /// read that reaches it, naming the record, and no read that does not.
+    fn a_start_is_stored_compressed_and_a_damaged_one_fails_each_read_of_it(store: &Store) {
+        use crate::eventstore::contract::a_long_start;
+        use rigger_domain::spawn::{SpawnEvent, SpawnRequest, TYPE_SPAWN_REQUESTED};
+        let stream = "k-starts";
+        let starts = [0, 1, 2].map(|attempt| a_long_start("implementer", attempt));
+        store
+            .append(stream, ExpectedRevision::NoStream, &starts[..1])
+            .unwrap();
+        store
+            .append_as_recorded(stream, ExpectedRevision::Exact(0), &starts[1..2])
+            .unwrap();
+        // The stored bytes of the record at `revision`, its data and its envelope.
+        let stored = |revision: Revision| {
+            let record = store.forward_records(stream, revision).next();
+            let record = record.unwrap().unwrap();
+            let record = original(&record).unwrap();
+            (record.data.to_vec(), record.custom_metadata.to_vec())
+        };
+        for (revision, start) in (0..).zip(&starts[..2]) {
+            let (data, _) = stored(revision);
+            assert!(
+                data.len() * 2 < start.data.len(),
+                "the start at {revision} takes {} bytes of its {}",
+                data.len(),
+                start.data.len()
+            );
+            let handed_on = Event {
+                data,
+                ..start.clone()
+            };
+            let refused = SpawnRequest::from_event(&handed_on).unwrap_err();
+            assert_eq!(refused.to_string(), "expected value at line 1 column 1");
+        }
+
+        // Put a start on the stream as its bytes are, past the adapter.
+        let put = |id: &str, data: Vec<u8>, envelope: Vec<u8>| {
+            let record = EventData::binary(TYPE_SPAWN_REQUESTED, data.into())
+                .id(event_id(id))
+                .metadata(envelope.into());
+            let opts = AppendToStreamOptions::default();
+            let put = store.client.append_to_stream(stream, &opts, record);
+            store.rt.block_on(put).unwrap();
+        };
+        let older = br#"{"meta":{},"valid_from_nanos":7000}"#;
+        put(&starts[2].id, starts[2].data.clone(), older.to_vec());
+        assert_eq!(stored(2), (starts[2].data.clone(), older.to_vec()));
+        let read = store.read_stream(stream, 0, Direction::Forward).unwrap();
+        let same = read
+            .iter()
+            .map(|e| &e.data)
+            .eq(starts.iter().map(|e| &e.data));
+        assert!(
+            same,
+            "each start reads as it was given, however it is stored"
+        );
+
+        // The last byte of a frame is its checksum's.
+        let (mut damaged, envelope) = stored(0);
+        *damaged.last_mut().unwrap() ^= 1;
+        let id = Uuid::new_v4().to_string();
+        let group = "gc/k.rs";
+        let link = link_event(stream, 3, &id);
+        store
+            .append_raw(
+                &group_stream(stream, group),
+                ExpectedRevision::Any,
+                &[link],
+                RecordedAt::Now,
+            )
+            .unwrap();
+        put(&id, damaged, envelope);
+
+        let filter = Filter {
+            stream_prefix: Some(stream.to_string()),
+        };
+        let at = store.log_head().unwrap().unwrap();
+        let only = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED]);
+        let ended = |sub: Result<Subscription, Error>| {
+            let sub = sub?;
+            let got = std::iter::from_fn(|| sub.recv_timeout(Duration::from_secs(10)));
+            assert_eq!(got.count(), 3, "the starts before the damaged one");
+            Err(Error::Backend(sub.err().expect("the subscription ended")))
+        };
+        let (forward, backward) = (Direction::Forward, Direction::Backward);
+        for (step, read) in [
+            ("read stream: ", store.read_stream(stream, 0, forward)),
+            ("read stream: ", store.read_stream(stream, 3, backward)),
+            ("read all: ", store.read_all(0, forward, &filter)),
+            ("read all page: ", store.read_all_page(0, &filter, 4)),
+            ("read typed: ", store.read_stream_typed(stream, 0, only)),
+            (
+                "read stream: ",
+                store
+                    .read_stream_batched(stream, 0, 9, &mut |_, _| Ok(()))
+                    .map(|()| Vec::new()),
+            ),
+            (
+                "read typed: ",
+                store.read_by_record_id(stream, &[TYPE_SPAWN_REQUESTED], "none"),
+            ),
+            ("read group: ", store.read_group(stream, group, 0)),
+            (
+                "latest in group: ",
+                store.latest_in_group(stream, group).map(|_| Vec::new()),
+            ),
+            ("", ended(store.subscribe_all(0, &filter))),
+            ("", ended(store.subscribe_stream(stream, 0))),
+        ] {
+            let Err(Error::Backend(said)) = read else {
+                panic!("{step}a damaged start must fail the read")
+            };
+            let client = if step.is_empty() { "" } else { "kurrentdb: " };
+            assert_eq!(
+                said,
+                format!(
+                    "{client}{step}Internal parsing error: the SpawnRequested {id} at revision 3 \
+                     of \"k-starts\" does not open: Restored data doesn't match checksum"
+                )
+            );
+        }
+        // A read that hands the record over to nobody does not open it.
+        let page = store.read_all_page(0, &filter, 3).unwrap();
+        assert_eq!(page.len(), 3, "a page that ends before it");
+        assert_eq!(store.read_all(at, forward, &filter).unwrap(), []);
+        assert_eq!(store.read_all_page(at, &filter, 9).unwrap(), []);
+        let elsewhere = Filter {
+            stream_prefix: Some("k-handed".to_string()),
+        };
+        assert_eq!(store.read_all(0, forward, &elsewhere).unwrap().len(), 7);
     }
 
     /// Spec 217, WHEN A RECORD WAS MADE: records appended as recorded, one of them in a group, read
