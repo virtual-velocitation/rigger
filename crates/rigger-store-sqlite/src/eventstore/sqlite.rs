@@ -3987,6 +3987,44 @@ mod tests {
         }
     }
 
+    /// A MOVE STANDS WHERE ITS ARCHIVE IS NOT COMPACTED: both its commits are made by then, so the failure
+    /// is said beside what moved and is no error of the move, and the next gives the space back, no row
+    /// due. The failure is injected, as the log's is in
+    /// `a_compaction_that_fails_after_the_commit_still_reports_what_was_deleted`.
+    #[test]
+    fn a_move_whose_archive_is_not_compacted_still_answers_what_it_moved() {
+        use crate::test_support::prose;
+        let dir = tempfile::tempdir().unwrap();
+        let [events, archive] = ["events.db", "episodes.db"].map(|f| dir.path().join(f));
+        let path = archive.to_str().unwrap();
+        let said: String = (0..80).map(prose).collect();
+        let starts = |n: usize| vec![Event::new("SpawnRequested", said.clone().into_bytes()); n];
+        store_with(path, &[("run", starts(20))]);
+        // The archive's twenty places are the log's first, which the two due rows follow.
+        let kept = vec![Event::new("DecisionMade", b"{}".to_vec()); 20];
+        let seeded = [("proj-alpha-run", [kept, starts(2)].concat())];
+        let log = store_with(events.to_str().unwrap(), &seeded);
+        let mostly_free =
+            || pragma_i64(&archive, "freelist_count") * 2 > pragma_i64(&archive, "page_count");
+
+        let moved = log.archive_episodes_compacting_with(path, "alpha", "run", &[21, 22], |_| {
+            Err(Error::Backend("database or disk is full".into()))
+        });
+
+        let answer = Archived {
+            compaction_error: Some("event store: database or disk is full".into()),
+            ..archived(2, 2)
+        };
+        assert_eq!(moved.map_err(|e| e.to_string()), Ok(answer));
+        let places = |rows: Vec<Row>| rows.iter().map(|row| row.0).collect::<Vec<_>>();
+        assert_eq!(places(rows_of(&events)), Vec::from_iter(1..=20));
+        assert_eq!(places(sealed_rows(&archive)), Vec::from_iter(1..=22));
+        assert!(mostly_free(), "the archive is as the failure left it");
+
+        let again = log.archive_episodes(path, "alpha", "run", &[]).unwrap();
+        assert_eq!((again, mostly_free()), (archived(0, 0), false));
+    }
+
     /// Everything after a caller's commit is a REPORT, never an error return: the compacting step
     /// that fails is named in the `Reclamation` beside what the committed transaction deleted,
     /// which stays deleted.

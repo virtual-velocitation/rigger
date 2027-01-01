@@ -2142,6 +2142,31 @@ mod tests {
         }
     }
 
+    /// An episode move says what it moved, and where its archive could not be compacted it says that too,
+    /// naming the archive, in the words a reset says it of the log.
+    #[test]
+    fn a_move_whose_archive_was_not_compacted_says_so_beside_what_it_moved() {
+        let moved = "reset --runs: moved 2 of 3 episode row(s) of ended runs to a/episodes.db";
+        let failed = [
+            moved,
+            "reset --runs: a/episodes.db could NOT be compacted: database or disk is full",
+            "reset --runs: what this run changed is committed and durable, so re-running the command \
+             is safe - and it retries the reclamation, because the space this run could not reclaim \
+             is still free in the file",
+        ];
+        for (compaction_error, lines) in [
+            (None, &failed[..1]),
+            (Some("database or disk is full".to_string()), &failed[..]),
+        ] {
+            let archived = rigger::eventstore::sqlite::Archived {
+                moved: 2,
+                due: 3,
+                compaction_error,
+            };
+            assert_eq!(moved_lines("a/episodes.db", &archived), lines);
+        }
+    }
+
     /// A file holding no free page is said to have been left as it stands: zero bytes is the
     /// measurement there, never a rewrite that reclaimed nothing.
     #[test]
