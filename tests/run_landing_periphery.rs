@@ -582,12 +582,7 @@ fn a_landing_names_the_commit_that_brought_each_piece() {
 fn a_squash_of_a_finished_run_is_named_for_each_of_its_pieces() {
     let dir = on_trunk("the work", &[]);
     let root = dir.path();
-    let workflow = rigger_file(root, "workflow.yml");
-    let second =
-        "  more:\n    agent: worker\n    needs: [solo]\n    gates: [ok]\n    on_pass: merge\n";
-    let stages = std::fs::read_to_string(&workflow).unwrap() + second;
-    std::fs::write(&workflow, stages).unwrap();
-    commit_definitions(root);
+    add_piece_more(root, "[solo]");
     finished(root, &[], &[]);
     let work = git_out(root, &["show", "rigger/item/x:work.txt"]);
     assert_eq!(work, "work\nwork", "premise: each piece added its line");
@@ -598,6 +593,93 @@ fn a_squash_of_a_finished_run_is_named_for_each_of_its_pieces() {
     run_rigger_ok(root, &["watch", "--once"]);
     let named = ["solo", "more"].map(|unit| [unit.to_string(), landed.clone()]);
     assert_eq!(brought(root), (landed.clone(), named.to_vec()));
+}
+
+/// GIVEN a finished `rigger run` of two pieces at work side by side, so the second to land merged the
+/// first, WHEN the base takes the item by a squash, by one for each piece, by a merge commit or by a
+/// fast-forward, and, another run started since, `rigger reset --runs` has moved the finished one's plan
+/// to the archive before any watch looked, THEN the landing `rigger watch` then records names, in the order they landed, the commit of
+/// the base that brought each: of a fast-forward, the second's own merge for both.
+#[test]
+fn pieces_that_ran_side_by_side_are_each_named_after_a_reset() {
+    const ITEM: &str = "rigger/item/x";
+    // Each piece writes a file of its own, once both are at work.
+    const ARM: &str = r#"  *"Do the unit."*)
+    unit="${RIGGER_SPAWN%%/*}"
+    touch "$here/$unit.began"
+    tries=0
+    until [ -e "$here/solo.began" ] && [ -e "$here/more.began" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 600 ] || exit 1
+        sleep 0.1
+    done
+    echo work > "$unit.txt"
+    ;;
+"#;
+    let taken = |root: &Path, how: &[&str], what: &str| {
+        git_ok_with_identity(root, &[&["merge", "-q"], how, &[what]].concat());
+        git_out(root, &["rev-parse", "trunk"])
+    };
+    let squashed = |root: &Path, what: &str| {
+        taken(root, &["--squash"], what);
+        git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+        git_out(root, &["rev-parse", "trunk"])
+    };
+    type Land<'a> = &'a dyn Fn(&Path, &str) -> [String; 2];
+    // (the case, how the base takes the item, given what the first piece landed as: what brought each)
+    let cases: [(&str, Land); 4] = [
+        ("a squash of the run", &|root, _| {
+            let landed = squashed(root, ITEM);
+            [landed.clone(), landed]
+        }),
+        ("a squash a piece", &|root, first| {
+            [squashed(root, first), squashed(root, ITEM)]
+        }),
+        ("a merge", &|root, _| {
+            let landed = taken(root, &["--no-ff", "-m", "land"], ITEM);
+            [landed.clone(), landed]
+        }),
+        ("a fast-forward", &|root, _| {
+            let landed = taken(root, &["--ff-only"], ITEM);
+            [landed.clone(), landed]
+        }),
+    ];
+    for (case, land) in cases {
+        let dir = on_trunk("the work", &[]);
+        let root = dir.path();
+        add_piece_more(root, "[]");
+        finished_on(root, ARM, &[], &[]);
+        let first = git_out(root, &["rev-parse", &format!("{ITEM}^2")]);
+        let landed_first = |unit: &str| {
+            let file = format!("{first}:{unit}.txt");
+            git_answer(root, &["show", &file]).is_some()
+        };
+        let order = match ["solo", "more"].map(landed_first) {
+            [true, false] => ["solo", "more"],
+            [false, true] => ["more", "solo"],
+            held => panic!("premise, {case}: the second merged the first alone: {held:?}"),
+        };
+
+        let places = land(root, &first);
+        // A reset archives the plan of a run its clone has started another after.
+        let (path, host) = (clone_at(root).0, this_host());
+        let whose = ["last", path.as_str(), host.as_str(), "ann"];
+        append(
+            root,
+            &stamped_as(run_of("last", "trunk", &first, None), whose),
+        );
+        run_rigger_ok(root, &["reset", "--runs"]);
+        let kept = read_run_events(root);
+        let planned = kept.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+        assert!(!planned, "premise, {case}: the plan is in the archive");
+        assert_eq!(landings(root), [], "{case}");
+
+        run_rigger_ok(root, &["watch", "--once"]);
+        let named = order.map(str::to_string).into_iter().zip(places);
+        let named: Vec<[String; 2]> = named.map(|(unit, place)| [unit, place]).collect();
+        let at = git_out(root, &["rev-parse", "trunk"]);
+        assert_eq!(brought(root), (at, named), "{case}");
+    }
 }
 
 /// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
@@ -870,12 +952,28 @@ fn on_trunk(criterion: &str, git: &[&[&str]]) -> tempfile::TempDir {
     dir
 }
 
+/// Commit to the workflow of `root` ([`on_trunk`]) a second piece, `more`, which waits for `needs`.
+fn add_piece_more(root: &Path, needs: &str) {
+    let workflow = rigger_file(root, "workflow.yml");
+    let more = format!(
+        "  more:\n    agent: worker\n    needs: {needs}\n    gates: [ok]\n    on_pass: merge\n"
+    );
+    let stages = std::fs::read_to_string(&workflow).unwrap() + &more;
+    std::fs::write(&workflow, stages).unwrap();
+    commit_definitions(root);
+}
+
 /// What `rigger run specs/x.md` of `root` prints, given `args` and `envs` too and no `cargo` on `PATH`,
 /// once each of its pieces has added a line to `work.txt` and it has finished.
 fn finished(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' >> work.txt\n    ;;\n";
+    finished_on(root, ARM, args, envs)
+}
+
+/// [`finished`], each of the run's pieces doing what the arm `arm` ([`install_fake_claude`]) says.
+fn finished_on(root: &Path, arm: &str, args: &[&str], envs: &[(&str, &str)]) -> String {
     let scratch = tempfile::tempdir().unwrap();
-    let (fake, _) = install_fake_claude(ARM);
+    let (fake, _) = install_fake_claude(arm);
     let path = format!(
         "{}:{}",
         fake.path().join("bin").display(),
