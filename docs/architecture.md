@@ -511,13 +511,18 @@ records `rigger reset --runs` keeps, so its answers outlast them.
 **So with a group of the code, a concept and the system.** An account may also carry `parts`: what each
 part whose purpose the work changed is for, `of` a `group`, a `concept` or the `system`, the first two named
 by one `member`, the id of a file, a definition or a document in it, since the graph numbers them anew as the
-code moves. The emit guard opens the graph of the writer's tree for such an emit alone. It refuses an entry
-whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
+code moves. The emit guard opens the graph for such an emit alone, and groups the writer's tree anew
+(`run::part_accounts::parts::Tree`) where that differs from the commit whose groups and concepts the graph
+holds, so a part is what the piece's own work made of it, and a file it added may be the member. It refuses an
+entry whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
 records with each the part's `members` and which account of it existed for its writer. Where the graph cannot
 be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
 its reviewers, who are given what it wrote and what is on record of the system and of the groups and concepts
-the files it changed are in, are told to look for one that is owed. A writer is given the same, of the files it
-is grounded on, at its launch (`RunCtx::parts_block`, `RunCtx::parts_on_record`).
+the files it changed are in, or were before it deleted them, are told to look for one that is owed. Git says
+which files those are (`Worktree::changed_by`), answered for or not. A writer is given the same, of the files
+it is grounded on, at its launch (`RunCtx::parts_block`, `RunCtx::parts_on_record`). Both are given the
+accounts of the parts the graph holds, each by the id `--show` reads it by, and of those their own tree has
+instead, which a piece that landed before in the run may have made or grown.
 
 `run::part_accounts::parts` reads them by the rules of a file's. An account is of the part that shares four
 fifths both ways with what it was written for: of its recorded members that still exist, and of that part's
