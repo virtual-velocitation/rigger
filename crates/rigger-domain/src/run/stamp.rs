@@ -119,6 +119,13 @@ impl Stamp {
         (&self.values[1], &self.values[2])
     }
 
+    /// The group ([`crate::eventstore::META_GROUP`]) each start of this stamp's clone is recorded in
+    /// (spec 242), its path and its host kept apart by the path's length.
+    pub fn starts_group(&self) -> String {
+        let (path, host) = self.clone_id();
+        format!("run-starts/{}:{path}{host}", path.len())
+    }
+
     /// The name of the orchestrator this stamp names.
     pub fn orchestrator(&self) -> &str {
         &self.values[3]

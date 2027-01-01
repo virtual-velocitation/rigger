@@ -629,7 +629,8 @@ mod tests {
     #[test]
     fn each_clone_reads_its_own_run_among_anothers_records() {
         use crate::test_support::{
-            a_question, ev, ev_value, raising, run_started, CountedRead, ReadCountingStore,
+            a_question, ev, ev_value, group_looked_in, raising, run_started, CountedRead,
+            ReadCountingStore,
         };
         let unit = || ev("UnitStarted", r#"{"id":"u1"}"#);
         let asks = |id: &str| ev_value("DecisionMade", raising(id, "wait?", &a_question()));
@@ -696,8 +697,9 @@ mod tests {
             assert_eq!(reads_of(&store), reads, "{reader}");
         }
 
-        // What a hold's poll costs beside a newer run: the newest start, which is not its own, the starts
-        // that find its own, and the types it folds from there.
+        // What a hold's poll costs beside a newer run, for one whose start is in no group: the look in
+        // its clone's group, the newest start, which is not its own, the starts that find its own, and
+        // the types it folds from there.
         let counting = ReadCountingStore::new(&backend);
         let store = Namespaced::new(&counting, "p").stamped(whose("run-a", "/work/a"));
         rigger_domain::run::read::read_current_hold(&store, "run").unwrap();
@@ -716,11 +718,15 @@ mod tests {
         assert_eq!(
             counting.reads(),
             [
-                newest,
-                typed(2, &["RunStarted"], 1),
-                typed(0, &["RunStarted"], 2),
-                typed(0, &hold, 3),
+                group_looked_in("proj-p-run", "/work/a", None),
+                vec![
+                    newest,
+                    typed(2, &["RunStarted"], 1),
+                    typed(0, &["RunStarted"], 2),
+                    typed(0, &hold, 3),
+                ]
             ]
+            .concat()
         );
     }
 

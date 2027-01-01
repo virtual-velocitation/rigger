@@ -159,3 +159,60 @@ pub use write_lock::*;
 pub fn instructions_readme_text(root: &std::path::Path) -> String {
     read_text(&instructions_dir(root).join(rigger::config_store::INSTRUCTIONS_README))
 }
+
+/// A LOG OF TWO CLONES AND AN OLDER RIGGER, which names no clone: a question the clone `b` asked before
+/// any run and its answer since, the starts of `a`'s run, of one that names no clone and of `b`'s run in
+/// that order, each with an agent at work, records of each run after every later start, and a later run of
+/// each. Each run's id is its clone's letter and its number, or `old`. The clones are at the paths
+/// `clones` on the machine `host`; `a`'s first start, and both of `b`'s, are in their clone's group where
+/// `grouped`. It lives here as [`instructions_readme_text`] does.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn a_shared_log(
+    clones: [&str; 2],
+    host: &str,
+    grouped: bool,
+) -> Vec<rigger::eventstore::Event> {
+    use rigger::eventstore::META_GROUP;
+    let clone_of = |run: &str| clones[usize::from(run.starts_with('b'))];
+    let of = |run: &str, event| of_run(event, run, clone_of(run)).with_meta("host", host);
+    let bare = |run: &str| of(run, run_started(run, &[]));
+    let start = |run: &str| {
+        let whose = rigger::run::stamp::Stamp::of_clone(clone_of(run), host, None);
+        match grouped {
+            true => bare(run).with_meta(META_GROUP, whose.starts_group()),
+            false => bare(run),
+        }
+    };
+    let unit = |id: &str| ev_value("UnitStarted", serde_json::json!({"id": id}));
+    let agent = |run: &str| {
+        let id = format!("{run}/implementer#0");
+        let asked = serde_json::json!({"id": id, "unit": run, "stage": run, "prompt": "go"});
+        ev_value("SpawnRequested", asked)
+    };
+    let note = |run: &str, id: &str| of(run, unit(id));
+    let by_b = |data| of_run(ev_value("DecisionMade", data), "", clones[1]).with_meta("host", host);
+    let perceived = || ev(rigger::retention::TYPE_GENERATION_INGESTED, "{}");
+    vec![
+        unit("before"),
+        by_b(asking_about("q-b", "specs/x.md")),
+        start("a-1"),
+        of("a-1", agent("a-1")),
+        perceived(),
+        ev("RunStarted", r#"{"run":"old"}"#),
+        agent("old"),
+        note("a-1", "a-u1"),
+        start("b-1"),
+        of("b-1", agent("b-1")),
+        by_b(answering("an-b", "q-b", "go on")),
+        of("b-1", ev("DecisionMade", r#"{"id":"d-b"}"#)),
+        unit("old-u1"),
+        note("a-1", "a-u2"),
+        bare("a-2"),
+        of("a-2", agent("a-2")),
+        note("a-1", "a-u3"),
+        perceived(),
+        start("b-2"),
+        note("a-2", "a-u1"),
+        note("b-2", "b-u1"),
+    ]
+}

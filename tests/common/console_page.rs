@@ -2,17 +2,16 @@
 //! markup, and the built binary's dash it is served by: what the suites of the console's views
 //! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
 
-use crate::common::cli::rigger_command;
+pub use crate::common::cli::{dash_over, json_at};
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, get_raw, header_value, http_probe, node_harness_claims_on, page_blocks,
-    served_console_body, split_response, started_dash, EPHEMERAL_DASH,
+    get_raw, header_value, node_harness_claims_on, page_blocks, served_console_body, split_response,
 };
 use crate::vm_harness::vm_harness;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
-use rigger::dash::{GraphLabel, ReapedChild};
+use rigger::dash::GraphLabel;
 use rigger::eventstore::{Event, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
@@ -20,19 +19,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// The built binary's dash over `root`, with the `host:port` it serves at.
-pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
-    let mut dash = rigger_command(root, &EPHEMERAL_DASH, &[], state);
-    dash.env_remove("RIGGER_NO_DASH");
-    started_dash(dash)
-}
-
-/// The JSON the dash at `served` answers the request `target` with.
-pub fn json_at(served: &str, target: &str) -> Value {
-    let answer = http_probe(served, target).expect("the dash answers");
-    serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
-}
 
 /// What the page `page` holds as a saved copy, as it stands in the page: `null` for the served one.
 fn copy_as_held(page: &str) -> Value {
