@@ -507,6 +507,27 @@ written without sight of the one it replaced, where `over` names another; and wh
 since, each only where its `over` names that very account and its own piece is on the main line. It reads
 records `rigger reset --runs` keeps, so its answers outlast them.
 
+**So with a group of the code, a concept and the system.** An account may also carry `parts`: what each
+part whose purpose the work changed is for, `of` a `group`, a `concept` or the `system`, the first two named
+by one `member`, the id of a file, a definition or a document in it, since the graph numbers them anew as the
+code moves. The emit guard opens the graph of the writer's tree for such an emit alone. It refuses an entry
+whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
+records with each the part's `members` and which account of it existed for its writer. Where the graph cannot
+be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
+its reviewers, who are given what it wrote and what is on record of the system and of the groups and concepts
+the files it changed are in, are told to look for one that is owed. A writer is given the same, of the files it
+is grounded on, at its launch (`RunCtx::parts_block`, `RunCtx::parts_on_record`).
+
+`run::part_accounts::parts` reads them by the rules of a file's. An account is of the part that shares four
+fifths both ways with what it was written for: of its recorded members that still exist, and of that part's
+own members, each member by the names the main line has given its file since (`MainLine::touched`). It says
+how many members it was written for, how many are there still and how many others are, and how many of the
+part's files changed on the main line since it landed. A part no account fits reads "not recorded" and lists
+the earlier accounts that had a member in it, or that name one and whose members could not be read, each by an
+address. `--show` and the `show` of `rigger_graph` read a part by its id, the system by `.` and an earlier
+account by its address, and name of a file the group it is in and the concepts that cite it. Only these, a
+launch, a review and an emit that carries `parts` read what the whole log tells of parts.
+
 An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
 under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
 still read at its path, which says that the file is gone. The account that stands also says how many changes
