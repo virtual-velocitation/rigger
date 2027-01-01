@@ -66,7 +66,6 @@ mod community_detection_cli;
 mod community_detection_pass;
 mod community_resolution_knob;
 mod compaction_generations_periphery;
-mod compiler_pass_stage1_audit;
 mod concepts_derivation_cli;
 mod concepts_labels_membership;
 mod concepts_lens_view_periphery;
