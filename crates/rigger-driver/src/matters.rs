@@ -6,22 +6,60 @@
 //! lock or git: each is a field of [`Reading`], so it answers for any moment.
 //!
 //! A DRIVER IS THERE while the run's latest supervisor beat is not [`liveness::unwatched`]. While one
-//! is, rigger has what has stopped and the owner has it at the long time; with none nobody has it yet,
-//! and the owner has it at the short time.
+//! is, rigger has what has stopped and it becomes the owner's at the long time; with none nobody has it
+//! yet, and it does at the short time. Finished work is nobody's yet either way, until the long time.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rigger_domain::config::AllowedTimes;
 use rigger_domain::questions::Waiting;
+use rigger_domain::run::accounts;
 use rigger_domain::run::landing::Shown;
+use serde_json::Value;
 
+use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::Event;
-use crate::ledger::ReleaseReady;
+use crate::hold_probe;
+use crate::ledger::{
+    self, HandOver, Hold, ReleaseReady, RunState, Status, STATUS_CHECKS_START,
+    STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::liveness;
+use crate::run::TYPE_RUN_STARTED;
+use crate::spawn::{
+    self, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 
 /// What is said beside the command that merges finished work git does not find on its base.
 pub const MERGED_IN_ALTERED_FORM: &str =
     "it may have been merged in altered form, which git does not show";
+
+/// The SIGN RECORDS: those a driver leaves as it moves a run. No other record moves when a run is
+/// said to have stopped, a hold, its release and a decision made at a terminal among them.
+const SIGNS: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
+    TYPE_GATE_VERDICT,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_ESCALATED,
+];
+
+/// The marks that start a run of a piece's checks. A gate at the run's end leaves none.
+const CHECKS_START: [&str; 3] = [
+    STATUS_CHECKS_START,
+    STATUS_DOOR_CHECKS_START,
+    STATUS_FIRST_CHECKS_START,
+];
+
+/// The longest allowed time a matter is given, 136 years: a longer number of a project's could run
+/// past what a clock can hold.
+const LONGEST: Duration = Duration::from_secs(u32::MAX as u64);
 
 /// What [`of`] answers from: the records of one run and what stood beside them at one moment.
 #[derive(Clone, Copy)]
@@ -110,8 +148,247 @@ pub struct Matter {
 
 /// The matters of the run `reading` is of: a failed gate, what has stopped, then finished work. None
 /// of a run with no record.
-pub fn of(_reading: &Reading) -> Result<Vec<Matter>, serde_json::Error> {
-    Ok(Vec::new())
+pub fn of(reading: &Reading) -> Result<Vec<Matter>, serde_json::Error> {
+    let state = ledger::project(reading.events)?;
+    let driver = reading.driver_since();
+    let matters = [
+        reading.gate_failed(&state, driver),
+        reading.stopped(&state, driver)?,
+        reading.ready_to_merge(&state),
+    ];
+    Ok(matters.into_iter().flatten().collect())
+}
+
+impl Reading<'_> {
+    /// When the driver that is there came back: at the first beat after the latest gap between beats
+    /// no supervisor watched, or at the first of all. `None` where no driver is there.
+    fn driver_since(&self) -> Option<SystemTime> {
+        let latest = self.beats.last()?;
+        if liveness::unwatched(*latest, self.now) {
+            return None;
+        }
+        let mut beats = self.beats.windows(2);
+        let gap = beats.rposition(|pair| liveness::unwatched(pair[0], pair[1]));
+        Some(self.beats[gap.map_or(0, |gap| gap + 1)])
+    }
+
+    /// The gates that failed at the run's end, from the earliest failure that stands. Every start of
+    /// the run runs them again, so a driver there has them in hand, and a hold moves nothing of it.
+    fn gate_failed(&self, state: &RunState, driver: Option<SystemTime>) -> Option<Matter> {
+        let since = state.failed_at_the_end().map(|(_, since)| since).min()?;
+        let gates = state.failed_at_the_end().map(|(gate, _)| gate.to_string());
+        let (who, length, from) = in_hand(since, driver);
+        Some(Matter {
+            kind: Kind::GateFailed,
+            about: About::Gates(gates.collect()),
+            since,
+            who,
+            due: self.due(length, from),
+            commands: Vec::new(),
+            caution: None,
+        })
+    }
+
+    /// The run as it has stopped, one matter at most: agents at work with no driver there and no sign
+    /// of life, or, with no agent at work, nothing moving. Neither stands of a done run or under a hold
+    /// that holds the run, which any open hold does but one a probe ends that needs no person, where no
+    /// driver is there to probe it. Time under a hold is added to the owner's moment.
+    fn stopped(
+        &self,
+        state: &RunState,
+        driver: Option<SystemTime>,
+    ) -> Result<Option<Matter>, serde_json::Error> {
+        let holds = |hold: &Hold| {
+            driver.is_some() || hold.latest.needs_person || !hold_probe::is_probed(hold)
+        };
+        let is_sign = |event: &&Event| SIGNS.contains(&event.type_.as_str());
+        let Some(sign) = self.events.iter().rfind(is_sign) else {
+            return Ok(None);
+        };
+        if state.done() || state.hold.as_ref().is_some_and(holds) {
+            return Ok(None);
+        }
+        let at_work = at_work(self.events, state)?;
+        // With no driver there the last beat is a sign too: a run was driven until then.
+        let last_beat = self.beats.last().filter(|_| driver.is_none());
+        let touched = at_work.iter().filter_map(|agent| self.touched.get(agent));
+        let signs = last_beat.into_iter().chain(touched).copied();
+        let since = signs.fold(sign.recorded_at, SystemTime::max);
+        let (kind, about) = match (at_work.is_empty(), driver) {
+            (false, None) => (Kind::NoSignOfLife, About::Agents(at_work)),
+            // A quiet agent of a driver that is there is rigger's to stop at its own bound.
+            (false, Some(_)) => return Ok(None),
+            (true, _) => {
+                let is_old = liveness::unwatched(sign.recorded_at, self.now);
+                if !is_old || self.says_why(state) {
+                    return Ok(None);
+                }
+                let about = match driver {
+                    Some(_) => self.may_be_running(sign, state),
+                    None => About::Run,
+                };
+                (Kind::NothingMoving, about)
+            }
+        };
+        let (who, length, from) = in_hand(since, driver);
+        let due = self.due(length, from + self.held_since(from, state));
+        Ok(Some(Matter {
+            kind,
+            about,
+            since,
+            who,
+            due,
+            commands: match driver {
+                Some(_) => Vec::new(),
+                None => vec![self.way_on.to_string()],
+            },
+            caution: None,
+        }))
+    }
+
+    /// Whether the record says why nothing moves: a spec defect, a failed gate at the run's end, a
+    /// piece escalated, handed back for a question or paused for a person's review, or the run is
+    /// over.
+    fn says_why(&self, state: &RunState) -> bool {
+        let mut units = state.units.values();
+        let mut pieces = self.waiting.keys();
+        state.spec_defect
+            || state.deferred_gate_failed()
+            || units.any(|unit| unit.status == Status::Escalated)
+            || pieces.any(|piece| Waiting::waits(self.waiting, piece))
+            || self.is_paused(state)
+            || (self.is_settled(state) && state.gates_to_pass().is_empty())
+    }
+
+    /// Whether a piece is paused for a person's review: its review is asked for, and no agent was
+    /// asked for it since.
+    fn is_paused(&self, state: &RunState) -> bool {
+        let asked = |event: &Event| event.type_ == TYPE_MANUAL_REVIEW;
+        let Some(asked) = self.events.iter().rposition(asked) else {
+            return false;
+        };
+        let since = spawn::recorded_lenient(&self.events[asked..]);
+        let went_on = |piece: &String| since.values().any(|agent| agent.unit == *piece);
+        !state.manual_review.iter().all(went_on)
+    }
+
+    /// Whether the run has pieces and every one is settled ([`accounts::is_settled`]).
+    fn is_settled(&self, state: &RunState) -> bool {
+        !state.unit_ids().is_empty() && accounts::is_settled(self.events)
+    }
+
+    /// What a driver may be running where `sign` is the newest sign record: the checks of the piece
+    /// that mark starts, or, every piece settled, the gates at the run's end still to pass.
+    fn may_be_running(&self, sign: &Event, state: &RunState) -> About {
+        let starts = |said: &Value| CHECKS_START.iter().any(|mark| said["status"] == *mark);
+        if let Some(said) = sign.decode::<Value>().filter(starts) {
+            return About::Checks(said["id"].as_str().unwrap_or_default().to_string());
+        }
+        if self.is_settled(state) {
+            let gates = state.gates_to_pass().into_iter();
+            return About::Gates(gates.map(str::to_string).collect());
+        }
+        About::Run
+    }
+
+    /// How long holds of the run stood since `from`. One open where a matter stands is one nobody is
+    /// there to probe ([`Self::stopped`]), and its time counts.
+    fn held_since(&self, from: SystemTime, state: &RunState) -> Duration {
+        let mut holds = liveness::hold_intervals(self.events, self.now);
+        if state.hold.is_some() {
+            holds.pop();
+        }
+        let passed = self.now.duration_since(from).unwrap_or_default();
+        passed.saturating_sub(liveness::silent_time(from, self.now, &holds, &[], None))
+    }
+
+    /// The finished run where git shows its work is not on its base, from the last piece's landing or
+    /// the last gate's pass. Handed over by a pull request, it stands only once the base was brought up
+    /// to date since then: until that the work may be on a base this machine has not seen.
+    fn ready_to_merge(&self, state: &RunState) -> Option<Matter> {
+        let (release, Shown::NotThere(up_to_date)) = self.release? else {
+            return None;
+        };
+        let landings = self.events.iter();
+        let landings = landings.filter(|event| event.type_ == TYPE_UNIT_INTEGRATED);
+        let landings = landings.map(|event| event.recorded_at);
+        let since = landings.chain(state.last_pass_at_the_end()).max()?;
+        let is_told =
+            release.hand_over != HandOver::PullRequest || up_to_date.is_some_and(|at| at >= since);
+        is_told.then(|| Matter {
+            kind: Kind::ReadyToMerge,
+            about: About::Run,
+            since,
+            who: Who::NobodyYet,
+            due: self.due(Length::Long, since),
+            commands: release.pr_command.lines().map(str::to_string).collect(),
+            caution: Some(MERGED_IN_ALTERED_FORM),
+        })
+    }
+
+    /// When a matter becomes the owner's, its allowed time being the one of `length` after `from`.
+    fn due(&self, length: Length, from: SystemTime) -> Due {
+        let allowed = match length {
+            Length::Short => self.allowed.short,
+            Length::Long => self.allowed.long,
+        };
+        let at = from + allowed.time.min(LONGEST);
+        Due {
+            at,
+            length,
+            of_project: allowed.of_project,
+            is_owners: self.now >= at,
+        }
+    }
+}
+
+/// Who has what stopped at `since`, which allowed time it has, and from when that runs: rigger, the
+/// long time and no earlier than the driver there came back (`driver`), so that time nobody drove the
+/// run never counts against it; or, with none there, nobody yet and the short time.
+fn in_hand(since: SystemTime, driver: Option<SystemTime>) -> (Who, Length, SystemTime) {
+    match driver {
+        Some(back) => (Who::Rigger, Length::Long, since.max(back)),
+        None => (Who::NobodyYet, Length::Short, since),
+    }
+}
+
+/// The agents at work in the run whose records are `events`, which fold to `state`, by spawn id: each
+/// request with no result ([`spawn::step_result`]), but one a later request replaced, one from before
+/// its unit last failed, landed or escalated, and one of a unit the latest plan does not name. A
+/// session stopped for its silence records no result, so without these it would be at work for good.
+fn at_work(events: &[Event], state: &RunState) -> Result<Vec<String>, serde_json::Error> {
+    let is_planned = |unit: &str| state.owed.is_empty() || state.owed.contains(unit);
+    let wave = spawn::step_result(events)?.wave.into_iter();
+    let at_work = wave.filter(|agent| is_planned(&agent.unit) && !is_over(events, agent));
+    Ok(at_work.map(|agent| agent.id).collect())
+}
+
+/// What tells the requests of one agent apart from every other's: its unit and role, and its attempt.
+fn seat(id: &str) -> (&str, u32) {
+    (spawn::unit_role_of(id), spawn::attempt_of(id))
+}
+
+/// Whether a record since the request of `agent` ended it with no result: its unit failed, landed or
+/// escalated, or a request replaced it, one of its unit, role and attempt. The lanes of a speculation
+/// group are one unit and role at an attempt each, side by side, so none of them replaces another.
+fn is_over(events: &[Event], agent: &WaveItem) -> bool {
+    for event in events.iter().rev() {
+        match event.type_.as_str() {
+            TYPE_SPAWN_REQUESTED => match SpawnRequest::from_event(event) {
+                Ok(request) if request.id == agent.id => return false,
+                Ok(request) if seat(&request.id) == seat(&agent.id) => return true,
+                _ => {}
+            },
+            TYPE_UNIT_FAILED | TYPE_UNIT_INTEGRATED | TYPE_UNIT_ESCALATED => {
+                let said = event.decode::<Value>();
+                if said.is_some_and(|said| said["id"] == agent.unit.as_str()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
