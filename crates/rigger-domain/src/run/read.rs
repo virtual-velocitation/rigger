@@ -583,10 +583,10 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, on_piece, plain_records,
-        positions_of, raising, run_started, stamped, types_of, CountedRead, HandBuiltLog,
-        OneShotFixture, ReadCountingStore, ReadsFailWhenArmed, SilentStore,
-        ONE_SHOT_PERCEPTION_TYPES,
+        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, group_looked_in,
+        on_piece, plain_records, positions_of, raising, run_started, stamped, starts_group,
+        types_of, CountedRead, HandBuiltLog, OneShotFixture, ReadCountingStore, ReadsFailWhenArmed,
+        SilentStore, ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -649,8 +649,8 @@ mod tests {
     }
 
     /// THE RUN LIVE IN A CLONE, AND THE RECORDS OF A CLONE'S OWN RUN: each is read once, from the
-    /// clone's own start, which is the record's newest or, where that is another's, is found among the
-    /// starts; so another clone's later run is read only as far as it stands behind the own start. No
+    /// clone's own start, which is the record's newest or, where that is another's and no group holds it, is
+    /// found among the starts; so another clone's later run is read only as far as it stands behind the own start. No
     /// read hands back an earlier run's events or perception, and the records are the clone's own
     /// run's alone, live or not.
     #[test]
@@ -718,6 +718,7 @@ mod tests {
             ),
         ];
         for (clone, live, own, reads) in rows {
+            let reads = [group_looked_in(STREAM, clone, None), reads].concat();
             let store = ReadCountingStore::new(&log);
             let clone_stamp = Stamp::of_clone(clone, "host", None);
             let answer = read_live_run_of(&store, STREAM, &clone_stamp).unwrap();
@@ -733,6 +734,181 @@ mod tests {
             None,
             "an empty record"
         );
+    }
+
+    /// A CLONE'S OWN START IS FOUND IN ITS GROUP (spec 242): where the group holds one the reader can use,
+    /// its run is read from there, whichever clone started the newest, and a later start in no group is
+    /// among what is read; where it holds none, the start is searched for among them all. Either way the
+    /// run live in the clone and its own run's records are those the same log in no group gives.
+    #[test]
+    fn a_clones_own_run_is_read_from_the_start_its_group_holds() {
+        use crate::eventstore::META_GROUP;
+        let of = |run: &str, event: Event| {
+            let clone = format!("/work/{}", &run[..1]);
+            stamped(event, [run, &clone, "host", "me"])
+        };
+        let bare = |run: &str| of(run, run_started(run, &[]));
+        let start = |run: &str| {
+            let clone = format!("/work/{}", &run[..1]);
+            bare(run).with_meta(META_GROUP, starts_group(&clone))
+        };
+        let unit = |run: &str| of(run, ev(TYPE_UNIT_STARTED, r#"{"id":"u1"}"#));
+        let old = || ev(TYPE_RUN_STARTED, r#"{"run":"old"}"#);
+        let typed = |from, only, types: &[&str], materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only,
+            types: types.iter().map(|type_| type_.to_string()).collect(),
+            materialized,
+        };
+        let run_from = |from, materialized| typed(from, false, &PERCEPTION_TYPES, materialized);
+        // The search among `of` starts, the newest at the revision `newest`.
+        let searched = |newest, of| {
+            let boundary = CountedRead::LastPosition {
+                stream: STREAM.to_string(),
+                event_type: TYPE_RUN_STARTED.to_string(),
+            };
+            let starts = |from, materialized| typed(from, true, &[TYPE_RUN_STARTED], materialized);
+            vec![boundary, starts(newest, 1), starts(0, of)]
+        };
+        let found = |at| group_looked_in(STREAM, "/work/a", Some(at));
+        let in_none = |clone| group_looked_in(STREAM, clone, None);
+        // The whole group of the clone `a`, `of` starts.
+        let whole = |of| {
+            let group = CountedRead::Group {
+                stream: STREAM.to_string(),
+                group: starts_group("/work/a"),
+                after: 0,
+                materialized: of,
+            };
+            [in_none("/work/a"), vec![group]].concat()
+        };
+        let a = Stamp::of_clone("/work/a", "host", None);
+        let c = Stamp::of_clone("/work/c", "host", None);
+        let handed = |run| a.of_run(run, &[]);
+        let twice = || {
+            [
+                start("a-1"),
+                unit("a-1"),
+                start("a-2"),
+                unit("a-2"),
+                start("b-1"),
+            ]
+        };
+        // (the case, the log, the reader, the run live in its clone, the positions of its own run's
+        // records, the reads that answered)
+        type Row<'a> = (
+            &'a str,
+            Vec<Event>,
+            Stamp,
+            Option<&'a str>,
+            &'a [Position],
+            Vec<CountedRead>,
+        );
+        let rows: [Row; 9] = [
+            (
+                "another clone's run is the newest",
+                vec![
+                    start("b-1"),
+                    start("a-1"),
+                    start("b-2"),
+                    unit("b-2"),
+                    unit("a-1"),
+                ],
+                a.clone(),
+                Some("a-1"),
+                &[2, 5],
+                [found(2), vec![run_from(1, 4)]].concat(),
+            ),
+            (
+                "a clone that started no run",
+                vec![start("a-1"), start("b-1")],
+                c,
+                None,
+                &[],
+                [in_none("/work/c"), searched(1, 2)].concat(),
+            ),
+            (
+                "its run is in no group",
+                vec![bare("a-1"), start("b-1"), unit("a-1")],
+                a.clone(),
+                Some("a-1"),
+                &[1, 3],
+                [in_none("/work/a"), searched(1, 2), vec![run_from(0, 3)]].concat(),
+            ),
+            (
+                "its later run is in no group",
+                vec![
+                    start("a-1"),
+                    unit("a-1"),
+                    bare("a-2"),
+                    start("b-1"),
+                    unit("a-2"),
+                ],
+                a.clone(),
+                Some("a-2"),
+                &[3, 5],
+                [found(1), vec![run_from(0, 5)]].concat(),
+            ),
+            (
+                "a start that names no clone is the newest",
+                vec![start("a-1"), unit("a-1"), old(), ev("RunNote", "{}")],
+                a.clone(),
+                Some("old"),
+                &[3, 4],
+                [found(1), vec![run_from(0, 4)]].concat(),
+            ),
+            (
+                "another clone's start after one that names none",
+                vec![start("a-1"), unit("a-1"), old(), start("b-1")],
+                a.clone(),
+                Some("a-1"),
+                &[1, 2],
+                [found(1), vec![run_from(0, 4)]].concat(),
+            ),
+            (
+                "a session handed the earlier of its clone's two runs",
+                twice().to_vec(),
+                handed("a-1"),
+                None,
+                &[1, 2],
+                [whole(2), vec![run_from(0, 5)]].concat(),
+            ),
+            (
+                "a session handed the later of them",
+                twice().to_vec(),
+                handed("a-2"),
+                Some("a-2"),
+                &[3, 4],
+                [found(3), vec![run_from(2, 3)]].concat(),
+            ),
+            (
+                "a session handed an earlier run that is in no group",
+                vec![bare("a-1"), unit("a-1"), start("a-2")],
+                handed("a-1"),
+                None,
+                &[1, 2],
+                [whole(1), searched(2, 2), vec![run_from(0, 3)]].concat(),
+            ),
+        ];
+        for (case, log, whose, live, own, reads) in rows {
+            let in_no_group = log.iter().cloned().map(|mut event| {
+                event.meta.remove(META_GROUP);
+                event
+            });
+            let in_no_group = HandBuiltLog::new(STREAM, in_no_group.collect());
+            let log = HandBuiltLog::new(STREAM, log);
+            let store = ReadCountingStore::new(&log);
+            for store in [&store as &dyn EventStore, &in_no_group] {
+                let records = read_own_run(store, STREAM, &whose).unwrap();
+                assert_eq!(positions_of(&records), own, "{case}");
+            }
+            assert_eq!(store.reads(), reads, "{case}");
+            for store in [&log, &in_no_group] {
+                let answer = read_live_run_of(store, STREAM, &whose).unwrap();
+                assert_eq!(answer.as_deref(), live, "{case}");
+            }
+        }
     }
 
     /// THE STARTS OF THE LIVE RUNS: every clone's, whoever the store is for, read from the first start no

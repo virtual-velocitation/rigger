@@ -856,7 +856,8 @@ mod tests {
             };
             let overtaken = std::sync::atomic::AtomicBool::new(false);
             let counted = ReadCountingStore::new(&backend);
-            counted.after_call(3, |inner| {
+            // The four reads that find the run and read it, then the look for the newest message.
+            counted.after_call(4, |inner| {
                 records(inner, "b");
                 overtaken.store(true, std::sync::atomic::Ordering::SeqCst);
             });

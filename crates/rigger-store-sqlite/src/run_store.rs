@@ -2113,7 +2113,7 @@ mod tests {
     #[test]
     fn a_terminals_hold_names_the_run_it_lands_on() {
         let clone = Stamp::of_clone("/work/a", "host", None);
-        for (case, behind) in [("the hold's read", 2), ("the read of whose it is", 4)] {
+        for (case, behind) in [("the hold's read", 3), ("the read of whose it is", 4)] {
             let backend = Store::open(":memory:").unwrap();
             let run = Namespaced::new(&backend, "p").stamped(Some(clone.clone()));
             start_fresh(&run, &[], "", "", "", "").unwrap();
@@ -2342,7 +2342,7 @@ mod tests {
                 .append(STREAM, ExpectedRevision::Any, &log)
                 .unwrap();
             let store = ReadCountingStore::new(&backend);
-            store.after_call(2, move |inner| {
+            store.after_call(4, move |inner| {
                 let record = Namespaced::new(inner, "p");
                 (record.append(STREAM, ExpectedRevision::Any, &[lands])).unwrap();
             });
@@ -2396,6 +2396,88 @@ mod tests {
 
         let first = ensure_started(&c, &criteria).unwrap();
         assert!(![ours, theirs, next].contains(&first));
+    }
+
+    /// A CLONE'S OWN RUN IS READ FROM ITS OWN START (spec 242): given runs two clones began, the other's
+    /// the newest, when the clone's hold, its current run and its run's id are read, then each finds the
+    /// start in the clone's group and reads on from there, by the same reads however many records stand
+    /// before the two runs.
+    #[test]
+    fn a_clones_own_run_is_read_from_its_start_however_long_the_record_before_it() {
+        use crate::run::read::{read_current_hold, read_current_run, read_current_run_id};
+        use crate::test_support::group_looked_in;
+        for before in [3, 300] {
+            let backend = Store::open(":memory:").unwrap();
+            let of = |clone: &str| {
+                let stamp = Stamp::of_clone(clone, "host", None);
+                Namespaced::new(&backend, "p").stamped(Some(stamp))
+            };
+            let (a, b) = (of("/work/a"), of("/work/b"));
+            Namespaced::new(&backend, "p")
+                .append(
+                    STREAM,
+                    ExpectedRevision::Any,
+                    &vec![ev("RunNote", "{}"); before],
+                )
+                .unwrap();
+            let ours = start_fresh(&a, &[], "", "", "", "").unwrap();
+            sights_a_limit(&terminal(&backend, "/work/a"));
+            let theirs = start_fresh(&b, &[], "", "", "", "").unwrap();
+            assert_ne!(ours, theirs);
+
+            let counted = ReadCountingStore::new(&a);
+            let hold = read_current_hold(&counted, STREAM).unwrap();
+            let (run, current) = read_current_run(&counted, STREAM).unwrap();
+            let id = read_current_run_id(&counted, STREAM).unwrap();
+            assert_eq!(hold.unwrap().revision, before as Revision + 1);
+            assert_eq!(types_of(&run), ["RunStarted", "RunHeld"]);
+            assert_eq!((current, id), (ours.clone(), Some(ours)));
+
+            let start = before as Revision;
+            let from_it = |only, types: &[&str], materialized| {
+                let slice = CountedRead::Typed {
+                    stream: STREAM.to_string(),
+                    from: start,
+                    only,
+                    types: types.iter().map(|type_| type_.to_string()).collect(),
+                    materialized,
+                };
+                let found = group_looked_in(STREAM, "/work/a", Some(start as Position + 1));
+                [found, vec![slice]].concat()
+            };
+            assert_eq!(
+                counted.reads(),
+                [
+                    from_it(true, &HOLD_TYPES, 3),
+                    from_it(false, &PERCEPTION_TYPES, 3),
+                    from_it(true, &[TYPE_RUN_STARTED], 2),
+                ]
+                .concat(),
+                "{before} records before"
+            );
+        }
+    }
+
+    /// A START STANDS IN THE GROUP OF ITS OWN CLONE (spec 242), which two clones whose path and host read
+    /// as one when run together do not share; one begun through a store that names nobody is in none.
+    #[test]
+    fn a_start_is_in_the_group_of_the_clone_that_began_it() {
+        let backend = Store::open(":memory:").unwrap();
+        let of = |(clone, host): (&str, &str)| Some(Stamp::of_clone(clone, host, None));
+        let rows = [
+            (of(("/work/a", "bhost")), Some("run-starts/7:/work/abhost")),
+            (of(("/work/ab", "host")), Some("run-starts/8:/work/abhost")),
+            (None, None),
+        ];
+        for (whose, group) in rows {
+            let store = Namespaced::new(&backend, "p").stamped(whose.clone());
+            let begun = start_fresh(&store, &[], "", "", "", "").unwrap();
+            let start = stream(&store).pop().unwrap();
+            assert_eq!(start.meta[META_RUN_ID], begun, "{whose:?}");
+            let in_group = start.meta.get(crate::eventstore::META_GROUP);
+            let in_group = in_group.map(String::as_str);
+            assert_eq!(in_group, group, "{whose:?}");
+        }
     }
 
     /// The start of the run `whose` names, theirs, of the spec at `spec`.

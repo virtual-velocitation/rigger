@@ -1122,10 +1122,11 @@ fn answered(events: &[Event]) -> Vec<(&str, &str, i64, u64)> {
 /// Given one event list - a run with ledger entries and a derived edge on both sides of its
 /// boundary - held by the sqlite store and by the hand-built log the domain's own tests read
 /// through, when each is asked what a read of a run asks (the boundary lookup, the typed read, the
-/// log's head and a page of the log), then the hand-built log answers exactly as the store does: the
-/// same boundary and head, and the same events at the same revisions for the carried-over read from
-/// the start, the perception-refusing read from the boundary, from the start and from one past the
-/// boundary, and each page, and nothing of a stream it does not hold.
+/// group lookup and read, the log's head and a page of the log), then the hand-built log answers
+/// exactly as the store does: the same boundary, head and newest of a group, and the same events at the
+/// same revisions for the carried-over read from the start, the perception-refusing read from the
+/// boundary, from the start and from one past the boundary, each group and each page, and nothing of a
+/// stream it does not hold.
 #[test]
 fn the_hand_built_log_answers_the_reads_of_a_run_as_the_store_does() {
     let events = stream_with_ledger_entries(Some("run-p"));
@@ -1188,6 +1189,25 @@ fn the_hand_built_log_answers_the_reads_of_a_run_as_the_store_does() {
         both(STREAM, 0, TypeSelection::Only(&["GenerationIngested"])),
         pairs(&[("GenerationIngested", 1), ("GenerationIngested", 4)])
     );
+
+    // (the stream, the group, past what position, the positions handed back)
+    let groups: [(&str, &str, u64, &[u64]); 5] = [
+        (STREAM, "gc/src/a.rs", 0, &[2, 5]),
+        (STREAM, "gc/src/a.rs", 2, &[5]),
+        (STREAM, "gc/src/a.rs", 5, &[]),
+        (STREAM, "gc/src/b.rs", 0, &[]),
+        ("another", "gc/src/a.rs", 0, &[]),
+    ];
+    for (stream, group, after, positions) in groups {
+        let stored = store.read_group(stream, group, after).unwrap();
+        let built = log.read_group(stream, group, after).unwrap();
+        assert_eq!(answered(&built), answered(&stored));
+        assert_eq!(positions_of(&built), positions, "{stream} {group} {after}");
+        assert_eq!(
+            log.latest_in_group(stream, group).unwrap(),
+            store.latest_in_group(stream, group).unwrap()
+        );
+    }
 
     assert_eq!(log.log_head().unwrap(), store.log_head().unwrap());
     // (the prefix of a stream's name, past what position, the most events, the positions handed back)
@@ -1447,4 +1467,62 @@ fn the_binary_answers_from_an_unstarted_stream_without_materializing_a_ledger_en
          decision d-0 | LIVE | chose d-0\n",
         "a run started after both decisions supersedes neither, so both still read LIVE"
     );
+}
+
+/// A CLONE'S OWN RUN IS FOUND ON A SERVER WITHOUT A PASS OVER ITS LOG (spec 242): given a server that
+/// holds 5,000 records from before the runs two clones began, the other clone's the newest, when the
+/// clone's hold, its current run and its run's id are read 50 times, each through a store opened for
+/// it, then each answers the clone's own, and all of them together have the server read fewer records
+/// than one pass would. It needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_clones_own_run_is_read_from_a_server_without_a_pass_over_its_log() {
+    use common::fixtures::{records_the_server_read, with_kurrentdb};
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::run::read::{read_current_hold, read_current_run, read_current_run_id};
+    use rigger::run::stamp::Stamp;
+    use rigger::run_store::{hold_by_operator, start_fresh};
+    const BEFORE: u64 = 5_000;
+    with_kurrentdb(|conn| {
+        let of = |clone: &str| Some(Stamp::of_clone(clone, "host", None));
+        let (ours, held) = {
+            let server = Server::open(conn).unwrap();
+            let notes = vec![ev("RunNote", "{}"); BEFORE as usize];
+            Namespaced::new(&server, "p")
+                .append(STREAM, ExpectedRevision::Any, &notes)
+                .unwrap();
+            let begin = |clone: &str| {
+                let store = Namespaced::new(&server, "p").stamped(of(clone));
+                start_fresh(&store, &[], "", "", "", "").unwrap()
+            };
+            let ours = begin("/work/a");
+            let store = Namespaced::new(&server, "p").at_a_terminal(of("/work/a").unwrap());
+            let held = hold_by_operator(&store, "pausing").unwrap();
+            begin("/work/b");
+            (ours, held)
+        };
+        assert_eq!(held, Ok(ours.clone()));
+
+        let before = records_the_server_read(conn);
+        for read in 0..50 {
+            let server = Server::open(conn).unwrap();
+            let store = Namespaced::new(&server, "p").stamped(of("/work/a"));
+            match read % 3 {
+                0 => {
+                    let hold = read_current_hold(&store, STREAM).unwrap();
+                    assert_eq!(hold.unwrap().revision, BEFORE as i64 + 1);
+                }
+                1 => {
+                    let (run, id) = read_current_run(&store, STREAM).unwrap();
+                    assert_eq!(types_of(&run), ["RunStarted", "RunHeld"]);
+                    assert_eq!(id, ours);
+                }
+                _ => {
+                    let id = read_current_run_id(&store, STREAM).unwrap();
+                    assert_eq!(id, Some(ours.clone()));
+                }
+            }
+        }
+        let read = records_the_server_read(conn) - before;
+        assert!(read < BEFORE, "50 reads had the server read {read} records");
+    });
 }
