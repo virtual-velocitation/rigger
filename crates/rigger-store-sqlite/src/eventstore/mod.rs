@@ -18,6 +18,9 @@ pub mod sqlite;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod blocks;
 
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod frame;
+
 // The KurrentDB adapter is always compiled in on every NATIVE lane (spec 47): the
 // shared-store backend is a first-class product capability reachable in the default
 // build via a runtime flag, never a recompile. It is still excluded from the `core`
@@ -54,21 +57,6 @@ fn in_batches<T>(
     } else {
         sink(&held)
     }
-}
-
-/// `data` as one zstd frame of its own: level 3, with its size and the frame's checksum.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub(crate) fn framed(data: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut compressor = zstd::bulk::Compressor::new(3)?;
-    compressor.include_checksum(true)?;
-    compressor.compress(data)
-}
-
-/// The data [`framed`] made `frame` of, or an error where the frame is cut short or its checksum
-/// does not hold.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub(crate) fn opened(frame: &[u8]) -> std::io::Result<Vec<u8>> {
-    zstd::stream::decode_all(frame)
 }
 
 /// Whether `event` is of a derived type ([`crate::retention::class_of`]): one no store takes in an

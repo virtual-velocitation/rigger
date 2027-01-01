@@ -10,7 +10,7 @@
 //! read hands it back with that time.
 //!
 //! An agent's start ([`TYPE_SPAWN_REQUESTED`]) is nearly all of what a record grows by, so its data is
-//! stored as one zstd frame ([`super::framed`]), which the envelope says. Every read opens it
+//! stored as one zstd frame ([`super::frame::framed`]), which the envelope says. Every read opens it
 //! ([`to_event`]), so a caller is handed the data as it was appended, and a frame that does not open
 //! fails the read, naming the record. A start whose envelope says no frame, as an older rigger wrote
 //! it, is handed over as it stands.
@@ -311,7 +311,7 @@ fn to_event<'a>(
     }
     let env = envelope(rec.custom_metadata);
     let data = if env.zstd {
-        super::opened(rec.data).map_err(|e| {
+        super::frame::opened(rec.data).map_err(|e| {
             kurrentdb::Error::InternalParsingError(format!(
                 "the {} {} at revision {} of {:?} does not open: {e}",
                 rec.event_type, rec.id, rec.revision, rec.stream
@@ -891,7 +891,7 @@ impl Store {
     }
 
     /// Write `events` to `stream` under `expected`, at the time `recorded` says, each with the data it
-    /// was handed with, a start's as a frame ([`super::framed`]), reporting the positions the server
+    /// was handed with, a start's as a frame ([`super::frame::framed`]), reporting the positions the server
     /// issued: the one write every append - and every group link - goes through.
     fn append_raw(
         &self,
@@ -909,7 +909,7 @@ impl Store {
                 let id = event_id(&e.id);
                 let zstd = e.type_ == TYPE_SPAWN_REQUESTED;
                 let data = if zstd {
-                    super::framed(&e.data)?
+                    super::frame::framed(&e.data)?
                 } else {
                     e.data.clone()
                 };
@@ -2405,7 +2405,7 @@ mod group_links {
     #[test]
     fn a_damaged_frame_is_an_error_naming_the_record_and_never_other_data() {
         let data = crate::test_support::prose(1).into_bytes();
-        let frame = crate::eventstore::framed(&data).unwrap();
+        let frame = crate::eventstore::frame::framed(&data).unwrap();
         let read = |frame: &[u8], filter: &Filter| {
             let envelope = br#"{"meta":{},"valid_from_nanos":7000,"zstd":true}"#;
             let record = Record {
