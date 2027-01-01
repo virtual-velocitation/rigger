@@ -526,8 +526,10 @@ impl Store {
     ///
     /// An archive from before the blocks, with a row for each record, is sealed in the same transaction
     /// as the due rows, and where no row is due too. It gives its space back once most of it is free
-    /// ([`mostly_free`]), which the file says and not the caller, so a stop before that is made good by
-    /// the next move. A block taken in frees no more than it fills, so no other move rewrites the file.
+    /// ([`mostly_free`]), which the file says and not the caller, so a stop before that, or a failure of
+    /// it, is made good by the next move. That failure is no error of the move, whose commits both stand:
+    /// it is said beside what moved ([`Archived::compaction_error`]). A block taken in frees no more than
+    /// it fills, so no other move rewrites the file.
     pub fn archive_episodes(
         &self,
         archive: &str,
@@ -576,13 +578,14 @@ impl Store {
         let detached = guard.execute_batch("DETACH DATABASE archive").map_err(be);
         let moved = moved?;
         detached?;
-        if mostly_free(&sealing)? {
-            compact(&sealing)?;
-        }
+        let compacted = mostly_free(&sealing).and_then(|free| match free {
+            true => compact(&sealing).map(drop),
+            false => Ok(()),
+        });
         Ok(Archived {
             moved,
             due,
-            compaction_error: None,
+            compaction_error: compacted.err().map(|e| e.to_string()),
         })
     }
 

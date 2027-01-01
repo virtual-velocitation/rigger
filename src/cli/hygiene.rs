@@ -650,14 +650,7 @@ fn reclamation_lines(
         reclamation.reclaimed_bytes,
         reclamation.on_disk_measured,
     ) {
-        (Some(err), _, _, _) => vec![
-            format!("{label}: the log file could NOT be compacted: {err}"),
-            format!(
-                "{label}: what this run changed is committed and durable, so re-running the \
-                 command is safe - and it retries the reclamation, because the space this run \
-                 could not reclaim is still free in the file"
-            ),
-        ],
+        (Some(err), _, _, _) => not_compacted_lines(label, "the log file", err),
         (None, false, _, _) => vec![format!(
             "{label}: the log file holds no reclaimable free page, so it was left as it stands \
              rather than rewritten to reclaim nothing"
@@ -677,6 +670,19 @@ fn reclamation_lines(
              unmeasured rather than zero"
         )],
     }
+}
+
+/// The lines a reset prints where the rewrite of `file` failed with `err` after its change committed,
+/// each opening with `label`.
+fn not_compacted_lines(label: &str, file: &str, err: &str) -> Vec<String> {
+    vec![
+        format!("{label}: {file} could NOT be compacted: {err}"),
+        format!(
+            "{label}: what this run changed is committed and durable, so re-running the \
+             command is safe - and it retries the reclamation, because the space this run \
+             could not reclaim is still free in the file"
+        ),
+    ]
 }
 
 /// The reasons `rigger reset --derived` must refuse, from the three already-gathered facts that
@@ -1250,12 +1256,17 @@ fn move_episodes(
     Ok(lines)
 }
 
-/// The lines that say what the episode move `archived` did with the archive named `archive`.
+/// The lines that say what the episode move `archived` did with the archive named `archive`: what it
+/// moved there and, where that file could not be compacted after it, why not.
 fn moved_lines(archive: &str, archived: &rigger::eventstore::sqlite::Archived) -> Vec<String> {
-    vec![format!(
+    let moved = format!(
         "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
         archived.moved, archived.due
-    )]
+    );
+    let failed = archived.compaction_error.iter();
+    std::iter::once(moved)
+        .chain(failed.flat_map(|err| not_compacted_lines("reset --runs", archive, err)))
+        .collect()
 }
 
 /// What a run-closure prune removed, in the one set of words both of its reports use: `rigger
