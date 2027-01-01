@@ -12616,6 +12616,12 @@ mod tests {
                 Landed,
             ),
             (
+                "a squash of a directory the item renamed, with a file the base had added to it",
+                "set merge.directoryRenames=true; base d/f=a.b.c d/g=d.e.f; \
+                 item d/f- d/g- e/f=a.b.c e/g=d.e.f; base d/new=1; squash",
+                Landed,
+            ),
+            (
                 "a squash onto a file the base renamed once it had merged the item's rewrite of it",
                 "base f=a.b.c.d.e; item f=V.W.X.d.e; merge; base f- g=V.W.X.d.e; \
                  item f=V.W.X.d.Z; squash",
@@ -12811,9 +12817,10 @@ mod tests {
 
     /// NO COMMIT MADE ELSEWHERE IS MERGED: git is asked for no merge, which would leave the tree it
     /// writes among the repository's objects, over a base that gained commits at none of the item's
-    /// paths, also once it deleted or renamed a file of the item's and changed others it added since;
-    /// and is asked for one where a commit changed a path of the item's, an earlier commit's of its own
-    /// included, or the file under its new name and nothing else.
+    /// paths, also once it deleted or renamed a file of the item's and changed others it added since, or
+    /// that changed one of them together with a file it held all along and the item left as it was; and
+    /// is asked for one where a commit changed a path of the item's alone, an earlier commit's of its
+    /// own included, or the file under its new name.
     #[test]
     fn judging_an_item_merges_no_commit_of_the_base_made_elsewhere() {
         // Each row: the history, and whether git merges the item into a commit of it.
@@ -12841,6 +12848,8 @@ mod tests {
                 "base d/f=a.b.c d/g=1; item d/new=1; base d/f-; base e/x=1; base e/new=2",
                 false,
             ),
+            ("base k=1; item a=1; base o=1; base a=2 k=2", false),
+            ("base k=1; item a=1; base o=1; base a=2 k-", false),
             ("item a=1; base o=1; base a=2", true),
             ("item a=1 b=1; squash; item b- c=1; base b=2", true),
             (
