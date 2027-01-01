@@ -51,6 +51,7 @@
 use super::*;
 use rigger::interrupt::{empty_on_interrupt, InterruptTrigger};
 use rigger::login_start::{run_key, sweep, LoginStart};
+use rigger::operator_lines::{a_start_sets_it_going, start_by_hand};
 use rigger::sleep_hold::Unavailable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -728,29 +729,50 @@ fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> S
 /// ([`runscope::adopted_run`]), once the run's branch and the main checkout hold the amended text
 /// alike ([`spec_difference`]).
 pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
-    let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_for_answers(hold));
-    let start = format!("rigger run {}", run.spec_path);
-    let start = start.trim_end();
-    if run.spec_defect_reason().is_some() && !run.spec_path.is_empty() {
+    if !holds_a_record(dir) || stopped_on_a_defect(run) {
+        return what_sets_going_by_hand(run);
+    }
+    if !held_for_more_than_answers(run) && driver_at_work(dir) {
+        return "the run sets it going by itself".to_string();
+    }
+    "`rigger release` sets it going".to_string()
+}
+
+/// [`what_sets_going`] of `run` where the step lock holds no record of a driver, or of a run that stopped
+/// on a defect in its spec whatever it holds.
+fn what_sets_going_by_hand(run: &ledger::RunState) -> String {
+    let start = start_by_hand(&run.spec_path);
+    if stopped_on_a_defect(run) {
         return format!(
             "nothing sets this run's pieces going, and `{start}`, once the spec is amended on the \
              run's branch and in the main checkout alike, starts a new run"
         );
     }
-    match (holds_a_record(dir), held) {
-        (true, false) if driver_at_work(dir) => "the run sets it going by itself".to_string(),
-        (true, _) => "`rigger release` sets it going".to_string(),
-        (false, true) => format!("`rigger release` and then `{start}` set it going"),
-        (false, false) => format!("`{start}` sets it going"),
+    if held_for_more_than_answers(run) {
+        return format!("`rigger release` and then `{start}` set it going");
     }
+    a_start_sets_it_going(&run.spec_path)
+}
+
+/// Whether `run` stopped on a defect in the spec it names.
+fn stopped_on_a_defect(run: &ledger::RunState) -> bool {
+    run.spec_defect_reason().is_some() && !run.spec_path.is_empty()
+}
+
+/// Whether a hold of another cause than the run's own questions stands on `run`.
+fn held_for_more_than_answers(run: &ledger::RunState) -> bool {
+    (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_for_answers(hold))
 }
 
 /// The way on of `run`, the current run of the project whose store is at `dir`, where no driver is at work
 /// on it (spec 322): `rigger status`, which relaunches the driver the step lock's file holds a record of,
 /// else what [`what_sets_going`] says where it holds none. It reads that file and never takes the lock,
 /// since a start that met it taken would be refused.
-pub(crate) fn way_on(_dir: &Path, _run: &ledger::RunState) -> String {
-    String::new()
+pub(crate) fn way_on(dir: &Path, run: &ledger::RunState) -> String {
+    if holds_a_record(dir) {
+        return "rigger status".to_string();
+    }
+    what_sets_going_by_hand(run)
 }
 
 /// What a check for a dead driver came to ([`revive`]).

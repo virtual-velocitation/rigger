@@ -287,6 +287,16 @@ pub fn run_rigger_ok(cwd: &Path, args: &[&str]) -> String {
     run_rigger_envs_ok(cwd, args, &[])
 }
 
+/// The agents `rigger status --json` prints for `root`, without what it says of the dash and of the
+/// run's matters, which have no id.
+pub fn status_agents(root: &Path) -> Vec<serde_json::Value> {
+    let printed = run_rigger_ok(root, &["status", "--json"]);
+    let printed: Vec<serde_json::Value> = serde_json::from_str(printed.trim()).unwrap();
+    (printed.into_iter())
+        .filter(|entry| entry.get("id").is_some())
+        .collect()
+}
+
 /// Run `rigger <args...>` in `cwd` with `envs` set ([`run_rigger_envs`]), asserting it exits 0
 /// (naming its stderr when it does not), and return its stdout.
 pub fn run_rigger_envs_ok(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {

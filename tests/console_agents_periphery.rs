@@ -11,8 +11,8 @@ use rigger::progress::STARTING;
 use common::cli::{
     another_project_records, append_run_events, configure_workdir, current_run_id_of,
     init_event_log, one_unanswered_spawn, plant_marker, rigger_file, run_rigger_ok, seed_owned,
-    seed_released_hold, seed_run_events, start_run, temp_rigger_project, with_run_store,
-    with_store_file, SPAWN,
+    seed_released_hold, seed_run_events, start_run, status_agents, temp_rigger_project,
+    with_run_store, with_store_file, SPAWN,
 };
 use common::fixtures::{dated_ago, run_held_event, subdirectory_of, temp_git_project_with_commit};
 use common::git::{nested_worktree, relocated_worktree};
@@ -26,15 +26,6 @@ use std::path::{Path, PathBuf};
 
 /// The route the page asks for the agents at work.
 const AGENTS: &str = "/api/console/agents";
-
-/// The agents `rigger status --json` prints, without what it says of the dash, which has no id.
-fn status_agents(root: &std::path::Path) -> Vec<Value> {
-    let printed = run_rigger_ok(root, &["status", "--json"]);
-    let printed: Vec<Value> = serde_json::from_str(printed.trim()).unwrap();
-    (printed.into_iter())
-        .filter(|entry| entry.get("id").is_some())
-        .collect()
-}
 
 /// GIVEN one running dash, WHEN it is asked for the agents before any run, while two are at work in a
 /// run released from one hold and held again, and once both have answered, THEN it lists the agents

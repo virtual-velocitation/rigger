@@ -16,7 +16,8 @@ use rigger_domain::config::AllowedTimes;
 use rigger_domain::questions::Waiting;
 use rigger_domain::run::accounts;
 use rigger_domain::run::landing::Shown;
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{utc, Event};
@@ -81,7 +82,8 @@ pub struct Reading<'a> {
 }
 
 /// What kind of matter it is. A run has at most one of each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// A gate at the run's end failed on the tree as it stands.
     GateFailed,
@@ -94,7 +96,8 @@ pub enum Kind {
 }
 
 /// What a matter is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum About {
     /// The run as a whole.
     Run,
@@ -108,14 +111,16 @@ pub enum About {
 }
 
 /// Who has a matter until it is the owner's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Who {
     Rigger,
     NobodyYet,
 }
 
 /// Which of a project's two allowed times ([`AllowedTimes`]) a matter has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Length {
     Short,
     Long,
@@ -150,12 +155,63 @@ impl Matter {
     /// What a person reads of it: a line with what it is, since when, who has it, when it becomes the
     /// owner's and whose number that time is; then, each indented, what to run and the caution.
     pub fn lines(&self) -> Vec<String> {
-        vec![String::new()]
+        let what = match (self.kind, self.who) {
+            (Kind::GateFailed, _) => "a gate failed at the run's end",
+            (Kind::NoSignOfLife, _) => "no sign of life",
+            (Kind::NothingMoving, Who::Rigger) => {
+                "the driver shows signs of life, and nothing has been recorded"
+            }
+            (Kind::NothingMoving, Who::NobodyYet) => "nothing moving",
+            (Kind::ReadyToMerge, _) => "ready to merge",
+        };
+        let about = match &self.about {
+            About::Run => String::new(),
+            About::Gates(gates) if self.kind == Kind::GateFailed => {
+                format!(" ({})", gates.join(", "))
+            }
+            About::Gates(gates) => {
+                let gates = gates.join(", ");
+                format!(" (what may be running: the gates at its end, {gates})")
+            }
+            About::Agents(agents) => format!(" ({})", agents.join(", ")),
+            About::Checks(piece) => format!(" (what may be running: the checks of {piece})"),
+        };
+        let who = match self.who {
+            Who::Rigger => "rigger has it",
+            Who::NobodyYet => "nobody has it yet",
+        };
+        let yours = if self.due.is_owners { "since" } else { "from" };
+        let time = match self.due.length {
+            Length::Short => "allowed_time",
+            Length::Long => "allowed_time_long",
+        };
+        let whose = match self.due.of_project {
+            true => "the project's",
+            false => "rigger's own",
+        };
+        let (since, at) = (utc(self.since), utc(self.due.at));
+        let line = format!(
+            "{what} since {since}{about}; {who}; yours {yours} {at} ({time}, {whose} number)"
+        );
+        let then = self.commands.iter().map(String::as_str).chain(self.caution);
+        let then = then.map(|said| format!("  {said}"));
+        std::iter::once(line).chain(then).collect()
     }
 
     /// The form a program reads, each time as [`utc`] writes it.
     pub fn json(&self) -> Value {
-        Value::Null
+        json!({
+            "kind": self.kind,
+            "about": self.about,
+            "since": utc(self.since),
+            "who": self.who,
+            "owners_at": utc(self.due.at),
+            "allowed_time": self.due.length,
+            "of_project": self.due.of_project,
+            "is_owners": self.due.is_owners,
+            "commands": self.commands,
+            "caution": self.caution,
+        })
     }
 }
 
