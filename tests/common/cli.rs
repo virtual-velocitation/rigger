@@ -16,7 +16,10 @@ use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, OwnedChild, NOTHING, STAMPS};
+use super::fixtures::{
+    dated_ago, ev_value, git_answer, git_ok_with_identity, git_out, run_held_event,
+    temp_git_project_with_commit, write_file, OwnedChild, NOTHING, STAMPS,
+};
 use super::served::{http_answer, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
@@ -1485,6 +1488,49 @@ pub fn started_run(run: &str, workflow: &str) -> Event {
         ..Default::default()
     };
     start.to_event().unwrap()
+}
+
+/// A project on the branch `main`, its store made, and the commit it is at.
+pub fn project_on_main() -> (tempfile::TempDir, String) {
+    let dir = temp_git_project_with_commit();
+    git_ok_with_identity(dir.path(), &["branch", "-M", "main"]);
+    seed_store(dir.path());
+    let start = git_out(dir.path(), &["rev-parse", "HEAD"]);
+    (dir, start)
+}
+
+/// Commit the file `name` to the branch `on` of `root`, made from `main` where there is none, and
+/// answer that commit, `main` checked out again.
+pub fn work_on(root: &Path, on: &str, name: &str) -> String {
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    if git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
+        git(&["branch", on, "main"]);
+    }
+    git(&["checkout", "-q", on]);
+    write_file(&root.join(name), name.as_bytes());
+    git(&["add", name]);
+    git(&["commit", "-q", "-m", name]);
+    git(&["checkout", "-q", "main"]);
+    git_out(root, &["rev-parse", on])
+}
+
+/// Take the branch `from` into `main` of `root` by a squash, and answer the commit `main` is then at.
+pub fn squash(root: &Path, from: &str) -> String {
+    git_ok_with_identity(root, &["merge", "-q", "--squash", from]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+    git_out(root, &["rev-parse", "main"])
+}
+
+/// What the driver records as the piece `unit` lands on its run's branch as `commit`, which stood at
+/// `made_on` before it.
+pub fn landed_as(unit: &str, commit: &str, made_on: &str) -> [Event; 2] {
+    let evidence = serde_json::json!({"sha": commit, "pre_merge": made_on});
+    let merge = serde_json::json!({"id": unit, "status": "integrate-landed", "attempt": 0, "evidence": evidence});
+    let landed = serde_json::json!({"id": unit, "commit": commit});
+    [
+        ev_value(rigger::ledger::TYPE_UNIT_STATUS, merge),
+        ev_value(rigger::ledger::TYPE_UNIT_INTEGRATED, landed),
+    ]
 }
 
 /// Append `events` to `root`'s run stream, in one append.

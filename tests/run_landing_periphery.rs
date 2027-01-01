@@ -11,10 +11,11 @@
 
 use crate::common;
 use common::cli::{
-    clone_at, current_run_id_of, fake_claude_env, install_fake_claude, lines_of, path_without,
-    pin_identity, read_run_events, rigger_command, rigger_file, run_rigger, run_rigger_envs,
-    run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch, stamps, this_host,
-    with_run_store, write_spec_project, write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    clone_at, current_run_id_of, fake_claude_env, install_fake_claude, landed_as, lines_of,
+    path_without, pin_identity, project_on_main as project, read_run_events, rigger_command,
+    rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity, served_state,
+    spawn_streaming_watch, squash, stamps, this_host, with_run_store, work_on, write_spec_project,
+    write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
@@ -26,46 +27,13 @@ use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
-use rigger::ledger::{
-    TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
-};
+use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
 use rigger::registry;
 use rigger::run::stamp::riggers_own;
 use rigger::run::{RunStarted, META_RUN_ID, STREAM, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
-
-/// A project on the branch `main`, its store made, and the commit it is at.
-fn project() -> (tempfile::TempDir, String) {
-    let dir = temp_git_project_with_commit();
-    git_ok_with_identity(dir.path(), &["branch", "-M", "main"]);
-    common::cli::seed_store(dir.path());
-    let start = git_out(dir.path(), &["rev-parse", "HEAD"]);
-    (dir, start)
-}
-
-/// Commit the file `name` to the branch `on` of `root`, made from `main` where there is none, and
-/// answer that commit, `main` checked out again.
-fn work_on(root: &Path, on: &str, name: &str) -> String {
-    let git = |args: &[&str]| git_ok_with_identity(root, args);
-    if git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
-        git(&["branch", on, "main"]);
-    }
-    git(&["checkout", "-q", on]);
-    write_file(&root.join(name), name.as_bytes());
-    git(&["add", name]);
-    git(&["commit", "-q", "-m", name]);
-    git(&["checkout", "-q", "main"]);
-    git_out(root, &["rev-parse", on])
-}
-
-/// Take the branch `from` into `main` of `root` by a squash, and answer the commit `main` is then at.
-fn squash(root: &Path, from: &str) -> String {
-    git_ok_with_identity(root, &["merge", "-q", "--squash", from]);
-    git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
-    git_out(root, &["rev-parse", "main"])
-}
 
 /// The records of the run `run` on `base`, its item at `start` when it began, whose one piece landed
 /// `commit`, or is at work where there is none.
@@ -555,12 +523,8 @@ fn a_landing_names_the_commit_that_brought_each_piece() {
         let second_on = if held { &pieces[0] } else { &lacked };
         let made_on = [&start, second_on, &pieces[1]];
         for ((unit, commit), made_on) in ["u", "v", "w"].iter().zip(&pieces).zip(made_on) {
-            let evidence = json!({"sha": commit, "pre_merge": made_on});
-            let merge = json!({"id": unit, "status": "integrate-landed", "attempt": 0, "evidence": evidence});
-            let landed = json!({"id": unit, "commit": commit});
             run.push(ev_value(TYPE_UNIT_STARTED, json!({"id": unit})));
-            run.push(ev_value(TYPE_UNIT_STATUS, merge));
-            run.push(ev_value(TYPE_UNIT_INTEGRATED, landed));
+            run.extend(landed_as(unit, commit, made_on));
         }
         append(root, &run);
         let places = land(root, &pieces);
