@@ -65,20 +65,10 @@ fn started_run(start: rigger::run::RunStarted, landed: Option<&str>) -> Vec<Even
 /// The line `rigger reset --runs` prints for closing unit `unit` of run `r1`, whose branch tip
 /// `tip` is landed on the run's item `item`, before whatever it adds about the fold.
 pub fn closed_unit_line(unit: &str, tip: &str, item: &str) -> String {
-    format!(
-        "reset --runs: closed unit {unit:?} of run r1: no driver of this clone is alive and its \
-         branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded (by operator)"
-    )
+    rigger::operator_lines::closed_unit_line(unit, "r1", tip, item)
 }
 
-/// The whole line the reap gives when it deletes `item` at its judged `tip`.
-pub fn item_deleted_line(item: &str, tip: &str) -> String {
-    format!(
-        "deleted the item {item} at {tip}; its tree, if it had one, went with any file git \
-         ignores in it; git branch {item} {tip} restores it until git prunes the commit, and the \
-         next reset deletes a restored item again while its run reads landed"
-    )
-}
+pub use rigger::operator_lines::item_deleted_line;
 
 /// The record a person makes by hand that the run `run` landed on `base`.
 pub fn landed_by_hand(run: &str, base: &str) -> Event {
@@ -99,10 +89,7 @@ pub fn no_commit_is_the_item(base: &str) -> String {
     format!("no commit of the base {base} made after its tip is the item")
 }
 
-/// The whole line the reap gives when it keeps `item`, saying `why`.
-pub fn item_kept_line(item: &str, why: &str) -> String {
-    format!("kept the item {item}: {why}")
-}
+pub use rigger::operator_lines::item_kept_line;
 
 /// What the reap says git reports at a `rigger-item-` directory this repository's git lists a
 /// tree at, before any mark git gives it.

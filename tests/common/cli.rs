@@ -1358,9 +1358,7 @@ pub fn resolve(root: &Path, id: &str, governs: &str, ids: &[String]) {
 /// What the refusal that ends `err` says of the meeting of `seats` on the spec it names `named`, on
 /// which `command` began no new run.
 pub fn refused_new_run(err: &str, (command, named): (&str, &str), seats: &[&str]) -> Standing {
-    let opening = refusal_line(&format!(
-        "{command}: refusing to begin a new run on {named}: "
-    ));
+    let opening = refusal_line(&rigger::operator_lines::new_run_refusal(command, named, ""));
     Standing::read(err, &opening, seats).1
 }
 
@@ -2663,19 +2661,24 @@ pub fn unfolded_run_events(root: &Path) -> Vec<(u64, String)> {
 
 /// What `rigger setup` prints before it rebuilds a `graph.db` that owes its rebuild only because
 /// it misses an event the log holds.
-pub const LOST_FOLD_REBUILD_LINE: &str = "rebuilding graph.db from the event log: it misses an \
-     event the log holds, so the log's live selection is refolded once";
+pub fn lost_fold_rebuild_line() -> String {
+    rigger::operator_lines::rebuild_line(&[rigger::contextgraph::OWED_LOST_FOLD])
+}
 
 /// What `rigger setup` prints before it rebuilds a `graph.db` that owes its rebuild only because
 /// it was folded under an older fold rule.
-pub const OLDER_RULE_REBUILD_LINE: &str = "rebuilding graph.db from the event log: it was folded \
-     under an older fold rule, so the log's live selection is refolded once";
+pub fn older_rule_rebuild_line() -> String {
+    rigger::operator_lines::rebuild_line(&[rigger::contextgraph::OWED_OLDER_RULE])
+}
 
 /// What `rigger setup` prints before it rebuilds a `graph.db` that owes its rebuild for both
 /// causes: it was folded under an older fold rule, and it misses an event the log holds.
-pub const BOTH_CAUSES_REBUILD_LINE: &str = "rebuilding graph.db from the event log: it was folded \
-     under an older fold rule, and it misses an event the log holds, so the log's live selection \
-     is refolded once";
+pub fn both_causes_rebuild_line() -> String {
+    rigger::operator_lines::rebuild_line(&[
+        rigger::contextgraph::OWED_OLDER_RULE,
+        rigger::contextgraph::OWED_LOST_FOLD,
+    ])
+}
 
 /// What a command or tool whose answer depends on the fold answers after its name when it refuses
 /// because `graph.db` owes its rebuild
@@ -2685,21 +2688,18 @@ pub const BOTH_CAUSES_REBUILD_LINE: &str = "rebuilding graph.db from the event l
 pub const REBUILD_OWED_TEXT: &str = rigger::contextgraph::REBUILD_OWED;
 
 /// What `rigger setup` prints once its rebuild is in place.
-pub const REBUILT_LINE: &str = "rebuilt graph.db from the event log";
+pub const REBUILT_LINE: &str = rigger::operator_lines::REBUILT_LINE;
 
 /// The progress line `rigger setup` prints when its rebuild has folded `events` events and reached
 /// the log's head at position `head`.
 pub fn rebuilt_through_the_head(events: usize, head: u64) -> String {
-    format!("rebuilt {events} events, through position {head} of {head} (100%)")
+    rigger::operator_lines::rebuild_progress(events, head, head, 100)
 }
 
 /// What `rigger setup` prints once it has pruned `nodes` dead-run nodes and reclaimed `edges`
 /// superseded edges from the graph it rebuilt.
 pub fn pruned_from_the_rebuilt_graph(nodes: usize, edges: usize) -> String {
-    format!(
-        "pruned {nodes} dead-run node(s) and reclaimed {edges} superseded edge(s) from the rebuilt \
-         graph"
-    )
+    rigger::operator_lines::pruned_from_the_rebuilt_graph(nodes, edges)
 }
 
 /// How the stdout of a `rigger emit` that appended its event and folded it into `graph.db` ends.
@@ -2710,13 +2710,12 @@ pub fn emit_folded_ending() -> String {
 /// The stdout of a `rigger emit` that appended its `typ` record at `position` and folded it into
 /// `graph.db` ([`emit_folded_ending`]).
 pub fn emit_folded_line(typ: &str, position: u64) -> String {
-    format!("emitted {typ} (position {position})") + &emit_folded_ending()
+    rigger::operator_lines::emitted_line(typ, position, &emit_folded_ending())
 }
 
 /// What `rigger setup` prints, exiting zero, when the transaction that seeds the `graph.db` cursor
 /// meets another writer's lock past the busy timeout (spec 124, CATCH-UP LINES).
-pub const SEEDING_SKIPPED_LINE: &str = "graph.db catch-up was not started: another writer holds \
-     the write lock - the next rigger setup starts it";
+pub const SEEDING_SKIPPED_LINE: &str = rigger::operator_lines::SEEDING_SKIPPED_LINE;
 
 /// Backdate every event `root`'s `.rigger/events.db` holds past the catch-up horizon
 /// ([`super::fixtures::past_the_horizon`]), through [`backdate_the_log_by`] (spec 124, HORIZON IN
@@ -2786,7 +2785,7 @@ pub fn rebuilt_for(cause: &str) -> Vec<String> {
 /// The [`rebuilt_for`] lines of a `rigger setup` that rebuilt a `graph.db` missing an event the
 /// log holds: the lost-fold cause, then that it rebuilt.
 pub fn rebuilt_for_a_lost_fold() -> Vec<String> {
-    rebuilt_for(LOST_FOLD_REBUILD_LINE)
+    rebuilt_for(&lost_fold_rebuild_line())
 }
 
 /// The [`rebuild_lines`] of a `rigger setup` that rebuilt a `graph.db` missing an event the log
@@ -3128,9 +3127,9 @@ pub fn decision_lines(stdout: &str) -> Vec<&str> {
 }
 
 /// The line `rigger reset --derived` prints, ended, when the log's file held no free page.
-pub const LOG_LEFT_AS_IT_STANDS_LINE: &str =
-    "reset --derived: the log file holds no reclaimable free page, so it was left as it stands \
-     rather than rewritten to reclaim nothing\n";
+pub fn log_left_as_it_stands_line() -> String {
+    rigger::operator_lines::log_left_as_it_stands_line("reset --derived") + "\n"
+}
 
 /// The line `rigger reset --derived` prints, ended, for a rewrite that reclaimed `bytes`.
 pub fn reclaimed_line(bytes: u64) -> String {
@@ -3154,11 +3153,7 @@ pub fn failure_line(ok: bool, err: &str) -> Option<String> {
 
 /// What every command that meets the local file of a record that moved onto `conn` says of it.
 pub fn moved_away(conn: &str) -> String {
-    format!(
-        "this local record has moved onto {} and takes no more records: run `rigger reset --onto \
-         <connection string>` in this clone, naming that server, to record there",
-        rigger::eventstore::endpoint_label(conn)
-    )
+    rigger::operator_lines::moved_away(&rigger::eventstore::endpoint_label(conn))
 }
 
 /// The item a start that names no spec drives.

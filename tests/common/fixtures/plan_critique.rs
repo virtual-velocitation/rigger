@@ -213,10 +213,7 @@ pub fn dag_critique_prompt_stating(units: &[[&str; 5]], overlap: &str) -> String
 /// its own: the one expected text the stop's tests read (the conductor's formatter pin keeps its
 /// own literals).
 pub fn spec_defect_halt_text(spec: &str, upheld: &str) -> String {
-    format!(
-        "amend the spec and relaunch: plan-critique found a spec defect in {spec} ({upheld}); \
-         critique the amended spec, then start the run again"
-    )
+    rigger::conductor::spec_defect_halt(spec, None, &[upheld.to_string()])
 }
 
 /// What the re-planner, the lesson on its file changes and the next round's reviewers are all

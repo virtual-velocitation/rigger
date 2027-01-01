@@ -13,8 +13,8 @@
 use crate::common;
 
 use common::cli::{
-    failure_line, hold_step_lock, refusal_line, rigger_db, rigger_file, run_rigger_envs,
-    seed_run_events, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE,
+    failure_line, hold_step_lock, log_left_as_it_stands_line, refusal_line, rigger_db, rigger_file,
+    run_rigger_envs, seed_run_events, NOTHING_TO_DELETE_LINE,
 };
 use common::episodes::{
     masked, move_the_archive_aside, seed_a_log_put_back_after_a_move,
@@ -312,7 +312,7 @@ fn every_other_mode_given_runs_before_the_reset_fails_on_its_archive() {
         )));
         if !derived.is_empty() && !refused {
             lines.extend(
-                [NOTHING_TO_DELETE_LINE, LOG_LEFT_AS_IT_STANDS_LINE]
+                [NOTHING_TO_DELETE_LINE, &log_left_as_it_stands_line()]
                     .map(|line| line.trim_end().to_string()),
             );
         }

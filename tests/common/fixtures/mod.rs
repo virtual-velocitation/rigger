@@ -98,6 +98,8 @@ mod build_cache_guard;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod canary;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod catch_up_lines;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod conductor;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod critique;
@@ -129,6 +131,8 @@ mod write_lock;
 pub use build_cache_guard::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use canary::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use catch_up_lines::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use conductor::*;
 #[cfg(any(feature = "store", not(feature = "core")))]

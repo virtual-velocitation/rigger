@@ -2,6 +2,7 @@ use super::*;
 use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
+use rigger::operator_lines;
 use rigger::worktree::git;
 use rigger_domain::code_view::AdvanceCodeStore;
 
@@ -1478,7 +1479,7 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// resumed when it is resumable and else refolded from the start, or a swapped-in cursor's tail,
 /// finished - the resume and the tail with no liveness asked, so beside a live run too; print how
 /// far along the rebuild is, what its run-closure prune removed from the rebuilt graph
-/// ([`pruned_line`], as `rigger reset --runs` words its own); then, when the seeding met another writer's write lock
+/// ([`operator_lines::pruned_line`], as `rigger reset --runs` words its own); then, when the seeding met another writer's write lock
 /// ([`contextgraph::sqlite::Seeding::Skipped`]), that the catch-up was not started, the next setup
 /// seeding the file (spec 124, CATCH-UP LINES), and otherwise fold the file forward from its cursor
 /// to the log's head ([`catch_up_to_head`]), saying how that ended; then, rebuilt or not, how many
@@ -1517,11 +1518,7 @@ fn pay_owed_rebuild(
         None
     };
     if owed {
-        println!(
-            "rebuilding graph.db from the event log: {}, so the log's live selection is refolded \
-             once",
-            causes.join(", and ")
-        );
+        println!("{}", operator_lines::rebuild_line(&causes));
     }
     let mut printed = 0;
     let rebuilt = graph.rebuild(held, owed, source, &mut |at| {
@@ -1530,8 +1527,14 @@ fn pay_owed_rebuild(
         }
     })?;
     if let Some(rebuilt) = rebuilt {
-        println!("rebuilt graph.db from the event log");
-        println!("{} from the rebuilt graph", pruned_line(&rebuilt.pruned));
+        println!("{}", operator_lines::REBUILT_LINE);
+        println!(
+            "{}",
+            operator_lines::pruned_from_the_rebuilt_graph(
+                rebuilt.pruned.nodes,
+                rebuilt.pruned.superseded_edges
+            )
+        );
         if rebuilt.log_held {
             println!(
                 "graph.db's write-ahead log was still held by a reader after {}, so it keeps its \
@@ -1541,10 +1544,7 @@ fn pay_owed_rebuild(
         }
     }
     let caught_up = if seeded == contextgraph::sqlite::Seeding::Skipped {
-        println!(
-            "graph.db catch-up was not started: another writer holds the write lock - the next \
-             rigger setup starts it"
-        );
+        println!("{}", operator_lines::SEEDING_SKIPPED_LINE);
         Ok(None)
     } else {
         catch_up_to_head(&mut || graph.catch_up())?
@@ -1600,24 +1600,10 @@ fn catch_up_to_head(
                 )
             })),
             CatchUp::Inert(_) => Ok(None),
-            CatchUp::Skipped { at } => Ok(Some(catch_up_stopped(
-                at,
-                "another writer holds the write lock or advanced the cursor past this call's \
-                 read - the next fold through the folding store or the next rigger setup \
-                 continues it",
-            ))),
-            CatchUp::Failed { at, error } => Err(catch_up_stopped(
-                at,
-                &format!("{error} - rerun rigger setup once the cause is fixed"),
-            )),
+            CatchUp::Skipped { at } => Ok(Some(operator_lines::catch_up_skipped_line(at))),
+            CatchUp::Failed { at, error } => Err(operator_lines::catch_up_failed_line(at, error)),
         });
     }
-}
-
-/// The line `rigger setup` says its catch-up of `graph.db` stopped with, at the position `at` its
-/// last call read, or would read, its page from, for the reason `why` (spec 124, CATCH-UP LINES).
-fn catch_up_stopped(at: rigger::eventstore::Position, why: &str) -> String {
-    format!("graph.db catch-up stopped at position {at}: {why}")
 }
 
 /// The progress line a graph rebuild prints at `at`, if any: one each time a batch carries it into
@@ -1637,9 +1623,8 @@ fn rebuild_progress_line(
         return None;
     }
     *printed = tenth;
-    Some(format!(
-        "rebuilt {} events, through position {} of {} ({percent}%)",
-        at.folded, at.through, at.head
+    Some(operator_lines::rebuild_progress(
+        at.folded, at.through, at.head, percent,
     ))
 }
 

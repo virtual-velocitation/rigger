@@ -1,5 +1,6 @@
-use super::onto::{reset_onto, ONTO, ONTO_USAGE};
+use super::onto::{reset_onto, ONTO};
 use super::*;
+use rigger::operator_lines::{self, ONTO_USAGE};
 use rigger_process::host::clone_is_gone;
 use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 
@@ -651,10 +652,7 @@ fn reclamation_lines(
         reclamation.on_disk_measured,
     ) {
         (Some(err), _, _, _) => not_compacted_lines(label, "the log file", err),
-        (None, false, _, _) => vec![format!(
-            "{label}: the log file holds no reclaimable free page, so it was left as it stands \
-             rather than rewritten to reclaim nothing"
-        )],
+        (None, false, _, _) => vec![operator_lines::log_left_as_it_stands_line(label)],
         (None, true, Some(bytes), _) => vec![format!(
             "{label}: compacted the log file and reclaimed {bytes} byte(s) on disk"
         )],
@@ -717,8 +715,7 @@ fn live_writer_reasons(
 ) -> Vec<String> {
     let mut reasons = Vec::new();
     if step_lock_held {
-        reasons
-            .push("a `rigger run` is running right now (it holds .rigger/step.lock)".to_string());
+        reasons.push(operator_lines::STEP_LOCK_REASON.to_string());
     }
     if !live_spawns.is_empty() {
         let named: Vec<String> = live_spawns.iter().map(live_spawn_named).collect();
@@ -1179,7 +1176,7 @@ fn reset_runs(
              migration it runs first: on a store still under the legacy basename namespace that \
              renames its streams and records one DecisionMade, and it prints its own line when it \
              does",
-            pruned_line(&removed),
+            operator_lines::pruned_line(removed.nodes, removed.superseded_edges),
         );
         Ok(kept_out)
     })
@@ -1269,16 +1266,6 @@ fn moved_lines(archive: &str, archived: &rigger::eventstore::sqlite::Archived) -
         .collect()
 }
 
-/// What a run-closure prune removed, in the one set of words both of its reports use: `rigger
-/// reset --runs` for its prune of the live graph, and `rigger setup` for the prune its rebuild
-/// makes of the rebuilt one (spec 101).
-pub(crate) fn pruned_line(stats: &PruneStats) -> String {
-    format!(
-        "pruned {} dead-run node(s) and reclaimed {} superseded edge(s)",
-        stats.nodes, stats.superseded_edges
-    )
-}
-
 /// Close the hand-landed units of this clone's own run ([`runscope::live::own_records`]), whichever run
 /// is the newest on the record and whichever other clone's driver is alive on it: when nothing
 /// drives this clone's run ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
@@ -1351,9 +1338,8 @@ fn close_landed_units(
     let lost = fold_loss_clause(&done.fold);
     for (unit, tip) in &landed {
         println!(
-            "reset --runs: closed unit {unit:?} of run {run_id}: no driver of this clone is alive \
-             and its branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
-             (by operator){lost}"
+            "{}{lost}",
+            operator_lines::closed_unit_line(unit, &run_id, tip, &item)
         );
     }
     Ok(())
@@ -1534,12 +1520,8 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
     items.retain(|item| {
         let reaped = reap_item(desk, scratch, events, item);
         say(match &reaped {
-            Ok(tip) => format!(
-                "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
-                 git ignores in it; git branch {item} {tip} restores it until git prunes the \
-                 commit, and the next reset deletes a restored item again while its run reads landed"
-            ),
-            Err(why) => format!("kept the item {item}: {why}"),
+            Ok(tip) => operator_lines::item_deleted_line(item, tip),
+            Err(why) => operator_lines::item_kept_line(item, why),
         });
         reaped.is_err()
     });

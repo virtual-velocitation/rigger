@@ -21,7 +21,7 @@ use common::cli::seed_derived_duplicates;
 use common::cli::stream_shape;
 use common::cli::temp_rigger_project;
 use common::cli::{
-    server_backed_derived_refusal, LOG_LEFT_AS_IT_STANDS_LINE, SEEDED_MEMO_REMOVED_LINE,
+    log_left_as_it_stands_line, server_backed_derived_refusal, SEEDED_MEMO_REMOVED_LINE,
 };
 use common::fixtures::with_kurrentdb;
 use rigger::eventstore::namespace::Namespaced;
@@ -76,7 +76,7 @@ fn reset_derived_on_a_backend_that_cannot_compact_fails_loudly_naming_the_backen
         (ok, out, stream_shape(root),),
         (
             true,
-            deleted_line(common::cli::DUP_ROUNDS) + LOG_LEFT_AS_IT_STANDS_LINE,
+            deleted_line(common::cli::DUP_ROUNDS) + &log_left_as_it_stands_line(),
             vec![],
         ),
         "on the sqlite backend the same log's derived rows are deleted; its stderr: {err}"
@@ -162,7 +162,7 @@ fn reset_derived_clears_the_code_facts_memo_only_once_the_delete_may_run() {
         (
             true,
             deleted_line(common::cli::DUP_ROUNDS)
-                + LOG_LEFT_AS_IT_STANDS_LINE
+                + &log_left_as_it_stands_line()
                 + SEEDED_MEMO_REMOVED_LINE,
             None
         ),
