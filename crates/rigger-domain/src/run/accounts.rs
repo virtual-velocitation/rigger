@@ -1330,6 +1330,9 @@ mod tests {
             an_account("u/implementer#2", "u", "as built", ""),
             an_account("u/implementer#2~turn3", "u", "as mended", ""),
             an_account("u/implementer#3~turn1", "u", "of a later attempt", ""),
+            an_account("u/implementer#4", "u", "refused", ""),
+            an_account("u/implementer#4~retry4", "u", "as built again", ""),
+            an_account("u/implementer#4~turn1", "u", "as mended then", ""),
             carrying("u/implementer#0", "a decision", Value::Null),
         ];
         // (the session, the account it handed back with)
@@ -1340,6 +1343,10 @@ mod tests {
             ("u/implementer#1~retry8", None),
             ("u/implementer#2", Some(said("u", "as mended", ""))),
             ("u/implementer#2~turn2", None),
+            (
+                "u/implementer#4~retry4",
+                Some(said("u", "as mended then", "")),
+            ),
         ];
         for (spawn, account) in cases {
             assert_eq!(account_of(&events, spawn), account, "{spawn}");
