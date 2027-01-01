@@ -1,7 +1,7 @@
 //! Periphery tests for spec 236's Conference room: every spec's meeting, read whole. Meetings are held
-//! by the built `rigger critique` over the stand-in seats of its own suite, or put on the record in the
-//! shapes it leaves where a corner needs one; the built binary's dash is asked for them; and the served
-//! page's own script is run under node, over the stand-in browser of `console_page`, for what a person
+//! by the built `rigger critique` over the stand-in seats of its own suite, one that crashes among them, or
+//! put on the record in the shapes it leaves where a corner needs one; the built binary's dash is asked
+//! for them; and the served page's own script is run under node, over the stand-in browser of `console_page`, for what a person
 //! reads of a meeting, what the address opens and what stands in its place with none; for the decisions
 //! beside it, each leading to its message and that to the words it was made over; for the
 //! orchestrators' messages about the spec, sent by the built `rigger say`; and for what an open room shows

@@ -410,10 +410,6 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         (self.run.deps.log)(line);
     }
 
-    fn cause(&self, why: &Error) -> String {
-        strip_failure_marker(why)
-    }
-
     /// An outage of the attempt, uncharged, as a reviewer's is.
     fn lost_twice(&self, line: String) -> Error {
         spawn_crash(line)
