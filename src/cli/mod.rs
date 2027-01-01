@@ -7315,10 +7315,7 @@ mod tests {
             ctx.question_signal,
             rigger::docs::WatchSignalFact {
                 name: "open question".to_string(),
-                response: "read what each choice leads to, then emit a `DecisionMade` whose \
-                           `answer` gives its id as `question` and a choice or your own words as \
-                           `says`; it holds a piece only where its line says so"
-                    .to_string(),
+                response: rigger_domain::prompt_surface::QUESTION_OPEN_RESPONSE.to_string(),
             }
         );
         assert_eq!(ctx.watch_poll_interval_secs, watch::DEFAULT_INTERVAL_SECS);

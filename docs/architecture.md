@@ -1020,7 +1020,8 @@ whose recommendation is no ruling, and every answer to one, a decision carrying 
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph
 holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
 (`Sidecar::logged_site`), any of the three as the question whole: who asked, when and on
-which piece, each answer to it with who gave it, when, and whether a later one replaced it, and
+which piece, whether it is the owner's to answer or the orchestrator's while it is open, each answer to it with who gave it, when, and whether a later one replaced it,
+each handing over to the owner with who made it, when and why, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or

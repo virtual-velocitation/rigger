@@ -1100,8 +1100,9 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
     let mut event = Event::new(typ, bytes);
     if let Some(meta) = args.get("meta").and_then(Value::as_object) {
         for (k, v) in meta {
-            // Whose a record is comes from the store it is appended through, never its writer.
-            if STAMPS.iter().any(|(key, _)| key == k) {
+            // Whose a record is comes from the store it is appended through, and that a question is the
+            // owner's from where it was raised, never from its writer.
+            if STAMPS.iter().any(|(key, _)| key == k) || k == questions::META_TO_THE_OWNER {
                 return Err(format!(
                     "rigger_emit: meta may not name {k:?}: rigger stamps whose each record is"
                 ));
@@ -1115,6 +1116,7 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
     if let Some(vf) = args.get("valid_from") {
         event = event.with_valid_from(parse_valid_from(vf)?);
     }
+    let event = questions::raised_to_the_owner(event);
     // The one emit guard every emit surface runs, on the event as built with its stamps and
     // BEFORE the append, so what it refuses lands nothing.
     rigger_graph_sqlite::contextgraph::check_emit(store, stream, &event)

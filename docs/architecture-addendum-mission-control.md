@@ -793,7 +793,8 @@ next round; a blocked unit unblocks when its needs land; the capstone runs; rele
 the current one highlighted. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
-listed as handed back waits on, plus release-ready and stale heartbeats; each item carries the
+listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it
+is about, with the pieces of the run that wait on it or that none does, plus release-ready and stale heartbeats; each item carries the
 exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
 "Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value

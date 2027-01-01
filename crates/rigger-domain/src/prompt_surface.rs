@@ -444,7 +444,8 @@ pub const ANSWER_REFUSED_SPAWN: &str = "refusing to emit DecisionMade \"{id}\": 
 pub const ANSWER_REFUSED_LACKS: &str = "refusing to emit DecisionMade \"{id}\": its answer lacks \
      {part}. An answer has an `id` of its own and an `answer` object of `question`, the id of the \
      question it answers, and exactly one of `says`, one of that question's choices or words of \
-     your own, and `unknown`: true, an \"I don't know\" that settles nothing.";
+     your own, `unknown`: true, an \"I don't know\" that settles nothing, and `for_the_owner`, the \
+     reason the orchestrator cannot settle it, which hands it to the owner and settles nothing.";
 
 /// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] and [`CLAIM_REFUSED_LACKS`] for a record with
 /// no id of its own (spec 201).
@@ -454,9 +455,9 @@ pub const ANSWER_PART_ID: &str = "an `id` of its own";
 /// names no question (spec 201).
 pub const ANSWER_PART_QUESTION: &str = "`question`";
 
-/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that gives neither form, both, or
-/// one that holds nothing (spec 201).
-pub const ANSWER_PART_FORM: &str = "exactly one of `says` and `unknown`";
+/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that gives no form, more than one, or
+/// one that holds nothing (specs 201 and 241).
+pub const ANSWER_PART_FORM: &str = "exactly one of `says`, `unknown` and `for_the_owner`";
 
 /// FRAMING: the emit guard's refusal of an answer that also carries `claim` or a key a ruling does
 /// (spec 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the key
@@ -516,12 +517,13 @@ pub const CLAIM_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{id
 /// FRAMING: one question's line (spec 201): its id in `{id}`, who asked in `{by}`,
 /// [`QUESTION_PIECE`] or nothing in `{piece}`, when in `{at}`, the spec it is about in `{spec}`,
 /// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
-/// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, what was answered in
-/// `{answers}`, each an [`ANSWER_LINE`] or an [`ANSWER_UNKNOWN_LINE`], and the claims that it holds a
+/// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, whose it is while it is open in
+/// `{whose}`, [`QUESTION_THE_OWNERS`] or [`QUESTION_THE_ORCHESTRATORS`], what was answered in
+/// `{answers}`, each an [`ANSWER_LINE`], an [`ANSWER_UNKNOWN_LINE`] or an [`ANSWER_HANDED_LINE`], and the claims that it holds a
 /// piece in `{claims}`, each a [`CLAIM_LINE`], each in the order recorded, then an
 /// [`ANY_ANSWER_DOES`] for each piece it holds in `{does}`.
 pub const QUESTION_LINE: &str = "{id} asked by {by}{piece} at {at} about {spec}: {summary} \
-     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){answers}{claims}{does}";
+     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){whose}{answers}{claims}{does}";
 
 /// FRAMING: what any answer to a question that holds the piece in `{piece}` does, and what dropping
 /// that piece takes (spec 202), after the claims on the question's line and after the line of a
@@ -992,8 +994,9 @@ pub const QUESTION_OPEN_SIGNAL: &str = "open question";
 /// [`QUESTION_OPEN_SIGNAL`] and the watch skill names.
 pub const QUESTION_OPEN_RESPONSE: &str =
     "read what each choice leads to, then emit a `DecisionMade` whose `answer` gives its id as \
-     `question` and a choice or your own words as `says`; it holds a piece only where its line \
-     says so";
+     `question` and a choice or your own words as `says`; where it is yours to answer and only the \
+     owner can settle it, give `for_the_owner` and why in place of `says`, which hands it to him; where \
+     its line says it is the owner's, ask him; it holds a piece only where its line says so";
 
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
@@ -1001,10 +1004,11 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
 /// run, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
-/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
+/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, six answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
-/// question's line where what is owed is listed, then what an agent is told of the questions
+/// question's line where what is owed is listed, then what follows the line of one that is the owner's where
+/// what needs a person is, then a handing over's words by themselves, then what an agent is told of the questions
 /// already asked about its spec, then what an adjudicator is told of the claims its verdict decides,
 /// then what a new session is sent of the operator's decisions on its spec, then what an agent at work is
 /// told of what the operator records, then what a session is told of
@@ -1091,6 +1095,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_REFUSED_RULES,
             ANSWER_REFUSED_HELD,
             ANSWER_REFUSED_NO_QUESTION,
+            ANSWER_REFUSED_STANDS,
             CLAIM_REFUSED_LACKS,
             CLAIM_REFUSED_RULES,
             CLAIM_REFUSED_HELD,
@@ -1101,10 +1106,13 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_PIECE,
             QUESTION_CHOICE,
             QUESTION_NO_NAME,
+            QUESTION_THE_OWNERS,
+            QUESTION_THE_ORCHESTRATORS,
             ANY_ANSWER_DOES,
             ANSWER_LINE,
             ANSWER_REPLACED,
             ANSWER_UNKNOWN_LINE,
+            ANSWER_HANDED_LINE,
             CLAIM_LINE,
             CLAIM_PIECE,
             CLAIM_HOLDS,
@@ -1157,6 +1165,8 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "questions::left_to_answer" => [WAITING_HOLD, WAITING_QUESTION, WAITING_OTHERS],
         "questions::owed_line" => [QUESTION_OWED_LINE],
+        "questions::owners_entry" => [QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE],
+        "questions::Answer::words" => [ANSWER_HANDED_WORDS],
         "questions::told" => [
             QUESTIONS_ASKED,
             TOLD_ROW,

@@ -30,6 +30,7 @@ use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
 use rigger_domain::run::META_RUN_ID;
@@ -149,7 +150,8 @@ thread_local! {
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
-/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
+/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
+/// `to_the_owner`, by which it says whose a question is (spec 241) - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -193,6 +195,9 @@ struct WireEvent {
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
     #[serde(default)]
     actor: Option<String>,
+    // The record's `META_TO_THE_OWNER` mark, on a question raised at a terminal alone.
+    #[serde(default)]
+    to_the_owner: Option<String>,
 }
 
 impl WireEvent {
@@ -214,6 +219,7 @@ impl WireEvent {
             (META_HOST, self.host),
             (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
+            (META_TO_THE_OWNER, self.to_the_owner),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);

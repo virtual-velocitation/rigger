@@ -316,7 +316,12 @@ with a DecisionMade carrying {\"id\": \"<id>\",\n                              \
 \"by\": \"<you>\", \"answer\": {\"question\": \"<its id>\",\n                              \
 \"says\": \"<a choice or your own words>\"}}; an answer\n                              \
 with \"unknown\": true in place of `says` says \"I don't\n                              \
-know\" and settles nothing. `by` may be left out of both\n  \
+know\" and settles nothing, and one with\n                              \
+\"for_the_owner\": \"<why>\" in its place hands the\n                              \
+question to the owner and settles nothing either. One you\n                              \
+raise at the terminal is the owner's from the start, and\n                              \
+an agent's is the orchestrator's until it is handed over.\n                              \
+`by` may be left out of all of them\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \

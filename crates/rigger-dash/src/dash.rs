@@ -1987,7 +1987,8 @@ pub enum Stated {
         stands: Option<String>,
         meetings: Stands,
     },
-    /// An answer to the question of this id, and what it says, `None` for an "I don't know".
+    /// An answer to the question of this id, and its words ([`questions::Answer::words`]), `None` for an "I
+    /// don't know".
     Answer {
         question: String,
         says: Option<String>,
@@ -2046,7 +2047,7 @@ impl From<messages::Row<'_>> for RowView {
                 at: utc(answer.at),
                 stated: Stated::Answer {
                     question,
-                    says: answer.says,
+                    says: answer.words(),
                 },
                 id: answer.id,
             })),
@@ -3847,7 +3848,8 @@ fn is_console_event(e: &Event) -> bool {
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
-/// which it says who asked a question (spec 231). The verdict of a gate at the run's end
+/// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
+/// terminal, by which it says whose the question is (spec 241). The verdict of a gate at the run's end
 /// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
@@ -3883,6 +3885,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("clone", run::stamp::META_CLONE),
         ("host", run::stamp::META_HOST),
         ("actor", crate::contextgraph::META_ACTOR),
+        ("to_the_owner", questions::META_TO_THE_OWNER),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);

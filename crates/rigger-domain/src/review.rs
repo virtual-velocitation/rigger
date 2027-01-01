@@ -1946,7 +1946,7 @@ impl MeetingRecord {
             answers.extend(asked.answers.iter().map(|answer| {
                 let answered = Answered {
                     question: asked.id.clone(),
-                    says: answer.says.clone(),
+                    says: answer.words(),
                     settles: answer.settles(),
                 };
                 (answer.position, (&*answer.id, answered))

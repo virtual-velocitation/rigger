@@ -473,6 +473,23 @@ fn discipline_body(ctx: &DocsContext) -> String {
         push_start = ctx.push_start_command
     );
 
+    let _ = writeln!(s, "## Questions about a spec\n");
+    let _ = writeln!(
+        s,
+        "An open question about a spec is the orchestrator's to answer or the owner's, and its line says \
+         which wherever it shows. One an agent raises is yours: answer it with `rigger emit`, by a \
+         `DecisionMade` whose `answer` gives its id as `question` and what it `says`. Where you cannot \
+         settle it, hand it to the owner: give `for_the_owner` and why in place of `says`, `rigger emit \
+         DecisionMade '{{\"id\": \"<id>\", \"by\": \"<you>\", \"answer\": {{\"question\": \"<its id>\", \
+         \"for_the_owner\": \"<why>\"}}}}'`. That settles nothing and ends no wait: a unit the question \
+         holds waits on. The question reads as the owner's from then on, with since when, by whom and why, \
+         and `rigger status` and the console list it under what needs you as an entry of its own, \
+         whatever spec it is about, with the units of your run that wait on it or that none does. One you \
+         raise yourself at the terminal is the owner's from the start, so raise one only where he is the \
+         one to answer. No agent of a run hands one over, and a question an answer stands for is handed to \
+         nobody.\n"
+    );
+
     let _ = writeln!(s, "## Auto-integration on approve\n");
     let _ = writeln!(
         s,
@@ -1787,7 +1804,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  older than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
                  line for every question open about the run's spec, whatever run asked it, again \
-                 when it is restated, claimed on or an \"I don't know\" is said to it, and its response: \
+                 when it is restated, claimed on, handed to the owner or an \"I don't know\" is said to it, and its response: \
                  {}. And it prints each message the orchestrator of another clone sends this one with \
                  `rigger say`, within seconds of its being sent, whatever the interval; arm it with \
                  `--notices`, so that it prints a notice of each in place of the words, which your next \
