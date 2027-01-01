@@ -4,12 +4,13 @@
 //! the one that is mostly what it was written for: at least four fifths of its members that still exist are
 //! in it, and they are at least four fifths of its own ([`are_mostly`]). Nothing is kept in the graph for
 //! that: each read compares the members recorded with the account, by the names their files were given since
-//! the tree its piece left ([`PartAccounts::names`]), with those the graph holds now ([`Parts`]). A part of no
-//! account lists those that had a member of it, each read by its address ([`show`], which reads what a file is for too). By the same rule it
-//! answers what is recorded with an account of a part as it is emitted ([`recorded`]) and what the writer of a
-//! piece and its reviewers are given ([`PartAccounts::known`]), both by the groups and the concepts of that
-//! writer's own tree, what its work added and deleted included ([`Tree`]), since the graph's are of the commit
-//! it was last brought to. Git is the caller's to ask ([`MainLine`]), and the graph the caller's to open.
+//! the tree its piece left ([`PartAccounts::names`]), with those the graph holds now ([`Parts`]). A part of
+//! no account lists those that had a member of it, each read by its address ([`show`], which reads what a
+//! file is for too). By the same rule it answers what is recorded with an account of a part as it is emitted
+//! ([`recorded`]) and what the writer of a piece and its reviewers are given ([`PartAccounts::known`]), both
+//! by the groups and the concepts of that writer's own tree, what its work added and deleted included
+//! ([`Tree`]), since the graph's are of the commit it was last brought to. Git is the caller's to ask
+//! ([`MainLine`]), and the graph the caller's to open.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
