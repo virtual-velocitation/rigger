@@ -13,14 +13,15 @@ use common::cli::{
     write_scaffold,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, raising, released_event, served_task, stand_in_launches, NOTHING,
-    QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE,
+    a_harm, a_question, claiming, ev_value, raising, released_event, served_task,
+    stand_in_launches, NOTHING, QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE,
 };
 use common::repo::{
     critique_stub_given, critique_stub_seat, flag_value, words_in, write_critique_stub,
 };
 
-use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED};
+use rigger::eventstore::META_REPLAY_KEY;
+use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD};
 use rigger::spawn::TYPE_SPAWN_REQUESTED;
 use std::path::PathBuf;
@@ -31,6 +32,9 @@ const BUILDER: &str = "implementer";
 
 /// The verdict of a decider that approves and turns down the claim [`meet`] has a reviewer make.
 const APPROVES: &str = r#"{"verdict":"approve","claims_turned_down":["c-x"]}"#;
+
+/// The status of the mark an outage of an attempt leaves, whose replay key counts the rerun it asks for.
+const OUTAGE: &str = "infra-retry";
 
 /// A turn that holds a point for the decider.
 const HELD: &str = "For the decider: the fault is in the piece that landed before.";
@@ -53,23 +57,38 @@ struct Met {
     seats: tempfile::TempDir,
 }
 
-/// Run `solo` under `max_retries`: each seat of `says` says its words turn by turn over every attempt,
-/// the last of them again, and any other seat [`NOTHING`]; the decider gives `verdict`; and where
-/// `claims`, `arch` claims as it is first seated that a question holds the piece.
-fn meet(max_retries: u32, says: &[(&str, &[&str])], verdict: &str, claims: bool) -> Met {
-    meet_refusing(max_retries, says, verdict, claims, None)
+/// What a run of `solo` meets.
+#[derive(Clone, Copy, Default)]
+struct Play<'a> {
+    /// The bound on attempts.
+    max_retries: u32,
+    /// What each seat says turn by turn over every attempt, the last of its words again; any other seat
+    /// says [`NOTHING`].
+    says: &'a [(&'a str, &'a [&'a str])],
+    /// What the decider answers, and its first session in place of that where it is some.
+    verdict: &'a str,
+    first_verdict: Option<&'a str>,
+    /// Whether `arch` claims as it is first seated that a question holds the piece.
+    claims: bool,
+    /// The type of event the log refuses, whose first holds the run and ends its driver: the log then takes
+    /// them, an operator releases the run, and a second driver goes on from the record.
+    refused: Option<&'a str>,
+    /// Whether an outage is on record by then, so that the second driver has the piece at its next rerun.
+    outage: bool,
 }
 
-/// [`meet`] where the log refuses the events of the type `refused`, whose first holds the run and ends
-/// its driver: the log then takes them, an operator releases the run, and a second driver goes on from the
-/// record.
-fn meet_refusing(
-    max_retries: u32,
-    says: &[(&str, &[&str])],
-    verdict: &str,
-    claims: bool,
-    refused: Option<&str>,
-) -> Met {
+/// Run `solo` as `play` says.
+fn meet(play: Play) -> Met {
+    let Play {
+        max_retries,
+        says,
+        verdict,
+        first_verdict,
+        claims,
+        refused,
+        outage,
+    } = play;
+    let first_verdict = first_verdict.unwrap_or(verdict);
     let workflow = format!(
         r#"defaults:
   grounder: nop
@@ -114,6 +133,7 @@ stages:
             RIGGER_SPAWN="meeting/seat:${{seat%%#*}}#0" '{seats}' "$@" >&3
         exec true ;;
     solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs ;;
+    'solo/adjudicator#0') echo '{first_verdict}' ;;
     solo/adjudicator#*) echo '{verdict}' ;;
     *) exit 1 ;;
     esac
@@ -136,6 +156,12 @@ stages:
         assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
         log.execute_batch("DROP TRIGGER refuse").unwrap();
         seed_on_the_run(root, released_event(HOLD_BY_OPERATOR, 0));
+        if outage {
+            let mark = serde_json::json!({"id": "solo", "status": OUTAGE, "attempt": 0});
+            let mark = ev_value(TYPE_UNIT_STATUS, mark);
+            let key = format!("solo/{OUTAGE}#0~0");
+            seed_on_the_run(root, mark.with_meta(META_REPLAY_KEY, &key));
+        }
     }
     let (out, err, _) = run_rigger_envs(root, &["run"], &envs);
     let output = format!("stderr:\n{err}\nstdout:\n{out}");
@@ -267,7 +293,13 @@ fn a_piece_lands_once_its_meeting_settles_or_its_decider_approves_what_is_left()
     let decides = "solo/adjudicator#0".to_string();
     for row in rows {
         let name = row.name;
-        let met = meet(3, row.says, APPROVES, row.claims);
+        let met = meet(Play {
+            max_retries: 3,
+            says: row.says,
+            verdict: APPROVES,
+            claims: row.claims,
+            ..Play::default()
+        });
         let output = &met.output;
         assert_eq!(
             (met.landed(), met.charged()),
@@ -331,7 +363,12 @@ fn the_builder_is_given_every_point_at_once_and_each_reviewer_the_others_with_it
         ("lens:sdet", &[OTHER_POINT, NOTHING]),
         (BUILDER, &[ANSWER]),
     ];
-    let met = meet(3, says, APPROVES, false);
+    let met = meet(Play {
+        max_retries: 3,
+        says,
+        verdict: APPROVES,
+        ..Play::default()
+    });
     assert!(met.landed(), "{}", met.output);
     let known = [POINT, OTHER_POINT, ANSWER];
     // (the seat, which of its turns, what it was given of what was said)
@@ -361,7 +398,7 @@ fn the_builder_is_given_every_point_at_once_and_each_reviewer_the_others_with_it
 /// and a second meeting is held in which each reviewer goes on in its session of the first: it lands the
 /// piece where nothing is left to raise, and at the bound on attempts, the point held again, the piece is
 /// not landed. So it does where the log refused the charge and a second driver enters the review
-/// again on the verdict on record: neither the decider nor a reviewer is asked again, and no reject is lost.
+/// again on the verdict on record, an outage of the attempt on record since or not: neither the decider nor a reviewer is asked again, and no reject is lost.
 #[test]
 fn a_deciders_reject_brings_the_piece_back_to_a_second_meeting_until_the_bound() {
     let mut turns_down: serde_json::Value = serde_json::from_str(REJECT_FEATURE).unwrap();
@@ -370,19 +407,29 @@ fn a_deciders_reject_brings_the_piece_back_to_a_second_meeting_until_the_bound()
     let (let_go, held): (&[&str], &[&str]) = (&[HELD, NOTHING], &[HELD]);
     let charge = Some(TYPE_UNIT_FAILED);
     // (what `arch` says at each attempt, whether it claims, the verdict, the events the log refuses at
-    // first, the bound, whether the piece lands, how often it is charged)
+    // first, whether an outage is on record by the second driver, the bound, whether the piece lands, how
+    // often it is charged)
     let rows = [
-        (let_go, false, REJECT_FEATURE, None, 3, true, 1),
-        (held, false, REJECT_FEATURE, None, 2, false, 2),
-        (let_go, false, REJECT_FEATURE, charge, 3, true, 1),
-        (&[NOTHING], true, &turns_down, None, 3, true, 1),
-        (&[NOTHING], true, &turns_down, charge, 3, true, 1),
+        (let_go, false, REJECT_FEATURE, None, false, 3, true, 1),
+        (held, false, REJECT_FEATURE, None, false, 2, false, 2),
+        (let_go, false, REJECT_FEATURE, charge, false, 3, true, 1),
+        (let_go, false, REJECT_FEATURE, charge, true, 3, true, 1),
+        (&[NOTHING], true, &turns_down, None, false, 3, true, 1),
+        (&[NOTHING], true, &turns_down, charge, false, 3, true, 1),
+        (&[NOTHING], true, &turns_down, charge, true, 3, true, 1),
     ];
-    for (says, claims, verdict, refused, max_retries, lands, charges) in rows {
-        let says = [("lens:arch", says)];
-        let met = meet_refusing(max_retries, &says, verdict, claims, refused);
+    for (says, claims, verdict, refused, outage, max_retries, lands, charges) in rows {
+        let met = meet(Play {
+            max_retries,
+            says: &[("lens:arch", says)],
+            verdict,
+            claims,
+            refused,
+            outage,
+            ..Play::default()
+        });
         let output = format!(
-            "{says:?}, claims: {claims}, refused: {refused:?}: {}",
+            "{says:?}, claims: {claims}, refused: {refused:?}, outage: {outage}: {}",
             met.output
         );
         assert_eq!(
@@ -408,6 +455,27 @@ fn a_deciders_reject_brings_the_piece_back_to_a_second_meeting_until_the_bound()
             );
         }
     }
+}
+
+/// GIVEN a decider whose first verdict blames the infrastructure, which rules on nothing, WHEN the run is
+/// driven, THEN the decider alone is asked again, its meeting standing as it was, and the verdict it then
+/// gives lands the piece with nothing charged.
+#[test]
+fn a_decider_that_blames_the_infrastructure_is_asked_again_and_no_reviewer_is() {
+    let blames = r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["c-x"]}"#;
+    let met = meet(Play {
+        max_retries: 1,
+        verdict: APPROVES,
+        first_verdict: Some(blames),
+        claims: true,
+        ..Play::default()
+    });
+    let output = &met.output;
+    assert_eq!((met.landed(), met.charged()), (true, vec![]), "{output}");
+    let mut asked = vec!["solo/implementer#0".to_string()];
+    asked.extend(REVIEWERS.map(|seat| turn(seat, 0, 1)));
+    asked.extend(["#0", "#0~retry3"].map(|ask| format!("solo/adjudicator{ask}")));
+    assert_eq!(met.asked(), asked, "{output}");
 }
 
 /// GIVEN a stage whose review is a meeting, WHEN the operator validates it, THEN it is refused where no
