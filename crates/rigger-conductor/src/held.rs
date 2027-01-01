@@ -437,8 +437,13 @@ mod tests {
 
     /// The request that parked spawn [`ID`] in the run.
     fn requested() -> Event {
+        requested_as(ID)
+    }
+
+    /// The request that parked spawn `id` in the run.
+    fn requested_as(id: &str) -> Event {
         SpawnRequest {
-            id: ID.to_string(),
+            id: id.to_string(),
             ..SpawnRequest::default()
         }
         .to_event()
@@ -448,15 +453,25 @@ mod tests {
     /// The fault the decorator holds the run on when the API refuses spawn [`ID`] of unit `solo`
     /// with `e`, the four characters of the prompt [`check`] hands it named.
     fn refusal(e: &Error) -> String {
+        refusal_of(ID, 4, e)
+    }
+
+    /// [`refusal`] of the spawn `id`, given `size` characters.
+    fn refusal_of(id: &str, size: usize, e: &Error) -> String {
         format!(
-            "the API refused spawn {ID} of unit solo\na prompt of 4 characters, less the decisions and questions its launch was told: {}",
+            "the API refused spawn {id} of unit solo\na prompt of {size} characters, less the decisions and questions its launch was told: {}",
             strip_failure_marker(e)
         )
     }
 
     /// The result row ([`spawn_result_rows`]) of spawn [`ID`] ending on `e`.
     fn ended_on(e: Error) -> (String, String, String, bool) {
-        (ID.to_string(), String::new(), e.0, false)
+        ended_as(ID, e)
+    }
+
+    /// The result row of spawn `id` ending on `e`.
+    fn ended_as(id: &str, e: Error) -> (String, String, String, bool) {
+        (id.to_string(), String::new(), e.0, false)
     }
 
     /// One scripted launch: the run-stream events the host appends before it returns, then what
@@ -515,21 +530,9 @@ mod tests {
         authored: &'a Mutex<Vec<Position>>,
     }
 
-    impl AgentDriver for Scripted<'_> {
-        fn spawn(
-            &self,
-            _agent: &AgentDef,
-            _prompt: &str,
-            opts: &SpawnOpts,
-            _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
-        ) -> Result<AgentResult, Error> {
-            self.launched.lock().unwrap().push(opts.id.clone());
-            let launch = self
-                .script
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| panic!("{} launched past the script", opts.id));
+    impl Scripted<'_> {
+        /// Play `launch`.
+        fn play(&self, launch: Launch) -> Result<AgentResult, Error> {
             let appended = self
                 .store
                 .append(STREAM, ExpectedRevision::Any, &launch.appends)
@@ -546,9 +549,24 @@ mod tests {
                 ..Default::default()
             })
         }
+    }
+
+    impl AgentDriver for Scripted<'_> {
+        fn spawn(
+            &self,
+            _agent: &AgentDef,
+            _prompt: &str,
+            opts: &SpawnOpts,
+            _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+        ) -> Result<AgentResult, Error> {
+            self.launched.lock().unwrap().push(opts.id.clone());
+            let launch = self.script.lock().unwrap().pop_front();
+            self.play(launch.unwrap_or_else(|| panic!("{} launched past the script", opts.id)))
+        }
 
         /// One scripted launch, as [`Self::spawn`] plays it, and where it ends well each later turn the
-        /// room gives, its id set down after the launch's.
+        /// room gives, its id set down after the launch's: what the script holds next is how that turn
+        /// goes, and with nothing left in it the turn ends well.
         fn converse(
             &self,
             agent: &AgentDef,
@@ -556,11 +574,13 @@ mod tests {
             opts: &SpawnOpts,
             room: &dyn Room,
         ) -> Result<AgentResult, Error> {
-            let launched = self.spawn(agent, prompt, opts, &no_emit)?;
+            let mut ended = self.spawn(agent, prompt, opts, &no_emit)?;
             while let Next::Turn { id, .. } = room.next(false) {
                 self.launched.lock().unwrap().push(id);
+                let turn = self.script.lock().unwrap().pop_front();
+                ended = turn.map_or(Ok(ended), |turn| self.play(turn))?;
             }
-            Ok(launched)
+            Ok(ended)
         }
     }
 
@@ -805,13 +825,25 @@ mod tests {
     /// A CONVERSATION IS HELD BACK AND RELAUNCHED AS A SPAWN IS (spec 234), and its room reaches the host,
     /// which is given its later turns there: a hold is waited out before its session starts, and a session
     /// lost in its first turn starts again on the same id. One lost past that turn, whose result ended
-    /// that id, is its room's to ask anew, so its error is handed on and records nothing.
+    /// that id, is its room's to ask anew, so its error is handed on, whatever its class and whether or not
+    /// the run is held, and is the result of the turn it was lost in, where it was in one. A later turn the
+    /// API refuses holds the run on that turn and parks it.
     #[test]
     fn a_conversation_is_held_back_and_relaunched_and_its_room_reaches_the_host() {
         let conversation = || Row {
             seeded: vec![requested()],
             converses: true,
             ..Row::default()
+        };
+        // The first turn on record, and the later one lost as `turn` plays it, in the error `e`.
+        let lost_later = |name, turn, e: Error| Row {
+            name,
+            seeded: vec![requested(), requested_as(LATER)],
+            script: vec![done().appending(ended()), turn],
+            calls: one_call(Err(Error(e.0.clone()))),
+            launched: vec![ID, LATER],
+            results: vec![ended_as(LATER, e)],
+            ..conversation()
         };
         check(vec![
             Row {
@@ -836,6 +868,27 @@ mod tests {
                 script: vec![fails(interrupted()).appending(ended())],
                 calls: one_call(Err(interrupted())),
                 launched: vec![ID],
+                ..conversation()
+            },
+            lost_later("a later turn lost", fails(unclassed()), unclassed()),
+            lost_later(
+                "a later turn lost to a class that waits",
+                fails(classed(WAIT)),
+                classed(WAIT),
+            ),
+            lost_later(
+                "a later turn interrupted on a held run",
+                held_then_fails(interrupted()),
+                interrupted(),
+            ),
+            Row {
+                name: "a later turn the API refuses",
+                seeded: vec![requested(), requested_as(LATER)],
+                script: vec![done().appending(ended()), fails(classed(REJECTED))],
+                calls: one_call(Err(parked_spawn(LATER))),
+                launched: vec![ID, LATER],
+                parked: true,
+                rejected: Some(refusal_of(LATER, 5, &classed(REJECTED))),
                 ..conversation()
             },
         ]);
