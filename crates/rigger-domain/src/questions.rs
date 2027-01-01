@@ -4093,6 +4093,18 @@ mod tests {
                 None,
             ),
             (
+                "its lane's meeting ended with nobody ruling",
+                after(vec![lane("u1", "speculation-unjudged", 1)]),
+                Holds,
+                None,
+            ),
+            (
+                "the meeting of the lane before its own ended with nobody ruling",
+                after(vec![lane("u1", "speculation-unjudged", 0)]),
+                AwaitsVerdict,
+                None,
+            ),
+            (
                 "upheld by one, its lane lost, and turned down by a later lane's verdict",
                 after(vec![
                     says(verdict_at, "reject", blames(up())),

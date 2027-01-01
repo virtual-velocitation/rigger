@@ -61540,13 +61540,14 @@ fn each_lanes_builder_changes_its_own_tree_and_one_lane_lands() {
     assert_eq!(accounts::of_piece(&met.events, "implement"), Some(account));
 }
 
+/// What a file its branch tracks holds in a tree no commit is made of.
+const UNRESOLVED: &str = "<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\n";
+
 /// A CHANGE GIT REFUSES IS REFUSED WORK (spec 234), as it is where the piece is built: on a single lane the
 /// attempt is charged with git's refusal and no gate of its own, what the builder left kept for who goes on
 /// with it, and a lane of a group is lost by it while the next may still land.
 #[test]
 fn a_change_in_a_meeting_that_git_refuses_is_refused_work_on_a_lane_or_alone() {
-    // A tree holding this in a file its branch tracks is one no commit is made of.
-    const UNRESOLVED: &str = "<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\n";
     for (width, ends, charged) in [
         (1, ledger::Status::Escalated, vec![CAUSE_GIT_REFUSED]),
         (2, ledger::Status::Integrated, Vec::new()),
@@ -61601,6 +61602,55 @@ fn a_change_in_a_meeting_that_git_refuses_is_refused_work_on_a_lane_or_alone() {
             let left = file_at(repo, &kept.commit, "feature.rs");
             assert_eq!(left.as_deref(), Some(UNRESOLVED), "what the builder left");
         }
+    }
+}
+
+/// A CLAIM MADE IN A LANE'S MEETING THAT ENDS WITH NOBODY RULING ON IT HOLDS THE PIECE (specs 202 and
+/// 234): the lane is lost on a gate its builder ran out of asks to mend, or on a change git refused, so the
+/// claim awaits no verdict any more, and the group waits for the answer before the next lane is judged.
+#[test]
+fn a_claim_in_a_lanes_meeting_that_nobody_ruled_on_holds_the_piece() {
+    use rigger_domain::questions;
+    for (ends_on, path, holds) in [
+        ("a red gate", "change.rs", "BROKEN\n"),
+        ("git's refusal", "feature.rs", UNRESOLVED),
+    ] {
+        let mut cfg = checked_meeting_cfg(None);
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.speculation_width = 2;
+        let claimed = claims_its_piece(&first_meetings("lens:arch", 1), false);
+        let met = confer(
+            &cfg,
+            Meetings {
+                says: &[
+                    ("lens:arch", 0, &["The bound is off by one."]),
+                    ("lens:sdet", 0, NOTHING),
+                    ("adversary", 0, NOTHING),
+                    ("implementer", 0, &["Mended."]),
+                    ("lens:arch", 1, NOTHING),
+                    ("lens:sdet", 1, NOTHING),
+                    ("adversary", 1, NOTHING),
+                ],
+                leaves: vec![(first_meetings(ROLE_IMPLEMENTER, 1), path, holds)],
+                records: HashMap::from([claimed]),
+                ..Meetings::default()
+            },
+        );
+
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Escalated, Vec::new()),
+            "{ends_on}"
+        );
+        assert_eq!(
+            questions::waiting(&met.events),
+            waiting_on_the_question("implement", true),
+            "{ends_on}: what waits"
+        );
+        let judged = [met.times_decided(0), met.times_decided(1)];
+        assert_eq!(judged, [0, 0], "{ends_on}: nobody ruled");
+        let of_lane_1: Vec<Vec<String>> = Vec::new();
+        assert_eq!(met.exchanges(1), of_lane_1, "{ends_on}: the next lane");
     }
 }
 
