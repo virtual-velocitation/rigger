@@ -2603,3 +2603,149 @@ fn a_question_that_grows_above_the_last_message_takes_no_reader_from_it() {
         drive_page("#/messages", "UTC", true, &drive, &claim);
     }
 }
+
+/// A QUESTION AND ITS ANSWER ON TWO PAGES: given a question, 200 messages and an answer to it, each of the two is
+/// counted and takes a row of a page of 200 as a message does, from either side; and a page after the question holds
+/// it as its answer left it, though that answer is past the page's end. In the view the newest page lacks the
+/// question, so another answer to it joins and draws nothing else anew; the answer's link then asks for the
+/// question's own page, where its row names both, and the link to the one that stands asks for that one's.
+#[test]
+fn a_question_and_its_answer_on_two_pages_are_counted_and_lead_to_each_other() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let docs = [(ORCHESTRATOR, "docs")];
+    let asks = asking_about("q-1", NINE);
+    emit_as(root, &docs, &asks);
+    said_in_turn(root, 200);
+    emit_as(root, &docs, &answering("a-1", "q-1", "wait"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let [asked_at, answered_at] = ["q-1", "a-1"].map(|id| places_of(root, id)[0]);
+    let place = |n: usize| place_of(root, &format!("message {n}"));
+    let stood = |answers: &[&str], stands| {
+        question(&asks, ("docs", Value::Null), (answers, stands), json!({}))
+    };
+    let (open, settled) = (stood(&[], None), stood(&["a-1"], Some("a-1")));
+    // The rows of the record from the nth to the last of them, the question being the first and its answer the 202nd.
+    let rows = |question: &Value, first: usize, last: usize| -> Vec<Value> {
+        let row = |n: usize| match n {
+            1 => question.clone(),
+            202 => answer("a-1", "docs", "q-1", json!("wait")),
+            n => json!([format!("message {}", n - 1), "orchestrator", null, []]),
+        };
+        (first..=last).map(row).collect()
+    };
+    let at = place(200);
+    // (what is asked, the rows held, the first and the last answered, those changed)
+    let pages = [
+        (String::new(), 202, (3, 202), vec![]),
+        (format!("?before={}", place(2)), 202, (1, 2), vec![]),
+        (
+            format!("?after={asked_at}"),
+            202,
+            (2, 201),
+            vec![settled.clone()],
+        ),
+        ("?id=q-1".to_string(), 202, (1, 1), vec![]),
+        ("?id=a-1".to_string(), 202, (3, 202), vec![]),
+        (format!("?at={at}"), 201, (2, 201), vec![]),
+        (
+            format!("?before={}&at={at}", place(200)),
+            201,
+            (1, 200),
+            vec![],
+        ),
+    ];
+    for (query, held, (first, last), changed) in pages {
+        let question = if held == 202 { &settled } else { &open };
+        assert_eq!(
+            asked(root, &served, &query),
+            json!({"held": held, "older": first - 1, "newer": held - last, "missing": null,
+                "messages": rows(question, first, last), "changed": changed}),
+            "{query}"
+        );
+    }
+
+    let opens = answers_at(&served, &[""]);
+    emit_as(root, &docs, &answering("a-2", "q-1", "go on"));
+    let since = answers_at(
+        &served,
+        &[&format!("?after={answered_at}"), "?id=q-1", "?id=a-2"],
+    );
+    let drive = format!(
+        r##"
+        await answered(); const opening = rows();
+        same([opening.length, rowOf("q-1"), counted()], [200, undefined, [200, 202, 2, 0]], "the question is further back");
+        await again({since});
+        same([rows().length, opening.every(function(li, n){{ return li === rows()[n]; }}), idOf(rows()[200]), counted()],
+          [201, true, "a-2", [201, 203, 2, 0]], "another answer joins, and nothing else is drawn");
+        links(rowOf("a-1"))[1].click(); same(await answered(), [URL + "?id=q-1"], "the question is asked for");
+        reached("q-1", "and reached");
+        same([rows().length, counted(), leads(rowOf("q-1"))], [1, [1, 203, 0, 202], ["#/messages/a-2", "#/messages/a-1"]], "in its own page");
+        links(rowOf("q-1"))[1].click(); same(await answered(), [URL + "?id=a-2"], "the answer that stands is asked for");
+        reached("a-2", "and reached");
+        "##
+    );
+    let drive = over_the_messages(&opens, &drive);
+    let claim = "a question and its answer on two pages lead to each other";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// WHO ASKED AND WHO ANSWERED IS WHO THE CONFERENCE ROOM NAMES: given questions of an agent, of a person named, of
+/// nobody named at an orchestrator's terminal and of a record that says nothing of whose it is, asked in a
+/// meeting, and an answer of each of the last three, both views name the same one at the same place for each.
+#[test]
+fn a_question_and_an_answer_name_who_the_room_names() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(root, started(whose));
+    let turn = SeatTurn {
+        spec: NINE,
+        hash: "00000000000000aa",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_turn(root, turn, REMARK);
+    let (docs, agent) = ([(ORCHESTRATOR, "docs")], handed(whose, "u1/implementer#0"));
+    emit_as(root, &agent, &asking_about("q-1", NINE));
+    emit_as(root, &docs, &named(asking_about("q-2", NINE), "byran"));
+    emit_as(root, &docs, &asking_about("q-3", NINE));
+    seed_on_the_run(root, decision(asking_about("q-4", NINE)));
+    emit_as(
+        root,
+        &docs,
+        &named(answering("a-1", "q-1", "wait"), "byran"),
+    );
+    emit_as(root, &docs, &answering("a-2", "q-2", "wait"));
+    seed_on_the_run(root, decision(answering("a-3", "q-3", "wait")));
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let rows = json_at(&served, MESSAGES)["messages"].take();
+    let in_the_messages: Vec<Value> = (rows.as_array().unwrap().iter())
+        .map(|row| json!([row["place"], row["id"], row["by"]]))
+        .collect();
+    let room = json_at(&served, &format!("{ROOM}?spec={NINE}"));
+    let in_the_room: Vec<Value> = (room["meeting"]["entries"].as_array().unwrap().iter())
+        .filter(|entry| entry["kind"] == "question" || entry["kind"] == "answer")
+        .map(|entry| json!([entry["at"], entry["id"], entry["by"]]))
+        .collect();
+    let named = [
+        ("q-1", Some("implementer")),
+        ("q-2", Some("byran")),
+        ("q-3", Some("docs")),
+        ("q-4", None),
+        ("a-1", Some("byran")),
+        ("a-2", Some("docs")),
+        ("a-3", None),
+    ];
+    let named = named.map(|(id, by)| json!([places_of(root, id)[0], id, by]));
+    assert_eq!(in_the_messages, named, "the messages");
+    assert_eq!(in_the_room, named, "the room");
+}
