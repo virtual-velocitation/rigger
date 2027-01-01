@@ -5239,12 +5239,25 @@ fn changed_between(
     from: &str,
     to: &str,
 ) -> Result<std::collections::HashSet<String>, Error> {
+    changed_as(dir, "ADMT", from, to)
+}
+
+/// The paths of [`changed_between`] at which the change is one of the letters `kinds`, as git names
+/// them in `--diff-filter`.
+fn changed_as(
+    dir: &str,
+    kinds: &str,
+    from: &str,
+    to: &str,
+) -> Result<std::collections::HashSet<String>, Error> {
+    let kinds = format!("--diff-filter={kinds}");
     let args = [
         "diff-tree",
         "-r",
         "--name-only",
         "--no-renames",
         NO_SUBMODULE_IGNORED,
+        &kinds,
         "-z",
         from,
         to,
@@ -5646,8 +5659,12 @@ fn is_a_commit_of(
     for (_, commit, parent) in line {
         paths.extend(changed_between(dir, parent.unwrap_or(&nothing), commit)?);
     }
+    // What `base` lacks of what it last took from the item: a file it took by a merge commit that
+    // renamed it is in no commit of its own.
+    let mut lost = std::collections::HashSet::new();
     if let Some(fork) = merge_base_of(dir, tip, base)? {
         paths.extend(changed_between(dir, &fork, tip)?);
+        lost = changed_as(dir, "D", &fork, base)?;
     }
     let since = format!("{tip}..{base}");
     // For each commit that has a parent, `<seconds> <commit> <tree>`, then each path it changes
@@ -5673,6 +5690,7 @@ fn is_a_commit_of(
     )?;
     let mut fields = log.split('\0').filter(|field| !field.is_empty()).peekable();
     let mut moves = Moves::default();
+    moves.taken_away.extend(lost.iter().map(String::as_str));
     while let Some(commit) = fields.next() {
         let (at, commit) = dated(commit);
         let (commit, tree) = commit.split_once(' ').unwrap_or_default();
@@ -5709,8 +5727,8 @@ fn merge_base_of(dir: &str, one: &str, other: &str) -> Result<Option<String>, Er
         .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
 }
 
-/// The files a base added and took away by one of its commits, which a file or a directory it renamed
-/// is among, over however many commits.
+/// What a file or a directory a base renamed is among, over however many commits: the files it added by
+/// a commit of its own, and those it took away by one or lacks of what it last took from the item.
 #[derive(Default)]
 struct Moves<'a> {
     added: std::collections::HashSet<&'a str>,
@@ -5727,7 +5745,8 @@ impl<'a> Moves<'a> {
     /// that file's new name, which the base added, and a file the item added in a directory the base
     /// renamed in that directory's new place, so the commit adds one named alike. Git is then asked
     /// whether the base renamed any, as its merge tells it: by what the base holds at `parent` against
-    /// the merge base, and of those files and directories alone.
+    /// the merge base, and of those files and directories alone. A commit that only moves files the base
+    /// added into a directory the item renamed changes no path of the item's, so it is none of these.
     fn hold(
         &self,
         dir: &str,
