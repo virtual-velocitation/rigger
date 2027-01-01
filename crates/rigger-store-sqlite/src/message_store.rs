@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::eventstore::{
-    Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Revision, NO_STREAM,
+    newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Revision,
+    NO_STREAM,
 };
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
@@ -252,12 +253,8 @@ fn note_from(
 
 /// The newest message on the project's record.
 fn newest(store: &dyn EventStore) -> Result<Option<Message>, Error> {
-    let Some(head) = store.latest_in_group(STREAM, GROUP)? else {
-        return Ok(None);
-    };
-    let from = head.position.saturating_sub(1);
-    let newest = store.read_group(STREAM, GROUP, from)?;
-    Ok(newest.last().and_then(message))
+    let newest = newest_of_group(store, STREAM, GROUP)?;
+    Ok(newest.as_ref().and_then(message))
 }
 
 /// The stream of a clone's progress store that says which messages the clone was given.
@@ -988,7 +985,8 @@ mod tests {
             };
             let overtaken = std::sync::atomic::AtomicBool::new(false);
             let counted = ReadCountingStore::new(&backend);
-            counted.after_call(3, |inner| {
+            // The four reads that find the run and read it, then the look for the newest message.
+            counted.after_call(4, |inner| {
                 records(inner, "b");
                 overtaken.store(true, std::sync::atomic::Ordering::SeqCst);
             });

@@ -2368,9 +2368,10 @@ fn over_the_backend<T>(
 type OpenStore =
     dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
 
-/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
-/// first look, where the look before failed, and where the clone's record is another by now, and is kept
-/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
+/// A store as a reader that asks it again and again opens it, a loop of a `rigger watch` look after look
+/// and the dash request after request: a server's is opened at the first look, where the look before
+/// failed, and where the clone's record is another by now, and is kept open otherwise. A local file is
+/// opened for each look, since a reset may put another in its place.
 struct KeptStore {
     open: Box<OpenStore>,
     /// The server's store the last look read, with the selection it was opened by.
@@ -2394,11 +2395,46 @@ impl KeptStore {
         selection: &StoreSelection,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
+        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, act);
+        self.over_backend(selection, &loc.record(), over)
+    }
+
+    /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
+    /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
+    /// which would otherwise create the file and mask a never-run project as an empty one. A read of the
+    /// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
+    /// a whole stream names nobody.
+    fn over_project<T>(
+        &mut self,
+        path: &str,
+        project: &str,
+        sel: &StoreSelection,
+        whose: Option<Stamp>,
+        read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
+    ) -> Result<Option<T>, Box<dyn std::error::Error>> {
+        if sel.log_absent(path) {
+            return Ok(None);
+        }
+        let over = |backend: &dyn EventStore| {
+            let store = Namespaced::new(backend, project).stamped(whose);
+            Ok(Some(read(&store)?))
+        };
+        self.over_backend(sel, path, over)
+    }
+
+    /// `act`, one look, over the whole store [`resolve_store`] answers for `selection` and the log file at
+    /// `path`.
+    fn over_backend<T>(
+        &mut self,
+        selection: &StoreSelection,
+        path: &str,
+        act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let backend = match self.kept.take().filter(|(of, _)| of == selection) {
             Some((_, backend)) => backend,
-            None => (self.open)(selection, &loc.record())?,
+            None => (self.open)(selection, path)?,
         };
-        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        let read = act(backend.as_ref())?;
         if !selection.is_sqlite() {
             self.kept = Some((selection.clone(), backend));
         }
@@ -2965,11 +3001,7 @@ fn archive_not_this_logs(archive: &Path) -> String {
     )
 }
 
-/// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
-/// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
-/// which would otherwise create the file and mask a never-run project as an empty one. A read of the
-/// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
-/// a whole stream names nobody.
+/// [`KeptStore::over_project`] for one read, which keeps no store open past it.
 fn with_project_store<T>(
     path: &str,
     project: &str,
@@ -2977,12 +3009,7 @@ fn with_project_store<T>(
     whose: Option<Stamp>,
     read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
 ) -> Result<Option<T>, Box<dyn std::error::Error>> {
-    if sel.log_absent(path) {
-        return Ok(None);
-    }
-    let backend = resolve_store(sel, path)?;
-    let store = Namespaced::new(backend.as_ref(), project).stamped(whose);
-    Ok(Some(read(&store)?))
+    KeptStore::default().over_project(path, project, sel, whose, read)
 }
 
 /// A START REFUSES WHILE THE SHARED RUN BRANCH EXISTS (spec 164): every run once drove
@@ -6748,9 +6775,11 @@ mod tests {
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
 
-    /// A store kept by a watch's loop over stand-ins that each answer `calls` calls and fail every later
-    /// one, with what it opened so far.
-    fn kept_over_stand_ins(calls: usize) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
+    /// A store kept open over stand-ins that each answer `calls` calls and fail every later one, with how
+    /// many of them it opened so far.
+    pub(super) fn kept_over_stand_ins(
+        calls: usize,
+    ) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
         let count = opened.clone();
         let kept = KeptStore {

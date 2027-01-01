@@ -2,7 +2,7 @@
 
 use rigger::eventstore::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
-    GroupHead, Position, Revision, Subscription, TypeSelection,
+    GroupHead, Position, Revision, Subscription, TypeSelection, META_GROUP,
 };
 
 /// An arbitrary but fixed instant `secs` after `SystemTime::UNIX_EPOCH`, for building events with
@@ -810,8 +810,8 @@ impl EventStore for GroupLookupOnly {
 }
 
 /// A store whose run read fails from the moment `armed` is set, for a reader tested on the read
-/// it could not make. The run read's two calls reach `inner` until then, and an append always
-/// does; every other method panics.
+/// it could not make. The calls a run read makes, its look in its clone's group of starts among them,
+/// reach `inner` until then, and an append always does; every other method panics.
 pub struct ReadsFailWhenArmed<'a> {
     pub inner: &'a dyn EventStore,
     pub armed: &'a std::sync::atomic::AtomicBool,
@@ -838,8 +838,6 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         subscribe_stream,
         read_stream_positions,
         read_stream_batched,
-        latest_in_group,
-        read_group,
         read_by_record_id,
         read_question_records,
     );
@@ -847,6 +845,14 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         self.inner.whose()
     }
     crate::delegate_event_store_reads!(append);
+    fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
+        self.read_allowed()?;
+        self.inner.latest_in_group(stream, group)
+    }
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        self.read_allowed()?;
+        self.inner.read_group(stream, group, after)
+    }
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
         self.read_allowed()?;
         self.inner.last_position(stream, event_type)
@@ -862,11 +868,29 @@ impl EventStore for ReadsFailWhenArmed<'_> {
     }
 }
 
+/// [`SilentStore`]'s answer over a real log: every read is `inner`'s, and every append is accepted and
+/// reports writing nothing, for a seam that has to read records before it has anything to append.
+pub struct SilentAppends<'a> {
+    pub inner: &'a dyn EventStore,
+}
+
+impl EventStore for SilentAppends<'_> {
+    fn append(
+        &self,
+        _stream: &str,
+        _expected: ExpectedRevision,
+        events: &[Event],
+    ) -> Result<Appended, Error> {
+        Ok(Appended::from_placements(vec![None; events.len()]))
+    }
+    crate::delegate_event_store_reads!();
+}
+
 /// A read-only store over ONE hand-built stream, for a use case tested where no backend is in
 /// reach: its events are stamped in the order given as the sqlite store stamps an append to an
 /// empty log, per-stream revisions from 0 and log positions from 1, and only the boundary lookup,
-/// the typed read, the page read, the log's head and the read of the records of questions answer,
-/// as the interface words them. Every other method panics, and another stream holds nothing.
+/// the typed read, the group lookup and read, the page read, the log's head and the read of the records
+/// of questions answer, as the interface words them. Every other method panics, and another stream holds nothing.
 pub struct HandBuiltLog {
     stream: String,
     events: Vec<Event>,
@@ -906,7 +930,7 @@ impl HandBuiltLog {
 
 impl EventStore for HandBuiltLog {
     refuse_event_store_calls!(
-        "only the boundary lookup, the typed, page and head reads and the read of question records are reachable":
+        "only the boundary lookup, the typed, group, page and head reads and the read of question records are reachable":
         append,
         read_stream,
         read_all,
@@ -914,12 +938,23 @@ impl EventStore for HandBuiltLog {
         subscribe_stream,
         read_stream_positions,
         read_stream_batched,
-        latest_in_group,
-        read_group,
         read_by_record_id,
     );
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
+    }
+    fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
+        let newest = self.read_group(stream, group, 0)?.pop();
+        Ok(newest.map(|event| GroupHead {
+            position: event.position,
+            type_: event.type_,
+            meta: event.meta,
+        }))
+    }
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        let of_group = |e: &&Event| e.meta.get(META_GROUP).is_some_and(|of| of == group);
+        let members = self.of(stream).iter().filter(of_group);
+        Ok(members.filter(|e| e.position > after).cloned().collect())
     }
     fn read_all_page(
         &self,
@@ -1178,6 +1213,26 @@ pub fn one_lookup_each(stream: &str, identities: &[impl AsRef<str>]) -> Vec<Coun
             group: identity.as_ref().to_string(),
         })
         .collect()
+}
+
+/// The group the starts of the clone at `clone` on this suite's one machine, `host`, stand in, as a
+/// record spells it (spec 242).
+pub fn starts_group(clone: &str) -> String {
+    format!("run-starts/{}:{clone}host", clone.len())
+}
+
+/// The calls that look on `stream` for the newest start in the group of the clone at `clone`
+/// ([`starts_group`]): the lookup, and, where that finds one at the log position `at`, its read.
+pub fn group_looked_in(stream: &str, clone: &str, at: Option<Position>) -> Vec<CountedRead> {
+    let group = starts_group(clone);
+    let mut calls = one_lookup_each(stream, std::slice::from_ref(&group));
+    calls.extend(at.map(|at| CountedRead::Group {
+        stream: stream.to_string(),
+        group,
+        after: at - 1,
+        materialized: 1,
+    }));
+    calls
 }
 
 impl CountedRead {

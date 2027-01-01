@@ -1095,6 +1095,21 @@ pub fn record_read_by_types(
     Ok(events)
 }
 
+/// The newest event of the group `group` on `stream`, whole, `None` where no event is in it:
+/// [`EventStore::latest_in_group`] says where it stands and [`EventStore::read_group`] hands it back, or a
+/// newer one that landed between the two.
+pub fn newest_of_group(
+    store: &dyn EventStore,
+    stream: &str,
+    group: &str,
+) -> Result<Option<Event>, Error> {
+    let Some(head) = store.latest_in_group(stream, group)? else {
+        return Ok(None);
+    };
+    let from = head.position.saturating_sub(1);
+    Ok(store.read_group(stream, group, from)?.pop())
+}
+
 #[cfg(test)]
 mod utc_tests {
     use super::{from_rfc3339, utc, Duration, SystemTime};

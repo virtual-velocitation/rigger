@@ -215,7 +215,7 @@ fn verdict_scope(e: &Event) -> Option<&str> {
 }
 
 /// Who made the record `e` of a type an agent or a person may write, `by` the name its body gives
-/// ([`recorded_by`]): rigger always, where it is the entry of what a session was told.
+/// ([`recorded_by`]): rigger always, where it is the entry of what a session was told or had left out.
 fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     if is_a_telling(e) {
         return Some(RIGGER);

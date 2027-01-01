@@ -1035,7 +1035,9 @@ decision channel*. The two are orthogonal - the insight that makes live awarenes
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
 recorded since it began, once (`telling::due`), and records on the log which session was told which
-(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing. The
+(`telling::entry`). The same entry holds, apart from what was told, each answer a look left out (one
+about another spec, or replaced), so no later call of that session reads the questions for it. `rigger
+peers` and `rigger prime` leave that entry out: it rules nothing. The
 governing decisions that stood as a session was launched are in the prompt it began with
 (`telling::at_launch`), so each reaches a session once, from one or the other.
 
