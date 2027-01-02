@@ -1742,6 +1742,72 @@ fn runs_and_specs_stand_in_one_list_the_open_first_and_then_by_their_last_word()
     assert_eq!(ended, premise.each_ref(), "premise: each has ended");
 }
 
+/// A RUN OF TWO PIECES WHOSE MEETINGS OVERLAP, over the built dash's answers, beside a spec's meeting that is the one
+/// shown: its last word is the newest of any of its meetings, here one begun neither first nor last, as it is open and
+/// as it has ended; each piece is one line, whatever began between two meetings of it; and the run stands unfolded
+/// while that meeting is open and is one line once it has ended, with nobody touching it.
+#[test]
+fn a_run_goes_by_the_newest_word_of_any_piece_and_folds_by_itself_once_its_last_meeting_ends() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let met = |id: &str, words| [asks(id), says(id, words)];
+    let others = |seat| spawn_turn_id("other", seat, 0, 1);
+    let [shown, older] = ["specs/1-open.md", "specs/2-older.md"];
+    record(root, ours, met(&turn("lens:arch", 0, 1), REMARK));
+    record(root, ours, met(&others("lens:arch"), REMARK));
+    record(root, ours, [fails(0)]);
+    record(root, ours, met(&turn("lens:arch", 1, 1), NOTHING));
+    record(root, ours, [status("meeting-settled", 1)]);
+    seed_turn(root, on_a_spec(shown, "1111111111111111"), REMARK);
+    record(root, ours, met(&others("lens:sdet"), NOTHING));
+    seed_turn(root, on_a_spec(older, "2222222222222222"), NOTHING);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = format!("{ROOM}?spec={}", escaped(shown));
+    let open = json_at(&served, &asked);
+    let settles = json!({"id": "other", "status": "meeting-settled", "attempt": 0});
+    record(root, ours, [ev_value(TYPE_UNIT_STATUS, settles)]);
+    let over = json_at(&served, &asked);
+    for (room, order, stands) in [
+        (&open, ["r-1", shown, older], "open"),
+        (&over, [shown, "r-1", older], "settled"),
+    ] {
+        assert_eq!(names(room), order, "{stands}");
+        let run = &listed(room)[order.iter().position(|one| *one == "r-1").unwrap()];
+        let meetings = json!([
+            "r-1",
+            ["solo", 0, "failed"],
+            ["other", 0, stands],
+            ["solo", 1, "settled"]
+        ]);
+        assert_eq!(*run, meetings);
+    }
+
+    let drive = over_the_room(&format!(
+        r##"
+        const run = function(){{ const folded = list("roomList").filter(fold); same(folded.length, 1, "one run is listed");
+          return folded[0]; }};
+        const lines = function(){{ return pieces(run()).map(function(li){{ return links(li).map(function(a){{
+          return a.getAttribute("href"); }}); }}); }};
+        const LINES = [["#/room/piece/r-1/solo/1", "#/room/piece/r-1/solo/0"], ["#/room/piece/r-1/other/0"]];
+        askedRoom[1](true, {open}); await settle();
+        same([fold(run()).open, lines()], [true, LINES], "unfolded while a meeting of it is open");
+        same(elapse(), [3000], "asked again"); await settle();
+        askedRoom[askedRoom.length - 1](true, {over}); await settle();
+        same([fold(run()).open, lines()], [false, LINES], "and one line once that has ended");
+        "##
+    ));
+    drive_page(
+        &format!("#/room/meeting/{shown}"),
+        "UTC",
+        true,
+        &drive,
+        "a run of two pieces",
+    );
+}
+
 /// THE LIST STAYS SHORT, over the built dash's answers of three runs, one of a piece met on in twelve attempts: the
 /// run of the meeting shown and the one with an open meeting stand unfolded and the third is one line, and that
 /// piece is one line whose links lead to each attempt, the last by its name, over how that one stands. What a reader
@@ -2544,6 +2610,7 @@ fn with_the_archive_damaged_the_list_stands_and_a_sealed_runs_meeting_says_why_i
         same([said[0], said[1].includes(WHY)], ["solo", true], "under its name, why");
         same([saidBy(["roomOf"])[0] === null, drawn()], [false, []], "of its run, and nothing of it is drawn");
         same(location.hash, "#/room/piece/r-2/solo/0", "its address, which is asked for next");
+        same(list("roomList").filter(fold).map(function(li){{ return fold(li).open; }}), [true, false], "its run alone is unfolded");
         askedRoom[askedRoom.length - 1](true, {whole}); await settle();
         same([drawn().length, saidBy(["roomSaid"])], [2, [null]], "once it can be read, it is drawn");
         "##,
