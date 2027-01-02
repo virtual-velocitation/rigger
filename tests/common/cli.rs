@@ -4383,6 +4383,43 @@ pub fn fake_claude_env<'a>(path_env: &'a str, scratch: &'a Path) -> [(&'a str, &
     ]
 }
 
+/// A committed git project whose workflow is one unit, `a`, that a worker builds and a judge rules on.
+pub fn judged_project() -> tempfile::TempDir {
+    let project = super::fixtures::temp_git_project_with_commit();
+    let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nRule on it.\n";
+    let workflow = r#"defaults:
+  grounder: nop
+  max_retries: 3
+stages:
+  a:
+    agent: worker
+    on_pass: merge
+    review: { adjudicator: judge }
+"#;
+    let agents = [("worker", ISOLATED_WORKER), ("judge", judge)];
+    write_scaffold(project.path(), &agents, workflow);
+    super::fixtures::commit_definitions(project.path());
+    project
+}
+
+/// The shell that ends the `Rule on it.` arm of a [`judged_project`]: the judge approves after three turns,
+/// its result reporting each of its four token counts, 4321 in all, as Claude Code names them.
+pub fn judge_reports() -> String {
+    let init = serde_json::json!({
+        "type": "system", "subtype": "init", "session_id": "judged",
+        "mcp_servers": [{"name": "rigger", "status": "connected"}],
+    });
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "num_turns": 3,
+        "session_id": "judged", "result": r#"{"verdict":"approve"}"#,
+        "usage": {
+            "input_tokens": 1, "output_tokens": 20,
+            "cache_creation_input_tokens": 300, "cache_read_input_tokens": 4000,
+        },
+    });
+    format!("    printf '%s\\n' '{init}' '{result}' >&3\n    exec true ;;\n")
+}
+
 /// How many 25 ms polls [`run_on_arms_beside`] gives a run: two minutes.
 pub const POLLS_BESIDE_A_RUN: u32 = 4800;
 

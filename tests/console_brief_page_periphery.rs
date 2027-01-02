@@ -22,12 +22,10 @@ use crate::console_page::{
 };
 
 use crate::common::cli::{
-    read_run_events, ready_to_merge, rigger_file, run_on_arms, run_rigger_ok, seed_on_the_run,
-    started_run, status_offers, temp_store_project, write_scaffold, ISOLATED_WORKER,
+    judge_reports, judged_project, read_run_events, ready_to_merge, rigger_file, run_on_arms,
+    run_rigger_ok, seed_on_the_run, started_run, status_offers, temp_store_project,
 };
-use crate::common::fixtures::{
-    commit_definitions, ev, ev_value, requested_spawn, temp_git_project_with_commit,
-};
+use crate::common::fixtures::{ev, ev_value, requested_spawn};
 use crate::common::served::http_probe;
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::ledger::{
@@ -173,17 +171,6 @@ fn the_line_of_figures_says_what_the_agents_spent_in_tokens() {
     }
 }
 
-/// A workflow of one unit a worker builds and a judge rules on.
-const JUDGED: &str = r#"defaults:
-  grounder: nop
-  max_retries: 3
-stages:
-  a:
-    agent: worker
-    on_pass: merge
-    review: { adjudicator: judge }
-"#;
-
 /// THE TOKENS OF A RUN RIGGER DROVE (spec 324): given a run of the built `rigger` in which one session ends
 /// with no result of its own, the next names no count, which the host records as zeros, and the judge's
 /// reports each of its four counts as Claude Code names them, WHEN its Briefing draws the brief the built
@@ -192,35 +179,15 @@ stages:
 /// the run's mechanics to the archive, and with that archive gone, since no result of an agent goes there.
 #[test]
 fn the_line_of_figures_says_the_tokens_of_a_run_rigger_drove() {
-    let dir = temp_git_project_with_commit();
+    let dir = judged_project();
     let root = dir.path();
-    let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nRule on it.\n";
-    write_scaffold(
-        root,
-        &[("worker", ISOLATED_WORKER), ("judge", judge)],
-        JUDGED,
-    );
-    commit_definitions(root);
-    let init = json!({
-        "type": "system", "subtype": "init", "session_id": "judged",
-        "mcp_servers": [{"name": "rigger", "status": "connected"}],
-    });
-    let result = json!({
-        "type": "result", "subtype": "success", "is_error": false, "num_turns": 1,
-        "session_id": "judged", "result": r#"{"verdict":"approve"}"#,
-        "usage": {
-            "input_tokens": 1, "output_tokens": 20,
-            "cache_creation_input_tokens": 300, "cache_read_input_tokens": 4000,
-        },
-    });
+    let judged = judge_reports();
     let arms = format!(
         r#"  *"Do the unit."*)
     [ "$RIGGER_SPAWN" = a/implementer#0 ] && exit 1
     echo work > work.txt ;;
   *"Rule on it."*)
-    printf '%s\n' '{init}' '{result}' >&3
-    exec true ;;
-"#
+{judged}"#
     );
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
