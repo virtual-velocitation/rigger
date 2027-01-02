@@ -4,7 +4,7 @@
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! `src/gate.rs`'s own unit test
+//! `crates/rigger-gates/src/gate.rs`'s own unit test
 //! (`exec_runner_fences_gate_store_resolution_when_target_dir_is_given`) only shell-`test`s
 //! that `STORE_FENCE_ENV` carries the right VALUE on the spawned `Command` - it never runs a
 //! real store-opening courier inside that command, so it cannot see whether the fenced

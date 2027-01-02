@@ -10,18 +10,18 @@
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! `src/worktree.rs`'s own `remove_reaps_a_process_rooted_inside_the_worktree_and_spares_one_
-//! outside` test (spec 23) proves the WORKTREE dir itself is reaped by `remove()`, and
-//! `discard_also_reclaims_the_review_worktrees_store_fence_sibling` (spec 70) proves the
-//! fence sibling is REMOVED - but neither ever plants a LIVE process rooted in the sibling
-//! dir (the cache dir `remove()` reclaims, or the fence dir `discard()` reclaims), so neither
-//! is structurally able to see the exact defect this spec closes: a process rooted in the
-//! SIBLING survives the sibling's own bare `remove_dir_all`, outliving the removed dir with a
-//! now-deleted cwd. A file-survival or dir-gone assertion passes identically whether the
-//! sibling was reaped first or not; only a LIVE PROCESS inside it tells the two cases apart -
-//! exactly the same structural blind spot `worktree_remove_relocated_scratch_base_guard_
-//! periphery.rs` and `spawn_scratch_reap_authorized_root_periphery.rs` already close for their
-//! own call chains.
+//! `crates/rigger-worktree/src/worktree.rs`'s own
+//! `remove_reaps_a_process_rooted_inside_the_worktree_and_spares_one_outside` test (spec 23) proves
+//! the WORKTREE dir itself is reaped by `remove()`, and
+//! `discard_also_reclaims_the_review_worktrees_store_fence_sibling` (spec 70) proves the fence
+//! sibling is REMOVED - but neither ever plants a LIVE process rooted in the sibling dir (the cache
+//! dir `remove()` reclaims, or the fence dir `discard()` reclaims), so neither is structurally able
+//! to see the exact defect this spec closes: a process rooted in the SIBLING survives the sibling's
+//! own bare `remove_dir_all`, outliving the removed dir with a now-deleted cwd. A file-survival or
+//! dir-gone assertion passes identically whether the sibling was reaped first or not; only a LIVE
+//! PROCESS inside it tells the two cases apart - exactly the same structural blind spot
+//! `worktree_remove_relocated_scratch_base_guard_periphery.rs` and
+//! `spawn_scratch_reap_authorized_root_periphery.rs` already close for their own call chains.
 
 use crate::common;
 
@@ -298,12 +298,13 @@ fn create_reaps_a_process_rooted_in_a_leftover_dir_at_the_deterministic_path_bef
     // `create`'s doc comment (spec 79 round-2 fix) is explicit: `authorized_root` "gates the
     // self-heal reap below via reap_dir_before_removal" in the "CLEAR A LEFTOVER AT THE
     // DETERMINISTIC DIR" branch - a populated, UNREGISTERED leftover at the deterministic path
-    // is cleared via `clear_worktree_dir` before the branch is checked out afresh. `src/worktree.rs`'s own `create_heals_a_leftover_dir_at_
-    // the_deterministic_path` unit test drives this exact branch but passes an EMPTY
-    // `authorized_root`, which `reap_dir_before_removal`'s own doc comment defines as a no-op
-    // ("nothing to authorize") - so that test proves the FILE healing, structurally blind to
-    // whether a LIVE process in the leftover would actually be reaped. No test, unit or
-    // periphery, ever plants one there. This test does.
+    // is cleared via `clear_worktree_dir` before the branch is checked out afresh.
+    // `crates/rigger-worktree/src/worktree.rs`'s own
+    // `create_heals_a_leftover_dir_at_the_deterministic_path` unit test drives this exact branch
+    // but passes an EMPTY `authorized_root`, which `reap_dir_before_removal`'s own doc comment
+    // defines as a no-op ("nothing to authorize") - so that test proves the FILE healing,
+    // structurally blind to whether a LIVE process in the leftover would actually be reaped. No
+    // test, unit or periphery, ever plants one there. This test does.
     let repo = tempfile::tempdir().unwrap();
     let repo_path = repo.path().canonicalize().unwrap();
     init_repo(&repo_path);

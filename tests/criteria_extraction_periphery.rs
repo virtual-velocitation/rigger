@@ -6,16 +6,16 @@
 //! never `extract_criteria`'s private helpers (`criterion_block_boundary`,
 //! `checkbox_opening_lines`, `checkbox_text`) - the outside-in complement to the
 //! implementer's own exhaustive synthetic-fixture unit tests beside `extract_criteria` in
-//! `src/spec.rs::tests`: a corpus-wide invariant sweep proving the JOINING RULE never merges
-//! two DIFFERENT checkbox items into one - the one way a boundary-detection defect could
-//! silently corrupt the criterion list across content no synthetic fixture anticipates.
+//! `crates/rigger-domain/src/spec.rs::tests`: a corpus-wide invariant sweep proving the JOINING
+//! RULE never merges two DIFFERENT checkbox items into one - the one way a boundary-detection
+//! defect could silently corrupt the criterion list across content no synthetic fixture
+//! anticipates.
 //!
-//! NOT owned (spec 80's Design, BLAST RADIUS: "src/spec.rs only, plus tests"; criterion 1's
-//! own text: "end-to-end delivery is criterion 2's, NOT this one's"): whether the full text
-//! reaches `self.deps.criteria` / `UnitStarted.spec_criterion` through main.rs/conductor.rs
-//! (criterion 2, a separate unit's periphery proof) - and NOT owned either: whether the
-//! spec-shape lint stays first-physical-line-only (already proven white-box by the
-//! implementer's `spec_shape_advisories_ignores_*` tests).
+//! NOT owned (spec 80 criterion 1's own text: "end-to-end delivery is criterion 2's, NOT this
+//! one's"): whether the full text reaches `self.deps.criteria` / `UnitStarted.spec_criterion`
+//! through main.rs/conductor.rs (criterion 2, a separate unit's periphery proof) - and NOT owned
+//! either: whether the spec-shape lint stays first-physical-line-only (already proven white-box by
+//! the implementer's `spec_shape_advisories_ignores_*` tests).
 
 use crate::common;
 use std::path::Path;

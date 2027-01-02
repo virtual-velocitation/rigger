@@ -15100,8 +15100,9 @@ mod tests {
         // shape `Store::append` itself refuses, so it can only be reproduced by going around it
         // with a raw connection - mirrors
         // `append_refuses_a_stream_whose_position_order_and_revision_order_already_
-        // disagree` (src/eventstore/sqlite.rs). The reissued row now sits AFTER the boundary
-        // in the log, so the run the poll reads holds it where the log recorded it.
+        // disagree` (crates/rigger-persistence/src/eventstore/sqlite.rs). The reissued row now sits
+        // AFTER the boundary in the log, so the run the poll reads holds it where the log recorded
+        // it.
         let scoped_run_stream = loc.run_stream().unwrap();
         {
             let conn = rusqlite::Connection::open(&db).unwrap();

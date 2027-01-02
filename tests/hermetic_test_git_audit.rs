@@ -1,12 +1,13 @@
 //! Spec 90 criterion 1, THE AUDIT TEST: test git is hermetic.
 //!
 //! The operator's global git has `commit.gpgsign=true`, and the unit tests in
-//! `src/worktree.rs` and `src/conductor.rs` (about 43 `git commit` sites) never disabled it
-//! themselves, so every test commit ran gpg against the operator's real keyring - keyring-lock
-//! contention and `git worktree add` races whenever several agents ran the suite at once. The
-//! fix is centralized in ONE place, `.cargo/pidns-runner.sh` (already the target runner for
-//! every test binary, via `.cargo/config.toml`): it exports a fixed author/committer identity
-//! (`rigger-test <rigger-test@localhost>`), disables interactive credential/passphrase prompts
+//! `crates/rigger-worktree/src/worktree.rs` and `crates/rigger-conductor/src/conductor/tests.rs`
+//! (about 43 `git commit` sites) never disabled it themselves, so every test commit ran gpg against
+//! the operator's real keyring - keyring-lock contention and `git worktree add` races whenever
+//! several agents ran the suite at once. The fix is centralized in ONE place,
+//! `.cargo/pidns-runner.sh` (already the target runner for every test binary, via
+//! `.cargo/config.toml`): it exports a fixed author/committer identity (`rigger-test
+//! <rigger-test@localhost>`), disables interactive credential/passphrase prompts
 //! (`GIT_TERMINAL_PROMPT=0`), and - landed ahead of this spec - suppresses commit/tag signing
 //! through git's environment-config channel (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 //! `GIT_CONFIG_VALUE_n`), all regardless of the operator's own global config.

@@ -1,25 +1,26 @@
 //! Periphery (cross-module contract) test for the spec-78 base-guard's interaction with
-//! `src/worktree.rs::Worktree::remove` when the scratch root is RELOCATED (spec 77 criterion 4,
-//! BOUNDED SHARED CACHE / `defaults.workdir`; design-intent Gap 14) to a path that is not
-//! nested under the worktree's own project repo's `.rigger/tmp`.
+//! `crates/rigger-worktree/src/worktree.rs::Worktree::remove` when the scratch root is RELOCATED
+//! (spec 77 criterion 4, BOUNDED SHARED CACHE / `defaults.workdir`; design-intent Gap 14) to a path
+//! that is not nested under the worktree's own project repo's `.rigger/tmp`.
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! `src/reap.rs`'s own unit tests for `is_reapable_base` exercise a `FakeRepo` fixture where
-//! the base is ALWAYS strictly under that same fixture's `.rigger/tmp`, or (for the refusal
-//! cases) a bare directory with NO enclosing repo at all - never the specific shape a
-//! RELOCATED, legitimately-configured scratch root takes. `src/worktree.rs`'s own pre-existing
-//! `remove_reaps_a_process_rooted_inside_the_worktree_and_spares_one_outside` test already
-//! mirrors production for the DEFAULT (unrelocated) case - the worktree lives under
-//! `<repo>/.rigger/tmp` - and (verified independently for this file: `cargo test --lib
+//! `crates/rigger-os/src/reap.rs`'s own unit tests for `is_reapable_base` exercise a `FakeRepo`
+//! fixture where the base is ALWAYS strictly under that same fixture's `.rigger/tmp`, or (for the
+//! refusal cases) a bare directory with NO enclosing repo at all - never the specific shape a
+//! RELOCATED, legitimately-configured scratch root takes.
+//! `crates/rigger-worktree/src/worktree.rs`'s own pre-existing
+//! `remove_reaps_a_process_rooted_inside_the_worktree_and_spares_one_outside` test already mirrors
+//! production for the DEFAULT (unrelocated) case - the worktree lives under `<repo>/.rigger/tmp` -
+//! and (verified independently for this file: `cargo test --lib
 //! worktree::tests::remove_reaps_a_process_rooted_inside_the_worktree_and_spares_one_outside`)
 //! still passes. Neither side's tests ever construct the relocated shape
 //! `tests/scratch_workdir_config.rs::a_present_workdir_deserializes_exactly` proves is a real,
-//! documented, tested configuration surface of this crate (`defaults.workdir: /custom/scratch`,
-//! an absolute path with no necessary relationship to the project repo at all -
-//! `rigger::worktree::scratch_root_path`'s own doc comment names the motivating case: a small
-//! root partition where `<repo>` itself may sit, and a large unrelated mount the operator
-//! points scratch at instead).
+//! documented, tested configuration surface of this crate (`defaults.workdir: /custom/scratch`, an
+//! absolute path with no necessary relationship to the project repo at all -
+//! `rigger::worktree::scratch_root_path`'s own doc comment names the motivating case: a small root
+//! partition where `<repo>` itself may sit, and a large unrelated mount the operator points scratch
+//! at instead).
 //!
 //! ROUND 1 (`is_reapable_base` canonicalizing a hardcoded `<repo>/.rigger/tmp` literal) broke
 //! `Worktree::remove`'s own doc comment promise ("Reap any process still rooted inside this

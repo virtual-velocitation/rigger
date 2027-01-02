@@ -3855,7 +3855,7 @@ mod tests {
             TYPE_UNIT_STATUS,
             &format!(
                 r#"{{"id":"{id}","status":"canary","defect_class":"{class}","planted":{planted},"expected_reject":{expected_reject},"expected_tier":"","caught_by":[{caught}],"verdict_approved":{},"verdict_correct":{verdict_correct},"stable":{stable}}}"#,
-                // `verdict_correct = approved != expected_reject` (src/canary.rs) inverted:
+                // `verdict_correct = approved != expected_reject` (`canary_store`) inverted:
                 // `approved = verdict_correct != expected_reject`. NOT simply
                 // `!expected_reject` - that would silently claim every "wrong verdict" case
                 // approved, which is only true when expected_reject was true (a missed

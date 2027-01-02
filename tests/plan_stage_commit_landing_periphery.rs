@@ -9,26 +9,27 @@
 //! 298ffb2, `sdet-u88c4-surface-enumeration-r3` the re-run over the full unit diff after
 //! rounds 2 and 3 landed):
 //!   1. new public API - `Worktree::commits_since_base`, `Worktree::cherry_pick_onto_run_branch`,
-//!      `Worktree::files_touched_by_commit` (round 2), `CherryPickOutcome` (all
-//!      `src/worktree.rs`);
+//!      `Worktree::files_touched_by_commit` (round 2; all
+//!      `crates/rigger-worktree/src/worktree.rs`), `CherryPickOutcome`
+//!      (`crates/rigger-domain/src/worktree.rs`);
 //!   2. changed event serialized form - `UnitIntegrated` gained a `shas: []` JSON field
-//!      (`src/conductor.rs:4450`). Round 1 left it write-only; round 2's fix for
+//!      (`crates/rigger-conductor/src/conductor.rs`). Round 1 left it write-only; round 2's fix for
 //!      `arch-u88c4-multicommit-landing-breaks-compensation-single-commit-contract` made
-//!      `commits_to_compensate` (`src/conductor.rs:2924`) READ it back, so a later unit's
-//!      review naming this producer as a compensation target reverts EVERY landed commit,
-//!      not just the newest - gap 6 below closes this fold arm at the periphery;
+//!      `commits_to_compensate` (`crates/rigger-conductor/src/conductor.rs`) READ it back, so a
+//!      later unit's review naming this producer as a compensation target reverts EVERY landed
+//!      commit, not just the newest - gap 6 below closes this fold arm at the periphery;
 //!   3. a new cross-module seam - `RunCtx::integrate_plan_commits` (private, `conductor.rs`)
 //!      calling the `Worktree` methods above, wired into `run_single_stage`'s producer arm.
 //!
-//! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO. `src/worktree.rs`'s own test module
-//! proves the new methods' git mechanics directly (one commit landed, a conflict aborts the
-//! whole sequence); `src/conductor.rs`'s own test module proves the full producer-stage flow
-//! through the crate-PRIVATE `Stub` driver, for a single-file commit under `specs/`, a single
-//! out-of-scope file, and a conflict. Both are real and valuable, but both are the
-//! IMPLEMENTER's own inside-out authorship (spec 32: unit-level TDD the sdet-author layer is
-//! ADDED to, never a substitute for it) and neither is reachable from outside the crate - a
-//! `Stub` with `commits_by_agent`/`read_file_by_agent` fields is a private `struct` inside
-//! `conductor.rs`, so an external consumer of this library (anything linking `rigger` as a
+//! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO. `crates/rigger-worktree/src/worktree.rs`'s
+//! own test module proves the new methods' git mechanics directly (one commit landed, a conflict
+//! aborts the whole sequence); `crates/rigger-conductor/src/conductor/tests.rs`'s own test module
+//! proves the full producer-stage flow through the crate-PRIVATE `Stub` driver, for a single-file
+//! commit under `specs/`, a single out-of-scope file, and a conflict. Both are real and valuable,
+//! but both are the IMPLEMENTER's own inside-out authorship (spec 32: unit-level TDD the
+//! sdet-author layer is ADDED to, never a substitute for it) and neither is reachable from outside
+//! the crate - a `Stub` with `commits_by_agent`/`read_file_by_agent` fields is a private `struct`
+//! inside `conductor.rs`, so an external consumer of this library (anything linking `rigger` as a
 //! dependency, exactly what every file in this `tests/` directory is) cannot reuse it or see
 //! it exists. This file drives the SAME public entry points (`conductor::run`, the public
 //! `AgentDriver` trait, the public `Worktree` API) with an INDEPENDENTLY-authored driver, from
@@ -65,11 +66,11 @@
 //!     every landed file from a real run branch through the public `run()` entry
 //!     (`plan_stage_compensation_reverts_every_landed_commit_not_just_the_newest`);
 //!   - gap 8 (round 5, `adv-u88c4-r4-resumed-none-landing-is-permanently-uncompensable`): a
-//!     new public API, `Worktree::already_landed_commits` (`src/worktree.rs`), recovers the
+//!     resumed producer recovers the
 //!     real run-branch commit a crashed-before-emit prior attempt already landed - the
 //!     implementer's own inside-out regression
 //!     (`integrate_plan_commits_is_idempotent_on_a_resumed_already_landed_worktree`,
-//!     conductor.rs) proves the private seam calls it and gets `Landed` back, but never that
+//!     conductor.rs) proves the private seam gets `Landed` back, but never that
 //!     the recovered sha survives all the way through the public `run()` entry into a REAL,
 //!     revertible compensation - the exact end-to-end guarantee the bug broke (a unit's own
 //!     already-landed content becoming silently, permanently uncompensable). Proven here by

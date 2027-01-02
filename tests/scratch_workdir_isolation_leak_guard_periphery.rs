@@ -57,7 +57,7 @@ fn one_unit_cfg(repo: &Path) -> Config {
 
 /// The real ambient cache-home `rigger` directory THIS process would resolve scratch under
 /// by DEFAULT (spec 89 criterion 2's THIRD `scratch_root_path` precedence rung) - read-only,
-/// mirroring `src/worktree.rs`'s own
+/// mirroring `crates/rigger-worktree/src/worktree.rs`'s own
 /// `scratch_root_resolves_env_then_config_then_repo_default` unit test, never mutated, so
 /// this never races a concurrently-running test over process-global environment state.
 /// Reuses [`rigger::driver::replay::cache_home_from`] - the SAME XDG-then-`$HOME/.cache`
