@@ -1,5 +1,6 @@
 //! Periphery for the times of the console's slider, under every view: what its readout says of the moment
-//! it is at, and the labels of its hours. The served page's own script is run under node, over the stand-in
+//! it is at, the labels of its hours, the words of its marks, its keys, its play button and the word at the
+//! right end of the status line. The served page's own script is run under node, over the stand-in
 //! browser of `console_page` and the core the dash serves, in two zones, one at half an hour past the hour.
 //!
 //! NOT OWNED HERE: which hours are ticked and at which record (`rigger-console`'s `scrub_track`), and where
@@ -70,7 +71,6 @@ fn each_hour_is_labelled_where_its_label_fits() {
     drive_in_two_zones(acts, "each hour is labelled where its label fits");
 }
 
-
 /// WHAT A MARK OR A TICK SAYS CAN BE READ: under the pointer the slider's own title is the words of the one
 /// nearest, and without a mouse the readout and the slider's spoken value say a mark's at its event. A mark
 /// says its piece, its round, what came of it and when.
@@ -94,7 +94,6 @@ fn a_mark_says_its_words_under_the_pointer_and_at_its_event() {
     drive_in_two_zones(acts, "a mark's words can be read");
 }
 
-
 /// THE KEYS OF THE FOCUSED SLIDER go from event to event, over the positions between that hold none, to the
 /// first one held and to live.
 #[test]
@@ -114,7 +113,6 @@ fn the_focused_slider_steps_from_event_to_event() {
     drive_page("", "UTC", true, drive, "the focused slider steps by event");
 }
 
-
 /// THE PLAY BUTTON shows what pressing it does: pause while it plays, and play again once stopped or at the
 /// head.
 #[test]
@@ -126,4 +124,25 @@ fn the_play_button_shows_pause_while_it_plays() {
         play.click(); same(sign(), "\u23f8", "it plays again"); __tick(); same([sign(), __tick], ["\u25b6", null], "at the head");
     "#;
     drive_page("", "UTC", true, drive, "the play button shows what it does");
+}
+
+/// LIVE, A PAST MOMENT AND STOPPED UPDATING ARE TOLD APART by the dot before `LIVE` and at the right end of
+/// the status line, which names the time of a past moment.
+#[test]
+fn live_a_past_moment_and_stopped_updating_are_told_apart() {
+    let acts = r#"
+        source.onopen();
+        const dots = function(e){ return (e.tagName === "I") + e.kids.reduce(function(sum, k){ return sum + dots(k); }, 0); };
+        const told = function(){ return [dots(get("cursor")), get("cursor").textContent.startsWith("LIVE"), get("statusMoment").textContent]; };
+        const past = [0, false, "replay . " + zoned(of(17, 4, 40))];
+        same(told(), [1, true, "live"], "live");
+        slide(9990); same(told(), past, "stepped back");
+        source.readyState = 0; source.onerror(); same(told(), past, "stepped back in a page that stopped updating");
+        key("End"); same(told(), [0, false, "stopped updating"], "at the head of a page that stopped updating");
+        source.onopen(); same(told(), [1, true, "live"], "it updates again");
+    "#;
+    drive_in_two_zones(
+        acts,
+        "live, a past moment and stopped updating are told apart",
+    );
 }

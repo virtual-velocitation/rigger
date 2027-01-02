@@ -178,10 +178,17 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .track .rail .tick{position:absolute;top:0;width:1px;height:4px;background:var(--line2);transform:translateX(-50%)}
 .track .ticks{position:absolute;left:0;right:0;top:0;font-family:var(--mono);font-size:10.5px;line-height:1;color:var(--muted)}
 .track .ticks span{position:absolute;transform:translateX(-50%)}
+.live{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-family:var(--ui);font-size:11px;letter-spacing:.06em}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
 /* As wide as its longest text, of ten-digit positions, so that the track stays still under the pointer that
    slides along it while the text changes. */
 .cursor{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:60ch;text-align:right}
 @media (max-width:600px){footer.scrub{grid-template-columns:auto 1fr}.cursor{grid-column:1/-1;min-width:0}}
+/* The line and, at its right end, which moment is shown: one bar, of which a hidden part takes no room. */
+.statusrow{display:flex}
+.statusrow #statusline{flex:1;min-width:0}
+.statusrow #statusMoment{white-space:nowrap}
 .statusline{display:flex;align-items:center;gap:12px;padding:6px 18px;border-top:1px solid var(--line);background:var(--bg);font-family:var(--mono);font-size:12px;color:var(--muted)}
 
 /* ---------- palette (spec 94 c4, THE PALETTE) ---------- */
@@ -304,7 +311,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     </div>
     <div class="cursor mono" id="cursor"></div>
   </footer>
-  <div class="statusline mono" id="statusline"></div>
+  <div class="statusrow">
+    <div class="statusline mono" id="statusline"></div>
+    <div class="statusline mono" id="statusMoment"></div>
+  </div>
 </div>
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
@@ -1026,6 +1036,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     sayAt("needsStopped", words);
     sayRun();
     sayDots();
+    renderCursor();
   }
 
   // The page stopped updating at `at`, in milliseconds after the epoch. Where that is said already, it
@@ -1273,16 +1284,31 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
-  // What the readout beside the track says of the moment the slider is at: the time of the run's newest record
+  // What stands in the place of live at the head of a page that is not being updated.
+  var STOPPED = "stopped updating";
+
+  // What the readout beside the track, and the right end of the status line, say of the moment the slider is at: the time of the run's newest record
   // then, and how far before live that is. Where either time is not known it says nothing of it. In full, and to
   // assistive technology, it says the words of the mark it stands on too. The track is drawn first.
   function renderCursor() {
     var at = NOW.figures && NOW.figures.newest;
     var place = "event " + STATE.cursor + "/" + STATE.head;
     var time = at ? clockText(at, true) + " . " : "";
-    var ago = at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
+    var isStopped = STATE.live && notUpdated() !== "";
+    var isLive = STATE.live && !isStopped;
+    var ago = isStopped ? STOPPED : at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
     var el = document.getElementById("cursor");
-    el.textContent = STATE.live ? "LIVE " + (time || ". ") + place : time + place + " . " + ago;
+    if (isLive) {
+      var live = textEl("span", "live", "");
+      live.appendChild(document.createElement("i"));
+      live.appendChild(textEl("span", "", "LIVE"));
+      el.replaceChildren();
+      partsIn(el, [live, " " + (time || ". ") + place]);
+    } else {
+      el.textContent = time + place + " . " + ago;
+    }
+    var moment = isStopped ? STOPPED : "replay" + (at ? " . " + clockText(at, true) : "");
+    document.getElementById("statusMoment").textContent = isLive ? "live" : moment;
     var mark = TRACK.marks.find(function (one) {
       return one.position === STATE.cursor;
     });
@@ -2870,7 +2896,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       ". " + COPY_OF.holds + " " + sentence(UNCHECKED);
     line.hidden = false;
     document.getElementById("app").className = "copy";
-    ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
+    ["projsel", "runid", "health", "dock", "scrub", "statusline", "statusMoment"].forEach(function (id) {
       document.getElementById(id).hidden = true;
     });
     document.getElementById("paletteInput").placeholder = "Jump to a view";
