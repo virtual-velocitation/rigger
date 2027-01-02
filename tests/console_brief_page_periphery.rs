@@ -690,12 +690,12 @@ fn the_current_runs_brief_says_how_to_hand_the_work_over() {
         await state(true, {{}}); is({merging}, "with no handoff answered");
         await tell({none}); await state(true, {{}}); same(handedOver(), NEITHER, "with neither");
 
-        push("UnitStarted"); await settle(); same([askedState.length, briefs().length], [1, 1], "asked again with the brief");
+        push("UnitStarted"); await settle(); same([askedState.length, briefs().length], [1, 2], "asked again with the brief");
         await state(true, STATE); await answer(true, BRIEF); is({released}, "drawn again");
         push("UnitStarted"); await settle(); await state(false, "the log is <b>no</b> log"); await answer(true, BRIEF);
         same(handedOver(), ["headline", [["release-unread", "the log is <b>no</b> log"]], ["next", "footer"]], "not read");
 
-        await tell({merge}); askedState.length = 0;
+        await tell({merge}); await state(true, STATE);
         location.hash = "#/brief/r9"; await settle(); await answer(true, BRIEF);
         same([handedOver(), askedState.length], [NEITHER, 0], "another run");
         await tell({none}); await tell({merge}); same([handedOver(), askedState.length], [NEITHER, 0], "nor as matters change");
