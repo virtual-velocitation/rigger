@@ -2361,6 +2361,80 @@ fn peers_finds_a_run_by_the_start_of_its_id_and_refuses_one_it_cannot() {
     assert_eq!(its_own, (format!("{line}\n"), listed), "its own clone's");
 }
 
+/// THE ID A PERSON COPIES FROM `rigger status` IS ONE `rigger peers` TAKES (spec 250): given a run the engine's
+/// driver started and a live run of the docs', when the engine asks for each by the id its `rigger status` prints,
+/// then its own lists what the whole id does; and the docs' is refused while only its start is on the record, and
+/// lists the docs' decision once an agent of it recorded one.
+#[test]
+fn the_ids_rigger_status_prints_are_ones_peers_is_asked_by() {
+    const DOCS: &str = "4fc9337f-0c98-4ccf-a2c7-ae1f7c67adf9";
+    let two = Clones::on_one_record(2, 2);
+    let engine = two.root(0);
+    write_a_piece_that_waits(engine, "specs/x.md");
+    let started = json!({"run": DOCS, "spec": "specs/y.md"});
+    two.run_records(1, DOCS, "docs", &[("RunStarted", started)]);
+    let scratch = tempfile::tempdir().unwrap();
+    drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+    let own = run_of(two.shared.path(), engine);
+    let decides = |at: usize, run: &str, who: &str, id: &str| {
+        let decision = json!({"id": id, "summary": "chose", "governs": ["src/b.rs"]});
+        two.run_records(at, run, who, &[("DecisionMade", decision)]);
+        format!("decision {id} | LIVE | chose")
+    };
+    let of_own = decides(0, &own, "engine", "d-own");
+
+    let status = run_rigger_ok(engine, &["status"]);
+    let printed = |before: &str| {
+        let after = status.lines().find_map(|line| line.split_once(before));
+        let (_, after) = after.unwrap_or_else(|| panic!("no {before:?} in:\n{status}"));
+        format!("run:{}", after.split(' ').next().unwrap())
+    };
+    let (own_printed, docs_printed) = (printed("run "), printed("docs: specs/y.md (run "));
+    let by_whole_id = peer_surfaces(engine, &[&format!("run:{own}")]);
+    assert_eq!(by_whole_id, peer_listing(&[&of_own]));
+    assert_eq!(peer_surfaces(engine, &[&own_printed]), by_whole_id);
+
+    let asked = docs_printed.strip_prefix("run:").unwrap();
+    let why = format!("peers: {}", fill(PEERS_RUN_UNREAD, &[("asked", asked)]));
+    let (out, err, ok) = run_rigger(engine, &["peers", &docs_printed]);
+    let refused = (&*out, failure_line(ok, &err));
+    assert_eq!(refused, ("", Some(refusal_line(&why))), "{status}");
+    let of_docs = decides(1, DOCS, "docs", "d-docs");
+    let listed = peer_surfaces(engine, &[&docs_printed]);
+    assert_eq!(listed, peer_listing(&[&of_docs]), "{status}");
+}
+
+/// A FULL REPLY STILL SAYS WHICH RUN HAS NOTHING (spec 250): given a run just started and more records on a file
+/// than one reply holds, when a clone asks for the file and for the run by the start of its id, then `rigger peers`
+/// prints the records, then the line that names the run whole, then the note of the records left out, each as the
+/// tool answers it.
+#[test]
+fn a_run_with_nothing_to_list_is_named_after_the_records_of_a_full_reply() {
+    const STARTED: &str = "e9faf576-e8a2-4a88-bbbc-018d2d4bfaf2";
+    let one = Clones::on_one_record(1, 0);
+    let summary = "z".repeat(400);
+    let on_the_file: Vec<_> = (0..150)
+        .map(|at| {
+            let id = format!("d-{at}");
+            let decision = json!({"id": id, "summary": summary, "governs": ["src/a.rs"]});
+            ("DecisionMade", decision)
+        })
+        .collect();
+    one.run_records(0, "run-e", "engine", &on_the_file);
+    let started = json!({"run": STARTED, "spec": "specs/7-x.md"});
+    one.run_records(0, STARTED, "engine", &[("RunStarted", started)]);
+
+    let (printed, reply) = peer_surfaces(one.root(0), &["src/a.rs", "run:e9"]);
+    let line = fill(PEERS_RUN_EMPTY, &[("run", STARTED)]);
+    assert_eq!(reply["nothing_to_list"], json!([line]));
+    let records = reply["records"].as_array().unwrap().iter();
+    let mut lines: Vec<&str> = records.map(|record| record.as_str().unwrap()).collect();
+    let left_out = on_the_file.len() - lines.len();
+    assert_eq!(reply["left_out"]["decisions"], json!(left_out));
+    lines.extend([&*line, reply["left_out"]["note"].as_str().unwrap()]);
+    assert_eq!(printed.lines().collect::<Vec<_>>(), lines);
+}
+
 /// LISTENING DECIDES NOTHING OF WHAT IS LISTED (spec 223): given a console with a run live on a spec, the
 /// docs with none, messages about what each listens to, one of them older than that run, and more
 /// records since than one reply holds, when either asks for a label, then it lists every message that
