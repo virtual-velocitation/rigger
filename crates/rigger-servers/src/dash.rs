@@ -3942,7 +3942,7 @@ fn spec_of(unit_id: &str) -> String {
 /// blast-radius file walk) lets the read return their authoritative nodes and the valid
 /// SUPERSEDES edges among them at a shallow depth, independent of whether the run emitted the file
 /// edges that connect them. The per-UNIT click re-point (a run-tree unit click lands on that unit's
-/// content) is the route's job, via [`repoint_seed`] / [`unit_seeds`] over the graph a graph request
+/// content) is the route's job, via [`unit_seeds`] over the graph a graph request
 /// reads, so both seed views share ONE derivation ([`event_seed_ids`]) and never drift.
 pub fn graph_seeds(events: &[Event]) -> Vec<String> {
     let mut seeds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -4022,31 +4022,17 @@ pub fn unit_seeds(events: &[Event], unit: &str) -> Vec<String> {
     seeds.into_iter().collect()
 }
 
-/// Resolve a `/api/graph` seed to the EFFECTIVE seed set the neighborhood BFS walks (spec 43, the
-/// click-to-seed re-point):
-///
-/// - A seed that IS a node in the pre-fetched `graph` (a content or code node the operator clicked)
-///   is returned unchanged - the spec 30 seeded neighborhood.
-/// - A seed that is NOT a node is a run-tree UNIT click (the unit node was de-noised away, spec 43):
-///   re-point it onto that unit's content nodes ([`unit_seeds`]), keeping ONLY the ones that are
-///   real nodes in the graph. Filtering to present nodes is the canonicalization guard
-///   (arch-u43c1-graphseeds-raw-vs-canonical-path): a raw, uncanonicalized file path that never
-///   became a node is dropped rather than seeded best-effort, and its file is still reached through
-///   the content node's GOVERNS / ABOUT edge.
-/// - When that yields nothing (a genuinely unknown seed, no unit content in the graph), fall back to
-///   the seed itself so the neighborhood degrades to the graceful empty a reader already handles.
-pub fn repoint_seed(events: &[Event], graph: &Graph, seed: &str) -> Vec<String> {
-    seed_node(graph, seed).unwrap_or_else(|| unit_content_seeds(events, graph, seed))
-}
-
-/// The seed itself when it is a node of `graph`: [`repoint_seed`]'s first case, which reads no
-/// event.
+/// The seed itself when it is a node of `graph`, which reads no event: a content or code node the
+/// operator clicked keeps its own neighborhood.
 fn seed_node(graph: &Graph, seed: &str) -> Option<Vec<String>> {
     (graph.nodes.iter().any(|n| n.id == seed)).then(|| vec![seed.to_string()])
 }
 
-/// The content nodes of the unit `seed` that are nodes of `graph`, or the seed itself when there
-/// are none: [`repoint_seed`] for a seed that is no node.
+/// The seeds of a `seed` that is no node of `graph`, a run-tree unit click: the unit's content
+/// ([`unit_seeds`]) that is a node of `graph`, or the seed itself when there is none, so the
+/// neighborhood of an unknown seed is the empty one a reader already handles. A raw file path that
+/// never became a node is dropped rather than seeded, and its file is still reached through the
+/// content node's GOVERNS / ABOUT edge.
 fn unit_content_seeds(events: &[Event], graph: &Graph, seed: &str) -> Vec<String> {
     let repointed: Vec<String> = unit_seeds(events, seed)
         .into_iter()
@@ -5105,7 +5091,7 @@ fn route_hiding(
 
 /// The `/api/graph` answer to `target` over the whole-graph read `graph`, its `withheld` nodes,
 /// `tests_hidden` count and `graph_label`. The run's events are read by `run_events` only for a
-/// seed that is no node of `graph`, re-pointed onto a unit's content ([`repoint_seed`]); every
+/// seed that is no node of `graph`, re-pointed onto a unit's content ([`unit_content_seeds`]); every
 /// other view answers from the graph alone, and a failed read of the run answers `500`.
 fn graph_route<E: std::ops::Deref<Target = [Event]>>(
     target: &str,
@@ -6553,9 +6539,8 @@ mod tests {
     use super::*;
     use crate::contextgraph::{
         Edge, Node, KIND_AGENT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC,
-        KIND_FILE, KIND_RATIONALE, KIND_UNIT, REL_CALLS, REL_DECIDED, REL_GOVERNS,
-        REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED,
-        TIER_INFERRED,
+        KIND_FILE, KIND_RATIONALE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES,
+        REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
     };
     use crate::eventstore::Event;
     use crate::spawn::SpawnEvent;
@@ -6564,8 +6549,9 @@ mod tests {
     use crate::test_support::positioned;
     use crate::test_support::serve_reply;
     use crate::test_support::star_graph;
+    use crate::test_support::writes_of;
+    use crate::test_support::{KIND_UNIT, REL_DECIDED};
     use rigger_domain::community::{grain, DEFAULT_RESOLUTION};
-    use rigger_os::whole_line::writes_of;
 
     // GIVEN a line the dash, or the run that started it, says on the stderr they share, WHEN it
     // is said, THEN the line and its newline reach the stream in one write, which a pipe keeps
@@ -11561,7 +11547,7 @@ mod tests {
             !ids.contains("u1"),
             "the unit id itself is never a node; the click landed via the unit's decisions/findings"
         );
-        // spec 63 c5 (the repoint_seed / non-node-seed gap, adv-u63c5-rail-lies-empty-for-a-repointed-unit-seed):
+        // spec 63 c5 (the non-node-seed gap, adv-u63c5-rail-lies-empty-for-a-repointed-unit-seed):
         // the docked memory rail must NOT silently come back all-empty just because the raw
         // `requested_seed` (the unit id) is not itself a graph node - it folds over the SAME
         // `effective_seeds` the neighborhood above already walked, so the unit's own governing
@@ -11642,9 +11628,9 @@ mod tests {
     }
 
     #[test]
-    fn repoint_seed_passes_a_known_node_and_re_points_a_unit_id() {
-        // repoint_seed decides ONLY on node membership (it never walks edges), so an edgeless graph
-        // holding just the content nodes is enough to pin its three arms.
+    fn a_known_node_seeds_itself_and_a_unit_id_its_content() {
+        // The seeds are decided ONLY on node membership (no edge is walked), so an edgeless graph
+        // holding just the content nodes is enough to pin the three arms.
         let mk = |id: &str, kind: &str| Node {
             id: id.to_string(),
             kind: kind.to_string(),
@@ -11662,19 +11648,20 @@ mod tests {
 
         // A seed that IS a node is returned unchanged - the spec 30 seeded panel, no regression.
         assert_eq!(
-            repoint_seed(&events, &graph, "dA"),
-            vec!["dA".to_string()],
+            seed_node(&graph, "dA"),
+            Some(vec!["dA".to_string()]),
             "a known node seed is passed through untouched"
         );
         // A unit id (not a node) re-points onto the unit's content nodes present in the graph.
+        assert_eq!(seed_node(&graph, "uA"), None);
         assert_eq!(
-            repoint_seed(&events, &graph, "uA"),
+            unit_content_seeds(&events, &graph, "uA"),
             vec!["a.rs".to_string(), "dA".to_string()],
             "a unit-id seed re-points onto the unit's decision and its governed file node"
         );
         // A genuinely unknown seed with no unit content falls back to itself (graceful empty).
         assert_eq!(
-            repoint_seed(&events, &graph, "nope"),
+            unit_content_seeds(&events, &graph, "nope"),
             vec!["nope".to_string()],
             "an unknown seed with no unit content degrades to itself, not a re-point"
         );

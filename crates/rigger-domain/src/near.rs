@@ -1279,6 +1279,7 @@ mod tests {
     };
     use crate::resolve::tests::{fixture, narrowing_fixture, settled_rows, stamp};
     use crate::resolve::ProofCall;
+    use crate::test_support::Grouped;
     use crate::test_support::{edge, matching_honesty, plain};
     use std::borrow::Cow;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1305,7 +1306,7 @@ mod tests {
     /// declaration reaching a test file and groupings over it: a community holding a member
     /// twice, a cluster id named twice, members of every kind (one a test entity, one missing),
     /// and test entities whose proofs vote for clusters, a tie among them.
-    fn view() -> FactsView {
+    fn view() -> Grouped {
         let base = fixture();
         let mut files: Vec<FileFacts> = (base.files())
             .map(|f| base.file(f.path).expect("listed").into_owned())
@@ -1360,7 +1361,18 @@ mod tests {
                 ),
             ],
         };
-        FactsView::new(stamp(), files).with_groupings(groupings)
+        Grouped {
+            facts: FactsView::new(stamp(), files),
+            groupings,
+        }
+    }
+
+    /// The resolver's tree of qualified mentions, with no groupings.
+    fn qualified() -> Grouped {
+        Grouped {
+            facts: narrowing_fixture(),
+            groupings: Groupings::default(),
+        }
     }
 
     const FILTERS: [Tests; 3] = [Tests::Exclude, Tests::Include, Tests::Only];
@@ -1369,7 +1381,7 @@ mod tests {
     /// it: a read of it takes the rows and computes neither. It offers a settled code half only
     /// when one is given ([`Settles::with_half`]).
     struct Settles {
-        view: FactsView,
+        view: Grouped,
         test_files: Vec<String>,
         proofs: Vec<ProofCall>,
         half: Option<Indexed>,
@@ -1379,7 +1391,7 @@ mod tests {
     }
 
     impl Settles {
-        fn of(view: FactsView) -> Self {
+        fn of(view: Grouped) -> Self {
             let (test_files, proofs) = settled_rows(&view);
             assert!(!proofs.is_empty(), "the fixture holds proofs");
             Settles {
@@ -1420,7 +1432,7 @@ mod tests {
 
     /// `view`'s rows with its code half settled whole as a store settles it: resolved under the
     /// default filter, its groupings joined on.
-    fn halved(view: FactsView) -> Settles {
+    fn halved(view: Grouped) -> Settles {
         let half = Indexed::resolved(
             &CodeGraph::new(&view, ViewFilter::default()),
             view.groupings(),
@@ -1507,7 +1519,7 @@ mod tests {
 
     /// Every id worth asking about: the whole graph's nodes and edge ends under every filter, and
     /// ids no graph holds.
-    fn ids(view: &FactsView) -> BTreeSet<String> {
+    fn ids(view: &Grouped) -> BTreeSet<String> {
         let mut ids: BTreeSet<String> = [
             "missing",
             "src/a.rs::%nothing",
@@ -1528,7 +1540,7 @@ mod tests {
     }
 
     /// Every leaf an id or node of `ids` can be bound by.
-    fn leaves(view: &FactsView, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    fn leaves(view: &Grouped, ids: &BTreeSet<String>) -> BTreeSet<String> {
         let mut leaves: BTreeSet<String> = ["nothing", "%draw", "Widget"].map(String::from).into();
         for id in ids {
             if let Some(rest) = split_id(id).1 {
@@ -1559,10 +1571,7 @@ mod tests {
         let tiers: BTreeSet<&str> = whole_graph.edges.iter().map(|e| e.tier.as_str()).collect();
         assert!(tiers.contains(TIER_AMBIGUOUS) && tiers.contains(TIER_INFERRED));
         // (the tree, how it is made)
-        let trees = [
-            ("rules", view as fn() -> FactsView),
-            ("qualified", narrowing_fixture),
-        ];
+        let trees = [("rules", view as fn() -> Grouped), ("qualified", qualified)];
         for (tree, make) in trees {
             let view = make();
             let ids = ids(&view);
@@ -1905,7 +1914,7 @@ mod tests {
     /// A view that records every file, definition and mention read of it, holding settled rows
     /// when `settles` does.
     struct Counting {
-        view: FactsView,
+        view: Grouped,
         reads: Mutex<Vec<String>>,
         settles: Option<Settles>,
     }
@@ -2125,8 +2134,10 @@ mod tests {
         let mut calls_run = it.mentions[0].clone();
         (calls_run.enclosing, calls_run.line) = (Some(second), 11);
         it.mentions.push(calls_run);
-        let two_tests =
-            || FactsView::new(stamp(), files.clone()).with_groupings(base.groupings().clone());
+        let two_tests = || Grouped {
+            facts: FactsView::new(stamp(), files.clone()),
+            groupings: base.groupings().clone(),
+        };
         for settled in [false, true] {
             let view = Counting {
                 view: two_tests(),
@@ -2571,7 +2582,7 @@ mod tests {
     /// [`view`] with `docs/e.md`, whose links govern a member of a concept, name a finding by
     /// its id, name `src/a.rs` and name `src/c.rs` by its alias `the-c`, and with `src/a.rs` holding `more` further definitions, each
     /// calling `helper` there and naming `compute` of `src/b.rs`, as `run` and the file do already.
-    fn grown(more: usize) -> FactsView {
+    fn grown(more: usize) -> Grouped {
         let base = view();
         let mut files: Vec<FileFacts> = (base.files())
             .map(|f| base.file(f.path).expect("listed").into_owned())
@@ -2614,7 +2625,10 @@ mod tests {
             ],
             ..Default::default()
         });
-        FactsView::new(stamp(), files).with_groupings(base.groupings().clone())
+        Grouped {
+            facts: FactsView::new(stamp(), files),
+            groupings: base.groupings().clone(),
+        }
     }
 
     /// The records about each of `ids`: `dec <id>` governs it, `find <id>` is about that
@@ -2694,7 +2708,7 @@ mod tests {
             ("rules", grown(1), &[][..]),
             ("a live file's alias", grown(1), &live),
             ("an alias's alias", grown(1), &twice),
-            ("qualified", narrowing_fixture(), &[]),
+            ("qualified", qualified(), &[]),
         ] {
             let ids = ids(&view);
             let records = records_aliased(&ids, aliases);
@@ -2714,15 +2728,15 @@ mod tests {
             }
             seeds.push(Vec::new());
             let memo = WholeMemo::new(WholeMemo::BOUND);
-            let halved = halved(
-                self::FactsView::new(
+            let halved = halved(Grouped {
+                facts: self::FactsView::new(
                     stamp(),
                     (view.files())
                         .map(|f| view.file(f.path).expect("listed").into_owned())
                         .collect(),
-                )
-                .with_groupings(view.groupings().clone()),
-            );
+                ),
+                groupings: view.groupings().clone(),
+            });
             for compared in [
                 Compared::Overlaid(0),
                 Compared::Overlaid(1),

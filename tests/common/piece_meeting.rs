@@ -17,7 +17,8 @@ use super::repo::{
     end_critique_stub_after_each_turn, flag_value, write_critique_stub, StubEnds, StubHold,
 };
 
-use rigger::conductor::{is_settle_record, unit_of_gate_key, META_WORKTREE_SHA};
+use crate::common::fixtures::is_settle_record;
+use rigger::conductor::{unit_of_gate_key, META_WORKTREE_SHA};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::gate::STORE_FENCE_ENV;

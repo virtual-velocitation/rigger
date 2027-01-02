@@ -108,6 +108,9 @@ mod spawn_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use graph_fixtures::{planted_file, PlantedTree};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/whole_line.rs"]
+mod whole_line_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod test_support {
     pub use crate::canned_reply_fixtures::*;
     pub use crate::event_fixtures::*;
@@ -117,4 +120,5 @@ mod test_support {
     pub use crate::questions_fixtures::*;
     pub use crate::shown_fixtures::*;
     pub use crate::spawn_fixtures::*;
+    pub use crate::whole_line_fixtures::*;
 }

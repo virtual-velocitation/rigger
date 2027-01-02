@@ -15,6 +15,7 @@
 
 use crate::common;
 
+use crate::common::fixtures::KIND_UNIT;
 use common::fixtures::{card_file, kinded_def_node, one_community_graph, plain, ONE_COMMUNITY};
 use common::lens::files_lens_rows;
 use rigger::console::map;
@@ -22,7 +23,7 @@ use rigger::contextgraph::query::node_file;
 use rigger::contextgraph::{
     KIND_AGENT, KIND_ARCH_DECISION, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT,
     KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE, KIND_FINDING, KIND_GATE, KIND_HANDBOOK_RULE,
-    KIND_LESSON, KIND_RATIONALE, KIND_STAGE, KIND_UNIT,
+    KIND_LESSON, KIND_RATIONALE, KIND_STAGE,
 };
 
 /// GIVEN an id of each of the sixteen graph kinds, WHEN `node_file` reads it, THEN a code

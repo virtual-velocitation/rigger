@@ -893,7 +893,7 @@ mod tests {
     use super::super::LIFE_TYPES;
     use super::*;
     use crate::code_facts::{FileFacts, Stamp};
-    use crate::code_view::{DefRef, FactsView, FileRef, MentionRef};
+    use crate::code_view::{DefRef, FileRef, MentionRef};
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
         PART_CALLED, PART_CANNOT_TELL, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME,
@@ -901,6 +901,7 @@ mod tests {
     };
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
+    use crate::test_support::Grouped;
     use crate::test_support::{
         facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
     };
@@ -928,7 +929,7 @@ mod tests {
     fn read(
         events: Vec<Event>,
         line: &LineSeen,
-        graph: Option<&FactsView>,
+        graph: Option<&Grouped>,
         asked: &str,
     ) -> Option<Vec<String>> {
         let parts = graph.map(|view| Parts::of(view));
@@ -2330,8 +2331,8 @@ mod tests {
 
     /// The view of a writer's tree, `now`, over that of the commit its graph's groupings are of.
     struct Over {
-        stamped: FactsView,
-        now: FactsView,
+        stamped: Grouped,
+        now: Grouped,
     }
 
     impl CodeView for Over {
@@ -2523,12 +2524,18 @@ mod tests {
         let (kept, added) = (calls("src/a.rs", ["f", "g"]), calls("src/b.rs", ["h", "i"]));
         let of_a = ["src/a.rs", "src/a.rs::f", "src/a.rs::g"];
         let held = view_of_parts(&[&of_a], &[], &[], &[]).groupings().clone();
-        let stamped = facts_view(vec![kept.clone()]).with_groupings(held);
+        let stamped = Grouped {
+            facts: facts_view(vec![kept.clone()]),
+            groupings: held,
+        };
         let same = Tree::of_view(&stamped).parts().around(&["src/a.rs"]).len();
         assert_eq!(same, 1, "the graph's own, of a tree that does not differ");
         let over = Over {
             stamped,
-            now: facts_view(vec![kept, added]),
+            now: Grouped {
+                facts: facts_view(vec![kept, added]),
+                groupings: Groupings::default(),
+            },
         };
         let tree = Tree::of_view(&over);
         // (the parts, the file, the members of the part that is in)

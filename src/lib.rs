@@ -123,8 +123,7 @@ pub use rigger_servers::mcpserver;
 pub mod operator_lines;
 pub use rigger_domain::progress;
 pub use rigger_domain::questions;
-// The binary crate's prompt texts and `prompt_surface::all_groups`, every crate's registry
-// groups (spec 121, criterion 16): see that module's own doc.
+// The binary crate's prompt texts and their registry groups (spec 121, criterion 16): see that module's own doc.
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks {

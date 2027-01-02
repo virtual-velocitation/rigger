@@ -27,7 +27,6 @@ pub const KIND_DECISION: &str = "decision";
 pub const KIND_ARTIFACT: &str = "artifact";
 pub const KIND_AGENT: &str = "agent";
 pub const KIND_GATE: &str = "gate";
-pub const KIND_UNIT: &str = "unit";
 pub const KIND_LESSON: &str = "lesson";
 /// A workflow STAGE node (spec 92 criterion 2, THE WHOLE PRODUCT IS COVERED): one entry of the
 /// project's own `.rigger/workflow.yml` `stages:` map (`plan`, `implement`, `checkin`, ...) - the
@@ -35,8 +34,7 @@ pub const KIND_LESSON: &str = "lesson";
 /// `stage` node is definitional, read from the workflow file by the code graph
 /// ([`crate::code_graph`]) exactly like a `design-doc`, never from a run's
 /// `UnitStarted`/`UnitIntegrated`). Its id is `stage:<name>`, matching the Design text's own
-/// `stage:implement` example. Distinct from [`KIND_UNIT`] (a de-noised run-instance kind no fold
-/// projects any more) and reuses [`KIND_GATE`] / [`KIND_AGENT`] for the sibling `gate:<name>` /
+/// `stage:implement` example. It reuses [`KIND_GATE`] / [`KIND_AGENT`] for the sibling `gate:<name>` /
 /// `agent:<name>` definition nodes the same file gives.
 pub const KIND_STAGE: &str = "stage";
 /// A review finding a lens / adversary raised about a unit's files. It is the
@@ -194,14 +192,9 @@ pub const KIND_COMMUNITY: &str = "community";
 pub const KIND_CONCEPT: &str = "concept";
 
 // Edge relationships.
-pub const REL_DECIDED: &str = "DECIDED";
 pub const REL_SUPERSEDES: &str = "SUPERSEDES";
-pub const REL_TOUCHES: &str = "TOUCHES";
 pub const REL_GOVERNS: &str = "GOVERNS";
-pub const REL_GATED_BY: &str = "GATED_BY";
 pub const REL_ABOUT: &str = "ABOUT";
-pub const REL_BLOCKS: &str = "BLOCKS";
-pub const REL_ASSIGNED_TO: &str = "ASSIGNED_TO";
 /// The acting reviewer raised this finding (a DECIDED-style provenance link from
 /// the `by` agent to the finding node).
 pub const REL_RAISED: &str = "RAISED";
@@ -1394,7 +1387,7 @@ pub fn answered_or_why<T>(
 }
 
 /// [`answered_or_why`] for a reader whose answer depends on the fold: `ask` reads why there is no
-/// graph when `fold` owes its rebuild ([`REBUILD_OWED`]), as [`open_unowed`] refuses.
+/// graph when `fold` owes its rebuild ([`REBUILD_OWED`]).
 pub fn answer_unowed<T>(
     fold: &dyn RecordFold,
     read: &dyn OpenGraph,
@@ -1406,19 +1399,6 @@ pub fn answer_unowed<T>(
         Ok(true) => ask(Err(Error(REBUILD_OWED.to_string()))),
         Err(e) => ask(Err(e)),
     }
-}
-
-/// The graph `read` opens for a reader whose answer depends on the fold, or why there is none:
-/// `fold` owes its rebuild ([`REBUILD_OWED`]), or the graph cannot be opened.
-pub fn open_unowed<'a>(
-    fold: &dyn RecordFold,
-    read: &'a dyn OpenGraph,
-    filter: ViewFilter,
-) -> Result<Box<dyn ContextGraph + 'a>, Error> {
-    if fold.rebuild_owed()? {
-        return Err(Error(REBUILD_OWED.to_string()));
-    }
-    read.open(filter)
 }
 
 /// One half of the context graph as a breadth-first search steps through it: the record graph
@@ -1659,9 +1639,7 @@ pub struct CodeEntityExtracted {
     pub path: Option<String>,
     /// Spec 119 (CONTAINS IS STRUCTURE): the id path of the definition this one's `CONTAINS`
     /// comes from (`E` for the variant `E::A`), absent at file level, where the file contains it.
-    /// Absent, empty or naming the definition's own [`CodeEntityExtracted::id_path`] reads as none
-    /// ([`CodeEntityExtracted::parent_path`]), the file containing it; serde-defaulted and omitted
-    /// when absent.
+    /// Serde-defaulted and omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// The rigger `Kind` of the definition, lowercased (e.g. `function`, `type`, `module`).
@@ -1695,15 +1673,6 @@ impl CodeEntityExtracted {
             .filter(|path| !path.is_empty())
             .unwrap_or(&self.name)
     }
-
-    /// The id path of the definition this one's `CONTAINS` comes from (spec 119, CONTAINS IS
-    /// STRUCTURE): `parent` when it is present, non-empty and not the definition's own
-    /// [`CodeEntityExtracted::id_path`]; `None` otherwise, the file containing it.
-    pub fn parent_path(&self) -> Option<&str> {
-        self.parent
-            .as_deref()
-            .filter(|parent| !parent.is_empty() && *parent != self.id_path())
-    }
 }
 
 /// The [`EdgeInferred::ref_kind`] of a TYPE reference (spec 117): a Rust type name, an uppercase
@@ -1729,12 +1698,8 @@ pub const REF_KIND_VARIANT: &str = "variant";
 pub const REF_KIND_IMPL: &str = "impl";
 /// The [`EdgeInferred::ref_kind`] of a MODULE row (spec 117, MODULE ROOTS AT READ): one Rust
 /// `mod x;`, its `name` the candidate files of the declaration joined by
-/// [`MODULE_CANDIDATE_SEPARATOR`].
+/// a newline.
 pub const REF_KIND_MODULE: &str = "module";
-
-/// What a module row's `name` joins its candidate files by ([`REF_KIND_MODULE`]): a newline. The
-/// log carries it, so its spelling is fixed.
-pub const MODULE_CANDIDATE_SEPARATOR: &str = "\n";
 
 /// The definition kinds a reference of `ref_kind` resolves onto (spec 117, RESOLVER AT READ): a
 /// [`REF_KIND_TYPE`] or a [`REF_KIND_IMPL`] a type or a trait, a [`REF_KIND_CONST`] a constant,
@@ -2080,46 +2045,6 @@ pub fn asserted_fact(
 }
 
 #[cfg(test)]
-mod parent_path_rule {
-    use super::CodeEntityExtracted;
-
-    /// The method at id path `T::s` naming `parent`; [`CodeEntityExtracted::parent_path`] reads
-    /// only its `path` and `parent`.
-    fn method_naming(parent: Option<String>) -> CodeEntityExtracted {
-        CodeEntityExtracted {
-            file: String::new(),
-            name: String::new(),
-            path: Some("T::s".to_owned()),
-            parent,
-            kind: String::new(),
-            line: 1,
-            lang: String::new(),
-            fresh: false,
-            partial: false,
-        }
-    }
-
-    #[test]
-    fn a_parent_absent_empty_or_naming_its_own_path_reads_as_none() {
-        let parents = [
-            Some("T".to_owned()),
-            None,
-            Some(String::new()),
-            Some("T::s".to_owned()),
-        ];
-        let read: Vec<Option<String>> = parents
-            .into_iter()
-            .map(|parent| method_naming(parent).parent_path().map(str::to_owned))
-            .collect();
-        assert_eq!(
-            read,
-            [Some("T".to_owned()), None, None, None],
-            "only a non-empty parent other than the definition's own path is its parent"
-        );
-    }
-}
-
-#[cfg(test)]
 mod kind_rank_rule {
     use super::{definition_precedence, kind_rank, CODE_KIND_FUNCTION, CODE_KIND_PRECEDENCE};
     use crate::graph_fixtures::UNLISTED_KIND;
@@ -2223,13 +2148,6 @@ mod reference_candidate_kinds_rule {
             [Some(KIND_FILE), Some(KIND_CODE_ENTITY), None].map(|kind| declares_a_module(rel, kind))
         });
         assert_eq!(declared, [[true, false, false], [false, false, false]]);
-    }
-
-    /// The log joins a module row's candidates by a newline, so an event already on the log
-    /// splits as it was joined.
-    #[test]
-    fn a_module_rows_candidates_are_newline_joined_on_the_log() {
-        assert_eq!(MODULE_CANDIDATE_SEPARATOR, "\n");
     }
 }
 
