@@ -91,7 +91,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Cargo.toml denies a broken link in a doc comment; only a doc build reads the links.
       - name: doc
-        run: cargo doc --locked --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps --document-private-items
+      # The binary shares the library's name, so the workspace doc build skips its docs.
+      - name: doc (the binary)
+        run: cargo rustdoc --locked -p rigger --bin rigger
       # deny.toml's rules: no known vulnerability, no yanked crate, and who may depend on each crate.
       - name: dependencies
         uses: EmbarkStudios/cargo-deny-action@v2
