@@ -25,6 +25,7 @@
    and the position-addressed fold of the script below replace it, never this file re-deriving
    it. */
 :root{
+  color-scheme:light; /* what the browser draws itself: scrollbars and controls */
   --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E9EEF2; --line:#D3DCE3; --line2:#BFCAD3;
   --ink:#17232C; --ink2:#4A5A66; --muted:#7C8B97; --faint:#A9B6C0;
   --accent:#B86F2E; --accent-ink:#FFFFFF; --accent-soft:rgba(184,111,46,.14);
@@ -37,6 +38,7 @@
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
   --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
   --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
   --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
@@ -46,6 +48,7 @@
   --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px -14px rgba(0,0,0,.6);
 }}
 :root[data-theme="dark"]{
+  color-scheme:dark;
   --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
   --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
   --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
@@ -70,6 +73,7 @@
 
 *{box-sizing:border-box}
 html,body{height:100%}
+html{scrollbar-color:var(--line2) transparent} /* every scrollbar, in the colours of its theme */
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -988,8 +992,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var play = document.getElementById("play");
     if (play) play.disabled = STATE.positions.length === 0;
     var fill = document.getElementById("fill");
-    if (fill && STATE.head > 0) {
-      fill.style.width = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
+    var knob = document.getElementById("knob");
+    if (knob) knob.hidden = STATE.positions.length === 0;
+    if (fill && knob && STATE.head > 0) {
+      fill.style.width = knob.style.left = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
     }
     paintTrack(callOp("scrub_track", {}));
   }

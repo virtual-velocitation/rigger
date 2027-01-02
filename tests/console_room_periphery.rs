@@ -738,7 +738,7 @@ fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
         "after_the_end": false});
     let said = json!({"kind": "message", "id": "message-1", "text": "hi", "reply_to": null});
     let question = json!({"kind": "question", "id": "q-1", "summary": "wait?", "quote": "holds",
-        "choices": [], "recommends": "go on"});
+        "choices": [], "recommends": "go on", "answered": {"question": "q-1", "says": "after it"}});
     let none = a_room(json!([entry(1, turn.clone()), entry(2, said.clone())]));
     let of_all = a_room(json!([
         entry(1, decision("r-1", json!("make it"), Value::Null, false)),
@@ -770,6 +770,7 @@ fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
           ["request r-1", "r-1 says", BY], ["answer to q-1", "go on", BY],
           ["decision d-1, and answer to q-1", "d-1 says", BY], ["close d-2", "d-2 says", BY],
         ], "the list");
+        same(drawn()[2].some(function(said){{ return said.includes("after it"); }}), true, "the answer a question alone tells");
         same(saidBy(["roomUndecided"]), [null], "with some");
         tab("room"); await last({none});
         same([list("roomDecisions").length, saidBy(["roomUndecided"])], [0, ["Nothing was decided yet."]], "with none");

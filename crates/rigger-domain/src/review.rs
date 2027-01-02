@@ -45,7 +45,7 @@ use crate::prompt_surface::{
 use crate::questions::{
     self, is_about, made_at_a_terminal, recorder_of, said, stamp, Asked, Choice,
 };
-use crate::reply::unbroken;
+use crate::reply::{unbroken, words_of};
 use crate::run::accounts::is_an_account;
 use crate::run::live::{heard_by, runs_on_record, said_run, OnRecord, PIECE_TYPES};
 use crate::run::stamp::clone_of;
@@ -1675,7 +1675,7 @@ pub enum EntryOf {
     NeverAnswered,
     /// A change the builder of a piece made in its meeting.
     Change(Change),
-    /// What the decider of a piece ruled, its `words` whole, and whether the piece was approved by it: as the
+    /// What the decider of a piece ruled, its words ([`words_of_ruling`]), and whether the piece was approved by it: as the
     /// meeting ended, so a reject that held nothing back `approves`.
     Ruling { approves: bool, words: String },
     /// A decision, of the author's on a spec or of a seat or the decider of a piece; `request` holds
@@ -1715,6 +1715,9 @@ pub enum EntryOf {
         recommends: String,
         is_open: bool,
         the_owners_since: Option<String>,
+        /// The answer that stands, where no entry of the meeting tells it, as one given after the meeting ended.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answered: Option<Answered>,
     },
     /// The account of the piece, which its builder told again. It decides nothing.
     Account { id: String, summary: String },
@@ -1725,9 +1728,33 @@ pub enum EntryOf {
     Ended { owed: Option<Vec<String>> },
 }
 
+/// What the decider said in `output` beside the line its verdict is read from ([`words_of`]), or, where it said
+/// nothing else, each finding that line requires, on a line of its own.
+fn words_of_ruling(output: &str) -> String {
+    let words = words_of(output);
+    if !words.is_empty() {
+        return words;
+    }
+    let verdict = Adjudication::parse(output).unwrap_or_default();
+    let findings = verdict.required.iter().map(|item| item.finding.trim());
+    findings.collect::<Vec<_>>().join("\n")
+}
+
 /// `shown`, each thing the room shows of one meeting, in the order of the log: an end stands after the record
-/// that made it, and a change of text before what was asked there.
+/// that made it, and a change of text before what was asked there. A question keeps its answer only where no
+/// other entry tells it.
 fn in_log_order(mut shown: Vec<Entry>) -> Vec<Entry> {
+    let told = shown.iter().filter_map(|entry| match &entry.of {
+        EntryOf::Answer { answers, .. } => Some(answers),
+        EntryOf::Decision { answers, .. } => answers.as_ref(),
+        _ => None,
+    });
+    let told: Vec<Answered> = told.cloned().collect();
+    for entry in &mut shown {
+        if let EntryOf::Question { answered, .. } = &mut entry.of {
+            answered.take_if(|answer| told.contains(answer));
+        }
+    }
     shown.sort_by_key(|entry| {
         let rank = match entry.of {
             EntryOf::TextChanged { .. } => 0,
@@ -1754,6 +1781,7 @@ impl EntryOf {
             recommends: question.recommends,
             is_open: now.is_open(),
             the_owners_since: now.the_owners_since().map(utc),
+            answered: now.standing().map(|answer| Answered::of(&now.id, answer)),
         })
     }
 
@@ -2715,7 +2743,9 @@ impl<'a> PieceRecord<'a> {
             let ruling = SpawnResult::from_event(event).ok()?;
             let of = EntryOf::Ruling {
                 approves: matches!(self.end, Some((MeetingEnd::Approved, _))),
-                words: ruling.gives_a_ruling().then_some(ruling.output)?,
+                words: ruling
+                    .gives_a_ruling()
+                    .then(|| words_of_ruling(&ruling.output))?,
             };
             Some((event, ruling.id, of))
         });
@@ -6270,6 +6300,7 @@ mod tests {
                 recommends,
                 is_open,
                 the_owners_since,
+                answered: _,
             } => {
                 let choices = choices
                     .iter()
@@ -7830,26 +7861,17 @@ mod tests {
                     asks(3),
                     saying(&id(3), approve),
                 ],
-                &[
-                    r#"7 adjudicator approves: {"verdict":"approve"}"#,
-                    "7 settled",
-                ],
+                &["7 adjudicator approves: ", "7 settled"],
             ),
             (
                 "it sends the piece back",
                 vec![asks(0), saying(&id(0), reject), failed("reject", 1)],
-                &[
-                    r#"5 adjudicator sends back: {"verdict":"reject"}"#,
-                    "5 settled",
-                ],
+                &["5 adjudicator sends back: ", "5 settled"],
             ),
             (
                 "a reject that held nothing back",
                 vec![asks(0), saying(&id(0), reject), status("reviewed", 1)],
-                &[
-                    r#"5 adjudicator approves: {"verdict":"reject"}"#,
-                    "5 settled",
-                ],
+                &["5 adjudicator approves: ", "5 settled"],
             ),
             (
                 "asked, and the attempt failed without it",
@@ -7873,6 +7895,14 @@ mod tests {
                 .filter(|entry| matches!(entry.of, EntryOf::Ruling { .. }));
             assert!(decides.eq(rules), "{case}: the ruling alone is a decision");
         }
+    }
+
+    /// A ruling that said nothing beside its verdict line is told by the findings that line requires.
+    #[test]
+    fn a_ruling_of_its_verdict_line_alone_is_told_by_the_findings_it_requires() {
+        const LINE: &str = r#"{"verdict":"reject","required":[{"finding":"close the read"},{"finding":"name it"}]}"#;
+        assert_eq!(words_of_ruling(LINE), "close the read\nname it");
+        assert_eq!(words_of_ruling(&format!("Not yet.\n{LINE}")), "Not yet.");
     }
 
     /// WHERE WHAT A SEAT RECORDS LEADS (spec 239), where the record of its turns has a corner, and what moves the

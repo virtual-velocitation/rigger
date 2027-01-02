@@ -115,6 +115,23 @@ fn the_served_console_page_recovers_from_a_closed_stream_by_refetching_the_snaps
     }
 }
 
+/// THE KNOB OF THE SLIDER stands where the slider is, at the end of what is filled behind it, and is not
+/// there while the page holds no moment to be at.
+#[test]
+fn the_knob_stands_at_the_moment_the_slider_is_at() {
+    let drive = r#"
+        const knob = function(){ const k = document.getElementById("knob");
+          return [k.hidden, k.style.left === document.getElementById("fill").style.width && k.style.left]; };
+        await settle(); cursor("LIVE . event 5/5", "premise: live"); same(knob(), [false, "100%"], "live");
+        slide(1); same(knob(), [false, "20%"], "stepped back");
+    "#;
+    let claim = "the knob stands at the moment the slider is at";
+    drive_page("", "UTC", true, drive, claim);
+    let drive =
+        r#"await settle(); same(document.getElementById("knob").hidden, true, "with no moment");"#;
+    drive_page("", "UTC", false, drive, "there is no knob with no moment");
+}
+
 /// The driver's `shows`, which fails unless the page says `said` of the address (of its view, of its
 /// moment, each null where nothing is said), shows just the view `view`, has the cursor at `at` and
 /// keeps the address `kept`.

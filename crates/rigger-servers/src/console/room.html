@@ -524,8 +524,9 @@ view("room", function (page) {
     var answered = entry.answers && page.answerWords(entry.answers);
     switch (entry.kind) {
       case "turn":
-      case "ruling":
         return [entry.words];
+      case "ruling":
+        return [entry.words].filter(Boolean);
       case "change":
         return entry.gates.map(function (ran) {
           return ran.gate + (ran.red === null ? " passed" : " failed\n" + ran.red);
@@ -538,7 +539,9 @@ view("room", function (page) {
       case "message":
         return [entry.text];
       case "question":
-        return page.questionWords(entry);
+        return page
+          .questionWords(entry)
+          .concat(entry.answered ? "Answered outside this meeting: " + page.answerWords(entry.answered) : []);
       default:
         return [entry.summary, entry.request, answered].filter(Boolean);
     }
