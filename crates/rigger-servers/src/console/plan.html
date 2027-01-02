@@ -1,1 +1,144 @@
-    <section class="view" data-view="plan" hidden><p class="hint">Plan renders in spec 96.</p></section>
+    <style>
+    /* The pieces of the run (spec 326), at the size they are drawn at: where they have no room they scroll
+       in a box of their own. */
+    #planHead{font-size:13px;font-weight:600;margin:0 0 4px}
+    #planSaid p{margin:0 0 8px;overflow-wrap:anywhere}
+    #planGraph{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+    #planDrawn{display:block}
+    #planPieces path{stroke:var(--line2);stroke-width:1.5;fill:none}
+    #planArrow path{fill:var(--line2)}
+    #planPieces .piece{height:100%;padding:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px/1.4 var(--ui);border:1px solid var(--line2);border-radius:10px;background:var(--surface2)}
+    </style>
+    <section class="view" data-view="plan" hidden>
+      <h3 id="planHead">The pieces of the run and what each needs</h3>
+      <div id="planSaid"></div>
+      <div id="planGraph" role="group" aria-labelledby="planHead" tabindex="0" hidden>
+        <svg id="planDrawn">
+          <defs><marker id="planArrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+          <g id="planPieces"></g>
+        </svg>
+      </div>
+    </section>
+    <script>
+view("plan", function (page) {
+  "use strict";
+
+  var said = document.getElementById("planSaid");
+  var graph = document.getElementById("planGraph");
+  var drawing = document.getElementById("planDrawn");
+
+  // THE PIECES OF THE CURRENT RUN AND WHAT EACH NEEDS (spec 326), at the moment the slider is at. Which they
+  // are and the column and the row of each are the core's: here they are only given their size.
+
+  // The size of a box, how far it is from one column and one row to the next, and what is free around them
+  // all, where an arrow that leads back has its room.
+  var WIDE = 230;
+  var HIGH = 64;
+  var COLUMN = 330;
+  var ROW = 120;
+  var EDGE = 24;
+
+  function draw() {
+    if (!page.workflow()) return;
+    var now = page.runNow("plan");
+    var untold = page.whyUntold(now, "The plan is not drawn: ");
+    var words = untold ? [untold] : wordsOver(now);
+    said.replaceChildren.apply(
+      said,
+      words.map(function (line) {
+        return page.textEl("p", "hint", line);
+      })
+    );
+    drawPieces(untold ? [] : now.pieces);
+  }
+
+  // What is said over the graph, or in its place.
+  function wordsOver(now) {
+    var words = [page.workflowUnread()];
+    if (now.is_being_made) words.push("The plan is still being made.");
+    if (now.is_recorded) {
+      if (!now.pieces.length) words.push("The plan on record holds no piece.");
+    } else if (now.pieces.length) {
+      words.push(
+        "The run's plan was not recorded. The pieces that started are drawn, with no needs, since none is known."
+      );
+    } else {
+      words.push("No plan is recorded yet.");
+    }
+    return words.filter(Boolean);
+  }
+
+  // The arrows stand first, so under the boxes.
+  function drawPieces(pieces) {
+    graph.hidden = pieces.length === 0;
+    var at = new Map(); // the upper left corner of each piece's box
+    var wide = 0;
+    var high = 0;
+    pieces.forEach(function (piece) {
+      var corner = { x: EDGE + piece.column * COLUMN, y: EDGE + piece.row * ROW };
+      at.set(piece.id, corner);
+      wide = Math.max(wide, corner.x + WIDE + EDGE);
+      high = Math.max(high, corner.y + HIGH + EDGE);
+    });
+    drawing.setAttribute("width", wide);
+    drawing.setAttribute("height", high);
+    var arrows = pieces.flatMap(function (piece) {
+      return piece.needs.map(function (need) {
+        return arrow(at.get(need), at.get(piece.id));
+      });
+    });
+    var boxes = pieces.map(function (piece) {
+      return box(piece, at.get(piece.id));
+    });
+    var place = document.getElementById("planPieces");
+    place.replaceChildren.apply(place, arrows.concat(boxes));
+  }
+
+  // An element of the drawing, in the namespace the drawing itself has.
+  function drawn(tag, values) {
+    var el = document.createElementNS(drawing.namespaceURI, tag);
+    Object.keys(values).forEach(function (name) {
+      el.setAttribute(name, values[name]);
+    });
+    return el;
+  }
+
+  function box(piece, corner) {
+    var el = drawn("foreignObject", { x: corner.x, y: corner.y, width: WIDE, height: HIGH });
+    el.appendChild(page.textEl("div", "piece", piece.id)).title = piece.id;
+    return el;
+  }
+
+  // The curve from the box of a piece that is needed to that of the piece that needs it. Where pieces need
+  // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen.
+  function arrow(from, to) {
+    var startX = from.x + WIDE;
+    var startY = from.y + HIGH / 2;
+    var endY = to.y + HIGH / 2;
+    var isBack = to.x < startX;
+    var bend = isBack ? 50 : (to.x - startX) / 2;
+    var under = isBack ? 72 : 0;
+    var way = [
+      "M" + startX + "," + startY,
+      "C" + (startX + bend) + "," + (startY + under),
+      to.x - bend + "," + (endY + under),
+      to.x + "," + endY,
+    ];
+    return drawn("path", { d: way.join(" "), "marker-end": "url(#planArrow)" });
+  }
+
+  // The keys that scroll the graph sideways are its own: the page would step the run by them.
+  graph.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+  });
+
+  // The workflow is asked for when the tab is shown too, since its file may have changed. What is drawn
+  // follows the slider and, live, each event, with no request.
+  page.onShown(function () {
+    draw();
+    return page.askWorkflow();
+  });
+  page.onMoved(draw);
+  page.onWorkflow(draw);
+});
+    </script>

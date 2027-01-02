@@ -143,16 +143,20 @@ pub(super) fn units_of(read: &RunRead, declared: Vec<DeclaredStage>) -> Vec<(Pla
         .collect()
 }
 
+/// Whether the plan of `run` is made: each unit that plans landed.
+pub(super) fn is_planned(run: &RunState) -> bool {
+    run.planning.iter().all(|unit| run.landed(unit))
+}
+
 /// How many pieces of `units`, those of `run` ([`units_of`]), landed: none while the plan is being made
 /// or holds none.
 pub(super) fn tally(run: &RunState, units: &[(Place, Piece)]) -> Option<Tally> {
-    let is_planned = run.planning.iter().all(|unit| run.landed(unit));
     let pieces = units.iter().filter(|(place, _)| *place == Place::Piece);
     let landed = (pieces.clone())
         .filter(|(_, unit)| run.landed(&unit.id))
         .count();
     let planned = pieces.count();
-    (is_planned && planned > 0).then_some(Tally { landed, planned })
+    (is_planned(run) && planned > 0).then_some(Tally { landed, planned })
 }
 
 /// What is next in the run `read`, whose units are `units` ([`units_of`]) and whose launch records are

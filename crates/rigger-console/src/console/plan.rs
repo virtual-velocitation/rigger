@@ -2,10 +2,16 @@
 //! it needs, and how far its plan is. The page draws this answer and works out nothing of it. `core`, like
 //! the module above it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
 
+use super::next::{is_planned, units_of, Place};
 use super::theater::DeclaredStage;
+use super::RunRead;
+use crate::cycle::columns_by_needs;
 use crate::eventstore::Event;
+use crate::ledger::TYPE_DAG_RECORDED;
 
 /// What [`plan`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -33,11 +39,39 @@ pub struct Placed {
 /// The pieces of the current run of `read` in the stages `declared`, both as [`super::next::next`] takes
 /// them.
 pub fn plan(
-    _read: &[Event],
-    _configured_max_retries: u32,
-    _declared: Vec<DeclaredStage>,
+    read: &[Event],
+    configured_max_retries: u32,
+    declared: Vec<DeclaredStage>,
 ) -> Result<Plan, serde_json::Error> {
-    Ok(Plan::default())
+    let read = RunRead::current(read, configured_max_retries)?;
+    let ids: BTreeSet<String> = (units_of(&read, declared).into_iter())
+        .filter(|(place, _)| *place == Place::Piece)
+        .map(|(_, piece)| piece.id)
+        .collect();
+    let needs_of = |id: &String| {
+        let needs = read.run.needs.get(id).into_iter().flatten();
+        needs.filter(|need| ids.contains(*need)).cloned().collect()
+    };
+    let needs: BTreeMap<String, Vec<String>> =
+        ids.iter().map(|id| (id.clone(), needs_of(id))).collect();
+    let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
+    let pieces = (columns_by_needs(&needs, |needs| needs).into_iter())
+        .map(|(id, column)| {
+            let rows = taken.entry(column).or_default();
+            *rows += 1;
+            Placed {
+                id: id.clone(),
+                needs: needs[id].clone(),
+                column,
+                row: *rows - 1,
+            }
+        })
+        .collect();
+    Ok(Plan {
+        is_recorded: read.events.iter().any(|e| e.type_ == TYPE_DAG_RECORDED),
+        is_being_made: !is_planned(&read.run),
+        pieces,
+    })
 }
 
 #[cfg(test)]

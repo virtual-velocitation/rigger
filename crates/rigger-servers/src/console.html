@@ -842,9 +842,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var now = (NOW.next = runNow("next"));
     var untold = whyUntold(now, CANNOT_TELL_NEXT);
     if (untold) return drawNext(untold, []);
+    drawNext(workflowUnread(), nextDrawn(now));
+  }
+
+  // That the workflow could not be read, what that means for what is drawn in it and why, in words, or ""
+  // where it was read.
+  function workflowUnread() {
     var why = WORKFLOW.answer.why;
     var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
-    drawNext(why === undefined ? "" : unread + why, nextDrawn(now));
+    return why === undefined ? "" : unread + why;
   }
 
   var CANNOT_TELL_NEXT = "Cannot tell what is next: ";
@@ -1406,6 +1412,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       },
       askWorkflow: askWorkflow,
       runNow: runNow,
+      // That the workflow could not be read, once it is answered, and why there is nothing to draw of an
+      // answer of runNow, each in words or "" (workflowUnread and whyUntold, above).
+      workflowUnread: workflowUnread,
+      whyUntold: whyUntold,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
       position: function () {
         return { at: STATE.cursor, live: STATE.live };

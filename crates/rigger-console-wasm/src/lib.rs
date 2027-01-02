@@ -28,6 +28,7 @@ use std::path::Path;
 use rigger_console::console;
 use rigger_console::console::figures::{figures, META_DECISION};
 use rigger_console::console::next::next;
+use rigger_console::console::plan::plan;
 use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
@@ -509,8 +510,8 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater`, `next` and `figures` are no facets of that fold: each is read at the
-/// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
+/// `console::fold` computes. `theater`, `next`, `figures` and `plan` are no facets of that fold: each is read
+/// at the position its input names ([`op_of_the_run`]). Every other name (`brief`/`health`) is a
 /// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
@@ -528,6 +529,9 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "next" => op_of_the_run(session, input, next),
         "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
             figures(read, launches, max_retries)
+        }),
+        "plan" => op_of_the_run(session, input, |read, _, max_retries, stages| {
+            plan(read, max_retries, stages)
         }),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
@@ -557,8 +561,8 @@ enum OfTheRunReply<T> {
 /// ([`ConsoleSession::launches_at`]), the configured remediation bound and the stages.
 type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
-/// `view("theater")` (spec 302), `view("next")` (spec 323) and `view("figures")` (spec 325), which no stage
-/// changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
+/// `view("theater")` (spec 302), `view("next")` (spec 323), `view("plan")` (spec 326) and `view("figures")`
+/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
 /// saying why the session holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,

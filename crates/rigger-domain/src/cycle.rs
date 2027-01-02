@@ -73,10 +73,16 @@ pub fn in_order_of_needs<S>(
 /// order of [`in_order_of_needs`], and a need counts where it was walked before, so stages that need one
 /// another, and those that wait on them, have a column too.
 pub fn columns_by_needs<S>(
-    _stages: &BTreeMap<String, S>,
-    _needs: impl Fn(&S) -> &[String],
+    stages: &BTreeMap<String, S>,
+    needs: impl Fn(&S) -> &[String],
 ) -> BTreeMap<&String, usize> {
-    BTreeMap::new()
+    let mut columns: BTreeMap<&String, usize> = BTreeMap::new();
+    for (name, stage) in in_order_of_needs(stages, &needs) {
+        let before = needs(stage).iter().filter_map(|need| columns.get(need));
+        let column = before.max().map_or(0, |column| column + 1);
+        columns.insert(name, column);
+    }
+    columns
 }
 
 #[cfg(test)]
