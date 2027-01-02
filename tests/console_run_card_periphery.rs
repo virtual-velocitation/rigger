@@ -5,6 +5,7 @@
 //! for each form of the answer.
 
 use crate::common;
+use crate::console_messages_periphery::sent;
 use crate::console_page::{drive_page, over_the_served_core};
 
 use common::cli::{dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project};
@@ -19,15 +20,14 @@ use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use rigger::dash::{AgentPageView, AgentsView, BriefView};
 use rigger::eventstore::Event;
 use rigger::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
-use rigger::messages::{self, Act, Saying};
+use rigger::messages::{Act, Agent};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
-use rigger::run::stamp::{Stamp, META_CLONE};
 use rigger::run::{RunStarted, TYPE_RUN_STARTED};
 use rigger::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
 use rigger_domain::telling::receipt;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// The start of the run `run` of the spec `spec` on `base`, each "" where the start records none.
@@ -387,14 +387,13 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         }
     };
     let decided = |id: &str| decision(json!({"id": id, "summary": "chosen"}));
-    let said = Saying {
-        text: "the list moves".to_string(),
-        about: BTreeSet::new(),
-        act: Act::Tells,
+    // One of an agent of the run: one that names no run is the project's, and the page is not sent it.
+    let sender = Agent {
+        run: "r1".to_string(),
+        spawn: "a/implementer#0".to_string(),
+        piece: None,
     };
-    let ours = Stamp::of_clone("/work/a", "host", None);
-    let none = BTreeMap::new();
-    let (_, message) = messages::sent("1", &said, &ours, None, None, &BTreeMap::new(), &none);
+    let message = sent(root, Act::Tells, Some(&sender), &[], "the list moves");
     seed(vec![
         start("r0", "specs/9-before.md", "before"),
         decided("d-before"),
@@ -402,7 +401,7 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         decided("d-plan").with_meta(META_SPAWN, "plan/implementer#0"),
         decided("d-operator"),
         decided("d-<lens>").with_meta(META_SPAWN, "a/lens:sdet#0"),
-        message.with_meta(META_CLONE, "/work/a"),
+        message,
         receipt("1", "receipts/session/s", "s", &[], Vec::new()),
         decision(piece_account("a", "drawn", "")).with_meta(META_SPAWN, "a/implementer#0"),
         ev(TYPE_DECISION_MADE, "{"),
@@ -413,6 +412,10 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let snapshot = json_at(&served, "/api/console/snapshot");
+    let fed = snapshot["events"].as_array().unwrap().iter();
+    let fed: Vec<u64> = fed.map(|e| e["position"].as_u64().unwrap()).collect();
+    let of_the_run: Vec<u64> = log[2..].iter().map(|e| e.position).collect();
+    assert_eq!(fed, of_the_run, "premise: the page is sent each record");
     let head = snapshot["head"].as_u64().unwrap();
     let mut stream = open_stream(served.parse().unwrap(), head);
     seed(vec![
