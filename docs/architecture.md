@@ -489,8 +489,8 @@ a file that has none (`only`), that it is left without one (`not_recorded`), or 
 the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
 writer's own run to land there left, else the one that stands on the main line, each by the path the file had
 there, which is followed through what the writer and each piece that landed in its tree renamed
-(`worktree::InTree`); or that it could not be told, as where git does not show what was renamed and no account
-is found by the path the file has now. So no reader works that out from times, and an emit that carries no
+(`worktree::InTree`); or the owner's correction that stood in place of either (below); or that it could not be
+told, as where git does not show what was renamed and no account is found by the path the file has now. So no reader works that out from times, and an emit that carries no
 answers reads no other run's records for it.
 
 `run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
@@ -515,8 +515,8 @@ code moves. The emit guard opens the graph for such an emit alone, and groups th
 (`run::part_accounts::parts::Tree`) where that differs from the commit whose groups and concepts the graph
 holds, so a part is what the piece's own work made of it, and a file it added may be the member. It refuses an
 entry whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
-records with each the part's `members` and which account of it existed for its writer. Where the graph cannot
-be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
+records with each the part's `members` and which account of it, or correction by the owner, existed for its
+writer. Where the graph cannot be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
 its reviewers, who are given what it wrote and what is on record of the system and of the groups and concepts
 the files it changed are in, or were before it deleted them, are told to look for one that is owed. Git says
 which files those are (`Worktree::changed_by`), answered for or not. A writer is given the same, of the files
@@ -567,8 +567,9 @@ agent's decision that names one in `supersedes`. Only a record made at a termina
 read as a correction or as the end of one.
 
 Which correction stands has one home, beside the order of accounts (`part_accounts::which_stands`): the last of
-that part on the log, unless a later decision of the owner's ended it by name. So one he replaced never comes back,
-and no commit, no landing and no end or reset of a run ends one. A file's is followed forward along the main line
+that part on the log, unless a later decision of the owner's ended it by name or an account written over it is on
+the main line. So one he replaced never comes back, and no commit, no end or reset of a run and no landing of an
+account written without sight of it ends one. A file's is followed forward along the main line
 from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
 fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
 recorded. A path the main line renamed its file away from stands for that file by the name it has now
@@ -581,8 +582,28 @@ A read gives a correction as what the part is for, the owner's and "not reviewed
 it the account that would stand without it, which is the one he corrected or was written without sight of his
 words. Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part
 with the earlier accounts. A correction answers for no piece and no run, so what reads a hand-back or a closing
-account never meets it, and a writer is given, and its answers are recorded over, the account beneath it. With
-none on record a read asks git nothing more.
+account never meets it. With none on record a read asks git nothing more.
+
+**A writer answers for the owner's words, and may replace them.** While a correction stands it is what exists of
+its part for a writer, in place of the account beneath it, unless the writer's own run landed an account written
+over it (`part_accounts::Accounts::exists`): a later piece of a run goes on from what an earlier one made of his
+words, and one that answers after he corrected the part again answers for the new ones. The writer is given them
+as `--show` words them, with the correction's id, at its launch, where it starts from the file or a file in the
+part, and wherever it is told of a file it left with no answer, and its entry about the part, in `files` or in `parts`, names that id as `correction`. The emit guard holds
+the two together in one place for files and parts alike (`part_accounts::refuse_unseen`): an entry that names no
+correction, or another, where one exists, and one that names a correction where none does, as one that ended since
+the writer was shown it, is refused with what does exist for the writer, and nothing of that emit is recorded.
+Where what exists cannot be told at all, as with a graph that cannot be read, an entry is taken whichever it names.
+The guard records the correction with an entry it takes (`over`), as it does an account, and to a correction as to
+an account `holds` and `no_longer` fit, and `only` and `not_recorded` do not.
+
+An account recorded so was written over the correction, and one written over that account is too
+(`Said::corrects`). The first of these on the main line ends the correction, which is then listed with what was
+replaced, and until then it stands, but for the writers of the run that landed one; one of a run that never lands
+ends nothing. That it still holds, or in part no longer does, is shown with it as with an account, and ends nothing
+either. The reviewers of the piece are given his words beneath each answer about a file, and each account of a
+part, that was recorded over them, whatever became of them since (`RunCtx::answers_block`,
+`RunCtx::parts_block`).
 
 **A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
 check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever
@@ -603,7 +624,8 @@ alone, again after every turn that does not answer, with what is on record of it
 fails the attempt (cause `unanswered`), its failure and the next attempt's prompt naming the files, and one of
 a speculation lane loses it. A turn whose gates were started is judged by no later drive either. Every
 reviewer, of a panel or a meeting, and its decider read each answer with the account, and beneath one that
-says an account still holds or holds no longer, that account; a meeting's reviewers are given both again once
+says an account still holds or holds no longer, that account, and beneath any given over the owner's correction,
+his words; a meeting's reviewers are given both again once
 the builder has told its account again.
 
 ```mermaid
