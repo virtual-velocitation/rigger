@@ -1,15 +1,16 @@
-# 245: Two runs that meet are told once, and a batch of messages costs no tool call
+# 245: Two runs that meet are told once, and being told something costs no tool call
 
 ## Goal
 
 An orchestrator is told that its run overlaps another live run once, when the overlap begins, and again
-only for the files the overlap gains. And however many messages wait for a session, their number never
-costs it a tool call: each call carries as many as fit whole, and the next ones bring the rest. One record
-that is by itself longer than the host shows whole beside a call still costs one, once, because a refusal is
-the only way the host shows it whole, and it reaches the session whatever the session does next. That one
-case is accepted by the orchestrator who asked, in place of "never". Nothing a session is given of its
-owner's, its operator's or, at work, another's words is cut for this. Rigger's own notice that two runs meet
-is no such words: it is given as its line, cut, in every session, and costs no session a call.
+only for the files the overlap gains. And being told something never costs a session a tool call: each call
+hands it the oldest of its unread messages that fit in what its host shows, and says how many are still
+unread. What each reader has read is on the project's record, under that reader's own id.
+
+Today an orchestrator's receipts are in a file of its clone. No other reader of the record can see them: the
+console cannot show what is read and unread, and a sender cannot see that its message was read. And they belong
+to a directory on one machine, not to the reader: two sessions open there share them, so each is given only part
+of what was said, and a session taken up elsewhere has lost them.
 
 Today rigger sends a notice for every pair of pieces whose criteria name a common file. Measured on a
 record with three live runs:
@@ -20,7 +21,7 @@ record with three live runs:
   101 of the last six hours are 15.
 - A batch that long is refused together with the tool call it came with, and the call is made twice.
   Messages that are no notice come to that length too: those of one half hour came to about 12,800
-  characters, where a call carries 10,000.
+  characters, where the host shows 10,000 whole.
 
 It serves "What is happening now, and does it need me?" in `docs/design/console-intent.md`: what an
 orchestrator is handed unasked is what it can act on.
@@ -28,11 +29,11 @@ orchestrator is handed unasked is what it can act on.
 ## What exists today
 
 - A driver looks for meetings when it takes a run up and after each start and each radius of a piece
-  (`owes_a_look`, `tell_of_meetings`, `crates/rigger-conductor/src/conductor.rs:3806`, `:4806`).
-- `meetings` (`crates/rigger-domain/src/run/live.rs:208`) pairs every started piece of its run with every
+  (`owes_a_look`, `tell_of_meetings`, `crates/rigger-conductor/src/conductor.rs:3841`, `:4895`).
+- `meetings` (`crates/rigger-domain/src/run/live.rs:221`) pairs every started piece of its run with every
   started piece of each other live run, landed or not, by the files their criteria name. It leaves out the
   files the driver's workflow lists (`list_files`).
-- `tell_of_meetings` (`crates/rigger-store-sqlite/src/message_store.rs:143`) sends one message for each
+- `tell_of_meetings` (`crates/rigger-persistence/src/message_store.rs:143`) sends one message for each
   pair of pieces no message on the record names (`told_to_meet`, `:209`). `say` (`:67`) asks that again as
   the message lands, by equality of the two pieces (`Act::repeats`,
   `crates/rigger-domain/src/messages.rs:150`), so two drivers send one. A pair that comes to share another
@@ -44,14 +45,19 @@ orchestrator is handed unasked is what it can act on.
   `crates/rigger-domain/src/reply.rs:23`), and its labels are not (`told`, `messages.rs:617`). An agent at
   work is told a message's words whole.
 - `rigger hook tell` adds what is due beside a call, up to 10,000 UTF-16 units (`ADDED_CONTEXT_CAP`,
-  `crates/rigger-driver/src/hooks.rs:336`): past that the host saves the text to a file and shows a
+  `crates/rigger-agent-host/src/hooks.rs:336`): past that the host saves the text to a file and shows a
   preview. Where the words are longer, `tell_output` (`src/cli/guard.rs:1245`) refuses the call, with the
   words as the reason, since a refusal's reason is shown whole at any length.
-- Everything due is marked given before it is printed: for a clone by `take` (`message_store.rs:366`), for
-  an agent by an entry on its run's log (`tell`, `crates/rigger-store-sqlite/src/run_store.rs:721`).
+- Each reader has receipts of what it was given, marked before it is printed. Every unread message is given and
+  marked at once.
+  - An agent's are on the record: entries on its run's log, each naming its session and the records told it, and a
+    session counts those of each it continues (`told_to`, `entry`, `crates/rigger-domain/src/telling.rs`; `tell`,
+    `crates/rigger-persistence/src/run_store.rs:721`, by `due_at_work`, `src/cli/guard.rs:1216`).
+  - An orchestrator's are its clone's, in the clone's own `progress.db` (`Given`, `take`, `message_store.rs:266`,
+    `:366`). The hook's payload names the session, and that is not read.
 
-This replaces the notice for each pair of pieces that spec 222 gives, and the refusal of a call for what is
-long only in sum, under specs 211, 216, 225 and 227. What `list_files` leaves out (spec 314) stays.
+This replaces the notice for each pair of pieces that spec 222 gives, and the refusal by which a long
+telling is given, under specs 211, 216, 225 and 227. What `list_files` leaves out (spec 314) stays.
 
 ## Constraints
 
@@ -86,48 +92,76 @@ them. It names no piece. Its labels are the two runs and the new files.
   is. Its own driver goes on sending a notice for each pair of pieces until it is upgraded, and those count.
 - When a look is made, what it costs when no run is met, and that it holds nothing up stay as they are.
 
-**A call carries what fits whole.** The hook adds the records due in the order they are told today, the
-owner's or the operator's words first, up to the first that does not fit whole in what the host shows whole.
-The rest stay due, are marked given to nobody, and come with the next calls, or at once with
-`rigger say --read`. No record is cut to fit.
+**An orchestrator's receipts are on the record, as an agent's are.** A receipt is the entry an agent's telling
+already is, a `DecisionMade` with `told`, marked rigger's own and with its clone's stamp. It names the reader and
+each message handed over.
 
-**How many wait is said first.** Where any are left, the telling opens with rigger's own words: how many
-wait, and the two ways they come. They stand ahead of every lead-in and every sender's words, since a sender
-can write a copy of them and `TELLING_MESSAGES` gives all that follows it, to the end, to the senders. A
-telling that leaves none says nothing of it.
+- **Where.** Each reader has a group of its own on the shared log, named by its id. It cannot be the group
+  `messages`, whose newest member is read as the newest message (`newest`).
+- **Who.** The reader id is the session's id, which the agent-host crate hands in: from the hook's payload, and for
+  a command and for the MCP server as `TypedInSession` finds it. Where the host names none, as in a bare terminal,
+  the reader is the clone, by path and host: that is all such a caller is known by.
+- **How far.** A receipt says, for each clone its reader has looked from, where the reader started there and how far
+  it is. Messages are handed over oldest first, so for each clone all up to that place is read, and the newest
+  receipt is enough. A look reads that receipt, then the group `messages` past the place. Where the message there is
+  not at its recorded position, as after a move onto a server, it is found in the group by its id.
+- **Where a reader starts.** In a clone it has not looked from, a session starts where the furthest reader of that
+  clone stands. Its first look there enters a receipt of no message that says so, whether or not anything is unread.
+  A hand-over that takes its reader past the clone's furthest also enters, in the same append, that reader in a
+  group of the clone, unless it is the one named there.
+- **Two sessions open at once** each have their own receipts, so from its first look on each is given every message.
+- **A reader that is a clone** starts each look where the clone's furthest reader stands, so a terminal does not
+  print again what the sessions were given.
+- **A session that looks from two clones** passes over, in the one, what it was itself given in the other: each
+  message for the other clone too, between where it started there and where it is. Its place moves past those with
+  the messages it is handed. So it is with a session taken up under the same id on another machine.
+- **Which clones a message is for** is unchanged. A receipt carries its clone's stamp, and does not make it a clone
+  that has recorded: `note` (`crates/rigger-domain/src/messages.rs:66`) passes over receipts.
+- **The upgrade.** Where the record names no furthest reader of the clone, a session's first look starts after the
+  newest message its `progress.db` names as given, so it repeats nothing and loses nothing still unread. Starting
+  from now would lose those. `rigger reset --onto`, which begins that file afresh, first enters this start, as the
+  clone's own, on the record it moves to. Nothing writes those marks any more, and nothing else reads them.
+- **A clone of an older rigger** on the same record keeps its own file, as now. It is given every message by that,
+  and what it was given is not on the record. It lists the others' receipts among decisions until it is upgraded.
+- **What a look costs.** Today one read of the clone's file and one of the group `messages`. Now two small reads
+  more of the record, its newest receipt's head and that receipt, and none of the file. Each is of a group, so
+  neither grows with the record or with the receipts, on a server either. A look with nothing unread writes nothing,
+  but for a session's first in a clone. Each look reads again the messages for other clones sent since the reader's
+  last receipt. A hand-over adds one append, and reads of the clone's group and of its furthest reader's receipt.
 
-**A record is measured with all that must stand with it:** the lead-ins owed by then and, where others wait,
-the words that say how many. They all count toward the 10,000 units.
+**A call hands over a page of unread messages.** A message here is anything a reader is told: for an agent, the
+operator's rulings and answers and other agents' decisions too. The page is the oldest unread, in the order
+recorded, as many as fit whole with rigger's own words around them. Those alone are marked given. The others
+stay unread, and the next call hands over the next page. The call itself is never refused.
 
-**One call is refused for one record alone.** Where the first record due does not fit by that measure, the
-call is refused, as today, with that record whole as the reason. It alone is marked given and nothing else is
-given by that call. Where others wait the reason opens with how many, as any telling does. The call made
-again is not refused for that record, and goes on with the rest.
-
-- What is marked given is what was given and nothing else. It is marked whether or not the place the clone has
-  read to moves, and that place never passes a message left for later. An agent's entry names no answer left
-  for later as `left_out`: that would lose it.
-- On a session's line a message's labels are cut as its words are: as many whole labels as fit in 480 bytes,
-  then how many more there are. So nothing a peer or rigger sends an orchestrator is long by its labels. The
-  record, `--json` and what an agent at work is told of a peer's message hold every label, and
-  `rigger graph --show <id>` prints them.
-- An agent at work is told rigger's own notice that two runs meet as that line, its words and its labels cut
-  as an orchestrator's are, and not whole: its list of files is rigger's, which the record holds, and no
-  person's words. So no such notice refuses an agent's call either.
-- `rigger say --read` and `rigger_messages` give all that is due at once, as today, and `rigger watch` prints
-  each message as it comes. Their lines are the same lines, so their labels are cut alike.
-- A call with nothing due, a helper's call and a look that fails leave the call as today.
+- Where any stay unread, the telling opens with how many, and that `rigger say --read` gives them all now. That
+  stands ahead of every sender's words, since a sender can write a copy of it.
+- A message that does not fit whole in a page by itself is not handed over by the hook. It stays unread and counted,
+  and the messages behind it wait with it. Each call then says how many are unread, that the next one is longer than
+  this host shows beside a call, and that `rigger say --read` gives them. It counts as read when that, or
+  `rigger_messages`, gives it.
+- The length of a page is the host's: `ADDED_CONTEXT_CAP` stays with that host's code in the agent-host crate, and
+  the hook hands it to `take` and `tell` as an optional value. With none, every unread message is handed over at
+  once. `rigger say --read` and `rigger_messages` have no page, and give and mark all, as today.
+- Of two calls of one reader at once, the one whose mark lands second decides again on what is then unread, as
+  today, so no message is in both. A call that ends between its mark and its printing loses that page, as today,
+  though its receipt stands.
+- An answer left unread is not entered as `left_out` (`entry`), which would lose it.
+- On a session's line a message's labels are cut as its words are, to whole labels within 480 bytes and how many
+  more there are. An agent is told rigger's own notice that two runs meet as that line. The record and `--json`
+  hold all.
 
 Hyphens, not em dashes. Every gate green. Otherwise the mechanism is the builder's.
 
 ## Done when
 
-The two can be built side by side, and either can land first.
+The first stands apart from the other two and can land before or after them. The third builds on the second, since
+both change `take`.
 
 - [ ] Two live runs that share files are told of each file once, in one notice for each look that finds new
   ones, whatever pieces name them (`meetings`, `tell_of_meetings`, `told_to_meet`, `Act::repeats`,
   `Saying::of`, `MESSAGE_MEETS`). This criterion owns when a notice is sent and what it says; how any
-  message is handed over is the other's. Proved by tests at `tell_of_meetings` and through the built binary.
+  message is handed over is the third's. Proved by tests at `tell_of_meetings` and through the built binary.
   - Several pieces of each of two runs name several common files: one notice, naming every file once. A later
     piece that names only those files sends none. One that names another sends one, with that file alone in
     its words and its labels, and the count of those told.
@@ -140,47 +174,63 @@ The two can be built side by side, and either can land first.
     told again, and another file is. The new record read with that rigger's shape of `Sent`, written out in the
     test, is a message of rigger's own.
 
-- [ ] A session is given every record due whole and once, and its call is refused only for a first record that
-  does not fit whole by itself (`tell_output`, `what_is_due`, `take`, `tell`, `entry`, `told`). This criterion
-  owns what one call carries, what is marked given for it, and how a message's line shows its labels; what is
-  due, and to whom, is unchanged. Proved by tests through `rigger hook tell`, in an orchestrator's session and
-  in an agent's.
-  - Several records that come to 10,000 units exactly with their lead-ins: all are added, with no count. At one
-    unit more the call is not refused, what is added is within 10,000 and opens with how many wait, and the
-    next calls bring the rest in order, each once, until a call is told nothing.
-  - After such a call `rigger say --read` prints exactly what was left, and the next call is told nothing.
-  - A first record with others behind it that comes to 10,000 exactly with its lead-in and the count is added
-    with them. At one unit more, still short enough to fit without the count, the call is refused with it
-    alone, and the next call brings what waited.
-  - A single record longer than 10,000: the call is refused with the whole of it, and the next is not refused
-    and is told nothing. So for the owner's word; the operator's ruling and another agent's decision, each long
-    in a field other than `summary`; and, in an agent's session, a message with long words.
-  - In an orchestrator's session, a message and a notice with labels that come to more than 10,000: the call is
-    not refused, and the line holds whole labels within 480 bytes and how many more there are. The record still
-    holds them all.
-  - In an agent's session, a notice of rigger's own that names more new files than 10,000 units hold: the
-    call is not refused, and the agent is told the notice's line, cut, with how many more files there are.
-  - In an agent's session, a message that ends in a copy of the words that say how many wait, with more behind
-    it: the telling opens with rigger's own count, ahead of the senders' part, and the copy stands inside it.
-  - More peers' messages wait than one call carries, and the owner's word is sent after them: his word is given
-    first and once, and then each older message once.
-  - A message sent between two such calls is given once, and none left before it is lost.
-  - An answer to a question about the run's spec that did not fit is given whole by a later call.
-  - Two calls at once, with more due than one carries: no record is given by both, and each is given.
+- [ ] What an orchestrator's session was given is on the project's record under that session's id, and its looks
+  read it there alone (`take`, `told`, `entry`, `is_a_telling`, `note`, `untold_messages`, `Bell`,
+  `start_progress_afresh`, `TypedInSession`). `Given`, `heard_at`, `given_ids` and `keep_given` go, but for the one
+  read of an old file's marks. This criterion owns where receipts are and whose they are; how much one call hands
+  over is the third's. Proved at `take` on both kinds of store and through the built binary.
+  - Two sessions of one clone, one of which has made a look and was given nothing when the other is handed a
+    message: each is given it once.
+  - A session ends with messages unread and a new one starts in the clone: it is given those and none before them.
+  - A terminal's `rigger say --read`, with no session named, prints nothing a session of the clone was given, also
+    where one session was handed up to message 10 and then another up to 5. A new session after it is given nothing
+    it printed.
+  - Two clones on one host, message 5 for clone B alone and message 9 for every clone. A session is handed 9 in clone A
+    and then looks from B: it is given 5, and not 9 again. A new session in B is then given neither.
+  - A clone whose only record is a receipt, and a message with no label sent after it: that clone is not sent it.
+  - A clone whose `progress.db` holds marks and whose record holds no receipt: the first look gives what the marks
+    do not name, and nothing else. So too where `rigger reset --onto` comes before that look, and where it comes
+    after receipts were entered.
+  - A second look with nothing unread appends nothing, and reads as many events with a thousand receipts on the record
+    as with one.
+  - A receipt is in no list of decisions, `rigger prime`'s and peers' included, and one sent by `rigger emit` counts
+    for nothing. `say` finds the newest message with receipts after it.
+
+- [ ] A call hands a reader the oldest of its unread messages that fit whole in the host's page, says first how
+  many stay unread, and is never refused (`tell_output`, `what_is_due`, `due_at_work`, `take`, `tell`, `entry`,
+  `told`, `ADDED_CONTEXT_CAP`). This criterion owns what one call hands over, what is marked given for it and how
+  a line shows labels; what is for which reader is unchanged. Proved through `rigger hook tell`, in an
+  orchestrator's session and in an agent's, and with no page length at `take` and `tell`.
+  - Messages that come to 10,000 units exactly: all are handed over, with no count. At one unit more: a page
+    within 10,000 that opens with how many stay unread, then the rest in order, each once, and then nothing.
+    One sent between two calls comes in its turn. An answer to a question about the run's spec is among those
+    that wait.
+  - After the first page `rigger say --read` prints all that stayed unread, and the next call says nothing.
+  - A message longer than 10,000, with others before and behind it: those before come, then each call says the count
+    and names `rigger say --read`, and hands over nothing. No call is refused. After `rigger say --read` the next
+    call says nothing.
+  - With no page length, all of these come in one look, with no count.
+  - Two calls at once, with more than a page unread: no message is in both, and none is missed.
+  - A message whose labels come to more than 10,000 is one cut line to an orchestrator, and so is such a notice
+    of rigger's own to both readers.
 
 ## Notes
 
-- The words that say how many wait are one new text of rigger's own, in the domain's `prompt_surface`, ahead of
-  whichever lead-in comes first: `OWNERS_WORDS` or `MESSAGES` in an orchestrator's session, `TELLING` or
-  `TELLING_MESSAGES` in an agent's. None of the four carries the count. `OWNERS_WORDS` ("whole and
-  unchanged") stays true as it is, and so does "to the end" in `TELLING_MESSAGES`. Its "whole" does not:
-  `TELLING_MESSAGES` changes to except rigger's own notice that two runs meet, which is given as its line,
-  and to say that such a line is read whole with `rigger graph --show <id>`, as `MESSAGES` says to an
-  orchestrator. They are put there and
-  not in the four, so that a telling of both kinds says it once.
-- The refusal's texts stay (`TELL_HOOK_REFUSAL`, `TELL_HOOK_REFUSED`), for the one record. The two phrases for a
-  refusal that holds both kinds (`TELL_HOOK_OPERATOR_AND_MESSAGES`, `TELL_HOOK_OWNER_AND_ORCHESTRATORS`) have
-  no use left and go.
+- Two texts are new, in the domain's `prompt_surface`: how many stay unread, ahead of whichever lead-in comes first,
+  and what a call says where the next message is longer than a page. Within a page the owner's and the operator's
+  words still stand first, under their own lead-in. `TELLING_MESSAGES`
+  (`crates/rigger-domain/src/prompt_surface.rs:1018`) says each is told "whole", and comes to except rigger's own
+  notice, which it says is read whole with `rigger graph --show <id>`.
+- The refusal's texts go, `TELL_HOOK_REFUSAL`, `TELL_HOOK_REFUSED` and the six phrases that fill it
+  (`src/prompt_surface.rs:101` to `:133`), with `whose`, which picks a phrase, and the tests' `refused_to_give`.
+- `told` (`telling.rs:154`) takes an entry only of a spawn. It comes to take one marked rigger's own too, a mark no
+  emitted record can carry, and `is_listed` then leaves receipts out. Where a reader started and how far it is, for
+  each clone, is in a field of its own.
+- The bell of `rigger watch` and of `rigger mcp` (`Bell`, `src/cli/say.rs:347`) marks nothing, as today. It starts where
+  its session's receipts stand, or the clone's furthest reader's where no session is named.
+- An agent's `tell` reads every decision since its session began, so it passes over the receipts entered since.
+- Tests that hold the receipts in a file: `message_store.rs:1091`, `:1116`, `:1170` and
+  `tests/messages_between_clones_periphery.rs:2194`.
 - `rigger status` (`live_elsewhere_lines`, `src/cli/observe.rs:720`) lists whole the files the pieces at work
   of each live run of another clone name. It leaves out landed pieces, which a notice counts, so the notice's own
   record is what holds the files it told of.
@@ -191,19 +241,14 @@ The two can be built side by side, and either can land first.
   `a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once`; in `messages.rs`
   `a_notice_that_two_pieces_meet_is_riggers_own_and_for_the_clone_that_sent_it_too`; in
   `tests/messages_between_clones_periphery.rs` the five on meetings (`:1420` to `:1699`), `:383` and `:3945`; in
-  `tests/telling_periphery.rs` `:1643`. `:697` holds the refusal for one record and stays.
-- Texts that describe either and change with it: `docs/architecture.md:1105`, `:1113`;
-  `docs/architecture-addendum-claude-code-integration.md:167`; `docs/handbook/tools-and-context.md:76`;
-  `MESSAGES` (`crates/rigger-domain/src/prompt_surface.rs:835`), which says that pieces meet, and that a line
-  ending in `...` is read whole by its id, now true of one whose labels are cut too; `crates/rigger-domain/src/docs.rs:460`, from
-  which the handbook page and the skill are rendered.
-- Giving a long record in parts over several calls was not taken: a session would work for a call or more on
-  part of an instruction, and the mark of what was given would have to say how far into a record it had read.
-  Nor was a call let through with rigger's words alone that a long record waits for `rigger say --read`: the
-  record would then reach the session only if it ran the command, where a refusal reaches it whatever it does.
-- Giving a record cut, with a command for the rest, was not taken: no command prints a decision's data whole,
-  since `rigger graph --show` prints of its words the `summary` alone, so the rest of a ruling marked given
-  would be lost. Nor was marking given what is only named: `rigger say --read` prints what was not given.
+  `tests/telling_periphery.rs` `:697` and `:1643`.
+- Texts that describe any of these and change with it: `docs/architecture.md:1207`, `:1214`;
+  `docs/architecture-addendum-claude-code-integration.md:168`, `:175`; `docs/handbook/tools-and-context.md:76`;
+  `MESSAGES` (`crates/rigger-domain/src/prompt_surface.rs:1038`), which says that pieces meet, and that a line
+  ending in `...` is read whole by its id, now true of one whose labels are cut too; `OWNERS_WORDS` (`:1054`);
+  `crates/rigger-domain/src/docs.rs:460`, from which the handbook page and the skill are rendered, and its `:1339`
+  and `:1403`, on what `progress.db` holds. Where they say a message is given to a clone once, it is to each session
+  once.
 
 ## Out
 
@@ -211,6 +256,7 @@ The two can be built side by side, and either can land first.
   given the notices sent while it works, as today, and there are fewer.
 - Which clones a notice goes to: one of a third run that listens to a shared file is given it, as today.
 - Telling that an overlap ended, or that a file left it.
+- Showing what is read and unread in the console, or to a sender. The receipts are what either would read.
 - Messages by `rigger say`, their number and their length.
-- What a session is shown where another hook refuses the same call, when this one refuses it too.
+- A telling hook for a second host.
 - Stopping, holding or reordering a run that meets another.
