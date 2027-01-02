@@ -1455,7 +1455,8 @@ mod dispatch_tests {
     }
 
     /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
-    /// sent with, an agent launched again after a silence stop among those at work from that launch on.
+    /// sent with, an agent launched again after a silence stop among those at work from that launch on, and
+    /// its decisions those the records are sent marked as.
     #[test]
     fn the_figures_are_answered_at_the_position_they_are_asked_at() {
         use serde_json::json;
@@ -1464,12 +1465,25 @@ mod dispatch_tests {
         events[0]["base"] = json!("main");
         events[0]["data"]["spec"] = json!("specs/325-the-frame.md");
         events.push(sent(5, 90, "ReviewFinding", json!({"id": "f-1"})));
+        for (position, at, id) in [(6, 95, "d-1"), (7, 99, "d-2")] {
+            let mut decided = sent(position, at, "DecisionMade", json!({"id": id}));
+            decided["decision"] = json!(id);
+            events.push(decided);
+        }
+        events.push(sent(8, 100, "DecisionMade", json!({"id": "account-u"})));
         let launches = [launch(1, 80, 1, false)];
         let given = json!({"events": events, "launches": launches});
         call(&mut s, "fold_reset", &given.to_string());
         let figures = |spawns: u32, at_work: &[&str], findings: u32| {
             json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
-                "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings})
+                "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
+                "decisions": 0, "latest": null})
+        };
+        let decided = |decisions: u32, id: &str, at: u64| {
+            let mut answer = figures(1, &[AGENT], 1);
+            answer["decisions"] = json!(decisions);
+            answer["latest"] = json!({"id": id, "at": at});
+            answer
         };
         for (position, want) in [
             (0, json!({"run": "not-started"})),
@@ -1477,6 +1491,8 @@ mod dispatch_tests {
             (3, figures(1, &[AGENT], 0)),
             (4, figures(1, &[], 0)),
             (5, figures(1, &[AGENT], 1)),
+            (6, decided(1, "d-1", 95)),
+            (8, decided(2, "d-2", 99)),
         ] {
             assert_eq!(view_at(&mut s, "figures", position), want, "{position}");
         }
