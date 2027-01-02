@@ -537,9 +537,12 @@ pub fn three_stages(one: &str) -> Vec<DeclaredStage> {
     ]
 }
 
+/// What reads a run for a view of the core: its records, the remediation bound and the stages.
+type View<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+
 /// What the core answers of a run of `records` in the stages `declared`, by its view `of`.
 pub fn started<T: Serialize>(
-    of: fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>,
+    of: View<T>,
     records: &[(&str, &str)],
     declared: Vec<DeclaredStage>,
 ) -> Value {

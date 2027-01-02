@@ -39,17 +39,22 @@ view("plan", function (page) {
   var EDGE = 24;
 
   function draw() {
+    // Until the run is read there is only why it could not be, once that is known.
+    if (!page.isLoaded()) return show([page.currentRun().why], []);
     if (!page.workflow()) return;
     var now = page.runNow("plan");
     var untold = page.whyUntold(now, "The plan is not drawn: ");
-    var words = untold ? [untold] : wordsOver(now);
-    said.replaceChildren.apply(
-      said,
-      words.map(function (line) {
-        return page.textEl("p", "hint", line);
-      })
-    );
-    drawPieces(untold ? [] : now.pieces);
+    if (untold) show([untold], []);
+    else show(wordsOver(now), now.pieces);
+  }
+
+  // `words`, each a line of its own but for "", stand over the graph of `pieces`, or alone where it has none.
+  function show(words, pieces) {
+    var lines = words.filter(Boolean).map(function (line) {
+      return page.textEl("p", "hint", line);
+    });
+    said.replaceChildren.apply(said, lines);
+    drawPieces(pieces);
   }
 
   // What is said over the graph, or in its place.
@@ -65,7 +70,7 @@ view("plan", function (page) {
     } else {
       words.push("No plan is recorded yet.");
     }
-    return words.filter(Boolean);
+    return words;
   }
 
   // The arrows stand first, so under the boxes.
@@ -132,12 +137,10 @@ view("plan", function (page) {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
   });
 
-  // The workflow is asked for when the tab is shown too, since its file may have changed. What is drawn
-  // follows the slider and, live, each event, with no request.
-  page.onShown(function () {
-    draw();
-    return page.askWorkflow();
-  });
+  // The page asks for the workflow. What is drawn follows it, the slider and, live, each event, with no
+  // request.
+  page.onShown(draw);
+  page.onUnread(draw);
   page.onMoved(draw);
   page.onWorkflow(draw);
 });

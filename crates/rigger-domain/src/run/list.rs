@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::agent::TYPE_UNIT_PROPOSED;
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
-    DagRecorded, RunState, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_STARTED,
+    is_plan_recorded, DagRecorded, RunState, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };
 use crate::questions::stamp;
 use crate::wave::served_criterion;
@@ -174,7 +174,7 @@ impl Run<'_> {
         if self.records.iter().any(|e| state.apply(e).is_err()) {
             return Count::Unreadable;
         }
-        let mut planned = self.records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+        let mut planned = is_plan_recorded(self.records.iter().copied());
         if !planned {
             state.owed = self.proposed();
             planned = !state.owed.is_empty();
@@ -254,7 +254,7 @@ pub fn counted_pieces(events: &[Event]) -> BTreeSet<String> {
 fn proposed_alone(events: &[Event]) -> BTreeSet<String> {
     let (starts, records): (Vec<&Event>, Vec<&Event>) =
         events.iter().partition(|e| e.type_ == TYPE_RUN_STARTED);
-    let planned = records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+    let planned = is_plan_recorded(records.iter().copied());
     let Some(start) = starts.first().filter(|_| !planned) else {
         return BTreeSet::new();
     };

@@ -68,7 +68,7 @@ pub fn plan(
         })
         .collect();
     Ok(Plan {
-        is_recorded: is_plan_recorded(&read.events),
+        is_recorded: is_plan_recorded(read.events.iter()),
         is_being_made: !is_planned(&read.run),
         pieces,
     })

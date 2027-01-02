@@ -1416,6 +1416,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // answer of runNow, each in words or "" (workflowUnread and whyUntold, above).
       workflowUnread: workflowUnread,
       whyUntold: whyUntold,
+      // Whether the run has loaded. Where it could not be read it never does, which currentRun then says why.
+      isLoaded: function () {
+        return STATE.loaded;
+      },
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
       position: function () {
         return { at: STATE.cursor, live: STATE.live };
