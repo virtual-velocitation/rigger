@@ -605,7 +605,8 @@ impl<'a> Server<'a> {
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
     /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
-    /// or empty, every one does, what the owner says a part of the project is for among them, an obligation or a
+    /// or empty, every one does, what the owner says a part of the project is for and what an agent says is owed among them, an
+    /// obligation of the operator's or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -1349,11 +1350,13 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
 
 /// One peer record on ONE line: `<kind> <id> | LIVE | [by <reviewer> | ]<summary>` or
 /// `<kind> <id> | HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, its [`Label`] on the
-/// read's evidence for every kind, a lesson's included, the summary as
+/// read's evidence for every kind, a lesson's included, `LIVE, owed` for an agent's obligation that is open
+/// ([`RankedPeer::owed`]), the summary as
 /// [`one_line`] clips it. The id is the one
 /// `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
     let label = match &p.label {
+        Label::Live if p.owed => "LIVE, owed".to_string(),
         Label::Live => "LIVE".to_string(),
         Label::Historical(reason) => format!("HISTORICAL: {reason}"),
     };

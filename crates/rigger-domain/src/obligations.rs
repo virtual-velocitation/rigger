@@ -3,16 +3,17 @@
 //! module declares the record's shape once ([`Owed`]), the one view of a `DecisionMade` the spec
 //! reads ([`Decision`]), the test that marks an event an obligation ([`is_obligation`]), the
 //! emit guard's obligation step ([`refuse_emit`]), holding the shape check and the writer rule
-//! that only the operator writes the ledger, whose refusals are the domain registry's
+//! that an agent of a run opens an obligation and states again or closes none but its own (spec 250),
+//! whose refusals are the domain registry's
 //! `obligations::refuse_emit` texts, the one fold of what is owed ([`Ledger`], which says what
-//! closed each obligation), what it leaves open ([`open`], answering each [`Obligation`] with its
+//! closed each obligation, whose it is and which agent's record of it its peers read), what it leaves open ([`open`], answering each [`Obligation`] with its
 //! age), the age bound a workflow declares ([`bound`]), the one judgment of an obligation past it
 //! ([`overdue`]), and the one renderer of an open obligation ([`line()`]), whose texts are the domain
 //! registry's `obligations::line` group. It is pure, reads no clock, and compiles in the `core`
 //! lane.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +21,15 @@ use crate::config::Defaults;
 use crate::contextgraph::{object_of, superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, Event, Position};
 use crate::prompt_surface::{
-    debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
-    OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
+    debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_ACCOUNT,
+    OBLIGATION_REFUSED_CLOSED, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
+    OBLIGATION_REFUSED_SPAWN, OBLIGATION_REFUSED_UNSTATED,
 };
 use crate::reply::normalize_ws;
+use crate::run::accounts::is_an_account;
+use crate::run::live::said_run;
+use crate::run::{current_run_id, graph_node_id};
+use crate::spawn::{unit_role_of, META_SPAWN};
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
@@ -80,8 +86,29 @@ struct Entry {
     owed: Owed,
     /// When its id's first record carrying `owed` was recorded.
     since: SystemTime,
+    /// Whose it is: who recorded the newest that states it, `None` for the operator.
+    by: Option<Author>,
+    /// Where the newest record by which an agent states it stands, whatever the operator stated since.
+    agents: Option<Position>,
     /// Each time it was closed, by the record there, or opened again, `None`, in log order.
     turns: Vec<(Position, Option<Closing>)>,
+}
+
+/// An agent as whose an obligation is (spec 250): its run, and the role and piece of its spawn, whichever the
+/// attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Author {
+    run: Option<String>,
+    seat: String,
+}
+
+impl Author {
+    /// The agent of `run` that recorded `event`, `None` for the operator.
+    fn of(event: &Event, run: Option<String>) -> Option<Self> {
+        let spawn = event.meta.get(META_SPAWN).filter(|id| !id.is_empty())?;
+        let seat = unit_role_of(spawn).to_string();
+        Some(Author { run, seat })
+    }
 }
 
 /// The record that closed an obligation: its place on the log and its id.
@@ -120,11 +147,14 @@ impl Ledger {
         let Some(owed) = owed else {
             return;
         };
+        let by = Author::of(event, said_run(event).flatten().map(str::to_string));
+        let agents = by.as_ref().map(|_| at);
         if let Some(entry) = self.of(&id) {
             if !entry.is_open() {
                 entry.turns.push((at, None));
             }
-            (entry.summary, entry.owed) = (decision.summary, owed);
+            (entry.summary, entry.owed, entry.by) = (decision.summary, owed, by);
+            entry.agents = agents.or(entry.agents);
             return;
         }
         self.by_id.insert(id.clone(), self.obligations.len());
@@ -133,6 +163,8 @@ impl Ledger {
             summary: decision.summary,
             owed,
             since: event.recorded_at,
+            by,
+            agents,
             turns: Vec::new(),
         });
     }
@@ -146,6 +178,13 @@ impl Ledger {
     /// recorded at `at` was; `None` where it was open then, and where no obligation has that id.
     pub fn closing(&self, id: &str, at: Position) -> Option<&Closing> {
         self.obligations[*self.by_id.get(id)?].closing(at)
+    }
+
+    /// WHAT THE PEERS READ OF WHAT IS OWED (spec 250): where the newest record by which an agent states it
+    /// stands, for each open obligation an agent stated.
+    pub fn agents_open(&self) -> impl Iterator<Item = Position> + '_ {
+        let open = self.obligations.iter().filter(|entry| entry.is_open());
+        open.filter_map(|entry| entry.agents)
     }
 }
 
@@ -223,7 +262,8 @@ fn decision(event: &Event) -> Option<Decision> {
 
 /// The emit guard's obligation step, which every emit surface runs through `check_emit`: it
 /// refuses a malformed `owed` from any writer ([`refuse_a_malformed_owed`]), then, given `run`,
-/// a record a run's spawn wrote that writes the ledger ([`refuse_a_spawn_writing_the_ledger`]).
+/// a record by which a run's spawn writes more of the ledger than is its own
+/// ([`refuse_a_spawn_writing_the_ledger`]).
 /// `run` is the one read of the run `check_emit` makes for a stamped emit of a record type, the
 /// read the id step after it judges over too; it is `None` for an unstamped emit, the
 /// operator's, which the writer rule passes.
@@ -232,45 +272,65 @@ pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
     run.map_or(Ok(()), |run| refuse_a_spawn_writing_the_ledger(event, run))
 }
 
-/// THE WRITER RULE: only the operator writes the ledger, so a run's spawn's record is refused
-/// ([`OBLIGATION_REFUSED_SPAWN`]) when it is a decision that carries `owed`, when its id is an
-/// open obligation's, whatever its record type, or when a decision's `supersedes` names an open
-/// obligation, the refusal naming the first of those keys it met in that order. The open ids are
-/// those [`open`] returns over `run` at a fixed `now`, so it reads no clock and adds no second
-/// fold. A decision is judged through [`Decision`], the view [`open`] folds with, so a payload
-/// the fold reads as a closer is refused whatever its form; any other record's id, a lesson's, a
-/// finding's or a decision's that does not parse as one, is [`crate::run::graph_node_id`]'s. An
-/// `owed` of `null` is not carried, and an empty `supersedes` names no obligation
+/// THE WRITER RULE (specs 138 and 250): a run's spawn opens an obligation by a decision that carries `owed`
+/// under an id no obligation has had, and states again or closes only one that is open and its own: the newest
+/// record that states it is of the same role of the same piece in the same run ([`Author`]), the emitter's run
+/// being the one whose start `run` holds, since the store stamps `event` only as it appends it. So its record
+/// is refused, in this order:
+///
+/// - an account that carries `owed`, which each hand-back records again ([`OBLIGATION_REFUSED_ACCOUNT`]);
+/// - a decision that carries `owed` under a closed obligation's id, its own included
+///   ([`OBLIGATION_REFUSED_CLOSED`]);
+/// - a record of any type under the id of an open one that is not its own ([`OBLIGATION_REFUSED_SPAWN`]), or of
+///   its own without `owed`, which neither states nor closes it ([`OBLIGATION_REFUSED_UNSTATED`]);
+/// - a decision whose `supersedes` names an open one that is not its own ([`OBLIGATION_REFUSED_SPAWN`]).
+///
+/// What is open and whose it is are the [`Ledger`]'s to say over `run`. A decision is judged through
+/// [`Decision`], the view that folds with, so a payload the fold reads as a closer is refused whatever its
+/// form; any other record's id, a lesson's, a finding's or a decision's that does not parse as one, is
+/// [`graph_node_id`]'s. An `owed` of `null` is not carried, and an empty `supersedes` names no obligation
 /// ([`superseded`]).
 fn refuse_a_spawn_writing_the_ledger(event: &Event, run: &[Event]) -> Result<(), String> {
-    let open_ids: Vec<String> = open(run, UNIX_EPOCH).into_iter().map(|o| o.id).collect();
-    let is_open = |id: &str| open_ids.iter().any(|open| open == id);
-    let (id, field) = match decision(event) {
-        Some(decision) => {
-            let field = if decision.owed.is_some() {
-                "owed"
-            } else if is_open(&decision.id) {
-                "id"
-            } else if superseded(&decision.supersedes).is_some_and(is_open) {
-                "supersedes"
-            } else {
-                return Ok(());
-            };
-            (decision.id, field)
-        }
-        None => match crate::run::graph_node_id(event) {
-            Some(id) if is_open(&id) => (id, "id"),
-            _ => return Ok(()),
+    let mut ledger = Ledger::default();
+    run.iter().for_each(|event| ledger.read(event));
+    let by = Author::of(event, current_run_id(run));
+    let (id, owes, supersedes) = match decision(event) {
+        Some(decision) => (decision.id, decision.owed.is_some(), decision.supersedes),
+        None => match graph_node_id(event) {
+            Some(id) => (id, false, String::new()),
+            None => return Ok(()),
         },
     };
-    Err(fill(
-        OBLIGATION_REFUSED_SPAWN,
-        &[
-            ("type", &event.type_),
+    let refused = |text, field| {
+        let slots = [
+            ("type", &*event.type_),
             ("id", &debug_escaped(&id)),
             ("field", field),
-        ],
-    ))
+        ];
+        Err(fill(text, &slots))
+    };
+    if owes && is_an_account(event) {
+        return refused(OBLIGATION_REFUSED_ACCOUNT, "owed");
+    }
+    match ledger.of(&id) {
+        Some(held) if !held.is_open() && owes => {
+            return refused(OBLIGATION_REFUSED_CLOSED, "owed");
+        }
+        Some(held) if held.is_open() && held.by != by => {
+            return refused(OBLIGATION_REFUSED_SPAWN, "id");
+        }
+        Some(held) if held.is_open() && !owes => {
+            return refused(OBLIGATION_REFUSED_UNSTATED, "id");
+        }
+        _ => {}
+    }
+    let closes = superseded(&supersedes).and_then(|closes| ledger.of(closes));
+    match closes {
+        Some(held) if held.is_open() && held.by != by => {
+            refused(OBLIGATION_REFUSED_SPAWN, "supersedes")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The shape check: it refuses a `DecisionMade` whose `owed` is not an object of three strings
@@ -291,7 +351,7 @@ fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
         None | Some(Value::Null) => return Ok(()),
         Some(owed) => owed.clone(),
     };
-    let id = debug_escaped(&crate::run::graph_node_id(event).unwrap_or_default());
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
     let refused = |why: String| fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
     let owed: Owed = object_of(owed).map_err(refused)?;
     let fields = [

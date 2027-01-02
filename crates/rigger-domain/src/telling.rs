@@ -259,8 +259,9 @@ fn named(records: &[ToldRecord]) -> String {
 }
 
 /// Whether `event` is listed among what peers decided and found: every record but an obligation
-/// ([`is_obligation`], spec 138), which is the operator's ledger, unless it is an ask,
-/// which is listed as the message it is (spec 222), and a question about
+/// ([`is_obligation`], spec 138) that no agent of a run recorded, unless it is an ask,
+/// which is listed as the message it is (spec 222), an agent's being a decision of its like any other (spec
+/// 250); and a question about
 /// a spec, an answer to one or a claim on one ([`concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question, unless the answer is a word of the owner's passed on, which is listed as his word is (spec
@@ -270,7 +271,7 @@ fn named(records: &[ToldRecord]) -> String {
 /// ([`is_a_landing`], both spec 218), which rule nothing. The one rule the peer reads, `rigger prime` and what an agent at work is told of other
 /// pieces' decisions ([`due`]) leave a record out by.
 pub fn is_listed(event: &Event) -> bool {
-    (!is_obligation(event) || message(event).is_some())
+    (!is_obligation(event) || stamp(event).is_some() || message(event).is_some())
         && (!concerns_a_question(event) || message(event).is_some_and(|m| m.is_the_owners()))
         && !is_a_telling(event)
         && !is_a_listening(event)
