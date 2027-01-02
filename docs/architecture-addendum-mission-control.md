@@ -333,8 +333,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                what came of it: its closing account and who
                                                checked it, each piece's account, each piece that
                                                landed, each attempt a review rejected with one
-                                               sentence of why and
-                                               each decision with what replaced it, each of these
+                                               sentence of why and each decision of its planner
+                                               and its operator with what replaced it, each of these
                                                parts but the closing account with how many of its
                                                own records could not be read
    GET /api/state                       --->  the dashboard's snapshot of the run, which holds the
