@@ -729,11 +729,12 @@ view("brief", function (page) {
     );
   }
 
+  // A decision, whole, with whether the planner or the operator made it.
   function decisionLine(taken) {
     return lineOf(
       "li",
       "decision",
-      [page.fact(taken.id), " (", said(page.byText(taken.by)), "): ", said(taken.words)].concat(
+      [page.fact(taken.id), " (", said(taken.by), "): ", said(taken.words)].concat(
         taken.replaced_by ? [" Replaced by ", page.fact(taken.replaced_by), "."] : []
       )
     );

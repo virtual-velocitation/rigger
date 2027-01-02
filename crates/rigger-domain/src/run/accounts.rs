@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{
-    first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, step_adjudicator,
-    ReviewStep, Stage, TIER_FULL,
+    first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer,
+    step_adjudicator, ReviewStep, Stage, TIER_FULL,
 };
 use crate::contextgraph::object_of;
 use crate::eventstore::{Event, META_REPLAY_KEY};
@@ -44,6 +44,7 @@ use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
     attempt_of, is_builder, latest_results_lenient, recorded_lenient, retry_of, spawn_id,
     spawn_role, turn_of, unit_of, META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    ROLE_REPLAN,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
@@ -546,6 +547,22 @@ fn refuse_closer(event: &Event, run: &str) -> String {
 /// a reviewer or the session that resolves a conflict its landing met.
 pub fn is_writer(id: &str) -> bool {
     spawn_role(id) == ROLE_IMPLEMENTER && is_builder(id)
+}
+
+/// Whether the spawn `id` plans its run, at any attempt or in a re-plan, and so is no critic of the plan:
+/// it writes ([`is_writer`]) or re-plans ([`ROLE_REPLAN`]) in a stage of the run's workflow `stages` that
+/// makes the plan ([`is_producer`]), or, where that is not on record, in one of the units `planning` the
+/// run plans in ([`RunState::planning`]).
+pub fn is_the_planners(
+    id: &str,
+    stages: Option<&BTreeMap<String, Stage>>,
+    planning: &BTreeSet<String>,
+) -> bool {
+    let plans = |unit: &str| match stages {
+        Some(stages) => stages.get(unit).is_some_and(is_producer),
+        None => planning.contains(unit),
+    };
+    (is_writer(id) || spawn_role(id) == ROLE_REPLAN) && unit_of(id).is_some_and(plans)
 }
 
 /// Whether the writer of `st`, a stage of the workflow `stages`, owes its run's closing account: it is

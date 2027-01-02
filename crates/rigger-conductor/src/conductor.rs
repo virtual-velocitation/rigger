@@ -70,7 +70,7 @@ use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
     speculation_group_id, ReviewKind, CONFLICT_RESOLVE_BOUND, REVIEWER_RESPAWN_BOUND,
-    ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_SDET_AUTHOR,
+    ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_REPLAN, ROLE_SDET_AUTHOR,
 };
 #[cfg(test)]
 use crate::spawn_files;
@@ -1459,13 +1459,6 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     let (_, latest) = by_attempt.iter().next_back()?;
     Some(latest.values().all(|&pass| pass))
 }
-
-/// The deterministic-id role token for a plan-critique planner RE-SPAWN (Unit 1, spec
-/// 10). Distinct from [`ROLE_IMPLEMENTER`] (which the plan stage's first-wave spawn
-/// uses), so a re-plan spawn id (`plan/replan#<critique-attempt>`) never collides with
-/// the planner's original `plan/implementer#0` and a replay driver parks/replays each
-/// re-plan independently.
-const ROLE_REPLAN: &str = "replan";
 
 /// The result of running a stage's gates: whether they all passed, and the compact
 /// evidence of any that failed (carried into the next attempt's prompt, item 3 /

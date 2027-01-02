@@ -16,7 +16,7 @@ use rigger_domain::retention;
 use rigger_domain::test_cases;
 use rigger_domain::{blocker, contextgraph, cycle, eventstore, ledger, progress, questions, run};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{messages, metrics, obligations, reply, telling};
+use rigger_domain::{config, messages, metrics, obligations, reply, telling};
 mod spawn {
     /// The minimal request the tests build, defined once with the shared fixtures.
     #[cfg(test)]

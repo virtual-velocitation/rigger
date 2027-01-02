@@ -776,7 +776,9 @@ no run is recorded or why the run could not be read. In order it holds:
   words, and how many findings more there were. What rigger refused itself, such as a record or a plan's
   commit, and what failed for any other cause stand in the run's story, and a landed piece's count of
   rejects is of these lines;
-- Decisions taken: each decision of the run with who recorded it, its words whole and what replaced it;
+- Decisions taken: each decision of the planner, in a re-plan too, and of the operator, in the order
+  recorded, with which of the two made it, its words whole and what replaced it. Those of the plan's critics,
+  of a piece's builder, test author and reviewers and of rigger itself stand in the run's feed;
 - What happens next: what the console's rail lists under Next, drawn by the same function, with the run's
   state ahead of it where one holds: done, held and by whom, stopped on a defect of its spec, or, of a run
   not known to be done, that it is no clone's current one, so nothing moves it;

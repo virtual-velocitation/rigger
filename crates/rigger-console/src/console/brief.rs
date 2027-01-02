@@ -2,10 +2,11 @@
 //! no clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
 //! stands here as it does there. What came of it is told from records no archive takes from the log, but
 //! for two things its plan says: whether it ended, where it told no closing account, and, where its
-//! workflow is not on record either, which of its units plan and are no piece.
+//! workflow is not on record either, which of its units plan, and so are no piece and take the planner's
+//! decisions.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -14,6 +15,7 @@ use serde_json::{Map, Value};
 use super::next::{self, Next, Place, State, Tally};
 use super::theater::{DeclaredStage, Piece};
 use super::{unix_seconds, RunRead};
+use crate::config::Stage;
 use crate::contextgraph::{Superseders, TYPE_DECISION_MADE};
 use crate::eventstore::Event;
 use crate::ledger::{
@@ -27,9 +29,10 @@ use crate::progress;
 use crate::questions;
 use crate::reply::first_sentence;
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
+use crate::run::stamp::riggers_own;
 use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
-    self, has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult,
+    self, has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult, META_SPAWN,
     TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use crate::telling;
@@ -72,7 +75,7 @@ pub struct Brief {
     pub landed: Part<Landed>,
     /// Every attempt of a unit that a review rejected, a stage's own among them, in log order.
     pub rejected: Part<Rejected>,
-    /// Its decisions, in log order.
+    /// The decisions of its planner and its operator, in log order.
     pub decisions: Part<Taken>,
 }
 
@@ -153,17 +156,24 @@ pub struct Rejected {
     pub more: usize,
 }
 
-/// A decision taken in a run.
+/// A decision the planner or the operator of a run took.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Taken {
     pub id: String,
-    /// Who recorded it ([`questions::recorder_of`]), none where nothing says.
-    pub by: Option<String>,
+    pub by: Maker,
     /// Its summary, whole.
     pub words: String,
     /// The first record of the run made after it that replaces it ([`Superseders`]), which is none of these
     /// decisions where it is an obligation.
     pub replaced_by: Option<String>,
+}
+
+/// Which of the two whose decisions a brief lists made one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Maker {
+    Planner,
+    Operator,
 }
 
 /// The brief of the run whose records are `run`, every one of them in log order from its first start, in
@@ -207,7 +217,7 @@ pub fn brief(
         read.run.landed(&landed.unit) && units_at(Place::Piece).any(is_it)
     });
     let unread_of = |type_: &str| left_out.iter().filter(|e| e.type_ == type_).count();
-    let decisions = decisions(run);
+    let decisions = decisions(run, &read.run.planning);
     let accounts = accounts.map(|entries| Part {
         entries,
         unread: decisions.unread,
@@ -365,10 +375,12 @@ fn reasons(unit: &Unit, contradiction: Option<&String>) -> (String, usize) {
     (first_sentence(&words.join("\n")), 0)
 }
 
-/// The decisions of the run whose records are `run`: every `DecisionMade` listed among what was decided
-/// ([`telling::is_listed`]) but a message. What replaced one is looked for among every `DecisionMade`, as
-/// `rigger peers` looks for it, since what is not listed replaces it all the same.
-fn decisions(run: &[Event]) -> Part<Taken> {
+/// The decisions the planner and the operator took ([`maker_of`]) in the run whose records are `run` and
+/// whose plan says it plans in the units `planning`: each `DecisionMade` of theirs listed among what was
+/// decided ([`telling::is_listed`]) but a message. What replaced one is looked for among every
+/// `DecisionMade`, as `rigger peers` looks for it, since what is not listed replaces it all the same.
+fn decisions(run: &[Event], planning: &BTreeSet<String>) -> Part<Taken> {
+    let stages = accounts::stages_of(run);
     let made = run.iter().filter(|event| event.type_ == TYPE_DECISION_MADE);
     let read = made.clone();
     let read: Vec<(&Event, Decision)> = read.filter_map(|e| Some((e, e.decode()?))).collect();
@@ -379,19 +391,36 @@ fn decisions(run: &[Event]) -> Part<Taken> {
     let unread = made.count() - read.len();
     let taken = (read.into_iter())
         .filter(|(event, _)| telling::is_listed(event) && messages::message(event).is_none());
-    let entries = taken.map(|(event, Decision { id, summary, .. })| {
+    let entries = taken.filter_map(|(event, Decision { id, summary, .. })| {
+        let by = maker_of(event, stages.as_ref(), planning)?;
         let replaced_by = superseders.after(&id, event.position).next();
-        Taken {
+        Some(Taken {
             replaced_by: replaced_by.map(|(_, by)| by.to_string()),
-            by: questions::recorder_of(event),
+            by,
             words: summary,
             id,
-        }
+        })
     });
     Part {
         entries: entries.collect(),
         unread,
     }
+}
+
+/// Which of the two made the decision `event`, by its stamps and never by the name its body gives: the
+/// planner where its spawn plans ([`accounts::is_the_planners`]), the operator where no agent is stamped on
+/// it and it is not rigger's own, and `None` where anyone else did.
+fn maker_of(
+    event: &Event,
+    stages: Option<&BTreeMap<String, Stage>>,
+    planning: &BTreeSet<String>,
+) -> Option<Maker> {
+    let plans = |spawn: &String| accounts::is_the_planners(spawn, stages, planning);
+    if event.meta.get(META_SPAWN).is_some_and(plans) {
+        return Some(Maker::Planner);
+    }
+    let is_the_operators = questions::stamped_by(event).is_none() && riggers_own(event).is_none();
+    is_the_operators.then_some(Maker::Operator)
 }
 
 /// The records of `run` a fold of it can read, under the first of its starts that decodes, and those that
