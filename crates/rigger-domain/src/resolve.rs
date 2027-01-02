@@ -2083,7 +2083,7 @@ pub(crate) mod tests {
 
     /// The rows a store settles from `view` alone, settling it whole: its test files and its
     /// proof calls.
-    pub(crate) fn settled_rows(view: &FactsView) -> (Vec<String>, Vec<ProofCall>) {
+    pub(crate) fn settled_rows(view: &dyn CodeView) -> (Vec<String>, Vec<ProofCall>) {
         let whole = Resolver::new(view);
         let test_files = whole.test_files().into_iter().map(str::to_string).collect();
         (test_files, whole.proof_calls().to_vec())

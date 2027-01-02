@@ -129,6 +129,7 @@ mod tests {
     use crate::composed::{Composed, Honesty, Indexed};
     use crate::contextgraph::{ContextGraph, REL_IN_COMMUNITY};
     use crate::resolve::Resolver;
+    use crate::test_support::Grouped;
 
     fn def(local: &str, test: bool) -> Def {
         Def {
@@ -170,7 +171,7 @@ mod tests {
     /// - t2 proves a (three calls, one definition), c, d: community 1 holds two of three;
     /// - t3 proves a and c: a tie, which goes to the earlier community 0;
     /// - t4 proves nothing and t5 proves only ungrouped `f`: both attach to none.
-    fn view() -> FactsView {
+    fn view() -> Grouped {
         let product = FileFacts {
             path: "src/p.rs".into(),
             lang: "rust".into(),
@@ -211,17 +212,20 @@ mod tests {
             fingerprint: 0,
             seq: 1,
         };
-        FactsView::new(stamp, vec![product, tests]).with_groupings(Groupings {
-            communities: vec![
-                cluster("community/1/0", &["src/p.rs::a", "src/p.rs::b"]),
-                cluster("community/1/1", &["src/p.rs::c", "src/p.rs::d"]),
-                cluster("community/1/2", &["src/p.rs::e"]),
-            ],
-            concepts: Vec::new(),
-        })
+        Grouped {
+            facts: FactsView::new(stamp, vec![product, tests]),
+            groupings: Groupings {
+                communities: vec![
+                    cluster("community/1/0", &["src/p.rs::a", "src/p.rs::b"]),
+                    cluster("community/1/1", &["src/p.rs::c", "src/p.rs::d"]),
+                    cluster("community/1/2", &["src/p.rs::e"]),
+                ],
+                concepts: Vec::new(),
+            },
+        }
     }
 
-    fn read(view: &FactsView, tests: Tests) -> Graph {
+    fn read(view: &Grouped, tests: Tests) -> Graph {
         let records = Indexed::default();
         let honesty = Honesty {
             worktree: "W".into(),
@@ -407,7 +411,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Counting {
-            inner: FactsView,
+            inner: Grouped,
             reads: AtomicUsize,
         }
         impl CodeView for Counting {
