@@ -2,8 +2,8 @@ use super::{
     clone_stamp, community, conductor, config_store, configured_grounder, contextgraph,
     critique_store, dash, graph_rebuild_owed_note, handed_stamp, joined_with_archive, ledger,
     matters_of, mcpserver, on_record, open_graph_for_write, open_sqlite_store, over_the_run_store,
-    read_owed, read_run_progress, registry_entry, relaunch, resolve_run_base, resolve_store,
-    run_branch_at, runscope, scratch_defaults, spawn, store_selection, store_selection_at,
+    progress, read_owed, read_run_progress, registry_entry, relaunch, resolve_run_base,
+    resolve_store, run_branch_at, runscope, scratch_defaults, store_selection, store_selection_at,
     store_to_read_in, talk, tree_source, with_project_store, Bell, ContextGraph, Event, EventStore,
     HandOver, KeptStore, Landings, Namespaced, OpenGraph, Path, PathBuf, Position, Projector,
     ReadGraph, Res, Sidecar, Site, SiteOpens, SocketAddr, Stamp, Store, StoreLocation,
@@ -457,7 +457,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     };
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
-                    let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
+                    let liveness = dash_read_liveness(&events, &progress, &scratch_root, &run_id);
                     let questions = dash_questions(read, loc.repo_root());
                     Ok((events, progress, liveness, questions, Some(loc.repo_root())))
                 }
@@ -1338,9 +1338,10 @@ fn dash_attach_calls(
 }
 
 /// This run's progress from the SEPARATE progress store (spec 14), for the dash's live
-/// per-agent view. Absent/empty is fine (the store is created lazily by the first
-/// `rigger progress`), and only the current run's reports (its own stream) are read.
-fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Event> {
+/// per-agent view and the launch records `rigger watch` reads. Absent/empty is fine (the store
+/// is created lazily by the first `rigger progress`), and only the current run's reports (its
+/// own stream) are read.
+pub(super) fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Event> {
     if !Path::new(progress_db).exists() {
         return Vec::new();
     }
@@ -1350,24 +1351,26 @@ fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Ev
     read_run_progress(&backend, identity, run_id)
 }
 
-/// The liveness-marker age (whole seconds since last touch) for each in-flight spawn in
-/// `events` (the current run's slice), read HERE in Rust so the dash PRESENTS it (spec 14) -
+/// The liveness-marker age (whole seconds since last touch) for each open request in
+/// `events` (the current run's slice) and `progress`, that run's progress
+/// ([`progress::open_requests`]), read HERE in Rust so the dash PRESENTS it (spec 14) -
 /// a stat of each marker's modification time, done by rigger rather than a spawned agent. Each
 /// marker is read under the root its request recorded, `scratch_root` only for one that recorded
 /// none (spec 101); a spawn found under neither has no age.
 fn dash_read_liveness(
     events: &[Event],
+    progress: &[Event],
     scratch_root: &str,
     run_id: &str,
 ) -> std::collections::HashMap<String, u64> {
-    let Ok(step) = spawn::step_result(events) else {
+    let Ok(open) = progress::open_requests(events, progress) else {
         return std::collections::HashMap::new();
     };
     rigger::liveness::marker_ages(
         events,
         scratch_root,
         run_id,
-        &step.wave,
+        &open,
         std::time::SystemTime::now(),
         &[],
     )

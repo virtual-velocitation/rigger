@@ -1141,6 +1141,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onSelected: on("selected"),
       // The page could not read the run as it opened, which currentRun then says why.
       onUnread: on("unread"),
+      // An agent of the clone's current run was launched, or a launch of one closed.
+      onLaunched: on("launched"),
       // The run's matters were sent (readyToMerge, above).
       onMatters: on("matters"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
@@ -1254,6 +1256,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // reader's own zone and format.
       whenText: whenText,
       timeText: timeText,
+      // A count of tokens in short (tokensText, below).
+      tokensText: tokensText,
     };
   }
 
@@ -1528,6 +1532,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // A time of the record, `at`, which it gives in words, for the reader.
   function timeText(at) {
     return whenText(Date.parse(at) / 1000);
+  }
+
+  // `count` tokens in whole thousands, rounded down so that "at least" stays true of it, and whole under one.
+  function tokensText(count) {
+    return count < 1000 ? String(count) : Math.floor(count / 1000) + "k";
   }
 
   // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in
@@ -1841,7 +1850,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         var events = snapshot.events || [];
         keepRun(snapshot.run_id || "");
         keepNeeds(
-          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
+          callOp("fold_reset", {
+            events: events,
+            asked_before: snapshot.asked_before || [],
+            launches: snapshot.launches || [],
+          })
         );
         STATE.head = snapshot.head || 0;
         STATE.positions = events
@@ -1872,6 +1885,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       if (STATE.live) {
         goTo(STATE.head, true);
       } else {
+        // A record that comes makes the newest one before it an earlier moment, at which only the
+        // launches made by then count.
+        sayNext();
         renderTrack();
       }
       if (wire.type === "RunStarted") {
@@ -1882,6 +1898,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       }
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
+    });
+    // A launch makes no record of the run, so it moves no slider. Each stream sends them from the first
+    // one, and the core says which it did not hold.
+    source.addEventListener("launch", function (evt) {
+      if (!callOp("launch_push", JSON.parse(evt.data)).is_new) return;
+      sayNext();
+      tell("launched");
     });
     source.addEventListener("matters", function (evt) {
       keepMatters(evt.data);

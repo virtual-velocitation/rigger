@@ -19,7 +19,12 @@
 //! needs-you lines, rather than composing its own copy of any of these six facts - the "CLI's
 //! use of the core" half of this criterion.
 
-/// A run's brief (spec 323): where it stands and what came of it, told from its records alone. Gated as
+/// The agents of a run (spec 324): the state each one's request is in, and one agent's page. Gated as
+/// [`brief`] is, whose rule says which of an agent's records are decisions.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod agents;
+/// A run's brief (spec 323): where it stands and what came of it, told from its records and its launch
+/// records alone. Gated as
 /// the domain's `telling` is, whose rule says which decisions are listed.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod brief;

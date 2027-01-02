@@ -1089,6 +1089,23 @@ impl SpawnEventBody for SpawnResult {
     const EVENT_TYPE: &'static str = TYPE_SPAWN_RESULT;
 }
 
+/// The [`SpawnResult::meta`] key the headless host records a session's token counts under.
+pub const META_USAGE: &str = "usage";
+
+/// The [`SpawnResult::meta`] key the headless host records how many turns a session took under.
+pub const META_TURNS: &str = "turns";
+
+/// The four counts [`META_USAGE`] holds.
+pub const USAGE_COUNTS: [&str; 4] = ["input", "output", "cache_creation", "cache_read"];
+
+/// A spawn's token figure (spec 324): the sum of the four counts its result's usage holds, one left
+/// out or not a number read as zero; none where the result holds no usage.
+pub fn tokens_of(result: &SpawnResult) -> Option<u64> {
+    let usage = result.meta.get(META_USAGE)?.as_object()?;
+    let count = |key: &&str| usage.get(*key).and_then(Value::as_u64).unwrap_or(0);
+    Some(USAGE_COUNTS.iter().map(count).fold(0, u64::saturating_add))
+}
+
 /// The environment variable that names the run's base: the run branch's tip when the run
 /// started ([`crate::run::current_run_base_tip`]). The conductor's one build environment sets
 /// it, so every gate and every spawn of a run that recorded a base carries it.
@@ -1116,8 +1133,9 @@ pub const AGENT_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// agents only: the agent CLI ignores it, so the operator's own sessions keep their login.
 pub const RIGGER_AGENT_TOKEN_VAR: &str = "RIGGER_CLAUDE_CODE_OAUTH_TOKEN";
 
-/// One entry of the pending frontier: the identity of a parked spawn that still awaits its
-/// result - which spawn, of which unit, at which stage. The dash, `rigger status`, `rigger watch`
+/// One entry of the pending frontier, or of the open requests
+/// ([`crate::progress::open_requests`]): the identity of a parked spawn that still awaits its
+/// result, or that was launched again - which spawn, of which unit, at which stage. The dash, `rigger status`, `rigger watch`
 /// and the activity view read it; the prompt, persona and placement stay on the recorded
 /// [`SpawnRequest`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1984,6 +2002,33 @@ mod tests {
         // The failure survives the event round-trip so a step replays it AS a failure.
         let ev = res.to_event().unwrap();
         assert_eq!(SpawnResult::from_event(&ev).unwrap(), res);
+    }
+
+    /// A SPAWN'S TOKENS (spec 324): the sum of the four counts its result's `usage` holds, a count
+    /// left out or not a number read as zero; nothing where the result holds no `usage`.
+    #[test]
+    fn tokens_of_sums_the_four_counts_of_a_results_usage() {
+        use serde_json::json;
+        let of =
+            |meta: Value| tokens_of(&SpawnResult::ok("u/implementer#0", "done").with_meta(meta));
+        let usage = |usage: Value| json!({ META_USAGE: usage, "turns": 7 });
+        let all = json!({"input": 1, "output": 20, "cache_creation": 300, "cache_read": 4000});
+        let zeros = json!({"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0});
+        let partial = json!({"input": 5, "output": "9", "cache_read": -1, "other": 100});
+        let past_the_top = json!({"input": u64::MAX, "output": 1});
+        // (the result's meta, its figure)
+        for (meta, figure) in [
+            (usage(all), Some(4321)),
+            (usage(zeros), Some(0)),
+            (usage(json!({})), Some(0)),
+            (usage(partial), Some(5)),
+            (usage(past_the_top), Some(u64::MAX)),
+            (usage(Value::Null), None),
+            (json!({"turns": 7}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(of(meta.clone()), figure, "{meta}");
+        }
     }
 
     #[test]

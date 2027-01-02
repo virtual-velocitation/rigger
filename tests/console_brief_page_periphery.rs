@@ -5,7 +5,8 @@
 //! run with nothing to show in them; what its last block says of each state; what is said where a part or
 //! the whole cannot be read, or the archive may hold more; how the clone's current run is handed over,
 //! from the matter the stream sends or the lines the dash answers of its state; and when the page asks for it. And the page is
-//! opened on a dash the built binary serves, over the core that dash serves.
+//! opened on a dash the built binary serves, over the core that dash serves, and handed the brief that dash
+//! answers of a run the built `rigger` drove, for the tokens its sessions reported (spec 324).
 //!
 //! NOT OWNED HERE: what the brief's route answers of a run (`console_brief_periphery`), the words of each
 //! entry of what is next, which the console's rail draws too (`console_next_periphery`), and what a saved
@@ -13,14 +14,17 @@
 
 use crate::console_brief_periphery::{
     account, answered, began, began_for, closing, deciding, done, escalated, held, landed,
-    landed_at, our_start, plan, planned, replaced, sent_back, start, swept, verdict,
+    landed_at, our_start, plan, planned, replaced, sent_back, start, swept, token_runs, verdict,
     whole_brief_of, worked, Records, BRIEF, FROM, LIST_WORDS, OURS, RUN, SHORT,
 };
 use crate::console_page::{
     dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
 };
 
-use crate::common::cli::{ready_to_merge, seed_on_the_run, status_offers, temp_store_project};
+use crate::common::cli::{
+    judge_reports, judged_project, read_run_events, ready_to_merge, rigger_file, run_on_arms,
+    run_rigger_ok, seed_on_the_run, started_run, status_offers, temp_store_project,
+};
 use crate::common::fixtures::{ev, ev_value, requested_spawn};
 use crate::common::served::http_probe;
 use rigger::contextgraph::TYPE_DECISION_MADE;
@@ -28,8 +32,9 @@ use rigger::ledger::{
     short_run_id, HandOver, ReleaseReady, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
 };
 use rigger::matters::{About, Kind, Matter, MERGED_IN_ALTERED_FORM};
+use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
-use rigger::run::RunStarted;
+use rigger::run::{RunStarted, META_RUN_ID};
 use serde_json::{json, Value};
 
 /// The address of [`RUN`], opened.
@@ -98,7 +103,8 @@ fn an_opened_run_shows_its_brief_above_its_account() {
             await answer(true, {marked});
             draws([
               ["headline", ["headline", "9-views", at(73)]],
-              ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["landed", "3", "3"]],
+              ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["tokens-unrecorded"],
+                ["landed", "3", "3"]],
               ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "integrated", "3"], ["piece", "c", "integrated", "3"],
                 ["at-work", "0"]],
               ["closing", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."]],
@@ -196,11 +202,117 @@ fn each_figure_of_the_brief_is_told_apart_from_the_others() {
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().slice(1, 3), [
-          ["figures", ["run", "{SHORT}"], ["elapsed", "47 seconds"], ["spawns", "3"], ["landed", "1", "3"]],
+          ["figures", ["run", "{SHORT}"], ["elapsed", "47 seconds"], ["spawns", "3"], ["tokens-unrecorded"], ["landed", "1", "3"]],
           ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "building (attempt 1)", "1"], ["piece", "c", "not started"],
             ["at-work", "1"]]], "the figures");"#
     ));
     drive_page(&opened(), "UTC", true, &drive, "each figure is told apart");
+}
+
+/// THE LINE OF FIGURES SAYS WHAT THE AGENTS SPENT IN TOKENS (spec 324): given a run whose agents' results
+/// report their usage, some of them, each of them or none, WHEN its brief is drawn, THEN the line says the
+/// sum, that it is at least that and from how many of the agents that ended where some gave no figure, and
+/// that none was recorded where none did.
+#[test]
+fn the_line_of_figures_says_what_the_agents_spent_in_tokens() {
+    let rows = [
+        json!(["tokens-at-least", "1k", "3", "4"]),
+        json!(["tokens", "1k"]),
+        json!(["tokens-unrecorded"]),
+        json!(["tokens", "0"]),
+    ];
+    for ((case, records, _), row) in token_runs().into_iter().zip(rows) {
+        let brief = whole_brief_of(records, "", Archive::Read);
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn()[1][4], {row}, "the tokens");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, case);
+    }
+}
+
+/// A COUNT OF TOKENS IN SHORT: whole thousands, never more than were counted, and the count itself under one.
+#[test]
+fn the_line_of_figures_gives_the_tokens_in_thousands() {
+    let (_, records, _) = token_runs().into_iter().next().expect("a run");
+    let mut brief = whole_brief_of(records, "", Archive::Read);
+    for (sum, short) in [
+        (999, "999"),
+        (1_000, "1k"),
+        (1_999, "1k"),
+        (104_459_877, "104459k"),
+    ] {
+        brief["tokens"] = json!({"sum": sum, "reported": 1, "results": 1});
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn()[1][4], ["tokens", "{short}"], "the tokens");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, short);
+    }
+}
+
+/// THE TOKENS OF A RUN RIGGER DROVE (spec 324): given a run of the built `rigger` in which one session ends
+/// with no result of its own, the next names no count, which the host records as zeros, and the judge's
+/// reports each of its four counts as Claude Code names them, WHEN its Briefing draws the brief the built
+/// dash answers, THEN the line of figures says the sum is at least those four, from how many of the agents
+/// that ended; and it says the same once a later run of its clone started and `rigger reset --runs` moved
+/// the run's mechanics to the archive, and with that archive gone, since no result of an agent goes there.
+#[test]
+fn the_line_of_figures_says_the_tokens_of_a_run_rigger_drove() {
+    let dir = judged_project();
+    let root = dir.path();
+    let judged = judge_reports();
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    [ "$RIGGER_SPAWN" = a/implementer#0 ] && exit 1
+    echo work > work.txt ;;
+  *"Rule on it."*)
+{judged}"#
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the run ends well; stderr:\n{err}\nstdout:\n{out}");
+    let start = read_run_events(root).swap_remove(0);
+    let id = start.decode::<RunStarted>().unwrap().run;
+
+    let state = tempfile::tempdir().unwrap();
+    let brief = || {
+        let (_dash, served) = dash_over(root, state.path());
+        json_at(&served, &format!("{BRIEF}?id={id}"))
+    };
+    let draws = |brief: &Value, case: &str| {
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            const figures = drawn().find(function(block){{ return block[0] === "figures"; }}).slice(1);
+            same(figures.filter(function(row){{ return row[0].startsWith("tokens"); }}),
+              [["tokens-at-least", "4k", "2", "3"]], "the tokens");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, case);
+    };
+    let driven = brief();
+    draws(&driven, "the clone's current run");
+
+    // A later run of the same clone, whose newest run a reset keeps.
+    let mut later = started_run("later", "");
+    later.meta = start.meta;
+    (later.meta).insert(META_RUN_ID.to_string(), "later".to_string());
+    seed_on_the_run(root, later);
+    run_rigger_ok(root, &["reset", "--runs"]);
+    let archive = rigger_file(root, EPISODE_ARCHIVE);
+    for stands in ["read", "absent"] {
+        let brief = brief();
+        let case = format!("an earlier run, its archive {stands}");
+        assert_eq!(
+            brief["archive"],
+            json!({"state": stands}),
+            "premise: {case}"
+        );
+        assert_eq!(brief["tokens"], driven["tokens"], "{case}");
+        draws(&brief, &case);
+        if stands == "read" {
+            std::fs::remove_file(&archive).unwrap();
+        }
+    }
 }
 
 /// What the page draws of `brief`, but for its headline, its figures and its footer, is `blocks`, of the
@@ -477,7 +589,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().slice(0, 3), [["headline", ["headline", at(40)]],
-          ["figures", ["run", "{SHORT}"], ["elapsed", "40 seconds"], ["spawns", "0"]],
+          ["figures", ["run", "{SHORT}"], ["elapsed", "40 seconds"], ["spawns", "0"], ["tokens-unrecorded"]],
           ["summary", ["no-workflow"], ["plan-not-recorded"], ["piece", "a", "integrated", "1"], ["at-work", "0"]]], "what it lacks");"#
     ));
     let claim = "a run of no spec, no plan and no workflow says so";
@@ -487,7 +599,8 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
 /// WHERE THE ARCHIVE MAY HOLD MORE: given an earlier run whose archive is gone or cannot be read, its
 /// requests and its plan moved there, WHEN its brief is drawn, THEN it says what stands of the archive and
 /// tells no place of a piece, no count of agents asked for or of pieces landed of planned, and no time it
-/// took; what landed, what was rejected and what was decided, which no archive takes, stand. With the
+/// took; the tokens its agents' results report (spec 324), what landed, what was rejected and what was
+/// decided, which no archive takes, stand. With the
 /// archive read, or for its clone's latest run, all of it is told.
 #[test]
 fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
@@ -511,7 +624,8 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
     for (brief, said) in asked {
         let drive = over_a_brief(&format!(
             r#"await settle(); await answer(true, {brief});
-            same(drawn().slice(0, 4), [["headline", ["headline", "9-views", at(73)]], ["archive"], ["figures", ["run", "{SHORT}"]],
+            same(drawn().slice(0, 4), [["headline", ["headline", "9-views", at(73)]], ["archive"],
+              ["figures", ["run", "{SHORT}"], ["tokens-unrecorded"]],
               ["summary", ["at-work", "0"]]], "no figure");
             same(el("runBrief").kids[1].textContent.includes({said}), true, "what stands of the archive");
             same(drawn().map(function(block){{ return [block[0], block.length]; }}).slice(4),
@@ -528,7 +642,7 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
     for brief in whole {
         let drive = over_a_brief(&format!(
             r#"await settle(); await answer(true, {brief});
-            same(drawn().slice(1, 3).map(function(block){{ return [block[0], block.length]; }}), [["figures", 5], ["summary", 5]], "all of it");"#
+            same(drawn().slice(1, 3).map(function(block){{ return [block[0], block.length]; }}), [["figures", 6], ["summary", 5]], "all of it");"#
         ));
         drive_page(&opened(), "UTC", true, &drive, "all of it is told");
     }

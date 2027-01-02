@@ -1,6 +1,6 @@
 //! Periphery tests for spec 323, a run's brief. The dash's route is asked for the brief of a run found
 //! by its id on a log of hand-built records, as the dash finds one on the project's, for where that run
-//! stands: its name, its figures and its state, each piece's state, the requests at work, what is next,
+//! stands: its name, its figures, the tokens its agents' results report (spec 324) and its state, each piece's state, the requests at work, what is next,
 //! that it is no clone's current run, and what stands of the archive; and for what came of it: its closing
 //! account and each piece's, what landed, each attempt a review rejected and why, and the decisions its
 //! planner and its operator took.
@@ -15,14 +15,15 @@ use crate::common;
 
 use common::fixtures::{
     a_harm, a_question, answering, claiming, closing_account, dated, decision, ended_unmerged, ev,
-    ev_value, obligation, of_run, of_unit, piece_account, raising, requested_spawn, stamped,
-    unit_status, waiting_on, HandBuiltLog,
+    ev_value, launched_again, obligation, of_run, of_unit, piece_account, raising, reported_result,
+    requested_spawn, stamped, stopped_for_silence, unit_status, waiting_on, HandBuiltLog,
 };
-use common::served::{get_raw_reading_run, split_response};
+use common::served::{get_raw_reading_run_beside, split_response};
 use rigger::blocker::{Blocker, Kind};
 use rigger::conductor::{META_COMPENSATED, META_CONTRADICTION, REVIEW_ONLY_NO_ARTIFACT, STREAM};
 use rigger::config::Stage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::dash::{DashInputs, Questions};
 use rigger::eventstore::Event;
 use rigger::ledger::{
     TYPE_DAG_RECORDED, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
@@ -201,13 +202,27 @@ pub fn replaced(records: Records) -> Records {
     [records, vec![(100, later)]].concat()
 }
 
-/// What the dash answers the brief's route about [`RUN`], `read` being its read of that run: the status
-/// line and the body.
-fn route_over(read: Result<Option<OpenedRun>, String>) -> (String, String) {
-    let raw = get_raw_reading_run(&format!("{BRIEF}?id={RUN}"), move |id| {
+/// The current run of the clone a dash is started in, as the dash reads it: its start and its progress,
+/// or why it cannot be read.
+type Current = Result<(Event, Vec<Event>), String>;
+
+/// What the dash answers the brief's route about [`RUN`], `read` being its read of that run and `current`
+/// that of its own clone's current run: the status line and the body. Only for a run that is its clone's
+/// latest may the second be read.
+fn route_over(read: Result<Option<OpenedRun>, String>, current: Current) -> (String, String) {
+    let is_latest = matches!(&read, Ok(Some(run)) if run.latest);
+    let inputs = move |instance: Option<&str>| -> Result<DashInputs, String> {
+        assert!(is_latest, "no earlier run is the clone's current one");
+        assert_eq!(instance, None, "the dash's own project");
+        let (start, progress) = current.clone()?;
+        let ages = Default::default();
+        Ok((vec![start], progress, ages, Questions::none(), None))
+    };
+    let read = move |id: &str| {
         assert_eq!(id, RUN);
         read.clone()
-    });
+    };
+    let raw = get_raw_reading_run_beside(&format!("{BRIEF}?id={RUN}"), read, inputs);
     let (headers, body) = split_response(&raw);
     let status = headers.lines().next().unwrap_or_default().to_string();
     (status, String::from_utf8(body.to_vec()).unwrap())
@@ -232,9 +247,21 @@ fn came_of(records: Records, gone: &str, archive: Archive) -> Value {
     Value::Object(CAME.into_iter().map(part).collect())
 }
 
-/// The brief the dash answers of [`RUN`], found by its id on the log of `records`, the clone at `gone`
-/// no longer there, `archive` being what stands of the archive.
+/// The brief the dash answers of [`RUN`], the current run of the clone the dash is started in, with no
+/// progress ([`brief_beside`]).
 pub fn whole_brief_of(records: Records, gone: &str, archive: Archive) -> Value {
+    brief_beside(records, gone, archive, (our_start(), Vec::new()))
+}
+
+/// The brief the dash answers of [`RUN`], found by its id on the log of `records`, the clone at `gone`
+/// no longer there, `archive` being what stands of the archive and `current` the current run of the
+/// clone the dash is started in, as its start and its progress.
+fn brief_beside(
+    records: Records,
+    gone: &str,
+    archive: Archive,
+    current: (Event, Vec<Event>),
+) -> Value {
     let dated = (records.into_iter()).map(|(second, event)| dated(event, FROM + second));
     let log = HandBuiltLog::new(STREAM, dated.collect());
     let place = find_run(&log, STREAM, RUN, |clone, _| clone == gone).unwrap();
@@ -244,7 +271,7 @@ pub fn whole_brief_of(records: Records, gone: &str, archive: Archive) -> Value {
         archive,
         latest: place.latest,
     };
-    let (status, body) = route_over(Ok(Some(run)));
+    let (status, body) = route_over(Ok(Some(run)), Ok(current));
     assert_eq!(status, "HTTP/1.1 200 OK", "{body}");
     serde_json::from_str(&body).unwrap()
 }
@@ -262,6 +289,7 @@ fn told(but: Value) -> Value {
         "at": FROM + 30,
         "elapsed_s": 30,
         "spawns": 0,
+        "tokens": tokens(0, 0, 0),
         "tally": {"landed": 0, "planned": 3},
         "workflow_recorded": true,
         "planning": [],
@@ -275,6 +303,11 @@ fn told(but: Value) -> Value {
         told[key] = value.clone();
     }
     told
+}
+
+/// The token figure of a brief: `sum` from `reported` of its `results`.
+fn tokens(sum: u64, reported: u64, results: u64) -> Value {
+    json!({"sum": sum, "reported": reported, "results": results})
 }
 
 /// What is next of a run with no state: `entries`, the one at `at_hand` at hand.
@@ -425,6 +458,7 @@ fn the_brief_says_where_a_run_stands() {
             ]),
             json!({
                 "at": FROM + 230, "elapsed_s": 180, "spawns": 3,
+                "tokens": tokens(0, 0, 2),
                 "tally": {"landed": 1, "planned": 3}, "at_work": 1,
                 "pieces": [
                     integrated("a"),
@@ -586,6 +620,136 @@ fn the_brief_says_where_a_run_stands() {
     ];
     for (case, records, but) in rows {
         assert_eq!(brief_of(records, "", Archive::Read), told(but), "{case}");
+    }
+}
+
+/// A run in which some agents' results report their tokens, one in which each does, one in which none
+/// does and one in which each reports none spent, each with the token figure of its brief: `sum`,
+/// `reported` and `results`.
+pub fn token_runs() -> [(&'static str, Records, Value); 4] {
+    let asked = |at: u64, id: &str| (at, requested_spawn(id));
+    let spent = |at: u64, id: &str, counts| (at, reported_result(id, counts));
+    let some = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [1, 2, 3, 4]),
+        asked(42, "b/implementer#0"),
+        spent(43, "b/implementer#0", [100, 200, 300, 400]),
+        asked(44, "c/implementer#0"),
+        (45, answered("c/implementer#0")),
+        asked(46, "a/adjudicator#0"),
+        asked(47, "b/adjudicator#0"),
+        spent(48, "b/adjudicator#0", [5000, 0, 0, 0]),
+        spent(49, "b/adjudicator#0", [10, 20, 30, 40]),
+    ]);
+    let every = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [1, 2, 3, 4]),
+        asked(42, "b/implementer#0"),
+        spent(43, "b/implementer#0", [100, 200, 300, 400]),
+    ]);
+    let none = planned(vec![
+        asked(40, "a/implementer#0"),
+        (41, answered("a/implementer#0")),
+        (42, answered("a/implementer#0")),
+        asked(43, "b/implementer#0"),
+    ]);
+    let nothing_spent = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [0; 4]),
+    ]);
+    [
+        ("some report", some, tokens(1110, 3, 4)),
+        ("every one reports", every, tokens(1010, 2, 2)),
+        ("none reports", none, tokens(0, 0, 1)),
+        ("none spent is a figure", nothing_spent, tokens(0, 1, 1)),
+    ]
+}
+
+/// WHAT A RUN'S AGENTS SPENT IN TOKENS (spec 324): given a run whose agents' results report their usage,
+/// some of them, each of them, none, or one of nothing spent, when its brief is asked for, then the dash answers the sum of what
+/// the latest result of each agent reports, how many of those report it and how many there are.
+#[test]
+fn the_brief_says_what_the_runs_agents_spent_in_tokens() {
+    for (case, records, figure) in token_runs() {
+        let brief = brief_of(records, "", Archive::Read);
+        assert_eq!(brief["tokens"], figure, "{case}");
+    }
+}
+
+/// AN AGENT LAUNCHED AGAIN IS AT WORK IN THE CLONE'S CURRENT RUN ALONE (spec 324): given a run whose
+/// agent was stopped for silence, when a later driver launched that agent again, then the brief of the
+/// run counts it at work and holds it in what comes next while that launch is open, where the run is the
+/// current one of the clone the dash is started in; before the launch, once it closes and once the run
+/// stops on a defect of its spec it does neither. A run that is another clone's latest, or an earlier one
+/// of this clone, is given no launch of the run that is current here, though that one launched an agent of
+/// the same id.
+#[test]
+fn the_brief_holds_an_agent_launched_again_in_the_clones_current_run_alone() {
+    let agent = "a/implementer#0";
+    let silent = |rest: Records| {
+        let began = vec![(40, began("a"))];
+        planned([began, stopped_for_silence(agent), rest].concat())
+    };
+    let launches = launched_again(agent).map(|(second, event)| dated(event, FROM + second));
+    let another = || start("run-other", THEIRS, "specs/10-more.md", "");
+    let later = || start("run-later", OURS, "specs/10-more.md", "");
+    let defect = ev(TYPE_SPEC_DEFECT, r#"{"reason":"no stage covers it"}"#);
+    let others = || json!([ready("b"), waits("c", &["a", "b"]), close(0)]);
+    let nobody = || (0, next(others(), Some(0)));
+    let works = || {
+        let mut entries = vec![at_work("a", 1)];
+        entries.extend(others().as_array().unwrap().iter().cloned());
+        (1, next(json!(entries), Some(0)))
+    };
+    let stopped = (0, only(json!([{"state": "spec-defect"}])));
+    // (the case, the log, the current run of the dash's clone, how many of the launch records it holds,
+    // how many agents are at work and what is next)
+    let rows = [
+        (
+            "before it is launched again",
+            silent(vec![]),
+            our_start(),
+            2,
+            nobody(),
+        ),
+        ("while it works", silent(vec![]), our_start(), 3, works()),
+        (
+            "once that launch closed",
+            silent(vec![]),
+            our_start(),
+            4,
+            nobody(),
+        ),
+        (
+            "stopped on a defect of its spec since",
+            silent(vec![(92, defect)]),
+            our_start(),
+            3,
+            stopped,
+        ),
+        (
+            "another clone's latest",
+            silent(vec![]),
+            another(),
+            3,
+            nobody(),
+        ),
+        (
+            "an earlier run",
+            replaced(silent(vec![])),
+            later(),
+            3,
+            (0, only(json!([]))),
+        ),
+    ];
+    for (case, records, current, held, (at_work, next)) in rows {
+        let current = (current, launches[..held].to_vec());
+        let brief = brief_beside(records, "", Archive::Read, current);
+        assert_eq!(
+            (&brief["at_work"], &brief["next"]),
+            (&json!(at_work), &next),
+            "{case}"
+        );
     }
 }
 
@@ -1859,23 +2023,39 @@ fn the_brief_lists_the_decisions_of_the_planner_and_the_operator_alone() {
 }
 
 /// THE BRIEF IS ASKED FOR AS THE RUN'S OTHER ANSWERS ARE: an id no run has is a 404, and a read of the
-/// record that fails a 500 carrying its reason.
+/// record that fails a 500 carrying its reason, the read of the clone's current run among them.
 #[test]
 fn the_briefs_route_answers_no_run_and_a_failed_read_as_its_siblings_do() {
-    // (what the read answers, the status line, the body)
+    let latest = OpenedRun {
+        events: vec![our_start()],
+        archive: Archive::Read,
+        latest: true,
+    };
+    let current = || Ok((our_start(), Vec::new()));
+    let no_log = || "the log is no log".to_string();
+    // (what the read answers, what that of the current run does, the status line, the body)
     let cases = [
         (
             Ok(None),
+            current(),
             "HTTP/1.1 404 Not Found",
             "dash: no run of this project has that id",
         ),
         (
-            Err("the log is no log".to_string()),
+            Err(no_log()),
+            current(),
+            "HTTP/1.1 500 Internal Server Error",
+            "dash: reading the store failed: the log is no log",
+        ),
+        (
+            Ok(Some(latest)),
+            Err(no_log()),
             "HTTP/1.1 500 Internal Server Error",
             "dash: reading the store failed: the log is no log",
         ),
     ];
-    for (read, status, said) in cases {
-        assert_eq!(route_over(read), (status.to_string(), said.to_string()));
+    for (read, current, status, said) in cases {
+        let answer = route_over(read, current);
+        assert_eq!(answer, (status.to_string(), said.to_string()));
     }
 }

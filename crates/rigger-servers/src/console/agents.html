@@ -1,68 +1,418 @@
     <style>
-    /* The agents at work (spec 302), over the shared list: the piece keeps one line, and the agent's
-       id and its report take what is left. */
-    #agents td{overflow-wrap:break-word}
-    #agents td:first-child{white-space:nowrap}
-    #agents td:nth-child(2),#agents td:nth-child(3){white-space:normal}
+    /* The agents of the run (spec 324), by piece: each a row that leads to it. The page of the one selected
+       stands beside them, or under them in a narrow window, and each of the two scrolls by itself. */
+    .view[data-view="agents"]{display:flex;flex-direction:column}
+    #agentsWhole{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(220px,340px) minmax(0,1fr);gap:16px 24px}
+    #agentsList,#agentPane{min-height:0;overflow:auto;padding:3px}
+    #agentsList h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
+    #agentsList .criterion{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0 0 6px;overflow-wrap:anywhere}
+    #agentsList ul{list-style:none;margin:0;padding:0}
+    #agentsList li{margin:0 0 6px}
+    #agentsList a{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:13px;text-decoration:none}
+    #agentsList a:hover{border-color:var(--line2);background:var(--surface2)}
+    #agentsList a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    #agentsList a[aria-current]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+    #agentsList i{width:8px;height:8px;border-radius:50%;background:var(--faint)}
+    #agentsList [data-state="working"] i{background:var(--good)}
+    #agentsList [data-state="silent"] i{background:var(--stale)}
+    #agentsList [data-state="failed"] i{background:var(--crit)}
+    #agentsList [data-state="no-result"] i{background:none;border:1px solid var(--muted)}
+    #agentsList .role{font-weight:600;overflow-wrap:anywhere}
+    #agentsList .end{grid-area:1/3;color:var(--muted);font-size:12px;white-space:nowrap}
+    #agentsList .doing{grid-column:2/-1;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    /* In its own place where the list is hidden too. */
+    #agentPane{grid-column:2}
+    #agentPane h2{font-family:var(--ui);font-size:17px;font-weight:600;margin:0;overflow-wrap:anywhere}
+    #agentPane h3{font-size:13px;font-weight:600;margin:20px 0 4px}
+    #agentPane p{margin:0 0 6px;overflow-wrap:anywhere}
+    #agentPane .said{max-width:80ch;white-space:pre-wrap}
+    /* Each whole, in a box of its own, so that what follows it is in reach. */
+    #agentTaskText,#agentInstructionsText{max-height:30vh;overflow:auto}
+    #agentPane .error{color:var(--crit)}
+    #agentPane summary{cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}
+    #agentPane summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+    #agentHead,#agentStands,#agentRecords .head{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+    #agentHead{margin:0 0 6px}
+    #agentHead p{margin:0;color:var(--ink2)}
+    #agentId{min-width:0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+    #agentRecords .kind{font-weight:600}
+    #agentRecords ol{list-style:none;margin:0;padding:0}
+    #agentRecords li{padding:8px 0;border-top:1px solid var(--line)}
+    #agentRecords .head span{min-width:0;overflow-wrap:anywhere}
+    @media (max-width:600px){#agentsWhole{grid-template:minmax(0,2fr) minmax(0,3fr)/minmax(0,1fr)} #agentPane{grid-area:2/1}}
     </style>
     <section class="view" data-view="agents" hidden>
-      <p class="hint" id="agentsNow">Who is at work now: the time slider does not move this list.</p>
+      <p class="hint" id="agentsNow">The agents of the run as it stands now: the time slider does not move this list.</p>
       <p class="hint" id="agentsAsOf" hidden></p>
-      <p id="agentsNone" hidden></p>
-      <table class="runs" id="agentsTable" aria-label="The agents at work now" hidden>
-        <thead><tr><th scope="col">Piece</th><th scope="col">Role</th><th scope="col">Last reported doing</th><th scope="col">When</th><th scope="col">Sign of life</th></tr></thead>
-        <tbody id="agents"></tbody>
-      </table>
+      <p id="agentsNone" hidden>No agent was started in this run.</p>
+      <p id="agentsFailed" role="status" hidden></p>
+      <div id="agentsWhole">
+        <nav id="agentsList" aria-label="The agents of the run" hidden></nav>
+        <article id="agentPane" aria-label="The agent selected" hidden>
+          <p id="agentUnknown" role="status" hidden>No such agent is in this run.</p>
+          <p id="agentFailed" role="status" hidden></p>
+          <div id="agentPage" hidden>
+            <div id="agentHead">
+              <h2 id="agentRole"></h2>
+              <span class="mono" id="agentId"></span>
+              <p id="agentStands"></p>
+            </div>
+            <div id="agentAsked"></div>
+            <details id="agentTask"><summary>Task</summary><div id="agentTaskText"></div></details>
+            <details id="agentInstructions"><summary>Instructions</summary><div id="agentInstructionsText"></div></details>
+            <div id="agentReport" hidden></div>
+            <div id="agentRecords"></div>
+            <div id="agentResult" hidden></div>
+          </div>
+        </article>
+      </div>
     </section>
     <script>
 view("agents", function (page) {
   "use strict";
 
-  // WHO IS AT WORK NOW (spec 302), as `rigger status` lists them, whatever moment the slider is at.
-  // Neither an agent's report nor its sign of life is an event of the run, so no notice tells of
-  // one: while the view is shown it asks again by itself after each answer.
+  // EVERY AGENT OF THE RUN (spec 324), by piece, in the order the server answers, whatever moment the
+  // slider is at. Neither an agent's report nor its sign of life is an event of the run, so no notice
+  // tells of one: while the view is shown it asks again by itself after each answer.
 
   var textEl = page.textEl;
-  var whenText = page.whenText;
   var asOf = document.getElementById("agentsAsOf");
+  var none = document.getElementById("agentsNone");
+  var list = document.getElementById("agentsList");
+  var links = page.links();
+  // What is drawn of each piece, by its name, and of each agent, by its id: each keeps its element from
+  // one answer to the next, so a reader loses no place or focus in it.
+  var pieces = new Map();
+  var rows = new Map();
+  var listed = new Map(); // what the list's last answer says of each agent, by its id
+  // The agent selected where the address names none: the newest at work as the view was opened, or else
+  // the newest. It stays until a person picks another.
+  var chosen = null;
+
+  // ONE AGENT OF THEM, in the pane beside the list. `opened` is the id of the one it is of, null for none.
+  // `seen` is what the list last said of it, its state and when it was requested, null where the list has no
+  // such agent; until the list has told, what its page says; and undefined while its page is awaited as it is
+  // opened or could not be read, which the list's next answer then asks for. `drawnOf` is what is drawn of it but for what it does at work.
+  var place = document.querySelector('section.view[data-view="agents"]');
+  var pane = byId("agentPane");
+  var opened = null;
+  var seen;
+  var drawnOf = "";
+  var agentPage = page.asker(
+    function () {
+      return "/api/console/agent?id=" + encodeURIComponent(opened);
+    },
+    drawAgent,
+    function (err) {
+      if (!opened) return;
+      var isUnknown = err.status === 404;
+      seen = isUnknown ? null : undefined;
+      byId("agentFailed").textContent = isUnknown ? "" : "This agent could not be read: " + err.message;
+      showInPane(isUnknown ? "agentUnknown" : "agentFailed");
+    }
+  );
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
 
   // An age and a missing one in the words of `rigger status`; the server leaves a missing one out.
   function agoText(age) {
-    return age === undefined ? "-" : age + "s ago";
+    return isMissing(age) ? "-" : age + "s ago";
+  }
+
+  function isMissing(age) {
+    return age === undefined || age === null;
+  }
+
+  // The sign of life of an agent at work.
+  function lifeText(age) {
+    return "heartbeat " + agoText(age) + (isMissing(age) ? "" : " outside holds");
   }
 
   function draw(answer) {
-    asOf.textContent = "As of " + whenText(answer.as_of);
+    asOf.textContent = "As of " + page.whenText(answer.as_of);
     asOf.hidden = false;
-    page.sayInPlaceOf("agents", answer.agents.length === 0 ? "No agent is at work." : "");
-    var list = document.getElementById("agents");
-    list.replaceChildren.apply(
+    page.sayAt("agentsFailed", "");
+    none.hidden = answer.pieces.length > 0;
+    list.hidden = !none.hidden;
+    var stoodPieces = pieces;
+    var stoodRows = rows;
+    pieces = new Map();
+    rows = new Map();
+    listed = new Map();
+    page.arrange(
       list,
-      answer.agents.map(function (agent) {
-        return agentRow(agent, answer.as_of);
+      answer.pieces.map(function (piece) {
+        var drawn = stoodPieces.get(piece.unit) || pieceElement();
+        pieces.set(piece.unit, drawn);
+        var criterion = piece.criterion || "";
+        drawn.children[0].textContent = piece.unit;
+        drawn.children[1].textContent = criterion;
+        drawn.children[1].title = criterion;
+        drawn.children[1].hidden = criterion === "";
+        page.arrange(
+          drawn.children[2],
+          piece.agents.map(function (agent) {
+            var row = stoodRows.get(agent.id) || rowElement(agent.id);
+            rows.set(agent.id, row);
+            listed.set(agent.id, agent);
+            fill(row.children[0], agent);
+            return row;
+          })
+        );
+        return drawn;
       })
     );
+    links.prune();
+    if (!rows.has(chosen)) chosen = answer.newest;
+    mark();
+    follow(listed.get(opened) || null);
   }
 
-  function agentRow(agent, now) {
-    var row = document.createElement("tr");
-    row.appendChild(textEl("td", "mono", agent.unit));
-    var role = row.appendChild(document.createElement("td"));
-    role.appendChild(textEl("div", "", agent.role));
-    role.appendChild(textEl("div", "hint mono", agent.id));
-    row.appendChild(textEl("td", "", agent.latest_activity));
-    var when = row.appendChild(document.createElement("td"));
-    var reported = agent.activity_age_s;
-    if (reported !== undefined) when.appendChild(textEl("div", "", whenText(now - reported)));
-    when.appendChild(textEl("div", "hint", agoText(reported)));
-    var life = agent.liveness_age_s;
-    row.appendChild(textEl("td", "", agoText(life) + (life === undefined ? "" : " outside holds")));
+  // The heading of a piece, its criterion and the list of its agents, each empty.
+  function pieceElement() {
+    var drawn = document.createElement("div");
+    drawn.appendChild(textEl("h3", "mono", ""));
+    drawn.appendChild(textEl("p", "hint criterion", ""));
+    drawn.appendChild(document.createElement("ul"));
+    return drawn;
+  }
+
+  // A row that leads to the agent `id`, empty.
+  function rowElement(id) {
+    var row = document.createElement("li");
+    row.appendChild(links.lead(document.createElement("a"), id.split("/")));
     return row;
   }
 
+  // Draw `agent` in its link `a`. The dot says its state by colour alone, so that of one at work, whose
+  // row ends in an age, is named too.
+  function fill(a, agent) {
+    var dot = document.createElement("i");
+    var state = agent.state.replace("-", " ");
+    // Its heading names the piece, so the rest of the id is all that tells it from the others there.
+    var parts = [dot, textEl("span", "role", agent.id.split("/").pop().replace("#", " #"))];
+    a.setAttribute("data-state", agent.state);
+    a.title = "";
+    if (agent.state === "working") {
+      var activity = agent.activity;
+      var doing = textEl("span", "doing", activity.latest_activity);
+      doing.title = activity.latest_activity;
+      a.title = lifeText(activity.liveness_age_s);
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", state);
+      parts.push(textEl("span", "end", agoText(activity.activity_age_s)), doing);
+    } else {
+      parts.push(textEl("span", "end", state));
+    }
+    a.replaceChildren.apply(a, parts);
+  }
+
+  // Mark the row of the agent the address names, or else of the one chosen, and open that agent.
+  function mark() {
+    var selected = page.selection().join("/") || chosen;
+    rows.forEach(function (row, id) {
+      if (id === selected) row.children[0].setAttribute("aria-current", "true");
+      else row.children[0].removeAttribute("aria-current");
+    });
+    openAgent(selected);
+  }
+
+  // Open the agent `id` in the pane, or none for null, where it is not the one there. The address names
+  // none of this view's while another view is shown.
+  function openAgent(id) {
+    if (place.hidden || id === opened) return;
+    opened = id;
+    seen = undefined;
+    byId("agentTask").open = byId("agentInstructions").open = true;
+    // While they are shown, since a hidden element keeps its place.
+    [pane, byId("agentTaskText"), byId("agentInstructionsText")].forEach(function (el) {
+      el.scrollTop = 0;
+    });
+    pane.hidden = true;
+    byId("agentInstructions").open = false;
+    if (id) agentPage.ask();
+  }
+
+  // Ask for the page of the agent open again where the list has it, as `agent`, at work, in another state than
+  // before or requested anew, which may have ended the same way while nothing was asked. While that page is
+  // awaited the list's next answer does.
+  function follow(agent) {
+    if (place.hidden || !opened || agentPage.asking()) return;
+    if ((agent && agent.state === "working") || !isAsSeen(agent)) agentPage.ask();
+    seen = agent;
+  }
+
+  function isAsSeen(agent) {
+    if (!agent || !seen) return agent === seen;
+    return agent.state === seen.state && agent.requested_at === seen.requested_at;
+  }
+
+  // The one of the pane's three parts that shows.
+  function showInPane(id) {
+    ["agentUnknown", "agentFailed", "agentPage"].forEach(function (part) {
+      byId(part).hidden = part !== id;
+    });
+    pane.hidden = false;
+  }
+
+  // Draw the page of an agent. What does not change as it works is drawn anew only where it reads
+  // otherwise, so a reader loses no selection in it.
+  function drawAgent(answer) {
+    if (!opened) return;
+    if (seen === undefined) seen = answer;
+    var isAtWork = answer.state === "working";
+    put("agentStands", standsParts(answer));
+    byId("agentReport").hidden = !isAtWork;
+    put("agentReport", isAtWork ? reportParts(answer) : []);
+    var rest = JSON.stringify(Object.assign({}, answer, { activity: null }));
+    if (rest !== drawnOf) {
+      drawnOf = rest;
+      byId("agentRole").textContent = answer.role;
+      byId("agentId").textContent = answer.id;
+      put("agentAsked", askedParts(answer));
+      put("agentTaskText", [recorded(answer.task, "No task was recorded.")]);
+      put("agentInstructionsText", [recorded(answer.instructions, "No instructions were recorded.")]);
+      put("agentRecords", recordsParts(answer));
+      byId("agentResult").hidden = isAtWork;
+      put("agentResult", isAtWork ? [] : resultParts(answer));
+    }
+    showInPane("agentPage");
+  }
+
+  function put(id, parts) {
+    byId(id).replaceChildren();
+    page.partsIn(byId(id), parts);
+  }
+
+  // What stands where the record holds nothing.
+  function notRecorded(words) {
+    return textEl("p", "hint none", words);
+  }
+
+  // `words` of the record, or `noWords` where they say nothing.
+  function recorded(words, noWords) {
+    return words.trim() ? textEl("p", "said", words) : notRecorded(noWords);
+  }
+
+  // What stands where the page of `answer` holds nothing that its agent recorded, `noWords` unless that is on
+  // another agent's.
+  function nothingBy(answer, noWords) {
+    if (!answer.session_of_another) return notRecorded(noWords);
+    var words = "This agent is a later turn of a session: what the session recorded is on the agent it was launched as.";
+    return textEl("p", "hint none elsewhere", words);
+  }
+
+  // The agent's state, with how long it ran or how long ago it last reported, and its tokens.
+  function standsParts(answer) {
+    var parts = [textEl("span", "state", answer.state.replace("-", " "))];
+    var result = answer.result;
+    if (answer.state === "working") {
+      var age = answer.activity.activity_age_s;
+      parts.push(
+        isMissing(age)
+          ? textEl("span", "hint none", "no report recorded")
+          : textEl("span", "reported", "last reported " + agoText(age))
+      );
+    }
+    if (!result) return parts;
+    parts.push(
+      result.ran_s === null
+        ? textEl("span", "hint none", "how long it ran is not recorded")
+        : textEl("span", "ran", "ran " + result.ran_s + "s")
+    );
+    if (result.tokens !== null) parts.push(textEl("span", "tokens", page.tokensText(result.tokens) + " tok"));
+    return parts;
+  }
+
+  function askedParts(answer) {
+    var requested = page.partsIn(textEl("p", "", ""), [
+      textEl("span", "hint", "Requested "),
+      textEl("span", "when", page.whenText(answer.requested_at)),
+    ]);
+    var parts = [textEl("h3", "", "What it was asked"), requested];
+    if (answer.criterion) parts.push(textEl("p", "criterion", answer.criterion));
+    if (answer.resumed) {
+      var words = "A launch of it continued a session: what was sent then is not on record.";
+      parts.push(textEl("p", "hint none sent", words));
+    }
+    return parts;
+  }
+
+  function reportParts(answer) {
+    var activity = answer.activity;
+    var age = activity.activity_age_s;
+    var said = isMissing(age)
+      ? [nothingBy(answer, "It has reported nothing yet.")]
+      : [textEl("p", "said", activity.latest_activity), textEl("p", "hint reported", agoText(age))];
+    return [textEl("h3", "", "What it last reported")].concat(
+      said,
+      textEl("p", "hint life", lifeText(activity.liveness_age_s))
+    );
+  }
+
+  function recordsParts(answer) {
+    var heading = textEl("h3", "", "What it found and decided");
+    if (!answer.records.length) return [heading, nothingBy(answer, "No finding and no decision was recorded.")];
+    return [heading, page.partsIn(document.createElement("ol"), answer.records.map(recordRow))];
+  }
+
+  // One finding, with each location it names as written, or one decision, over its words.
+  function recordRow(record) {
+    var head = [
+      textEl("span", "hint when", page.whenText(record.at)),
+      textEl("span", "kind", record.kind),
+      textEl("span", record.id ? "id mono" : "hint none", page.idText(record.id)),
+    ];
+    if (record.kind === "finding") {
+      var locations = record.locations.map(function (location) {
+        return textEl("span", "at mono", location);
+      });
+      head = head.concat(locations.length ? locations : textEl("span", "hint none", "file: not recorded"));
+    }
+    return page.partsIn(document.createElement("li"), [
+      page.partsIn(textEl("div", "head", ""), head),
+      recorded(record.words, page.summaryText("")),
+    ]);
+  }
+
+  function resultParts(answer) {
+    var heading = textEl("h3", "", "Its result");
+    var result = answer.result;
+    if (!result) return [heading, notRecorded("No result was recorded.")];
+    var isSilent = answer.state === "silent";
+    var ended = result.error
+      ? [
+          textEl("p", "hint", isSilent ? "The host stopped it for silence:" : "It ended in an error:"),
+          textEl("p", isSilent ? "said stopped" : "said error", result.error),
+        ]
+      : [recorded(result.output, "No output was recorded.")];
+    var turns = result.turns === 1 ? " turn" : " turns";
+    return [heading].concat(
+      ended,
+      result.tokens === null ? notRecorded("No tokens were recorded.") : textEl("p", "tokens", page.tokensText(result.tokens) + " tokens"),
+      result.turns === null ? notRecorded("No count of turns was recorded.") : textEl("p", "turns", result.turns + turns)
+    );
+  }
+
+  page.onOpened(function () {
+    var stood = opened;
+    chosen = null;
+    mark();
+    // The one that stood there is opened again: what it holds may be of before the view was left.
+    if (opened && opened === stood) {
+      seen = undefined;
+      agentPage.ask();
+    }
+  });
+  page.onSelected(mark);
   page.keepAsked("/api/console/agents", page.askAgainMs, draw, function (why) {
     asOf.hidden = true;
-    page.sayInPlaceOf("agents", "The agents could not be read: " + why);
+    none.hidden = true;
+    list.hidden = true;
+    page.sayAt("agentsFailed", "The agents could not be read: " + why);
+    follow(seen);
   });
 });
     </script>

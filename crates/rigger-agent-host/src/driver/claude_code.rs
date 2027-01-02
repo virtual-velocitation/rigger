@@ -2370,7 +2370,7 @@ fn spawn_result_from(
             "cache_creation": get_u64("cache_creation_input_tokens"),
             "cache_read": get_u64("cache_read_input_tokens"),
         },
-        "turns": v.get("num_turns").and_then(Value::as_u64).unwrap_or(0),
+        crate::spawn::META_TURNS: v.get("num_turns").and_then(Value::as_u64).unwrap_or(0),
         "cost_usd": v.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
         crate::spawn::META_PERMISSION_DENIALS: v
             .get("permission_denials")

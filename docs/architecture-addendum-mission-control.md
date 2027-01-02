@@ -95,7 +95,7 @@ what needs me" on every view.
 |------------|-----------------------------------------------------------|------------------------------------------------|
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
-| Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
+| Agents     | What is this agent doing, and what has it done?           | every spawn of the run; one spawn's request, last report, findings, decisions, result |
 | Conference room | Who said what, and when, in the meeting on a spec or on a run's piece, and how does it stand? | every such meeting on record, turns, decisions, questions, a piece's changes, checks and rulings, orchestrators' messages about it |
 | Messages   | What do agents and orchestrators say to each other?       | every message on record, and what closed each ask |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
@@ -183,13 +183,13 @@ same numbers.
 
 **When.** Three moments, all the same code: while a spawn is live, the dash singleton's
 transcript tailer follows the growing session file (polling its length every two seconds)
-and appends turns as they land, so the Agents view shows the agent working turn by turn; at
+and appends turns as they land; at
 `rigger result <id>` the worker's own recording call ingests whatever the file holds and
 writes the usage totals; at every `rigger step`, any spawn with a result and an incomplete
 transcript is ingested to the end (a courier that died mid-session still leaves a complete
 record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once.
 
-**What it closes.** The Agents transcript is the real one. The Theater card's "what" is the
+**What it closes.** The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
 test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
 burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
@@ -225,7 +225,8 @@ algorithm; if a number is on screen, the core produced it.
    +---------------------------- the served page ------------------------------+
    |  JavaScript (thin)                     |  console core (.wasm, Rust)        |
    |  - shell, tabs, dock, scrubber DOM     |  fold_reset(events)  fold_push(e)  |
-   |  - EventSource /api/console/stream     |  fold_at(N) -> ConsoleState json   |
+   |  - EventSource /api/console/stream     |  launch_push(l)                    |
+   |                                        |  fold_at(N) -> ConsoleState json   |
    |  - canvas: draws the returned list     |  view(name, params) -> json        |
    |  - input -> core calls -> re-render    |  graph_load(payload)               |
    |  - theme, fonts, palette, toasts       |  graph_query(kind, params)         |
@@ -270,7 +271,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
                                                newest run of the clone the dash was started
                                                from, the questions, answers and claims of other
-                                               runs, progress lines, per-spawn usage
+                                               runs, progress lines, of each launch of an
+                                               agent of the run its spawn, its number, whether
+                                               it closed and when, per-spawn usage
                                                totals and turn counts, liveness ages,
                                                definition (stages, gates, liveness bound),
                                                head position, action token }
@@ -279,7 +282,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                the run's inputs: `event` per new console
                                                event of the run and per new question, answer
                                                or claim of another run, `progress` per new
-                                               progress line, `turn` per new
+                                               progress line, `launch` per launch of an agent
+                                               that opens or closes, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `matters`, what has
@@ -287,11 +291,26 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                when it changes, asked for every 5 s and never of
                                                another project, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
-   GET /api/console/agents              --->  each agent at work now in the current run: what
+   GET /api/console/agents              --->  every agent asked for in the current run, by piece,
+                                               newest first: its role, its state (at work, stopped
+                                               for silence, failed, done, or with no result), when
+                                               it was requested and, of one at work, what
                                                `rigger status --json` prints of it, its sign of life
-                                               aged outside the run's holds, with its role, and the
-                                               moment that is of, asked for every few seconds while
-                                               the Agents view is shown
+                                               aged outside the run's holds; which one is the newest
+                                               at work, or else the newest; and the moment that is
+                                               of, asked for every few seconds while the Agents view
+                                               is shown
+   GET /api/console/agent?id=           --->  one agent of the current run, or a 404 when no
+                                               request of the run has the id: its piece, its role,
+                                               its criterion, its task and its instructions whole,
+                                               when it was requested, its state, whether a launch of
+                                               it continued a session, whether it is a later turn
+                                               whose records are on the agent its session was
+                                               launched as, each finding and decision it recorded,
+                                               in order, a finding with every location it names,
+                                               and, of one not at work, its result, how long it
+                                               ran, its tokens and its turns; of one at work, what
+                                               the list above holds of it
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -319,7 +338,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                run itself is, and asked for of the clone's current run
                                                while the Briefing shows its lists: its spec's name, the moment of its
                                                newest record, how long it took less its holds, how
-                                               many agents it asked for, its pieces landed of
+                                               many agents it asked for, the tokens their
+                                               results report, its pieces landed of
                                                planned, where each piece stands, or each step of a
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
@@ -520,15 +540,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent, its list
-of the agents at work now, which is the fold `rigger status` prints, the parts words name, which is
-the lookup `rigger graph --lookup` prints, what it answers about one part of the code, which it reads
-from the graph near that part, and the code as groups, which is the fold `/api/graph`
-answers its overview from. Its job is
+it answers about one run opened by its id, which span records the page is never sent, its list of
+the run's agents, which takes those at work from the fold `rigger status` prints, one agent's page,
+which tells an agent's state and what it last reported as that list does, the parts words
+name, which is the lookup `rigger graph --lookup` prints, what it answers about one part of the
+code, which it reads from the graph near that part, and the code as groups, which is the fold
+`/api/graph` answers its overview from. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
-carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
-it is opened and follows the live ones through the stream. The existing `/api/state` and
+carries only per-spawn usage totals and turn counts. The Agents view reads the record and shows no
+turn of a session (6.2). The existing `/api/state` and
 `/api/graph` routes stay for the transition and for external readers; of `/api/state` the console
 reads the hand-over's lines alone, for the Briefing.
 
@@ -598,29 +619,30 @@ no run it says so.
 
 #### 6.2 Agents
 
-Left: every spawn of the run grouped by unit, newest first, the working ones marked. Right:
-the selected agent's transcript, the session itself, in order:
+Left: every agent asked for in the clone's current run, grouped by piece under the piece's name and
+its criterion, newest first. A row holds the agent's role with its attempt and its state: at work, stopped
+for silence, failed, done, or with no result. A row of one at work says how long ago it last
+reported and what it said it was doing. Each row leads to its agent's address, and the view opens on
+the newest agent at work, or else the newest, where the address names none. With no agent asked for
+it says so.
 
-1. **Prompt** - the spawn's task text and persona name from `SpawnRequested` (the full prompt
-   behind a disclosure, the same text `rigger prompt <id>` prints).
-2. **Turns** - each transcript turn: the agent's text as paragraphs; a tool call as the mock's
-   tool chip (`rigger graph --around crates/rigger-worktree/src/worktree.rs`, `cargo test --test all cli::`); a tool result
-   as a terminal block (a test run's lines with pass and fail coloured, a command's output
-   verbatim, a truncated block carrying its omitted byte count); an edit as a diff block (the
-   old text as removed lines, the new text as added lines, under the file's header); a
-   progress line reported at that moment as a highlighted turn.
-3. **Gate evidence** - each `GateVerdict` of the unit during this spawn, as a terminal block
-   in sequence with the turns.
-4. **The diff** - the unit's worktree diff at the spawn's last recorded `worktree_sha`
-   (`UnitStatus` meta), fetched from `/api/code?diff=`, resolved through the lineage ref when
-   the sha has left every live branch.
-5. **Findings, stances and rulings this agent recorded** - `ReviewFinding` and `DecisionMade`
-   whose `meta.spawn` is this id, placed at their times.
-6. **Result** - the `SpawnResult` output with the spawn's usage totals, or a live "working"
-   turn that grows as the tailer records new turns.
+Right: the selected agent's page, from the record alone, in order:
 
-The header carries the spawn id, the persona, done or working with the age since the last
-turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view at the head.
+1. **Header** - its role with its id beside it, its state with how long it ran or how long ago it last reported,
+   and its tokens where its result reports them.
+2. **What it was asked** - when, the piece's criterion, its task open and its instructions behind a
+   disclosure, both whole and each scrolling by itself. Where a launch continued a session, it says that what was sent then is not
+   on record.
+3. **What it last reported** - while it is at work, with its sign of life.
+4. **What it found and decided** - each `ReviewFinding` and each decision whose `meta.spawn` is this
+   id, in record order, a finding with every location it names. A later turn of a kept-open session
+   with none says they are on the agent its session was launched as.
+5. **Result** - once it is not at work: its output or its error, or why the host stopped it for
+   silence, with its tokens and its turns.
+
+Where the record holds nothing for a part, the page says that nothing was recorded. It shows nothing
+of an agent's session: no turn, tool call or terminal block. The view is the present whatever moment
+the slider shows, and says so.
 
 #### 6.3 Conference room
 
@@ -810,8 +832,11 @@ no run is recorded or why the run could not be read. In order it holds:
 - a headline: the name of the spec the run started from and the moment of its newest record, in the
   reader's own zone, and, where the Release block below holds a hand-over, that the run is ready to hand
   over;
-- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
-  and how many of its pieces landed of those it planned;
+- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for,
+  the tokens they spent and how many of its pieces landed of those it planned. The tokens are the sum of
+  what the latest result of each agent reports. Where some of those results report none, the line says
+  the sum is at least that, and from how many of the agents that ended; where none does, that no tokens
+  were recorded;
 - a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
   makes it, and how many agents are at work by the record. Under it stands the closing account, with who
   checked or refused it, or that none was told, written or can be told of;
@@ -837,7 +862,8 @@ no run is recorded or why the run could not be read. In order it holds:
 - a footer that says the page is made from the run's records.
 
 A block with nothing to show is left out, but What happens next always stands. The brief is asked for by
-itself and again as any record arrives. Where it cannot be read it says why in its place, and a part some
+itself and again as any record arrives, that of the clone's current run as an agent's launch opens or
+closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
 run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
 could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
@@ -914,7 +940,9 @@ rules on it, or an agent is at work on it; it goes back to build; its merge is n
 build; it waits for units that have not landed; the closing stage runs once every piece lands) and then
 one for the gates at the run's end, failed or still to pass. Above them it says when the run is done,
 held and by whom, or stopped on a defect of its spec; with no line and no such state it says where each
-unit that has not landed is. **Needs you** is the attention list: every `AttentionEntry` the
+unit that has not landed is. An agent stopped for silence and launched again is at work while that launch
+is open, which the run's own records do not say: at the newest of them every launch the page was sent
+counts, and at an earlier one those recorded by then. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
 listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it

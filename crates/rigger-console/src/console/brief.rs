@@ -1,5 +1,6 @@
-//! A run's brief (spec 323): where the run stands and what came of it, told from its records alone, with
-//! no clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
+//! A run's brief (spec 323): where the run stands and what came of it, told from its records alone, but
+//! for its launch records, which say that an agent launched again is at work (spec 324), and with no
+//! clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
 //! stands here as it does there. What came of it is told from records no archive takes from the log, but
 //! for two things its plan says: whether it ended, where it told no closing account, and, where its
 //! workflow is not on record either, which of its units plan, and so are no piece and take the planner's
@@ -50,6 +51,8 @@ pub struct Brief {
     pub elapsed_s: u64,
     /// How many agents it asked for.
     pub spawns: u64,
+    /// What its agents' results report of the tokens they spent.
+    pub tokens: metrics::RunTokens,
     /// How many of its pieces landed, none while its plan is being made or names no piece, nor where its
     /// plan cannot be read ([`Brief::without_its_plan`]).
     pub tally: Option<Tally>,
@@ -61,8 +64,7 @@ pub struct Brief {
     pub planning: Vec<Piece>,
     /// Its pieces, in that order.
     pub pieces: Vec<Piece>,
-    /// How many requests are at work ([`progress::requests_at_work`]), none of a run that is done or
-    /// stopped.
+    /// How many requests are at work ([`progress::requests_at_work`]), none of a run that is done.
     pub at_work: usize,
     pub next: Next,
     /// How many of its records that tell of a unit, a hold or an agent do not decode, and are left out.
@@ -176,10 +178,11 @@ pub enum Maker {
 }
 
 /// The brief of the run whose records are `run`, every one of them in log order from its first start, in
-/// the stages `declared`, `None` where its workflow is not on record. `configured_max_retries` is as
-/// [`super::fold`] takes it.
+/// the stages `declared`, `None` where its workflow is not on record. Its launch records, where the
+/// caller has them, are among `progress_events`. `configured_max_retries` is as [`super::fold`] takes it.
 pub fn brief(
     run: &[Event],
+    progress_events: &[Event],
     configured_max_retries: u32,
     declared: Option<Vec<DeclaredStage>>,
 ) -> Result<Brief, serde_json::Error> {
@@ -190,10 +193,10 @@ pub fn brief(
 
     let workflow_recorded = declared.is_some();
     let units = next::units_of(&read, declared.unwrap_or_default());
-    let next = next::of(&read, &units)?;
-    let at_work = match next::is_over(&next.states) {
+    let next = next::of(&read, &units, progress_events)?;
+    let at_work = match next.states.contains(&State::Done) {
         true => 0,
-        false => progress::requests_at_work(&read.events, &read.run)?.len(),
+        false => progress::requests_at_work(&read.events, progress_events, &read.run)?.len(),
     };
     let tally = next::tally(&read.run, &units);
     let units_at = |of: Place| {
@@ -208,6 +211,7 @@ pub fn brief(
         false => Vec::new(),
     };
     let (at, elapsed) = lasted(run);
+    let metrics = metrics::project(&read.events);
 
     let accounts = accounts::pieces(run);
     let (mut landed, rejected) = came(&read.events, accounts.as_deref().unwrap_or_default())?;
@@ -226,7 +230,8 @@ pub fn brief(
         name: ledger::spec_stem(&read.run.spec_path),
         at: unix_seconds(at),
         elapsed_s: elapsed.as_secs(),
-        spawns: metrics::project(&read.events).spawns_requested(),
+        spawns: metrics.spawns_requested(),
+        tokens: metrics.tokens,
         tally,
         workflow_recorded,
         planning,
@@ -374,10 +379,18 @@ fn reasons(unit: &Unit, contradiction: Option<&String>) -> (String, usize) {
     (first_sentence(&words.join("\n")), 0)
 }
 
-/// The decisions the planner and the operator took ([`maker_of`]) in the run whose records are `run` and
-/// whose plan says it plans in the units `planning`: each `DecisionMade` of theirs listed among what was
-/// decided ([`telling::is_listed`]) but a message. What replaced one is looked for among every
-/// `DecisionMade`, as `rigger peers` looks for it, since what is not listed replaces it all the same.
+/// Whether `event` is a decision taken in its run: a `DecisionMade` listed among what was decided
+/// ([`telling::is_listed`]) but a message.
+pub(super) fn is_a_decision(event: &Event) -> bool {
+    event.type_ == TYPE_DECISION_MADE
+        && telling::is_listed(event)
+        && messages::message(event).is_none()
+}
+
+/// The decisions ([`is_a_decision`]) the planner and the operator took ([`maker_of`]) in the run whose
+/// records are `run` and whose plan says it plans in the units `planning`. What replaced one is looked for
+/// among every `DecisionMade`, as `rigger peers` looks for it, since what is not listed replaces it all the
+/// same.
 fn decisions(run: &[Event], planning: &BTreeSet<String>) -> Part<Taken> {
     let stages = accounts::stages_of(run);
     let made = run.iter().filter(|event| event.type_ == TYPE_DECISION_MADE);
@@ -388,8 +401,7 @@ fn decisions(run: &[Event], planning: &BTreeSet<String>) -> Part<Taken> {
         superseders.gather(&decision.id, event);
     }
     let unread = made.count() - read.len();
-    let taken = (read.into_iter())
-        .filter(|(event, _)| telling::is_listed(event) && messages::message(event).is_none());
+    let taken = (read.into_iter()).filter(|(event, _)| is_a_decision(event));
     let entries = taken.filter_map(|(event, Decision { id, summary, .. })| {
         let by = maker_of(event, stages.as_ref(), planning)?;
         let replaced_by = superseders.after(&id, event.position).next();

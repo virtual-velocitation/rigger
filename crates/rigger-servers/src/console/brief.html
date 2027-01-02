@@ -106,7 +106,7 @@ view("brief", function (page) {
 
   // A RUN'S BRIEF (spec 323): of the open run, under what it is headed by, and with none open of the
   // clone's current one, above the two lists, where the page says why there is none. Any record of the
-  // run can change it. `briefed` is the answer drawn, null while none stands.
+  // run can change it, and any launch of the current one's agents. `briefed` is the answer drawn, null while none stands.
   var runBrief = document.getElementById("runBrief");
   var briefed = null;
   function clearBrief() {
@@ -514,8 +514,9 @@ view("brief", function (page) {
   }
 
   // Each block of a run's brief in order, one with nothing to show left out. Where the archive may hold
-  // more of the run, no place of a piece, no count and no length of time is told. What came of the run
-  // is told all the same, since no archive takes the records that say it.
+  // more of the run, no place of a piece, no count of agents asked for or of pieces landed and no length
+  // of time is told. What came of the run, and the tokens its agents spent, are told all the same, since
+  // no archive takes the records that say them.
   function drawBrief(answer) {
     var lacks = openArchiveText(answer);
     var release = releaseLines();
@@ -582,6 +583,7 @@ view("brief", function (page) {
         ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
       );
     }
+    figures.push(tokensFigure(answer.tokens));
     if (!mayLack && answer.tally) {
       var tally = answer.tally;
       figures.push(["landed", [page.fact(tally.landed), " of ", page.fact(tally.planned), " pieces landed"]]);
@@ -594,6 +596,15 @@ view("brief", function (page) {
       })
     );
     return block("figures", [line]);
+  }
+
+  // What the run's agents spent in tokens, as far as their results report it.
+  function tokensFigure(tokens) {
+    if (!tokens.reported) return ["tokens-unrecorded", ["no tokens were recorded"]];
+    var sum = [page.fact(page.tokensText(tokens.sum)), " tokens"];
+    if (tokens.reported === tokens.results) return ["tokens", sum];
+    var from = [", from ", page.fact(tokens.reported), " of the ", page.fact(tokens.results), " agents that ended"];
+    return ["tokens-at-least", ["at least "].concat(sum, from)];
   }
 
   // What `draw` makes of each of `list`, with the words `between` two of them.
@@ -1068,6 +1079,10 @@ view("brief", function (page) {
     page.onSelected(act);
   });
   page.onRecorded(null, askBrief);
+  // The brief of no other run is given a launch.
+  page.onLaunched(function () {
+    if (isCurrentRun()) askBriefOf();
+  });
   // A matter that goes, as once the work is merged, leaves the state's lines to be read again.
   page.onMatters(function () {
     askHandOver();
