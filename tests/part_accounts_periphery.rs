@@ -388,16 +388,29 @@ fn takes(root: &Path, way: &str, from: &str) -> String {
 /// A project on `main` that holds [`RATES`], on which the run `first` of the clone `here` landed an
 /// account of it. That account's record.
 fn project_with_rates() -> (tempfile::TempDir, Event) {
+    project_with_rates_on("main")
+}
+
+/// [`project_with_rates`], where that run took `base` for its main line: `main`, or `origin/main`, which is then
+/// where `main` is.
+fn project_with_rates_on(base: &str) -> (tempfile::TempDir, Event) {
     let (dir, _) = project_on_main();
     let root = dir.path();
+    let base_is_at_main = || {
+        if base != "main" {
+            origin_is_at(root, "main");
+        }
+    };
     commits(root, "main", || put(root, RATES, &rates(&[])));
-    let first = Run::on(root, ["first", "here"], "main", judged());
+    base_is_at_main();
+    let first = Run::on(root, ["first", "here"], base, judged());
     let told = first.writes(
         "u",
         ("account", json!("The rates.")),
         &[rates(&[(1, "one")])],
     );
     first.reaches_main();
+    base_is_at_main();
     (dir, told)
 }
 
@@ -3865,19 +3878,92 @@ fn a_file_corrected_by_the_path_it_had_has_the_words_by_the_one_it_has() {
     assert_eq!(read(root, RATES), of_another, "another file there, landed");
 }
 
+/// GIVEN a file the owner corrected before its main line renamed it or since, WHEN a checkout holds another file
+/// at the path the first had, which that line has not got, THEN that path is there the other file's, of which no
+/// correction stands to accept; and once he corrects the other there, each checkout has that by this path, the
+/// one that holds no file at it too, while the renamed file keeps his words, whatever becomes of the other.
+#[test]
+fn another_file_where_a_corrected_one_was_has_none_of_its_words() {
+    const MOVED: &str = "moved.dat";
+    // (the path the renamed file was corrected by, whether the other one is in the main checkout)
+    for (by, is_in_main) in [(MOVED, true), (RATES, true), (MOVED, false)] {
+        let case = format!("corrected as {by}, the other in the main checkout: {is_in_main}");
+        let (dir, first) = project_with_rates_on("origin/main");
+        let root = dir.path();
+        let before = (by == RATES).then(|| owner_says(root, by, "Of the renamed."));
+        let renamed = commits(root, "main", || {
+            git_ok_with_identity(root, &["mv", RATES, MOVED]);
+        });
+        origin_is_at(root, &renamed);
+        let one = before.unwrap_or_else(|| owner_says(root, by, "Of the renamed."));
+        let beside = tempfile::tempdir().unwrap();
+        let linked = linked_worktree(root, beside.path().join("linked"));
+        let (with, without) = match is_in_main {
+            true => (root, &*linked),
+            false => (&*linked, root),
+        };
+        put(with, RATES, "another file\n");
+        git_ok_with_identity(with, &["commit", "-q", "-m", "work"]);
+
+        let since = changes([0, 1, 0]);
+        let gone = [since.clone(), PART_GONE.to_string()];
+        let beside_his = |since: &[String]| beneath("The rates.", &first, PART_CORRECTED, since);
+        let of_renamed = correction(PART_STANDS, "Of the renamed.", &one, &[]);
+        let keeps = |when: &str| {
+            let expected = [&of_renamed[..], &beside_his(&gone[..1])].concat();
+            for tree in [with, without] {
+                assert_eq!(read(tree, MOVED), expected, "{case}: {when}");
+            }
+        };
+        let account = account(PART_STANDS, PART_WHOLE, "The rates.", &first, &[approved()]);
+        let account = [counted(account, since), gone[1..].to_vec()].concat();
+        assert_eq!(read(with, RATES), account, "{case}: another file there");
+        let expected = [&of_renamed[..], &beside_his(&gone)].concat();
+        assert_eq!(read(without, RATES), expected, "{case}: none there");
+        keeps("once another is where it was");
+
+        let recorded = read_run_events(root);
+        let (_, err, ok) = run_rigger(with, &["correct", RATES, "--accept"]);
+        assert!(!ok, "{case}: no correction of the other stands");
+        assert_eq!(read_run_events(root), recorded, "{case}: {err}");
+
+        let says = |words: &str| {
+            run_rigger_ok(with, &["correct", RATES, words]);
+            read_run_events(root).pop().unwrap()
+        };
+        let another = says("Of the other.");
+        let of_it = &data(&another)["account"]["files"][0]["path"];
+        assert_eq!(of_it, &json!(RATES), "{case}");
+        assert_eq!(data(&another).get("supersedes"), None, "{case}");
+        let of_another = correction(PART_STANDS, "Of the other.", &another, &[]);
+        let expected = [&of_another[..], &beside_his(&gone)].concat();
+        for tree in [with, without] {
+            assert_eq!(read(tree, RATES), expected, "{case}: the other corrected");
+        }
+        keeps("once the other is corrected");
+
+        origin_is_at(root, &git_out(with, &["rev-parse", "HEAD"]));
+        for tree in [with, without] {
+            assert_eq!(read(tree, RATES), of_another, "{case}: the other landed");
+        }
+        keeps("once the other landed");
+        let accepted = says("--accept");
+        assert_eq!(
+            data(&accepted)["supersedes"],
+            json!(id_of(&another)),
+            "{case}"
+        );
+        keeps("once the account of the other is accepted");
+    }
+}
+
 /// GIVEN a checkout that has not got the rename its main line gave a file, WHEN the owner corrects the file there
 /// by the path that checkout has it at, THEN the file has his words by its new name, there and on the main line.
 #[test]
 fn a_file_corrected_in_a_checkout_behind_its_main_line_has_the_words_by_its_new_name() {
     const MOVED: &str = "moved.dat";
-    let (dir, _) = project_on_main();
+    let (dir, first) = project_with_rates_on("origin/main");
     let root = dir.path();
-    commits(root, "main", || put(root, RATES, &rates(&[])));
-    origin_is_at(root, "main");
-    let run = Run::on(root, ["first", "here"], "origin/main", judged());
-    let words = ("account", json!("The rates."));
-    let first = run.writes("u", words, &[rates(&[(1, "one")])]);
-    run.reaches_main();
     let renamed = commits(root, "theirs", || {
         git_ok_with_identity(root, &["mv", RATES, MOVED]);
     });

@@ -5403,6 +5403,10 @@ impl MainLine for InRepo<'_> {
         ref_commit(repo, &format!("{left}^")).ok()?
     }
 
+    fn is_here(&self, _path: &str) -> bool {
+        false
+    }
+
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
         let InRepo(repo) = self;
         (!repo.is_empty()).then(|| diffed(repo, from, to).map(renames).ok())?
@@ -5742,6 +5746,10 @@ impl MainLine for InTree<'_> {
 
     fn last_held(&self, base: &str, path: &str) -> Option<String> {
         InRepo(self.repo).last_held(base, path)
+    }
+
+    fn is_here(&self, _path: &str) -> bool {
+        false
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
@@ -14649,6 +14657,31 @@ mod tests {
                 "{history}: {path}"
             );
         }
+    }
+
+    /// What the reader's checkout holds is what its own worktree does, committed or not, and the repository's where
+    /// it names none; a directory is no file, and no repository holds any.
+    #[test]
+    fn what_is_here_is_what_the_readers_own_tree_holds() {
+        use crate::test_support::write_file;
+        let (repo, tree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_file(&repo.path().join("in/repo.txt"), b"a");
+        write_file(&tree.path().join("in/tree.txt"), b"a");
+        let (repo, tree) = (repo.path().to_str().unwrap(), tree.path().to_str().unwrap());
+        // (the repository, the worktree, whether each file is there)
+        let rows = [
+            (repo, tree, [false, true]),
+            (repo, "", [true, false]),
+            ("", "", [false, false]),
+        ];
+        for (repo, tree, held) in rows {
+            let line = InTree { repo, tree };
+            let paths = ["in/repo.txt", "in/tree.txt"];
+            assert_eq!(paths.map(|path| line.is_here(path)), held, "{repo} {tree}");
+            assert!(!line.is_here("in"), "{repo} {tree}");
+        }
+        assert!(InRepo(repo).is_here("in/repo.txt"));
+        assert!(!InRepo("").is_here("Cargo.toml"), "no repository");
     }
 
     /// A file that was moved and edited is followed however many others that commit moved and edited, and

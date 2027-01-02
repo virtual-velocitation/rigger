@@ -1985,6 +1985,8 @@ pub struct LineSeen {
     pub touched: Vec<(&'static str, Paths)>,
     /// Each path the main line holds no file at any more, with its last commit that did.
     pub held: Vec<(&'static str, &'static str)>,
+    /// The paths the reader's own checkout holds a file at.
+    pub here: Vec<&'static str>,
     /// What was renamed between two commits, each file's path in the one and in the other; git cannot tell of
     /// any other two.
     pub moved: Vec<([&'static str; 2], Paths)>,
@@ -2075,6 +2077,10 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
     fn last_held(&self, _base: &str, path: &str) -> Option<String> {
         let (_, held) = self.held.iter().find(|(of, _)| *of == path)?;
         Some(held.to_string())
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        self.here.contains(&path)
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {

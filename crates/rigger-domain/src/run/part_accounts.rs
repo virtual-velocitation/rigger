@@ -80,6 +80,8 @@ pub trait MainLine {
     /// The last commit of the main line `base` that held a file at `path`, where that line holds none there now;
     /// none where it does, or never did.
     fn last_held(&self, base: &str, path: &str) -> Option<String>;
+    /// Whether the checkout the reader is in holds a file at `path`.
+    fn is_here(&self, path: &str) -> bool;
     /// What was renamed between what `from` and `to` hold, each a commit or a branch: each file's path in the
     /// one and in the other. It cannot tell where this clone lacks either.
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>>;
@@ -3073,6 +3075,139 @@ mod tests {
         for asked in ["f", "g", "h"] {
             let [told, expected] = told_and(events.clone(), &line, asked, (Some("3"), &ended));
             assert_eq!(told, expected, "{asked}");
+        }
+    }
+
+    /// WHOSE A PATH IS THAT THE MAIN LINE RENAMED A FILE AWAY FROM, by what the reader's checkout holds and by
+    /// what the owner corrected: that file's, unless another has come there which that line has not got. What is
+    /// read by it, recorded by it and accepted by it is of the one file alike.
+    #[test]
+    fn a_path_a_file_left_is_anothers_where_the_checkout_or_a_correction_says_so() {
+        // (the case, what the checkout holds of `f`, which the main line renamed to `g`, each correction with its
+        // path and its commit, which of them stands by `f` and by `g`, the path one made by `f` is recorded of)
+        type Case<'c> = (
+            &'c str,
+            &'c [&'static str],
+            &'c [[&'c str; 3]],
+            [Option<&'c str>; 2],
+            &'c str,
+        );
+        let (old, new) = (["old", "f", "m0"], ["new", "g", "m1"]);
+        let (other, lost) = (["other", "f", "m1"], ["lost", "f", "gone"]);
+        let (by_old, by_new) = (Some("old"), Some("new"));
+        let (by_other, by_lost) = (Some("other"), Some("lost"));
+        let cases: [Case; 14] = [
+            ("the renamed one", &["g"], &[old], [by_old; 2], "g"),
+            ("neither", &[], &[new], [by_new; 2], "g"),
+            (
+                "the one not renamed there",
+                &["f"],
+                &[old],
+                [by_old; 2],
+                "g",
+            ),
+            ("both", &["f", "g"], &[old], [None, by_old], "f"),
+            (
+                "both, by its new name",
+                &["f", "g"],
+                &[new],
+                [None, by_new],
+                "f",
+            ),
+            ("both, none corrected", &["f", "g"], &[], [None; 2], "f"),
+            (
+                "the renamed one, none corrected",
+                &["g"],
+                &[],
+                [None; 2],
+                "g",
+            ),
+            (
+                "both, each corrected",
+                &["f", "g"],
+                &[old, other],
+                [by_other, by_old],
+                "f",
+            ),
+            (
+                "both, the other first",
+                &["f", "g"],
+                &[other, new],
+                [by_other, by_new],
+                "f",
+            ),
+            (
+                "the renamed one, each corrected",
+                &["g"],
+                &[old, other],
+                [by_other, by_old],
+                "f",
+            ),
+            (
+                "neither, the other first",
+                &[],
+                &[other, new],
+                [by_other, by_new],
+                "f",
+            ),
+            (
+                "the one not renamed there, each corrected",
+                &["f"],
+                &[old, other],
+                [by_old; 2],
+                "g",
+            ),
+            (
+                "both, one git cannot place",
+                &["f", "g"],
+                &[old, lost],
+                [by_lost, by_old],
+                "f",
+            ),
+            (
+                "the renamed one, one git cannot place",
+                &["g"],
+                &[lost],
+                [by_lost, None],
+                "g",
+            ),
+        ];
+        for (case, here, corrected, stand, of) in cases {
+            let line = LineSeen {
+                history: vec!["m0", "m1", "m2"],
+                touched: vec![("m1", vec![("f", "g")])],
+                held: vec![("f", "m0")],
+                here: here.to_vec(),
+                ..LineSeen::default()
+            };
+            let events = corrected
+                .iter()
+                .map(|[id, path, at]| corrects(id, path, at));
+            let log = log(events.collect());
+            for (path, stands) in ["f", "g"].into_iter().zip(stand) {
+                let told = Accounts::show(&log, STREAM, &line, path).unwrap();
+                let told = told.and_then(|told| told.correction);
+                let told = told.as_ref().map(|one| &*one.id);
+                assert_eq!(told, stands, "{case}: {path}");
+            }
+            let says = |act| {
+                let asked = parts::Asked::File("f");
+                let says = parts::owner_says(&log, STREAM, &line, None, &asked, act, "d");
+                says.unwrap()
+            };
+            let ends = |says: &Value| says["supersedes"].as_str().map(str::to_string);
+            let corrects = says(parts::Act::Corrects {
+                words: "w",
+                base: "main",
+                commit: Some("m1"),
+            });
+            let corrects = corrects.unwrap();
+            let its = &corrects["account"]["files"][0]["path"];
+            assert_eq!(its, &json!(of), "{case}: corrected");
+            let before = stand[usize::from(of == "g")].map(str::to_string);
+            assert_eq!(ends(&corrects), before, "{case}: corrected");
+            let accepts = says(parts::Act::Accepts).map(|says| ends(&says).unwrap());
+            assert_eq!(accepts.as_deref(), stand[0], "{case}: accepted");
         }
     }
 
