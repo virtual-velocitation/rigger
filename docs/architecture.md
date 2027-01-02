@@ -600,8 +600,10 @@ The guard records the correction with an entry it takes (`over`), as it does an 
 an account `holds` and `no_longer` fit, and `only` and `not_recorded` do not.
 
 An account recorded so was written over the correction, and one written over that account is too, which the guard
-records with that one (`Existed::correction`): so no read has to find the earlier account, which a squash leaves
-under a name the main line never gave the file, or which no longer fits the part. The first of these on the main line ends the correction, which is then listed with what was
+records with it (`Existed::correction`), so no read has to go from the one to the other. As a correction is of one
+file, what was recorded over it is of that file whatever it was called then (`Run::said`), as where two pieces of a
+run each renamed it and a squash gave the main line the last name alone: a correction so ends the same however its
+run lands. The first of these on the main line ends the correction, which is then listed with what was
 replaced, and until then it stands, but for the writers of the run that landed one; one of a run that never lands
 ends nothing. That it still holds, or in part no longer does, is shown with it as with an account, and ends nothing
 either. The reviewers of the piece are given his words beneath each answer about a file, and each account of a
