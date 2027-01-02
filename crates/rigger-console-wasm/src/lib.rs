@@ -1481,7 +1481,7 @@ mod dispatch_tests {
         call(&mut s, "fold_reset", &given.to_string());
         let figures = |spawns: u32, at_work: &[&str], findings: u32, ended: u32| {
             json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
-                "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
+                "number": "325", "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
                 "decisions": 0, "latest": null,
                 "awaiting_audit": 0,
                 "tokens": {"sum": 0, "reported": 0, "results": ended}})

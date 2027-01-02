@@ -48,7 +48,7 @@ Line numbers are of main at `dfa54d552`.
 
 | Row | What it says |
 |---|---|
-| spec | the spec's short form, by `ledger::spec_stem`; its whole path under the pointer |
+| spec | the spec's number where its file name begins with one, else its short form by `ledger::spec_stem`; its whole path under the pointer |
 | base | the base on the run's start record |
 | agents asked for | `Metrics::spawns_requested` |
 | agents at work | how many `requests_at_work` answers, none in a done run |

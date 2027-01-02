@@ -70,12 +70,12 @@ fn the_figures_are_those_of_the_run_that_last_started() {
     // No result here reports its tokens, so a run's figure of them says how many results it has.
     let spent = |results: u64| json!({"sum": 0, "reported": 0, "results": results});
     let of_second = |spawns: u64, at_work: &[&str], findings: u64, results: u64| {
-        json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
+        json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "number": "325", "base": "main",
             "spawns": spawns, "at_work": at_work, "findings": findings,
             "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(results)})
     };
     let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
-        json!({"spec": "", "name": "", "base": null,
+        json!({"spec": "", "name": "", "number": null, "base": null,
             "spawns": spawns, "at_work": at_work, "findings": findings,
             "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(0)})
     };
@@ -85,13 +85,13 @@ fn the_figures_are_those_of_the_run_that_last_started() {
         (
             "the first run",
             vec![
-                (10, start("r0", "specs/9-before.md", "before")),
+                (10, start("r0", "specs/before.md", "before")),
                 (11, requested_spawn("z/implementer#0")),
                 (12, finding("f-0")),
                 (13, finding("f-1")),
             ],
             &[],
-            json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
+            json!({"spec": "specs/before.md", "name": "before", "number": null, "base": "before",
                 "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2,
                 "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(0)}),
         ),
@@ -211,7 +211,7 @@ fn rows(spec: &str, base: &str, [asked, at_work, decisions, findings]: [u64; 4])
 
 /// THE RUN CARD FOLLOWS THE RUN AND THE SLIDER: given a run of a clone that had one before, when its
 /// console is open on any view, though the project's workflow is not read, then the built dash's page
-/// shows, last in the rail, the run's spec, with its whole path under the pointer, its base and its figures;
+/// shows, last in the rail, the number of the run's spec, with its whole path under the pointer, its base and its figures;
 /// stepped back it shows those of that moment, and before the start that it had not started. WHEN another
 /// run starts while the page is stepped back, THEN that moment is one before the start, and live the card
 /// shows the new run's own base and figures as they come; AND a run whose start records neither spec nor
@@ -295,12 +295,12 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
         "#,
         second = json!(second),
         bare = json!(bare),
-        live = rows("325-the-frame", "main", [2, 1, 0, 1]),
-        at_first = rows("325-the-frame", "main", [1, 1, 0, 0]),
-        at_start = rows("325-the-frame", "main", [0, 0, 0, 0]),
-        second_start = rows("10-more", "release/2", [0, 0, 0, 0]),
-        second_asked = rows("10-more", "release/2", [1, 1, 0, 0]),
-        second_found = rows("10-more", "release/2", [1, 1, 0, 1]),
+        live = rows("325", "main", [2, 1, 0, 1]),
+        at_first = rows("325", "main", [1, 1, 0, 0]),
+        at_start = rows("325", "main", [0, 0, 0, 0]),
+        second_start = rows("10", "release/2", [0, 0, 0, 0]),
+        second_asked = rows("10", "release/2", [1, 1, 0, 0]),
+        second_found = rows("10", "release/2", [1, 1, 0, 1]),
         bare_start = rows("spec not recorded", "not recorded", [0, 0, 0, 0]),
     );
     let drive = format!(
@@ -311,7 +311,7 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
 }
 
 /// EACH FORM OF THE ANSWER reads as itself on the card: a run, whose words that hold markup show as text and
-/// whose spec has no short form, and, each in words of its own in the place of the rows, no run, one that
+/// whose spec has no short form, one whose spec has a short form with no number, and, each in words of its own in the place of the rows, no run, one that
 /// had not started and one that could not be read, with why. A launch, which makes no record of the run,
 /// has the card read again.
 #[test]
@@ -320,11 +320,14 @@ fn the_card_says_each_form_of_the_answer() {
         "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3,
         "decisions": 4, "latest": {"id": "d-<b>", "at": 1_700_000_000},
         "tokens": {"sum": 0, "reported": 0, "results": 0}});
+    let mut unnumbered = started.clone();
+    unnumbered["name"] = json!("notes-on-it");
     let mut launched = started.clone();
     launched["at_work"] = json!(["v/implementer#0"]);
     // (the case, the core's answer, the rows, what the note in their place holds, null with none)
     let cases = json!([
         ["a run", started, rows("specs/<b>.md", "<i>b</i>", [12, 2, 4, 3]), null],
+        ["a spec with no number", unnumbered, rows("notes-on-it", "<i>b</i>", [12, 2, 4, 3]), null],
         ["no run", {"run": "none"}, [], "rigger run <spec>"],
         ["not started", {"run": "not-started"}, [], ""],
         ["not read", {"error": "fold_reset: <b>why</b>"}, [], "fold_reset: <b>why</b>"],
@@ -460,11 +463,11 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         latest("d-next", {next_at}, "the new run's decision");
         "#,
         second = json!(second),
-        live = rows("325-the-frame", "main", [0, 0, 3, 0]),
-        two = rows("325-the-frame", "main", [0, 0, 2, 0]),
-        at_start = rows("325-the-frame", "main", [0, 0, 0, 0]),
-        new_start = rows("10-more", "release/2", [0, 0, 0, 0]),
-        new_one = rows("10-more", "release/2", [0, 0, 1, 0]),
+        live = rows("325", "main", [0, 0, 3, 0]),
+        two = rows("325", "main", [0, 0, 2, 0]),
+        at_start = rows("325", "main", [0, 0, 0, 0]),
+        new_start = rows("10", "release/2", [0, 0, 0, 0]),
+        new_one = rows("10", "release/2", [0, 0, 1, 0]),
         before_lens = lens.position - 1,
         lens_at = unix_seconds(lens.recorded_at),
         operator_at = unix_seconds(operator.recorded_at),

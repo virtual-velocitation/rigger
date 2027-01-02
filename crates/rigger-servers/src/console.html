@@ -959,7 +959,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var untold = whyUntold(now, CANNOT_TELL_RUN);
     if (untold) return drawFigures(untold, []);
     drawFigures("", [
-      figureRow("spec", now.name || now.spec || NO_SPEC, now.spec),
+      figureRow("spec", now.number || now.name || now.spec || NO_SPEC, now.spec),
       figureRow("base", now.base || "not recorded"),
       figureRow("agents asked for", now.spawns),
       figureRow("agents at work", now.at_work.length),

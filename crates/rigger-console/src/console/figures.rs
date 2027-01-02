@@ -34,6 +34,8 @@ pub struct Figures {
     pub spec: String,
     /// The name of that spec ([`ledger::spec_stem`]).
     pub name: String,
+    /// The number of that spec ([`ledger::spec_number`]), `None` where its name begins with none.
+    pub number: Option<String>,
     /// The base on its start record, `None` where that holds none.
     pub base: Option<String>,
     /// How many agents it asked for.
@@ -78,6 +80,7 @@ pub fn figures(
     let metrics = metrics::project(&events);
     Ok(Figures {
         name: ledger::spec_stem(&run.spec_path),
+        number: ledger::spec_number(&run.spec_path),
         base: run::current_run_base(&events),
         spawns: metrics.spawns_requested(),
         tokens: metrics.tokens,

@@ -957,12 +957,12 @@ is empty it says so:
 rail's last section.
 
 The **Run card** says which run it is and how big it is, at the moment the slider is at. Its rows,
-in this order: `spec`, the spec's short name, with its whole path under the pointer; `base`, the one
-on the run's start record, never the server's own; `agents asked for` and `agents at work`, the
-Briefing's two figures, none at work in a done run; `decisions`, how many the run took, whoever made
-them, by the Briefing's rule for what is a decision, which leaves out messages, receipts and
-accounts; and `findings`. Under the rows, `Latest decision <id>` and its clock time name the newest
-of them, where there is one.
+in this order: `spec`, the spec's number where its file name begins with one, else its short name,
+with its whole path under the pointer; `base`, the one on the run's start record, never the server's
+own; `agents asked for` and `agents at work`, the Briefing's two figures, none at work in a done
+run; `decisions`, how many the run took, whoever made them, by the Briefing's rule for what is a
+decision, which leaves out messages, receipts and accounts; and `findings`. Under the rows, `Latest
+decision <id>` and its clock time name the newest of them, where there is one.
 
 The **health strip**, at the right end of the tab row, shows five signals as coloured dots and a
 pill, in this order:
