@@ -1031,8 +1031,6 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     budget: "Budget is the tokens the run's agents have spent, and no cap is set on it.",
   };
 
-  var NOT_YET = "Not known yet: the page is loading.";
-
   // What the pill says of each form of the run's figure (tokensSaid, below).
   var BUDGET_IS = {
     tokens: "Every agent that ended reported its tokens.",
@@ -1066,6 +1064,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function storeFailure() {
     return STORE.opening ?? STORE.stream ?? STORE.liveness;
   }
+
+  // What a chip says before there is anything to tell.
+  var NOT_YET = "Not known yet: the page is loading.";
 
   // The strip's dots for the page and the record, which tell the present at every position. The store is
   // told by the last word of each read of it before all else, and of a page that is not updated is not known.

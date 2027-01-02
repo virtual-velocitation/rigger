@@ -19,13 +19,6 @@ use rigger::run::list::Archive;
 /// streams one frame; `drop`, which drops the stream; `liveness`, which answers the one ask of `/liveness`
 /// that waits; and `HEALTHY`, `unread`, `REFUSED` and `LOST`, what it is answered with.
 const STRIP: &str = r#"
-const SAID = new Map();
-const chip = function(name){ const e = document.getElementById(name + "Chip"), said = e.getAttribute("aria-label");
-  same([e.within, e.getAttribute("title")], [null, said], name + " says one thing under the pointer and to assistive technology");
-  const state = e.className, before = SAID.get(name + said);
-  if (!said || (before && before !== state)) throw new Error(name + " says " + state + " as it says " + before + ": " + said);
-  SAID.set(name + said, state);
-  return { state: state, text: e.textContent, said: said }; };
 const dots = function(dash, store, when, why){
   const shown = [chip("dash"), chip("store")];
   same(shown.map(function(c){ return [c.state, c.text]; }), [["sig " + dash, "dash"], ["sig " + store, "store"]], when);

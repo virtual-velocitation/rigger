@@ -68,16 +68,15 @@ fn the_figures_hold_the_tokens_the_brief_of_the_run_does() {
     }
 }
 
-/// The driver's `pill`, the class and text of the strip's last chip, which is held each time to say one
-/// thing under the pointer and to assistive technology: its text, then words that say no cap is set.
+/// The driver's `pill`, the class and text of the strip's last chip, which is held each time, beyond what
+/// `chip` holds of every chip, to say its text and then words that say no cap is set.
 /// `sum`, `atLeast` and `unrecorded` hold it to the three forms of a run's figure, and `noFigure` to none.
 const PILL: &str = r#"
-const pill = function(){ const e = document.getElementById("budgetChip"), said = e.getAttribute("aria-label");
-  same([e.within, e.getAttribute("title")], [null, said], "one thing under the pointer and to assistive technology");
-  same([said.startsWith(e.textContent + ": "), /\bno cap\b/i.test(said)], [true, true], said);
+const pill = function(){ const shown = chip("budget");
+  same([shown.said.startsWith(shown.text + ": "), /\bno cap\b/i.test(shown.said)], [true, true], shown.said);
   const places = ["storeChip", "budgetChip", "addressSaid"].map(function(id){ return __ALL.indexOf(document.getElementById(id)); });
   same(places, places.slice().sort(function(a, b){ return a - b; }), "the last of the strip");
-  return [e.className, e.textContent]; };
+  return [shown.state, shown.text]; };
 const sum = function(figure, when){ same(pill(), ["sig pill", "budget " + figure + " tok"], when); };
 const atLeast = function(figure, from, of, when){ const [form, text] = pill();
   same([form, text.startsWith("budget at least " + figure + " tok"), text.match(/\d+k?/g)],
