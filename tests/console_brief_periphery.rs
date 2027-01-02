@@ -618,9 +618,10 @@ fn the_brief_says_where_a_run_stands() {
     }
 }
 
-/// A run in which some agents' results report their tokens, one in which each does and one in which none
-/// does, each with the token figure of its brief: `sum`, `reported` and `results`.
-pub fn token_runs() -> [(&'static str, Records, Value); 3] {
+/// A run in which some agents' results report their tokens, one in which each does, one in which none
+/// does and one in which each reports none spent, each with the token figure of its brief: `sum`,
+/// `reported` and `results`.
+pub fn token_runs() -> [(&'static str, Records, Value); 4] {
     let asked = |at: u64, id: &str| (at, requested_spawn(id));
     let spent = |at: u64, id: &str, counts| (at, reported_result(id, counts));
     let some = planned(vec![
@@ -647,15 +648,20 @@ pub fn token_runs() -> [(&'static str, Records, Value); 3] {
         (42, answered("a/implementer#0")),
         asked(43, "b/implementer#0"),
     ]);
+    let nothing_spent = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [0; 4]),
+    ]);
     [
         ("some report", some, tokens(1110, 3, 4)),
         ("every one reports", every, tokens(1010, 2, 2)),
         ("none reports", none, tokens(0, 0, 1)),
+        ("none spent is a figure", nothing_spent, tokens(0, 1, 1)),
     ]
 }
 
 /// WHAT A RUN'S AGENTS SPENT IN TOKENS (spec 324): given a run whose agents' results report their usage,
-/// some of them, each of them or none, when its brief is asked for, then the dash answers the sum of what
+/// some of them, each of them, none, or one of nothing spent, when its brief is asked for, then the dash answers the sum of what
 /// the latest result of each agent reports, how many of those report it and how many there are.
 #[test]
 fn the_brief_says_what_the_runs_agents_spent_in_tokens() {
