@@ -52411,7 +52411,9 @@ fn missed(account: Option<AccountOf>, files: &[&str]) -> Missed {
             line: false,
             account,
             files: files.iter().map(|file| file.to_string()).collect(),
+            refused: String::new(),
         },
+        refusals: Vec::new(),
     }
 }
 
@@ -54458,7 +54460,7 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
     type Says = &'static [(&'static str, &'static str)];
     // (the case, what he corrected before the run and as its first session works, what each session's account
     // names, the attempt and the uncharged reruns before it of each)
-    let rows: [(&str, Vec<Event>, Vec<Event>, Vec<Says>, &[(u32, u32)]); 9] = [
+    let rows: [(&str, Vec<Event>, Vec<Event>, Vec<Says>, &[(u32, u32)]); 10] = [
         (
             "told of one of the two it leaves out",
             vec![corrects("1", "a.rs", ""), corrects("2", "b.rs", "")],
@@ -54528,6 +54530,18 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
             vec![&[("b.rs", "9")], &[("b.rs", "")], &[("b.rs", "2")]],
             &[(0, 0), (1, 0), (2, 0)],
         ),
+        (
+            "told by a refusal before the last",
+            vec![corrects("2", "b.rs", ""), corrects("5", "c.rs", "")],
+            vec![],
+            vec![
+                &[("b.rs", "")],
+                &[("b.rs", "2"), ("c.rs", "")],
+                &[("b.rs", ""), ("c.rs", "5")],
+                &[("b.rs", "2"), ("c.rs", "5")],
+            ],
+            &[(0, 0), (0, 1), (0, 2), (1, 0)],
+        ),
     ];
     for (case, before, acts, says, ran_at) in rows {
         let ids: Vec<String> = ran_at.iter().copied().map(writer_at).collect();
@@ -54564,6 +54578,122 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
         let failed = failed.map(|of| json!([of["attempts"], of["cause"], of["review_reason"]]));
         assert_eq!(failed.collect::<Vec<_>>(), charged, "{case}");
     }
+}
+
+/// WHAT A REFUSAL SAYS IS NEWS TO A SESSION unless what that was started with told it so (spec 249): in the words of
+/// the refusal, or as a launch gives what is on record, whoever confirmed that since. What is on record of another
+/// file tells it nothing, and a refusal for anything else, or for an id that was never a correction, is no news.
+#[test]
+fn a_refusal_is_news_unless_what_the_session_was_started_with_told_it() {
+    use crate::conductor::answers::is_news;
+    use rigger_domain::run::accounts::{Corrected, Correction, Existed, Review, Says, Whose};
+    use rigger_domain::run::part_accounts::{
+        Account, Form, Refusal, Sight, Standing, StandingCorrection, Stands, Told, Unseen,
+    };
+    let by = |unit: &str| Told {
+        whose: Whose {
+            run: "r".to_string(),
+            unit: unit.to_string(),
+        },
+        by: format!("{unit}/implementer#0"),
+        at: std::time::UNIX_EPOCH,
+    };
+    let account = |words: &str| Account {
+        form: Form::Whole,
+        words: words.to_string(),
+        told: by(words),
+        review: Review::ToCome,
+        correction: None,
+    };
+    let stands = |words: &str, confirmed: Vec<Told>| {
+        Standing::Stands(Stands {
+            account: account(words),
+            sight: Sight::Clear,
+            confirmed,
+            disputed: Vec::new(),
+        })
+    };
+    let corrected = |id: &str, confirmed: Vec<Told>| {
+        let of = Corrected::File(accounts::Answer {
+            path: "a.rs".to_string(),
+            says: Says::Account("It counts.".to_string()),
+            over: Existed::None,
+            correction: None,
+        });
+        let correction = Correction {
+            id: id.to_string(),
+            at: std::time::UNIX_EPOCH,
+            of,
+            made_at: None,
+        };
+        Standing::Corrected(StandingCorrection {
+            correction,
+            confirmed,
+            disputed: Vec::new(),
+            written_over: Vec::new(),
+        })
+    };
+    let several = |words: &[&str]| {
+        let each = words.iter().map(|words| account(words));
+        Standing::CannotTell(each.collect())
+    };
+    let none = Standing::NotRecorded;
+    let launched_on = |path: &str, exists: &Standing| {
+        let told: String = (exists.lines().iter())
+            .map(|line| format!("  {line}\n"))
+            .collect();
+        let known = fill(FILE_ON_RECORD, &[("path", path), ("told", &told)]);
+        format!("The task.{}", fill(FILES_KNOWN, &[("files", &known)]))
+    };
+    let unseen = |exists: &Standing| Unseen {
+        part: "a.rs".to_string(),
+        told: format!("- a.rs: not so:\n{}", exists.lines().join("\n")),
+        exists: exists.clone(),
+        is_made_up: false,
+    };
+    let refusal = |unseen: Vec<Unseen>| {
+        let told: Vec<&str> = unseen.iter().map(|one| &*one.told).collect();
+        let why = told.join("\n");
+        Refusal { why, unseen }
+    };
+    let since = || vec![by("since")];
+    // (what exists for the writer, what was on record as it was launched, whether that is the same)
+    let cases = [
+        (corrected("1", vec![]), corrected("1", vec![]), true),
+        (corrected("1", since()), corrected("1", vec![]), true),
+        (corrected("1", vec![]), corrected("2", vec![]), false),
+        (corrected("1", vec![]), none.clone(), false),
+        (stands("x", vec![]), stands("x", vec![]), true),
+        (stands("x", since()), stands("x", vec![]), true),
+        (stands("x", vec![]), stands("y", vec![]), false),
+        (several(&["x", "y"]), several(&["y", "x"]), true),
+        (several(&["x", "y"]), several(&["x", "z"]), false),
+        (none.clone(), none.clone(), true),
+        (none.clone(), stands("x", vec![]), false),
+    ];
+    for (at, (exists, was, is_same)) in cases.iter().enumerate() {
+        let refused = refusal(vec![unseen(exists)]);
+        let launched = launched_on("a.rs", was);
+        assert_eq!(is_news(&refused, &launched), !is_same, "{at}: {launched}");
+        let told = format!("The task.\n\n{}\n\nMore.", refused.why);
+        assert!(!is_news(&refused, &told), "{at}: its own words");
+        assert!(is_news(&refused, "The task."), "{at}: of nothing");
+    }
+    let of_another = launched_on("b.rs", &none);
+    assert!(is_news(&refusal(vec![unseen(&none)]), &of_another));
+
+    let [his, anothers] = ["1", "2"].map(|id| unseen(&corrected(id, vec![])));
+    let launched = launched_on("a.rs", &his.exists);
+    let both = refusal(vec![his.clone(), anothers.clone()]);
+    assert!(is_news(&both, &launched), "one of the two is");
+    let made_up = Unseen {
+        is_made_up: true,
+        ..his
+    };
+    let beside = refusal(vec![made_up, anothers]);
+    assert!(!is_news(&beside, &launched), "one names no correction");
+    let another = Refusal::from("refusing to emit: not a JSON object".to_string());
+    assert!(!is_news(&another, "The task."), "of another kind");
 }
 
 /// A WRITER THAT IS NOT CHARGED IS TOLD THE REFUSAL WHEREVER IT GOES ON (spec 249): in the session of an earlier
@@ -54628,6 +54758,37 @@ fn an_uncharged_rerun_is_told_the_refusal_in_an_earlier_session_and_by_another_d
         "{}\nin\n{prompt}",
         refusals[0]
     );
+}
+
+/// A session an earlier attempt's goes on as was started with its task alone: what that told it of the file it
+/// starts from is charged as what a prompt did, and the next goes on told the refusal.
+#[test]
+fn a_continued_session_is_charged_for_what_its_task_told_it() {
+    let ids = [(0, 0), (1, 0), (2, 0)].map(writer_at);
+    let mut driver = approving_panel_stub(&["lens"]);
+    driver.sessions = true;
+    let judge = spawn_id("s", ROLE_ADJUDICATOR, 0);
+    (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+    let says = ["1", "", "1"].map(|named| account_naming(&[("a.rs", named)]));
+    driver.emits_by_spawn_id = ids.iter().cloned().zip(says).collect();
+    let (repo, st) = (
+        temp_git_project_with_commit(),
+        Store::open(":memory:").unwrap(),
+    );
+    let cfg = reviewed_merge_cfg(false);
+    let before = [corrects("1", "a.rs", "")];
+    st.append(STREAM, ExpectedRevision::Any, &before).unwrap();
+    started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+    let (ended, refusals) =
+        run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, HashMap::new());
+    let unit = &ended.unwrap().units["s"];
+    let landed = (ledger::Status::Integrated, 2);
+    assert_eq!((unit.status, unit.attempts), landed);
+    assert_eq!(writers_of(&driver), ids);
+    let (session, task) = driver.resume_of(&ids[2]).unwrap();
+    assert_eq!(session, format!("sess-{}", ids[0]));
+    assert!(task.contains(&refusals[0]), "{}\nin\n{task}", refusals[0]);
+    assert!(!task.contains(PRIOR_PARTIAL_WORK), "{task}");
 }
 
 /// The reruns a refusal goes uncharged for are bounded as any other: where the owner corrects the file again each
