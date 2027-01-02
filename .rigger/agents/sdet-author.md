@@ -84,7 +84,7 @@ never rests on your judgment alone.
 ## Hand-over checks in this project
 
 This project's anchors for the built-in hand-over rules. The implement stage's gates
-(`.rigger/workflow.yml`) are fmt, clippy, build, test, style, no-os-kill,
+(`.rigger/workflow.yml`) are fmt, clippy, dependencies, build, test, style, no-os-kill,
 no-new-event-type, boundary and red-before-green; `test` runs the tests of what your change
 touched, and the whole suites and the core lane run weekly in CI. The workflow's gates run that full battery on
 your committed result and are the authority: you do not run the whole suite, the core lane, the

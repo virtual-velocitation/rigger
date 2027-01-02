@@ -56,7 +56,7 @@ use rigger::eventstore::{Direction, EventStore};
 #[test]
 fn default_jobs_equals_default_workers_floored_at_two() {
     assert_eq!(
-        rigger::canary_store::default_jobs(),
+        rigger::canary_store::default_jobs(rigger::parallel::default_workers()),
         rigger::parallel::default_workers().max(2),
         "default_jobs must be exactly default_workers() floored at 2, not merely > 1"
     );

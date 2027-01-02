@@ -27,6 +27,7 @@ use rigger::eventstore::Event;
 use rigger::run::stamp::META_CLONE;
 use rigger::sidecar::Sidecar;
 use rigger::spawn::META_SPAWN;
+use rigger_domain::telling::receipt;
 use serde_json::{json, Value};
 
 /// The route the page asks for the memory.
@@ -42,7 +43,8 @@ fn ruling(id: &str) -> Event {
 
 /// GIVEN a record on which this clone has made two runs and another clone two since, with records of
 /// each, one made outside a run, one from before the stamps, one replaced, one restated, and beside
-/// them an obligation, a question with its answer and a claim on it, and what a session was told,
+/// them an obligation, a question with its answer and a claim on it, what a session was told, and the receipt
+/// of what an orchestrator's session was given (spec 245),
 /// WHEN the built dash is asked for the memory, whatever instance the request names, THEN it lists the
 /// records `rigger peers` marks LIVE in the same folder and no other, the newest first, each with its
 /// run, and counts those that command marks HISTORICAL; and asked for the historical records too, it
@@ -83,6 +85,7 @@ fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
         decision(answering("a-1", "q-1", "wait")),
         of_a_spawn(claiming("c-1", "q-1", a_harm())),
         of_a_spawn(json!({"id": "told-s-1", "summary": "Told session s", "told": told})),
+        receipt("a-group", "s", &[("d-old".to_string(), 1)], Vec::new()),
     ] {
         seed_on_the_run(root, event);
     }

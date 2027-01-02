@@ -2,15 +2,16 @@
 //! is built through, the one interface every fact about a running process is read through, the
 //! reaper that ends processes rooted inside a directory, the read-only check for a process still
 //! holding a directory, the machine-wide
-//! build-slot budget, the ordered parallel map, the whole-line writer for a stream other processes share, the
+//! build-slot budget, the default width of a parallel walk, the whole-line writer for a stream other processes share, the
 //! escaping of text for XML and HTML, the keep-awake adapter behind the domain's
 //! `SleepHold` interface, the login-start adapter a run registers its relaunch with, the detached
-//! start of a process that outlives its starter, the trigger an interactive interrupt fires, and
+//! start of a process that outlives its starter, the trigger an interactive interrupt fires, the
+//! names, liveness markers and scratch of a spawn's files, whether a failed read found no file, and
 //! the one read each of the user's home directory, of the machine's name and of whether a clone on it
 //! still stands. They know
 //! `std::process`, the filesystem, threads and the host's OS facilities; the root `rigger` crate
-//! re-exports every public module but `file_trust`, `home`, `host` and `xml_text` under
-//! its own name.
+//! re-exports every public module but `file_absence`, `file_trust`, `home`, `host`, `spawn_files` and
+//! `xml_text` under its own name, and shows `spawn_files` as the file half of `rigger::liveness`.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod budget;
@@ -18,6 +19,8 @@ pub mod budget;
 pub mod child_tree;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod detached;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod file_absence;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod file_trust;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -39,6 +42,8 @@ pub mod os_process;
 pub mod parallel;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod reap;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod spawn_files;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod subprocess;
 #[cfg(any(feature = "store", not(feature = "core")))]

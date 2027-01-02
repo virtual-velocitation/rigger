@@ -8949,18 +8949,75 @@ fn other_waits_arm() -> String {
     )
 }
 
+/// How the last open question of a run is answered.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum GivenBy {
+    /// `rigger emit`.
+    Emit,
+    /// A line of the owner's passed on by `rigger say --owner --answers` (spec 241).
+    Say,
+    /// One passed on by the `rigger_say` tool of a session's `rigger mcp`.
+    Tool,
+}
+
+#[cfg(unix)]
+impl GivenBy {
+    /// Who the answer is given by, as its question's line says.
+    fn named(self) -> &'static str {
+        match self {
+            GivenBy::Emit => "no name given",
+            GivenBy::Say | GivenBy::Tool => "the owner",
+        }
+    }
+
+    /// Answer q-x so in `root`, `envs` in the environment: what whoever does is told of it, and the stderr.
+    fn answers(self, root: &Path, envs: &[(&str, &str)]) -> (String, String) {
+        use common::cli::{rigger_command, typed_now, HostsRecord};
+        use common::fixtures::{answering, ANSWER_ID, QUESTION_ID};
+        let words = "keep the rows";
+        let host = HostsRecord::new();
+        host.writes("s-1", &[typed_now("l-1", words)]);
+        host.is_in("s-1");
+        let handed = [envs, &host.hands("s-1")].concat();
+        let by_command = |args: &[&str], envs: &[(&str, &str)]| {
+            let (out, err, ok) = run_rigger_envs(root, args, envs);
+            assert!(ok, "{out}{err}");
+            (out.lines().last().unwrap().to_string(), err)
+        };
+        match self {
+            GivenBy::Emit => {
+                let answer = answering(ANSWER_ID, QUESTION_ID, words).to_string();
+                by_command(&["emit", "DecisionMade", &answer], envs)
+            }
+            GivenBy::Say => by_command(&["say", "--owner", "--answers", QUESTION_ID], &handed),
+            GivenBy::Tool => {
+                let server = rigger_command(root, &["mcp"], &handed, root);
+                let mut session = common::mcp::McpSession::from_command(server);
+                let arguments = serde_json::json!({"owner": true, "answers": QUESTION_ID});
+                let reply = session.tool_call("rigger_say", arguments);
+                let told = reply["result"]["structuredContent"]["told"].as_str();
+                let told = told.unwrap_or_else(|| panic!("{reply}")).to_string();
+                let err = session.finish().stderr;
+                (told, String::from_utf8_lossy(&err).into_owned())
+            }
+        }
+    }
+}
+
 /// WHOEVER ANSWERS THE LAST OPEN QUESTION HAS NOTHING MORE TO DO (spec 202): given a run that held
 /// itself with `solo` waiting for the question q-x, or one whose driver died in the review whose lens
-/// claimed `solo`, that claim not yet decided, when the operator answers q-x, then the run comes back
-/// with no second act, what was cut off finishes, and the piece is built once more and lands, charged
-/// nothing.
+/// claimed `solo`, that claim not yet decided, when q-x is answered, by `rigger emit` or by a line of the
+/// owner's passed on by the command or the tool (spec 241), then the run comes back with no second act,
+/// what was cut off finishes, and the piece is built once more and lands, charged nothing, its agents told
+/// the answer that stands and whose it is.
 #[cfg(unix)]
 #[test]
 fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
     use common::cli::{
         run_payloads, step_lock_free, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT as WAITS,
     };
-    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let claims = |spawn: &str, then: &str| claiming_arm(spawn, &claim, then);
@@ -8973,22 +9030,32 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         "solo/lens:lens#1",
         "solo/adjudicator#1",
     ];
-    // (case, the arms of the attempt that claims, how its driver ends once a session marked
-    // `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
+    // (case, how q-x is answered, the arms of the attempt that claims, how its driver ends once a session
+    // marked `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
     type Ends = fn(&mut std::process::Child);
-    let cases: [(&str, String, Ends, &str, Vec<&str>); 2] = [
+    type Row<'a> = (&'a str, GivenBy, String, Ends, &'a str, Vec<&'a str>);
+    let held_itself = |case, by| -> Row {
+        let arms = claims(
+            "solo/implementer#0",
+            &format!(": > \"$here/started\"; {}", writes_work()),
+        );
+        let told = "solo goes on once the run does";
         (
-            "it held itself",
-            claims(
-                "solo/implementer#0",
-                &format!(": > \"$here/started\"; {}", writes_work()),
-            ),
+            case,
+            by,
+            arms,
             ends_by_itself,
-            "solo goes on once the run does",
+            told,
             vec!["solo/implementer#0"],
-        ),
+        )
+    };
+    let cases: [Row; 4] = [
+        held_itself("it held itself", GivenBy::Emit),
+        held_itself("it held itself, answered by his line", GivenBy::Say),
+        held_itself("it held itself, answered by the tool", GivenBy::Tool),
         (
             "its driver died before the claim was decided",
+            GivenBy::Emit,
             claims("solo/lens:lens#0", &format!("{WAITS}    echo reviewed"))
                 + &shown_arm("solo/adjudicator#0", approve),
             common::fixtures::cleanup,
@@ -9001,7 +9068,7 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ],
         ),
     ];
-    for (case, arms, ends, told, mut spawns) in cases {
+    for (case, by, arms, ends, told, mut spawns) in cases {
         let project = reviewed_solo_project(1, "true");
         let root = project.path();
         let after = [
@@ -9021,13 +9088,11 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         );
         common::cli::release_the_unit(ended.fake.path());
 
-        let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
-        let argv = ["emit", "DecisionMade", &answer];
-        let (out, err, ok) = run_rigger_envs(root, &argv, &real_relaunch_envs(&ended));
+        let (answered, err) = by.answers(root, &real_relaunch_envs(&ended));
         let said = format!("the answer to q-x is taken: {told}; the answer brings the run back");
         assert_eq!(
-            (ok, out.lines().last(), err.matches(RELAUNCHED).count()),
-            (true, Some(&*said), 1),
+            (answered, err.matches(RELAUNCHED).count()),
+            (said, 1),
             "{case}: {err}"
         );
         let over = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {
@@ -9049,6 +9114,15 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ),
             (1, vec![], 1),
             "the same run lands it once, charged nothing; {output}"
+        );
+        // The task its last adjudicator read, on the one line its host gives it.
+        let shown = std::fs::read_to_string(ended.fake.path().join("bin/shown")).unwrap();
+        let whose = format!(" answered by {} at ", by.named());
+        let stands = r#"The answer that stands: \"keep the rows\". q-x asked by "#;
+        assert_eq!(
+            [stands, &whose].map(|says| shown.matches(says).count()),
+            [1; 2],
+            "{case}: {shown}"
         );
     }
 }
@@ -9343,8 +9417,8 @@ enum Became {
 fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
     use common::cli::{driver_record, emit_decision, hold_step_lock, rigger_file, run_payloads};
     use common::fixtures::{
-        a_harm, a_question, answering, claiming, conductor_fault_hold, held_event, not_knowing,
-        on_piece, raising, run_held_event, waiting_hold,
+        a_harm, a_question, answering, claiming, conductor_fault_hold, handing_over, held_event,
+        not_knowing, on_piece, raising, run_held_event, waiting_hold,
     };
     use rigger::gate_channel::GATE_SOCKET_ENV;
     use rigger::run::HOLD_BY_OPERATOR;
@@ -9712,6 +9786,22 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
             true
         ),
         "an answer that leaves another question open starts nothing"
+    );
+    // Handed to the owner, the one question left is waited for as before: nobody is told of the piece.
+    let _ = std::fs::remove_file(common::relaunch_record());
+    let handed = handing_over("h-b", "q-b", "only he knows").to_string();
+    let (out, err, ok) = run_rigger_envs(root, &["emit", "DecisionMade", &handed], &[]);
+    let landed = common::cli::read_run_events(root).pop().unwrap();
+    assert_eq!(
+        (out, err, ok, recorded_relaunches(), hold_is_open(root)),
+        (
+            common::cli::emit_folded_line("DecisionMade", landed.position),
+            String::new(),
+            true,
+            vec![],
+            true
+        ),
+        "a question handed to the owner frees no run"
     );
     let (told, _, relaunches) = answers("q-b", root, &[]);
     assert_eq!(
@@ -10221,17 +10311,22 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
 /// ends well under that hold alone, naming it for a person. Each `rigger release` relaunches the
 /// run, which starts no agent and holds itself for the question: with nothing answered between two
 /// releases it takes the very same hold, for the orchestrator still, which no list of what needs a
-/// person names. Answered, its hold is released and it is relaunched, and it builds the piece once
+/// person names, while that list names the piece and, raised at a terminal, the owner's question it
+/// waits on (spec 241). Answered, its hold is released and it is relaunched, and it builds the piece once
 /// more and lands it.
 #[cfg(unix)]
 #[test]
 fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_each_time() {
-    use common::cli::{current_run_id_of, driver_record, run_payloads};
+    use common::cli::{
+        claimed_text, current_run_id_of, driver_record, question_line, run_payloads,
+    };
     use common::fixtures::{
-        a_harm, answering, claiming, hold_naming, waiting_hold, ANSWER_ID, QUESTION_ID,
+        a_harm, answering, claiming, hold_naming, waiting_hold, what_an_answer_does, ANSWER_ID,
+        QUESTION_ID,
     };
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     use rigger::run::HOLD_BY_OPERATOR;
+    use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON};
     const REASON: &str = "the operator stops the run";
     let project = reviewed_solo_project(1, "true");
     let root = project.path();
@@ -10283,15 +10378,30 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
         assert_eq!(spawns, "", "{release} released starts no agent: {}", ran.2);
         record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
         let status = run_rigger_ok(root, &["status"]);
-        // The statusline, then the list of what needs a person: the piece, and no hold.
+        // The statusline, then the list of what needs a person: the piece and the
+        // owner's question it waits on, and no hold.
         let shown: Vec<&str> = (status.lines())
             .skip_while(|line| !line.ends_with(" units . needs-you"))
             .take_while(|line| *line != "current blockers:")
             .collect();
         let of_solo = format!("  solo: {}", common::fixtures::waiting_on(QUESTION_ID));
+        let holds_solo = "it holds solo (harm that cannot be undone: every stored row is dropped)";
+        let of_the_question = [
+            "  run: ".to_string(),
+            question_line(root, QUESTION_ID, "no name given", "holds no work"),
+            claimed_text(root, "c-up", "for solo by implementer", holds_solo),
+            what_an_answer_does("solo"),
+            fill(QUESTION_WAITED_ON, &[("pieces", "solo")]),
+        ]
+        .concat();
         assert_eq!(
             shown,
-            ["- . 0/1 units . needs-you", "needs you:", &of_solo],
+            [
+                "- . 0/1 units . needs-you",
+                "needs you:",
+                &of_solo,
+                &of_the_question
+            ],
             "{release}: {status}"
         );
     }
@@ -35234,7 +35344,7 @@ fn seed_done_run_with_persisted_base(root: &Path, base: &str) {
 /// PUBLIC config-load boundary. The run's opt-out reads `Workflow::dash_enabled()` off the
 /// workflow the binary loads through the public `rigger::config::load`; this drives that REAL load
 /// path - parse AND validate a FULL, valid `workflow.yml` on disk (agents + stages + defaults), the
-/// exact fixture `rigger run` loads - rather than a bare `serde_yaml::from_str` of a one-key
+/// exact fixture `rigger run` loads - rather than a bare `yaml_serde::from_str` of a one-key
 /// document. It therefore guards the whole outside-in surface an in-crate unit test cannot reach.
 /// First, the new `dash` key is PUBLIC and honored end-to-end through `config::load`. Second,
 /// BACK-COMPAT: a pre-existing `workflow.yml` that says nothing about the dash still loads and keeps
@@ -36128,7 +36238,7 @@ fn should_reap_singleton_public_contract_holds_at_the_crate_boundary() {
 
 /// Spec 62, criterion 5 - the PUBLIC contract of [`rigger::liveness::any_marker_fresh`] at the
 /// CRATE BOUNDARY, mirroring `should_reap_singleton_public_contract_holds_at_the_crate_boundary`
-/// above for its sibling new pub fn in this same unit. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove
+/// above for its sibling new pub fn in this same unit. `crates/rigger-os/src/spawn_files.rs`'s own module tests prove
 /// the function white-box (inside the module, including its recursive walk and unreadable-entry
 /// degrade); `a_reap_on_idle_singleton_survives_a_fresh_agent_liveness_marker_after_the_registry_ages_out`
 /// proves it end to end through the real watcher inside the built binary. Neither calls the
@@ -36183,7 +36293,7 @@ fn any_marker_fresh_public_contract_holds_at_the_crate_boundary() {
 /// Spec 103, THE HALTED-SPAWN CHECKPOINT - the PUBLIC contract of
 /// [`rigger::liveness::spawn_is_halted`] at the CRATE BOUNDARY, mirroring
 /// `any_marker_fresh_public_contract_holds_at_the_crate_boundary` above for this criterion's own
-/// new pub fn. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove it white-box, inside the module
+/// new pub fn. `tests/spawn_liveness_periphery.rs` proves it over a real store
 /// (including the bounded/unbounded-sibling and same-run-scoping edge cases);
 /// `tests/halted_spawn_wip_recovery_periphery.rs` proves the cross-module seam - `conductor.rs`'s
 /// `RunCtx::halted_spawn_checkpoint_permitted` calling into it - end to end through the real
@@ -36416,8 +36526,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
         match second.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
     drop(first);
@@ -37136,8 +37245,7 @@ fn dash_on_a_port_held_by_a_non_dash_process_fails_loud_and_never_drifts() {
         match dash.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
 
@@ -37514,8 +37622,7 @@ fn the_dash_singleton_probe_stays_bounded_against_a_dribbling_holder() {
         match dash.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
 

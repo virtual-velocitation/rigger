@@ -26,7 +26,7 @@ fn parse_workflow_answers_load_workflow_for_the_definition_init_wrote() {
     let loaded = load_workflow(&path).expect("the definition init wrote loads");
     assert_eq!(format!("{parsed:?}"), format!("{loaded:?}"));
 
-    let yaml: serde_yaml::Value = serde_yaml::from_str(&text).expect("the definition is YAML");
+    let yaml: yaml_serde::Value = yaml_serde::from_str(&text).expect("the definition is YAML");
     let mut keys: Vec<&str> = yaml["stages"]
         .as_mapping()
         .expect("the definition holds a stage map")

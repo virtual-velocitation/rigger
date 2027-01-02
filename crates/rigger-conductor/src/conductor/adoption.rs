@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    adoption_provenance_key, branch_is_foreign, branch_owner, conflict_regenerate_key,
+    criterion_landings, current_run_spec, git_step, infra_fault, is_of_this_clone, json, ledger,
+    on_run_branch, prior_criterion_unit, quarantine_branch_name, quarantined_branch,
+    recorded_adoption, unit_branch, unit_started_payload, worktree, Error, Event, LandedCriterion,
+    ResumePhase, RunCtx, Stage, REVIEW_ONLY_NO_ARTIFACT, STATUS_ADOPTION_RECORDED,
+    STATUS_BRANCH_QUARANTINED, STREAM,
+};
 
 /// The replay key for a durable [`STATUS_BRANCH_QUARANTINED`] mark (spec 88 round 7),
 /// keyed on the QUARANTINED content's own `(unit, criterion_id, spec)` identity - the
@@ -107,7 +114,7 @@ impl RunCtx<'_> {
     ) -> Option<LandedCriterion> {
         criterion_landings(events, own, &st.criterion_id, &st.name)
             .into_iter()
-            .find(|landing| on_run_branch(&self.deps.repo, &landing.commits))
+            .find(|landing| on_run_branch(self.deps.trees, &self.deps.repo, &landing.commits))
     }
 
     /// ADOPTION KEYS ON THE CRITERION (spec 88, decided; round 4 corrects the crash
@@ -272,7 +279,8 @@ impl RunCtx<'_> {
             return Ok(None);
         }
         let branch = unit_branch(&st.name);
-        let lanes = git_step(worktree::lane_branches(&self.deps.repo, &branch))?;
+        let mut lanes = git_step(self.deps.trees.unit_branches(&self.deps.repo))?;
+        lanes.retain(|name| worktree::lane_unit(name) == Some(&*branch));
         let serves_criterion = !st.criterion_id.is_empty();
         // A stage that serves no criterion has only the foreign-owner check below, which
         // reads an existing branch or lane's alone; with none there is nothing to read the log for
@@ -282,9 +290,13 @@ impl RunCtx<'_> {
         // integration's reap never touch it.
         if !serves_criterion
             && lanes.is_empty()
-            && !git_step(worktree::branch_present(&self.deps.repo, &branch))?
+            && git_step(self.deps.trees.branch_tip(&self.deps.repo, &branch))?.is_none()
         {
-            git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
+            git_step(
+                self.deps
+                    .trees
+                    .set_aside(&self.deps.repo, &worktree::kept_ref(&branch)),
+            )?;
             return Ok(None);
         }
         // Adoption is decided across runs by contract (spec 88: a criterion's abandoned attempt
@@ -300,19 +312,25 @@ impl RunCtx<'_> {
         let owner = branch_owner(&here, &st.name);
         let foreign = branch_is_foreign(&owner, &st.criterion_id, &spec);
         if foreign {
-            git_step(worktree::set_lanes_aside(&self.deps.repo, &lanes))?;
+            for lane in &lanes {
+                git_step(self.deps.trees.set_aside(&self.deps.repo, lane))?;
+            }
         }
         if serves_criterion {
             if let Some((prior, tip, prior_spec)) =
                 recorded_adoption(&here, &st.name, &st.criterion_id, &spec)
             {
-                if !git_step(worktree::branch_present(&self.deps.repo, &branch))? {
-                    git_step(Worktree::create_branch_at(&self.deps.repo, &branch, &tip))?;
+                if git_step(self.deps.trees.branch_tip(&self.deps.repo, &branch))?.is_none() {
+                    git_step(
+                        self.deps
+                            .trees
+                            .create_branch(&self.deps.repo, &branch, &tip),
+                    )?;
                 }
                 return Ok(Some((prior, tip, prior_spec)));
             }
         }
-        if git_step(worktree::branch_present(&self.deps.repo, &branch))? {
+        if git_step(self.deps.trees.branch_tip(&self.deps.repo, &branch))?.is_some() {
             // No decision was ever recorded for this EXACT (unit, criterion, spec)
             // triple (checked above; a stage that serves no criterion never has one).
             // Before trusting this as "this branch carries only its own prior work",
@@ -329,11 +347,15 @@ impl RunCtx<'_> {
                 // The earlier unit's kept tree ([`Worktree::keep_tree_aside`]) is its own, never
                 // this unit's: it moves to the quarantine namespace first, so this unit's keep
                 // and its integration's reap never touch it.
-                git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
-                let tip = git_step(worktree::branch_tip(&self.deps.repo, &branch))?;
+                git_step(
+                    self.deps
+                        .trees
+                        .set_aside(&self.deps.repo, &worktree::kept_ref(&branch)),
+                )?;
+                let tip = self.tip_of(&branch)?;
                 let quarantine = quarantine_branch_name(&st.name, &tip);
                 let quarantine_begun =
-                    git_step(worktree::branch_present(&self.deps.repo, &quarantine))?;
+                    git_step(self.deps.trees.branch_tip(&self.deps.repo, &quarantine))?.is_some();
                 // NOTHING TO MOVE: a foreign tip HEAD already holds carries no commit HEAD
                 // lacks, so a quarantine ref would only be a second name for history HEAD
                 // keeps. The canonical name is deleted (idempotent; it clears the
@@ -342,9 +364,9 @@ impl RunCtx<'_> {
                 // call crashed partway through the quarantine below, which this call finishes
                 // instead, so that ref never stands unrecorded.
                 if !quarantine_begun
-                    && git_step(worktree::in_history(&self.deps.repo, &tip, "HEAD"))?
+                    && git_step(self.deps.trees.in_history(&self.deps.repo, &tip, "HEAD"))?
                 {
-                    git_step(Worktree::delete_branch(&self.deps.repo, &branch))?;
+                    git_step(self.deps.trees.delete_branch(&self.deps.repo, &branch))?;
                     return Ok(None);
                 }
                 // CRASH-WINDOW GUARD (round 7): a resumed retry recomputes the identical
@@ -352,11 +374,11 @@ impl RunCtx<'_> {
                 // create but before the record/delete below must never hard-error on
                 // "branch already exists" - it completes whatever's still pending instead.
                 if !quarantine_begun {
-                    git_step(Worktree::create_branch_at(
-                        &self.deps.repo,
-                        &quarantine,
-                        &tip,
-                    ))?;
+                    git_step(
+                        self.deps
+                            .trees
+                            .create_branch(&self.deps.repo, &quarantine, &tip),
+                    )?;
                 }
                 // QUARANTINE IS A RECORD, NOT JUST A RENAME (round 7), WRITTEN BEFORE THE
                 // DELETE THAT CLEARS THIS BLOCK'S OWN RE-ENTRY GATE (round 8): keyed on the
@@ -383,13 +405,17 @@ impl RunCtx<'_> {
                 // already idempotent (a no-op once its target is gone) - so every step
                 // before it can be safely redone by a resumed retry, but this one must
                 // never run before the record it depends on has durably landed.
-                git_step(Worktree::delete_branch(&self.deps.repo, &branch))?;
+                git_step(self.deps.trees.delete_branch(&self.deps.repo, &branch))?;
             }
             return Ok(None);
         }
         // No branch of this name and no adoption of this exact triple: a kept ref of this
         // name is no lineage this unit continues, so it is set aside as above.
-        git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
+        git_step(
+            self.deps
+                .trees
+                .set_aside(&self.deps.repo, &worktree::kept_ref(&branch)),
+        )?;
         if self.landing_on_run_branch(&events, &own, st).is_some() {
             return Ok(None);
         }
@@ -397,8 +423,9 @@ impl RunCtx<'_> {
             return Ok(None);
         };
         let prior_branch = unit_branch(&prior);
-        let tip = if git_step(worktree::branch_present(&self.deps.repo, &prior_branch))? {
-            git_step(worktree::branch_tip(&self.deps.repo, &prior_branch))?
+        let standing = git_step(self.deps.trees.branch_tip(&self.deps.repo, &prior_branch))?;
+        let tip = if let Some(tip) = standing {
+            tip
         } else if let Some((quarantine, recorded)) =
             quarantined_branch(&here, &prior, &st.criterion_id, &spec)
         {
@@ -413,12 +440,16 @@ impl RunCtx<'_> {
             // nothing HEAD lacks: NOTHING TO MOVE, as above, so nothing is adopted and the unit
             // starts off HEAD, which holds every commit of that tip.
             let reaped = !recorded.is_empty()
-                && !git_step(worktree::branch_present(&self.deps.repo, &quarantine))?
-                && git_step(worktree::in_history(&self.deps.repo, &recorded, "HEAD"))?;
+                && git_step(self.deps.trees.branch_tip(&self.deps.repo, &quarantine))?.is_none()
+                && git_step(
+                    self.deps
+                        .trees
+                        .in_history(&self.deps.repo, &recorded, "HEAD"),
+                )?;
             if reaped {
                 return Ok(None);
             }
-            git_step(worktree::branch_tip(&self.deps.repo, &quarantine))?
+            self.tip_of(&quarantine)?
         } else {
             // The prior unit's durable branch is gone with no quarantine trail either
             // (manually pruned, or the prior process never actually committed one
@@ -438,7 +469,11 @@ impl RunCtx<'_> {
             }),
             &[],
         )?;
-        git_step(Worktree::create_branch_at(&self.deps.repo, &branch, &tip))?;
+        git_step(
+            self.deps
+                .trees
+                .create_branch(&self.deps.repo, &branch, &tip),
+        )?;
         Ok(Some((prior, tip, spec)))
     }
 
@@ -522,13 +557,22 @@ impl RunCtx<'_> {
         // status with an empty/missing branch (the prior worktree's commits were lost)
         // falls back to a fresh run rather than skipping a non-existent implementation.
         if !already_integrating
-            && !git_step(Worktree::branch_has_work(
-                &self.deps.repo,
-                &unit_branch(&st.name),
-            ))?
+            && !git_step(
+                self.deps
+                    .trees
+                    .branch_has_work(&self.deps.repo, &unit_branch(&st.name)),
+            )?
         {
             return Ok(ResumePhase::Fresh);
         }
         Ok(phase)
+    }
+
+    /// The commit `branch` holds, a fault where there is no such branch.
+    fn tip_of(&self, branch: &str) -> Result<String, Error> {
+        let tip = git_step(self.deps.trees.branch_tip(&self.deps.repo, branch))?;
+        git_step(tip.ok_or_else(|| {
+            worktree::Error(format!("reading the branch {branch}:\nit is not there"))
+        }))
     }
 }

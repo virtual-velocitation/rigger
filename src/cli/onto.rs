@@ -15,7 +15,14 @@
 
 use std::fmt::Display;
 
-use super::*;
+use super::{
+    archive_not_this_logs, archive_of, clone_at, clone_stamp, config_rigger_dir, env_conn,
+    git_repo_at, identity_base, is_the_logs_archive, known_host, legacy_identity_from,
+    open_archive, open_progress_backend, open_server_store, open_sqlite_store, owned,
+    read_project_id, refuse_if_live, require_store_dir, say, store_fence, DriversOf, Event,
+    EventStore, HeldLock, Namespaced, Path, Res, ResetEnv, Site, Store, StoreLocation,
+    StoreSelection, CONN_ENV, PROJECT_ID_FILE, RIGGER_DIR, STORE_CONN,
+};
 use rigger::eventstore::{endpoint_label, utc};
 use rigger::message_store;
 use rigger::operator_lines::{moved_away, ONTO_USAGE};
@@ -42,7 +49,8 @@ struct LocalRecord {
 }
 
 /// `rigger reset --onto`, `args` being the whole of what `rigger reset` was given: what the server
-/// lacks is copied, the local file is marked as moved, the clone's progress starts afresh, and the clone
+/// lacks is copied, the local file is marked as moved, the clone's progress starts afresh, once where its
+/// old marks say the clone stands among the messages is entered on the server, and the clone
 /// is set to the server.
 pub(super) fn reset_onto(args: &[String]) -> Res {
     let conn = named_server(args)?;
@@ -67,7 +75,7 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
     );
     (from.log.moved_onto(&server, &moved_away(&server)))
         .map_err(Into::into)
-        .and_then(|()| start_progress_afresh(&from))
+        .and_then(|()| start_progress_afresh(&from, &there))
         .and_then(|()| record_on(conn, &from.loc))
         .map_err(|why| {
             format!(
@@ -260,21 +268,19 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
 
 /// Start the clone's progress store afresh: what it holds is of work on the local record. A clone on a
 /// machine renamed since is known by the host its newest record names ([`known_host`]), so one record,
-/// of no run, keeps that; and one keeps which messages the clone was given
-/// ([`message_store::keep_given`]), which the record on the server holds too, at other positions.
-fn start_progress_afresh(from: &LocalRecord) -> Res {
+/// of no run, keeps that. Which messages the clone was given is on its record (spec 245); where a rigger
+/// from before that marked them in the file instead ([`say::marked_here`]), where they say the clone stands
+/// is first entered, as the clone's own, on `there`, the record it moved to
+/// ([`message_store::start_behind_marks`]).
+fn start_progress_afresh(from: &LocalRecord, there: &dyn EventStore) -> Res {
     let loc = &from.loc;
     let (path, host) = clone_at(&loc.owner());
     let renamed = known_host(loc, &path).is_some_and(|known| known != host);
     let clone = clone_stamp(loc);
     let file = loc.file("progress.db");
-    let given = match Path::new(&file).exists() {
-        true => {
-            let progress = open_progress_backend(loc)?;
-            message_store::given_ids(&Namespaced::new(&progress, &from.project))?
-        }
-        false => Vec::new(),
-    };
+    let there = Namespaced::new(there, &from.project).stamped(Some(clone.clone()));
+    let marked = say::marked_here(loc)?;
+    message_store::start_behind_marks(&there, &owned(clone.clone_id()), marked)?;
     // The log of writes goes before the file it is of, which would else be read with a new one's.
     for part in ["-wal", "-shm", ""].map(|side| format!("{file}{side}")) {
         match std::fs::remove_file(&part) {
@@ -284,17 +290,11 @@ fn start_progress_afresh(from: &LocalRecord) -> Res {
             _ => {}
         }
     }
-    if !renamed && given.is_empty() {
-        return Ok(());
-    }
-    let progress = open_progress_backend(loc)?;
-    let progress = Namespaced::new(&progress, &from.project).stamped(Some(clone));
     if renamed {
+        let progress = open_progress_backend(loc)?;
+        let progress = Namespaced::new(&progress, &from.project).stamped(Some(clone));
         let command = "rigger reset --onto";
         rigger::progress_store::record(&progress, "", command, "moved this project's record")?;
-    }
-    if !given.is_empty() {
-        message_store::keep_given(&progress, given)?;
     }
     Ok(())
 }

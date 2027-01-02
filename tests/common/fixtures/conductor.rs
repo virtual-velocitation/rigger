@@ -9,7 +9,7 @@ use rigger::gate;
 use rigger::ledger::{RunState, TYPE_UNIT_STATUS};
 use rigger_domain::agent::{Next, Room};
 
-use super::{agent, gate_def, gate_def_inputs, git_out, test_spawn_host};
+use super::{agent, gate_def, gate_def_inputs, git_out, hold_naming, test_spawn_host};
 
 /// The one paragraph the lookup pointer every grounding slice carries renders, between its
 /// leading and trailing newline: the knowledge graph's four verbs, the combined lookup first, each
@@ -21,11 +21,6 @@ pub const LOOKUP_POINTER: &str = "The knowledge graph answers lookups through fo
      graph --show <entity>` (text: definition site and body), `rigger peers <file>...` (memory: \
      decisions, findings, lessons). Who calls <name>: `rigger graph --around <name>`. Where is \
      <name> defined: `rigger graph --show <name>`.";
-
-/// A no-op emit sink for an `AgentDriver::spawn` whose emits the test does not observe.
-pub fn no_emit(_: &str, _: serde_json::Value) -> Result<(), Error> {
-    Ok(())
-}
 
 /// A room that gives a session it keeps open one later turn, once it is idle, and then ends it.
 pub struct OneMoreTurn(std::sync::Mutex<Option<Next>>);
@@ -47,16 +42,6 @@ impl Room for OneMoreTurn {
     }
 }
 
-/// A hold by `by` of `cause` carrying `action`, the fields a held step's line names.
-pub fn hold_naming(cause: &str, action: &str, by: &str) -> rigger::run::RunHeld {
-    rigger::run::RunHeld {
-        cause: cause.to_string(),
-        action: action.to_string(),
-        by: by.to_string(),
-        ..Default::default()
-    }
-}
-
 /// A hold of `cause` the host appended for a launch on `model`, with the `detail`, the `action`
 /// and the need for a person its sighting carried.
 pub fn host_hold(
@@ -72,16 +57,6 @@ pub fn host_hold(
         model: model.to_string(),
         ..hold_naming(cause, action, rigger::run::HOLD_BY_HOST)
     }
-}
-
-/// A `RunHeld` event of `cause` by `by`, every other field at its default.
-pub fn held_event(cause: &str, by: &str) -> Event {
-    run_held_event(&hold_naming(cause, "", by))
-}
-
-/// A `RunHeld` event carrying `body`.
-pub fn run_held_event(body: &rigger::run::RunHeld) -> Event {
-    body.to_event().unwrap()
 }
 
 /// The hold the conductor writes on a fault of its own that ended the run's drive, held for the
@@ -128,26 +103,6 @@ pub fn holds_in(events: &[Event]) -> Vec<rigger::run::RunHeld> {
         .filter(|e| e.type_ == rigger::run::TYPE_RUN_HELD)
         .filter_map(Event::decode::<rigger::run::RunHeld>)
         .collect()
-}
-
-/// A `RunReleased` event by `by`, the hold having stood `held_for_s` seconds.
-pub fn released_event(by: &str, held_for_s: u64) -> Event {
-    rigger::run::RunReleased {
-        by: by.to_string(),
-        held_for_s,
-    }
-    .to_event()
-    .unwrap()
-}
-
-/// The spawn options of an attempt-0 implementer spawn `id` carrying a fixed persona prompt.
-pub fn implementer_opts(id: &str) -> SpawnOpts {
-    SpawnOpts {
-        id: id.to_string(),
-        attempt: 0,
-        system_prompt: "You implement findings.".to_string(),
-        ..SpawnOpts::new(test_spawn_host())
-    }
 }
 
 /// A reviewer double: the adjudicator approves, every other reviewer returns a plain note.
@@ -622,6 +577,9 @@ pub fn isolated(
         criteria: deps.criteria.clone(),
         log: deps.log,
         check_emit: deps.check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: deps.definition,
+        spawn_markers: deps.spawn_markers,
         spawn_host: deps.spawn_host.clone(),
         code_store: deps.code_store,
         context: deps.context,
@@ -663,6 +621,9 @@ pub fn bare_deps<'a>(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

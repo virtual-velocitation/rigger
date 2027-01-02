@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    clone_stamp, community, conductor, config_store, configured_grounder, contextgraph,
+    critique_store, dash, graph_rebuild_owed_note, handed_stamp, joined_with_archive, ledger,
+    matters_of, mcpserver, on_record, open_graph_for_write, open_sqlite_store, over_the_run_store,
+    read_owed, read_run_progress, registry_entry, relaunch, resolve_run_base, resolve_store,
+    run_branch_at, runscope, scratch_defaults, spawn, store_selection, store_selection_at,
+    store_to_read_in, talk, tree_source, with_project_store, Bell, ContextGraph, Event, EventStore,
+    HandOver, KeptStore, Landings, Namespaced, OpenGraph, Path, PathBuf, Position, Projector,
+    ReadGraph, Res, Sidecar, Site, SiteOpens, SocketAddr, Stamp, Store, StoreLocation,
+    StoreSelection, RIGGER_DIR,
+};
 use rigger::claude_push::ClaudePush;
 use rigger::eventstore::{connected_at_once, redact_conn};
 use rigger::matters::Matter;
@@ -8,7 +18,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
 use rigger_domain::review::{last_spoken_in, Meetings, MetOn, Opened, PieceMeetings};
-use rigger_domain::run::list::read_runs;
+use rigger_domain::run::list::{read_runs, Archive};
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
 use rigger_os::host::clone_is_gone;
@@ -615,7 +625,7 @@ fn dash_reap_idle_window() -> std::time::Duration {
 /// 5 round 2: cross-project agent liveness) - that project's OWN `.rigger/workflow.yml`
 /// configured workdir, read through the LIGHTWEIGHT [`config_store::read_scratch_workdir`] probe
 /// (never the full [`config::load`], which would additionally require a loadable agent fleet
-/// and a passing [`config::Config::validate`] just to learn one string field - a foreign
+/// and a passing [`config_store::Validate::validate`] just to learn one string field - a foreign
 /// project this singleton never launched has no business failing this scan over its own
 /// unrelated config shape), applied through the SAME read-only resolver every other
 /// scratch-touching command in this binary shares ([`rigger::worktree::scratch_root_path`], the
@@ -1568,8 +1578,8 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 /// parallel one.
 ///
 /// The operator's surface also wakes an idle session (spec 226): where the session's host takes a push
-/// ([`ClaudePush`]), a [`Bell`] on a thread of its own pushes a [`notice`] of each message no session of the
-/// clone was given, those that wait as the session is ready first. A server bound to a spawn, and one inside a
+/// ([`ClaudePush`]), a [`Bell`] on a thread of its own pushes a [`notice`] of each message for the clone
+/// that the session was not given, those that wait as the session is ready first. A server bound to a spawn, and one inside a
 /// run, push nothing.
 pub(crate) fn cmd_mcp(args: &[String]) -> Res {
     let spawn = parse_mcp_spawn_flag(args)?;
@@ -1634,7 +1644,8 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         }
         let begin = || {
             let push = |message: &_| ClaudePush.pushed(&notice(message)).to_string();
-            std::thread::spawn(move || Bell::default().ring("mcp", Bell::look_ungiven, push));
+            let session = rigger::claude_typed::TypedInSession::of_a_server;
+            std::thread::spawn(move || Bell::of(session).ring("mcp", Bell::look_ungiven, push));
         };
         match spawn {
             Some(id) => server = server.with_spawn(id).with_run(run.as_deref()),

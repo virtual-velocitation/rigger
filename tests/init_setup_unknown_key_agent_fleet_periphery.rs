@@ -4,7 +4,7 @@
 //! as the empty-repo signal and re-scaffold the full default agent fleet.
 //!
 //! `get_referenced_agent_ids` (`src/cli/setup.rs`) used to parse `workflow.yml` with a bare
-//! `serde_yaml::from_str::<Workflow>` instead of the canonical, `deny_unknown_fields`-honoring
+//! `yaml_serde::from_str::<Workflow>` instead of the canonical, `deny_unknown_fields`-honoring
 //! `config_store::load_workflow`, and its only caller (`init_project`) folded that parse
 //! error into `.unwrap_or_default()` - the exact same empty `HashSet` a genuinely ABSENT
 //! workflow.yml produces. `init_project` treats an empty referenced-agent set as "no

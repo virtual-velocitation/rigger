@@ -16,9 +16,10 @@ use rigger::lockfile::HeldLock;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE, QUESTION_CHOICE,
-    QUESTION_LINE,
+    fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE,
+    CLAIM_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
 };
+use rigger_domain::questions::META_TO_THE_OWNER;
 
 pub use super::fixtures::keyed;
 use super::fixtures::{
@@ -324,6 +325,15 @@ pub fn rendered_outputs(stdout: &str) -> Vec<String> {
 /// and return its stdout.
 pub fn run_rigger_ok(cwd: &Path, args: &[&str]) -> String {
     run_rigger_envs_ok(cwd, args, &[])
+}
+
+/// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
+pub fn status_offers(root: &Path) -> Vec<String> {
+    let status = run_rigger_ok(root, &["status"]);
+    let offer = status
+        .lines()
+        .skip_while(|line| !line.starts_with("release-ready:"));
+    offer.map(str::to_string).collect()
 }
 
 /// The agents `rigger status --json` prints for `root`, without what it says of the dash and of the
@@ -2136,6 +2146,71 @@ pub fn say_with(
         .to_string()
 }
 
+/// What a host that records who began each turn keeps of its sessions, as Claude Code lays it out, in a
+/// directory of its own.
+pub struct HostsRecord(pub tempfile::TempDir);
+
+impl HostsRecord {
+    pub fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    /// Have the host write `rows` at the end of its log of `session`.
+    pub fn writes(&self, session: &str, rows: &[serde_json::Value]) {
+        let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        self.writes_text(session, &rows);
+    }
+
+    /// [`HostsRecord::writes`], of `text` as it stands.
+    pub fn writes_text(&self, session: &str, text: &str) {
+        let project = self.0.path().join("projects/-work-a");
+        std::fs::create_dir_all(&project).unwrap();
+        let log = project.join(format!("{session}.jsonl"));
+        let mut log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
+    }
+
+    /// Have the host say that this process, which starts the servers of a test, is in `session` now.
+    pub fn is_in(&self, session: &str) {
+        let sessions = self.0.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let of_this_process = sessions.join(format!("{}.json", std::process::id()));
+        let says = serde_json::json!({"pid": std::process::id(), "sessionId": session});
+        std::fs::write(of_this_process, says.to_string()).unwrap();
+    }
+
+    /// What the host hands a command of the orchestrator `engine`'s in `session`, on a machine whose clock
+    /// stands five and a half hours ahead of UTC.
+    pub fn hands<'a>(&'a self, session: &'a str) -> [(&'a str, &'a str); 4] {
+        [
+            (ORCHESTRATOR, "engine"),
+            ("CLAUDE_CONFIG_DIR", self.0.path().to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", session),
+            ("TZ", "IST-5:30"),
+        ]
+    }
+}
+
+/// The row by which the host records that a person typed `content` as `id` at `at`, beginning a turn.
+pub fn typed(id: &str, at: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user", "uuid": id, "timestamp": at, "origin": {"kind": "human"},
+        "turnOrigin": "human", "message": {"role": "user", "content": content.into()},
+    })
+}
+
+/// [`typed`], at this moment, to the millisecond.
+pub fn typed_now(id: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut row = typed(id, &rigger::eventstore::utc(UNIX_EPOCH + now), content);
+    row["sentAtMs"] = serde_json::json!(now.as_millis() as u64);
+    row
+}
+
 /// How the message `id`, sent `at` by `who` from `clone` on `host`, is told, `text` being what is told of its
 /// words.
 pub fn message_line(
@@ -2217,8 +2292,14 @@ pub fn session_starts(
     record_launch(root, run, &launch);
 }
 
+/// The id of the session a host has open in `root`, one of its own for each directory.
+pub fn session_in(root: &Path) -> String {
+    format!("a session in {}", root.display())
+}
+
 /// `rigger hook tell`, started in `root` in a session whose environment is `handed`, with a
-/// `PreToolUse` payload of any tool holding `extra` on its stdin.
+/// `PreToolUse` payload of any tool holding `extra` on its stdin. The session is the one its host has open
+/// there ([`session_in`]), unless `extra` names it.
 pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Value) -> Child {
     let mut command = super::rigger_courier();
     command
@@ -2229,7 +2310,8 @@ pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Valu
         .stderr(Stdio::piped())
         .envs(handed.iter().copied());
     let mut payload = serde_json::json!({
-        "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
+        "session_id": session_in(root),
+        "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
     });
     let fields = payload.as_object_mut().unwrap();
     fields.extend(extra.as_object().unwrap().clone());
@@ -2252,25 +2334,6 @@ pub fn hook_printed(case: &str, out: &Output) -> serde_json::Value {
 /// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.
 pub fn hook_adding(words: &str) -> serde_json::Value {
     serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}})
-}
-
-/// What the hook prints where the words of the records `ids`, those `said` names, are too long to come beside
-/// a call's result.
-pub fn refused_to_give(said: &str, ids: &str, words: &str) -> serde_json::Value {
-    let refused = format!(
-        "This call was not run, only because the words below are too long to come beside its \
-         result. Read them, then make the call again.\n\n{words}"
-    );
-    let beside = format!(
-        "rigger refused this call to give you what {said}: {ids}. If the refusal you see does not \
-         hold it, read each id with the rigger_graph tool's `show`. Then make the call again."
-    );
-    serde_json::json!({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": refused,
-        "additionalContext": beside,
-    }})
 }
 
 /// The clone at `root`: its full path, and its directory's name.
@@ -2386,11 +2449,40 @@ pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
             ("quote", quote),
             ("choices", &choices),
             ("recommends", "go on"),
+            ("whose", &whose(root, id)),
             ("answers", ""),
             ("claims", ""),
             ("does", ""),
         ],
     )
+}
+
+/// Whose the question `id` on `root`'s log is, as its line says: nobody's once an answer says something;
+/// else the owner's, since it was raised where rigger marked that record, or since it was first handed
+/// over; else the orchestrator's.
+fn whose(root: &Path, id: &str) -> String {
+    let log = read_run_events(root);
+    let answers = log.iter().filter_map(|e| {
+        let answer = e.decode::<serde_json::Value>()?["answer"].take();
+        (answer["question"] == id).then_some((answer, e))
+    });
+    let answers: Vec<_> = answers.collect();
+    if answers.iter().any(|(answer, _)| answer["says"].is_string()) {
+        return String::new();
+    }
+    let raised = (log.iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .filter(|e| e.meta.contains_key(META_TO_THE_OWNER));
+    let handed = answers.iter().find(|(a, _)| a["for_the_owner"].is_string());
+    match raised.or(handed.map(|(_, e)| *e)) {
+        Some(e) => the_owners_since(&rigger::eventstore::utc(e.recorded_at)),
+        None => QUESTION_THE_ORCHESTRATORS.to_string(),
+    }
+}
+
+/// What the line of an open question says where it is the owner's since `since`.
+pub fn the_owners_since(since: &str) -> String {
+    fill(QUESTION_THE_OWNERS, &[("since", since)])
 }
 
 /// How a list of questions names each of `ids`, raised at the terminal under no name by
@@ -2405,7 +2497,7 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
 
 /// What the line of the question `question` says of each answer `root`'s log holds to it, each
 /// given at the terminal under no name: the last that says something as given, on one line, any
-/// before it as replaced, and each "I don't know" as settling nothing.
+/// before it as replaced, each "I don't know" as settling nothing, and each handing over with its reason.
 fn answers_said(root: &Path, question: &str) -> String {
     let answers: Vec<serde_json::Value> = (read_run_events(root).iter())
         .filter_map(|e| e.decode::<serde_json::Value>())
@@ -2414,6 +2506,9 @@ fn answers_said(root: &Path, question: &str) -> String {
     let stands = (answers.iter()).rposition(|payload| payload["answer"]["says"].is_string());
     let said = answers.iter().enumerate().map(|(n, payload)| {
         let id = payload["id"].as_str().unwrap();
+        if let Some(why) = payload["answer"]["for_the_owner"].as_str() {
+            return handed_text(root, id, "no name given", why);
+        }
         let Some(says) = payload["answer"]["says"].as_str() else {
             return unsure_text(root, id, "no name given");
         };
@@ -2436,10 +2531,56 @@ pub fn answered_text(root: &Path, id: &str, who: &str, says: &str) -> String {
     fill(ANSWER_LINE, &[&slots[..], &[("replaced", "")]].concat())
 }
 
+/// The time `hours` ago, as the host writes when a line was typed.
+pub fn hours_ago(hours: u64) -> String {
+    rigger::eventstore::utc(SystemTime::now() - Duration::from_secs(hours * 3600))
+}
+
+/// What a question's line says, through `template`, of the answer `id` the owner typed at `at` in a session of
+/// the clone `seat`, `says` its words.
+pub fn typed_answer(template: &str, seat: &Path, id: &str, at: &str, says: &str) -> String {
+    let (clone, host) = (clone_at(seat).0, this_host());
+    let at = [("at", at), ("clone", &*clone), ("host", &*host)];
+    let at = fill(ANSWER_TYPED_IN, &at);
+    let slots = [
+        ("id", id),
+        ("by", "the owner"),
+        ("at", &*at),
+        ("says", says),
+        ("replaced", ""),
+    ];
+    fill(template, &slots)
+}
+
+/// The owner types the row `line` ([`typed`]) in a session of its own of the clone `seat`, and the seat passes
+/// it on for the question `question`: what `rigger say --json` answers.
+pub fn answers_by_his_line(
+    seat: &Path,
+    host: &HostsRecord,
+    line: serde_json::Value,
+    question: &str,
+) -> serde_json::Value {
+    let session = format!("s-{}", line["uuid"].as_str().unwrap());
+    host.writes(&session, &[line]);
+    let args = ["say", "--json", "--owner", "--answers", question];
+    let printed = run_rigger_envs_ok(seat, &args, &host.hands(&session));
+    serde_json::from_str(&printed).unwrap()
+}
+
 /// What a question's line says of the "I don't know" `id` on `root`'s log, said by `who`.
 pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
     let at = &recorded_at(root, id);
     fill(ANSWER_UNKNOWN_LINE, &[("id", id), ("by", who), ("at", at)])
+}
+
+/// What a question's line says of its handing over `id` to the owner on `root`'s log, by `who` because
+/// `why`.
+pub fn handed_text(root: &Path, id: &str, who: &str, why: &str) -> String {
+    let at = &recorded_at(root, id);
+    fill(
+        ANSWER_HANDED_LINE,
+        &[("id", id), ("by", who), ("at", at), ("why", why)],
+    )
 }
 
 /// What a question's line says of the claim `id` on `root`'s log, made by `who`, who a claim for a
@@ -2462,7 +2603,7 @@ pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
 }
 
 /// When the first record of the id `id` on `root`'s log was written, in UTC.
-fn recorded_at(root: &Path, id: &str) -> String {
+pub fn recorded_at(root: &Path, id: &str) -> String {
     let event = (read_run_events(root).into_iter())
         .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
         .expect("the record is on the log");

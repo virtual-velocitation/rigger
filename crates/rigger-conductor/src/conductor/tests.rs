@@ -74,6 +74,9 @@ use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
 use rigger_domain::agent::{Next, Room};
 use rigger_domain::glob::glob_matches;
 use rigger_domain::review::PieceRoom;
+use rigger_worktree::trees::{scratch_key, GitTrees};
+use rigger_worktree::worktree::Worktree;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
@@ -111,6 +114,9 @@ mod support {
             criteria,
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -1690,7 +1696,7 @@ fn a_dirty_tree_gets_no_wip_recovery_commit_while_a_sibling_spawn_of_the_unit_is
     let mut live = crate::spawn::test_request(unit, unit, ROLE_IMPLEMENTER, 1, "task");
     live.max_wall_clock = Some(3600);
     spawn_store::park_in_run(&store, &live, "", "").unwrap();
-    let marker = liveness::marker_path(&scratch, &run_id, &live.id)
+    let marker = spawn_files::marker_path(&scratch, &run_id, &live.id)
         .expect("a non-degenerate spawn id always encodes");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"heartbeat").unwrap();
@@ -2806,6 +2812,9 @@ fn planner_proposed_unit_with_a_coverage_criterion_runs_and_integrates() {
         ],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -4668,6 +4677,9 @@ fn producer_prompt_carries_the_criteria_and_plan_protocol_grounded_on_the_spec()
         criteria: vec![criterion.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -8940,6 +8952,9 @@ fn feeds_graph_decisions_into_the_prompt() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9012,6 +9027,9 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         criteria: vec![criterion.trim().to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9165,6 +9183,9 @@ fn the_lookup_pointer_names_only_the_four_verbs_on_every_slice() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9253,6 +9274,9 @@ fn decisions_prompt_injection_is_capped_under_budget_with_elision_note() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9825,6 +9849,9 @@ fn grounding_omits_a_resolved_finding_and_keeps_the_open_one() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10010,6 +10037,9 @@ fn dedup_and_restore_are_render_only_no_event_no_projection_mutation() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10192,6 +10222,9 @@ fn structural_grounding_is_one_seeded_traversal_over_the_unified_graph() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10764,6 +10797,9 @@ fn design_intent_grounding_renders_the_governing_rule_and_specifying_ra_by_trave
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -11706,7 +11742,7 @@ fn commit_on_named_branch(repo: &str, branch: &str, file: &str, content: &str) {
         .remove()
         .unwrap();
     assert!(
-        crate::worktree::Worktree::branch_has_work(repo, branch).unwrap(),
+        GitTrees.branch_has_work(repo, branch).unwrap(),
         "the seeded branch must carry committed work"
     );
 }
@@ -11771,22 +11807,23 @@ fn resume_in(st: &Store, repo: &str) -> RunState {
     run_isolated(&Config::default(), &deps).unwrap()
 }
 
-/// Drive `gc_integrated_branches_logged` directly (the DI seam) in `repo` over `events`'
-/// projection, returning the evidence lines it printed.
+/// Drive `gc_integrated_branches` in `repo` over `events`'
+/// projection, returning the evidence lines it said through the log handed in.
 fn gc_logged(repo: &str, events: &[Event]) -> Vec<String> {
     let rs = ledger::project(events).unwrap();
     let st = Store::open(":memory:").unwrap();
     let cfg = Config::default();
     let driver = Stub::new();
+    let lines: Mutex<Vec<String>> = Mutex::default();
+    let log = |line: &str| lines.lock().unwrap().push(line.to_string());
     let deps = Deps {
         run_branch: branch_of(repo),
         repo: repo.to_string(),
+        log: &log,
         ..stub_deps(&st, &driver, Vec::new())
     };
-    let ctx = RunCtx::for_test(&cfg, &deps);
-    let mut lines: Vec<String> = Vec::new();
-    ctx.gc_integrated_branches_logged(&rs, events, &mut |l| lines.push(l.to_string()));
-    lines
+    RunCtx::for_test(&cfg, &deps).gc_integrated_branches(&rs, events);
+    snapshot(&lines)
 }
 
 /// A REPO-LESS BRANCH COLLECTION RESOLVES NO SCRATCH ROOT: with no repository there is no
@@ -11803,7 +11840,7 @@ fn a_repo_less_branch_collection_resolves_no_scratch_root() {
     let deps = stub_deps(&st, &driver, Vec::new());
     let ctx = RunCtx::for_test(&cfg, &deps);
 
-    ctx.gc_integrated_branches_logged(&ledger::RunState::default(), &[], &mut |_| {});
+    ctx.gc_integrated_branches(&ledger::RunState::default(), &[]);
 
     assert!(
         !root.exists(),
@@ -12837,6 +12874,9 @@ fn a_recorded_verdictless_adjudicator_result_re_parks_the_review_on_the_replay_d
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -12899,6 +12939,9 @@ fn a_review_stage_error_result_re_parks_a_fresh_attempt_no_charge_then_a_real_ve
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -13730,7 +13773,9 @@ fn a_failed_unit_is_not_terminal_and_resumes() {
         "a Failed-but-not-escalated unit must resume and re-run, not be skipped as terminal"
     );
     assert!(
-        crate::worktree::Worktree::branch_has_work(&deps.repo, &unit_branch("s")).unwrap()
+        GitTrees
+            .branch_has_work(&deps.repo, &unit_branch("s"))
+            .unwrap()
             || repo.path().join("feature.rs").exists(),
         "the resumed unit reuses its deterministic branch - the prior rejected code persists"
     );
@@ -14016,6 +14061,9 @@ fn agent_decision_folds_content_but_no_agent_attribution() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -14531,6 +14579,9 @@ fn run_tiered_unit(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -14810,6 +14861,9 @@ fn a_flapped_unit_escalates_from_light_at_attempt_0_to_full_on_remediation() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -15198,6 +15252,9 @@ fn speculation_defers_green_until_the_winner_and_integrates_across_replay_steps(
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -15469,6 +15526,9 @@ fn speculation_low_risk_later_lane_winner_routes_light_not_falsely_flapped() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -16024,6 +16084,9 @@ fn a_lane_git_refused_stays_refused_across_a_park() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -16598,6 +16661,9 @@ fn speculation_stays_fresh_across_parking_until_a_winner_integrates() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -18925,6 +18991,9 @@ fn integrate_plan_commits_wraps_any_hard_error_with_the_plan_landing_marker() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -27023,7 +27092,7 @@ fn a_group_goes_on_with_the_lanes_still_in_the_running_as_one_attempt_that_costs
             "{name}: how it reads as out of attempts"
         );
         let branch = unit_branch("s");
-        let mut left = worktree::lane_branches(&repo_path, &branch).unwrap();
+        let mut left = lane_branches(&repo_path, &branch).unwrap();
         left.extend(branch_present(&repo_path, &branch).then_some(branch));
         left.extend(kept_refs(&repo_path));
         assert_eq!(
@@ -27062,11 +27131,9 @@ fn a_group_that_comes_back_and_never_merges_leaves_the_branch_of_the_lane_that_w
     });
     assert_eq!(attempts_answered(&run_log(&store), "s"), [3]);
     let branch = unit_branch("s");
-    let left: Vec<String> = (worktree::lane_branches(&repo_path, &branch)
-        .unwrap()
-        .into_iter())
-    .chain(branch_present(&repo_path, &branch).then_some(branch))
-    .collect();
+    let left: Vec<String> = (lane_branches(&repo_path, &branch).unwrap().into_iter())
+        .chain(branch_present(&repo_path, &branch).then_some(branch))
+        .collect();
     assert_eq!(left, ["rigger/u/s-spec1"]);
 }
 
@@ -27289,12 +27356,11 @@ fn a_group_that_ended_unmerged_comes_back_as_it_ended() {
             );
         }
         let branch = unit_branch("s");
-        let left: Vec<(String, Vec<String>)> = (worktree::lane_branches(&repo_path, &branch)
-            .unwrap()
-            .into_iter())
-        .chain(branch_present(&repo_path, &branch).then_some(branch.clone()))
-        .map(|lane| (lane.clone(), lane_files(&repo_path, &lane)))
-        .collect();
+        let left: Vec<(String, Vec<String>)> =
+            (lane_branches(&repo_path, &branch).unwrap().into_iter())
+                .chain(branch_present(&repo_path, &branch).then_some(branch.clone()))
+                .map(|lane| (lane.clone(), lane_files(&repo_path, &lane)))
+                .collect();
         let won = worktree::lane_name(&branch, row.won);
         let its_work = vec![LANES[row.won as usize].to_string()];
         assert_eq!(left, [(won, its_work)], "{name}: the branches left");
@@ -31006,6 +31072,9 @@ fn light_panel_run(light: crate::config::ReviewPanel) -> Stub {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -31933,7 +32002,7 @@ fn a_reviewers_cache_is_its_role_tokens_directory_in_the_units_review_cache() {
         ("", "lens:a-b", None),
     ] {
         assert_eq!(
-            build_env::reviewer_cache(dir, role),
+            build_env::reviewer_cache(&spawn_files::SpawnFiles, dir, role),
             want.map(|own| format!("/scratch/review-target-unit-a/{own}")),
             "{role:?} at {dir:?}"
         );
@@ -32098,6 +32167,7 @@ fn every_spawn_and_every_gate_carries_the_run_base_from_the_one_build_environmen
             Entry::GateOnce => {
                 let taxonomy = cfg.workflow.failure_taxonomy().unwrap();
                 let run = gate_once(
+                    &GitTrees,
                     &cfg,
                     &runner,
                     &taxonomy,
@@ -32106,6 +32176,7 @@ fn every_spawn_and_every_gate_carries_the_run_base_from_the_one_build_environmen
                     "sweep",
                     case.base_tip,
                     branch.as_deref().unwrap_or(""),
+                    &|_| {},
                 )
                 .unwrap();
                 assert!(run.pass, "{why}: the gate passes: {}", run.evidence);
@@ -32483,6 +32554,9 @@ fn a_units_worktree_is_reclaimed_but_its_branch_survives_a_terminal_escalation()
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -34463,6 +34537,13 @@ fn a_resumed_reviewed_units_genuine_unresolved_conflict_reaches_the_idempotent_m
     );
 }
 
+/// The branches the lanes past 0 of the unit whose branch is `branch` left in `repo`.
+fn lane_branches(repo: &str, branch: &str) -> Result<Vec<String>, worktree::Error> {
+    let mut lanes = GitTrees.unit_branches(repo)?;
+    lanes.retain(|name| worktree::lane_unit(name) == Some(branch));
+    Ok(lanes)
+}
+
 // Spec 91 checkin, mirroring `resolve_main_worktree_or_refuse_returns_exactly_git_rev_
 // parse_show_toplevel`'s own pattern (op-checkin-round-4-hang-class-mutants-fail-fast-or-
 // justify): the whole-diff mutation sweep reported `regenerate_conflicted_paths`'s two
@@ -34832,6 +34913,9 @@ fn speculation_winner_reviewed_sha_stays_the_round_start_sha_across_a_post_revie
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -35555,6 +35639,9 @@ fn live_run_folds_no_gate_machinery() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -35891,7 +35978,15 @@ fn the_scratch_root_has_one_home() {
             assert!(!Path::new(&own).exists(), "{case}: {own} is removed");
         };
         removed();
-        let root_of = scratch_root_of(&cfg, repo);
+        let said = RefCell::new(Vec::new());
+        let root_of = scratch_root_of(&GitTrees, &cfg, repo, &|line| {
+            said.borrow_mut().push(line.to_string())
+        });
+        assert_eq!(
+            said.into_inner(),
+            scratch_key(repo).err().into_iter().collect::<Vec<_>>(),
+            "{case}: git's refusal, and nothing else, reaches the log handed in"
+        );
         assert!(
             Path::new(&root_of).is_dir(),
             "{case}: scratch_root_of creates the root it answers"
@@ -35903,7 +35998,7 @@ fn the_scratch_root_has_one_home() {
         );
         removed();
         assert_eq!(
-            shared_build_cache_paths_of(&cfg, repo),
+            shared_build_cache_paths_of(&GitTrees, &cfg, repo, &|_| {}),
             shared_build_cache_pair(&root),
             "{case}: the shared build cache's pair sits under that root"
         );
@@ -35925,7 +36020,7 @@ fn the_scratch_root_has_one_home() {
         );
         assert_eq!(
             method_root,
-            scratch_root_of(&cfg, &deps.repo),
+            scratch_root_of(&GitTrees, &cfg, &deps.repo, &|_| {}),
             "{case}: RunCtx::scratch_root answers scratch_root_of over the run's own repo"
         );
     }
@@ -36306,6 +36401,9 @@ fn partitioned_wave_still_integrates_every_stage() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -36450,6 +36548,9 @@ fn lens_finding_reaches_later_tiers_through_the_graph() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -36554,6 +36655,9 @@ fn adjudicator_prompt_over_an_out_of_seed_finding() -> String {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -37393,6 +37497,9 @@ fn failing_gate_evidence_threaded_into_retry_prompt() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -37608,6 +37715,9 @@ fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_halts_after_one_run(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -37680,6 +37790,9 @@ fn an_inline_gate_red_across_every_rerun_is_rerun_to_its_rules_limit() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -39844,7 +39957,7 @@ fn a_gate_begun_on_unreadable_tracked_changes_addresses_no_commit_and_says_why()
         "the gate began on tracked changes that are unreadable (git status warned), so its \
          result addresses no commit and is not cached; "
     );
-    assert_eq!(start.refusal(&dir, "g").ok(), Some(None));
+    assert_eq!(start.refusal(&GitTrees, &dir, "g").ok(), Some(None));
 }
 
 /// A REPLAY WALKS WHAT A RUN SETTLED: GIVEN a run that passed its inline and deferred gates
@@ -39943,6 +40056,9 @@ fn a_fast_forward_landing_whose_commit_was_gated_replays_its_post_merge_gates() 
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40074,6 +40190,9 @@ fn a_content_change_misses_the_cache_and_re_runs_the_gate() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40380,6 +40499,9 @@ fn the_blast_radius_audit_records_the_seed_of_the_read_that_stamped_it() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40673,6 +40795,9 @@ fn the_empty_radius_fail_safe_still_records_the_audit_and_routes_full() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40725,6 +40850,9 @@ fn a_non_structural_grounder_records_no_blast_radius_audit() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41027,6 +41155,9 @@ fn grounded_blast_radius_tier_filters_the_subgraph_and_keeps_the_grounder_radius
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41052,6 +41183,9 @@ fn grounded_blast_radius_tier_filters_the_subgraph_and_keeps_the_grounder_radius
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&graph),
@@ -41253,7 +41387,7 @@ fn a_unit_whose_text_opens_with_no_criterion_names_no_file() {
 }
 
 /// The radius recorded of a unit names, beside its prompt's seed, each file its planner named for
-/// it, once and held by the tree or not: what tells two clones that their pieces meet at a file
+/// it, once and held by the tree or not: what tells two clones that their runs meet at a file
 /// neither has made yet.
 #[test]
 fn the_recorded_radius_names_each_file_the_planner_named() {
@@ -41723,6 +41857,9 @@ fn under_symbols_the_audit_emits_and_records_the_prompt_seed_as_precise() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41821,6 +41958,9 @@ fn the_audit_records_whether_the_stage_partitions_by_blast_radius() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -41877,6 +42017,9 @@ fn the_prompt_seed_is_the_grounders_seed_not_its_prose_match() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -42793,7 +42936,8 @@ fn drive_as_ours(
     (run, said.into_inner().unwrap())
 }
 
-/// Each notice on `store` that two pieces meet, as `orchestrator/unit orchestrator/unit`, in the order sent.
+/// Each notice on `store` that two runs meet, as `orchestrator orchestrator` and each label about a file, in the
+/// order sent.
 fn notices(store: &Store) -> Vec<String> {
     let store = Namespaced::new(store, "p");
     let messages = store
@@ -42802,20 +42946,22 @@ fn notices(store: &Store) -> Vec<String> {
     let messages = messages.iter().filter_map(rigger_domain::messages::message);
     messages
         .filter_map(|message| {
-            let pieces = message.act.meets()?;
-            let [one, other] = pieces
-                .each_ref()
-                .map(|p| format!("{}/{}", p.orchestrator, p.unit));
-            Some(format!("{one} {other}"))
+            let [one, other] = message.act.meets()?;
+            let mut told = format!("{} {}", one.orchestrator, other.orchestrator);
+            let files = message.about.iter();
+            for file in files.filter(|label| label.kind() == rigger_domain::labels::Kind::File) {
+                told += &format!(" {file}");
+            }
+            Some(told)
         })
         .collect()
 }
 
-/// WHEREVER A PIECE'S FILES ARE RECORDED, ITS MEETING IS TOLD (spec 222): beside another clone's live run whose
-/// piece names `x.rs`, the driver of this one's says once that `u-a` meets it, whether the files of `u-a` were
-/// recorded before it started, for a piece that then pauses for a person among them, once it had, for a
-/// speculation group or by a later attempt that is the first to name that file; the same of `u-b`, which
-/// starts after `u-a` though the files of both were recorded before either did; and not where none names it.
+/// WHEREVER A PIECE'S FILES ARE RECORDED, ITS RUN'S MEETING IS TOLD (spec 222): beside another clone's live run
+/// whose piece names `x.rs`, the driver of this one's says once that the runs meet there, whether the files of
+/// `u-a` were recorded before it started, for a piece that then pauses for a person among them, once it had, for a
+/// speculation group or by a later attempt that is the first to name that file; not again for `u-b`, which names
+/// it too and starts after `u-a` (spec 245); and not where none names it.
 #[test]
 fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
     // (the case, the pieces, what each one's stage says, the file each read of a criterion names, the gates
@@ -42836,7 +42982,7 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
     };
     let speculates = |st: &mut Stage| st.speculation_width = 2;
     let as_it_is = |_: &mut Stage| {};
-    let met = &["ours/u-a theirs/u7"][..];
+    let met = &["ours theirs file:x.rs"][..];
     let one = &["u-a"][..];
     let rows: [Row; 7] = [
         ("before it started", one, &asks, &["x.rs"], &[], 1, met),
@@ -42856,7 +43002,7 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
             &["x.rs"],
             &[],
             2,
-            &["ours/u-a theirs/u7", "ours/u-b theirs/u7"],
+            met,
         ),
         ("once it started", one, &as_it_is, &["x.rs"], &[], 1, met),
         (
@@ -42904,7 +43050,8 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
 
 /// A RESUMED RUN LOOKS ONCE FOR ALL ITS PIECES (spec 222): given a process that ended with three pieces started
 /// and no look made since the other run's piece started, when the next process takes the run up, then it
-/// tells of each piece's meeting, at the cost of one look however many pieces it re-enters.
+/// tells of the file they all name in one notice (spec 245), at the cost of one look however many pieces it
+/// re-enters.
 #[test]
 fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
     let mut cfg = pieces_cfg(&["u-a", "u-b", "u-c"]);
@@ -42929,7 +43076,7 @@ fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
         "the first process ended before it"
     );
 
-    // A look that finds a meeting reads the messages from the first on: for the pairs told, and for each
+    // A look that finds a meeting reads the messages from the first on: for the files told, and for the
     // notice again as it lands.
     let costs = || {
         let counted = ReadCountingStore::new(&store);
@@ -42943,9 +43090,9 @@ fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
         let read = counted.reads();
         (read.iter().filter(whole).count(), notices(&store))
     };
-    let told = ["u-a", "u-b", "u-c"].map(|unit| format!("ours/{unit} theirs/u7"));
-    assert_eq!(costs(), (1 + 3, told.to_vec()));
-    assert_eq!(costs(), (1, told.to_vec()), "a third process");
+    let told = || vec!["ours theirs file:x.rs".to_string()];
+    assert_eq!(costs(), (1 + 1, told()));
+    assert_eq!(costs(), (1, told()), "a third process");
 }
 
 /// A LOOK THAT FAILS HOLDS NOTHING (spec 222): given a store that refuses the notice, when a piece meets
@@ -43035,6 +43182,9 @@ fn rule6_conflict_detection_grounds_on_the_safe_superset_so_a_grep_only_shared_r
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43074,6 +43224,9 @@ fn rule6_conflict_detection_grounds_on_the_safe_superset_so_a_grep_only_shared_r
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43212,6 +43365,9 @@ fn blast_radius_narrows_the_inner_loop_and_the_integrate_step_runs_the_full_libr
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43343,6 +43499,9 @@ fn a_gate_skipped_inline_but_red_at_the_exhaustive_integrate_door_blocks_the_mer
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -44009,6 +44168,9 @@ fn assert_compensated_unit_re_gates(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -46794,7 +46956,7 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         (Step::BranchReset, "reset --hard"),
         (
             Step::BranchTip,
-            "rev-parse refs/heads/rigger/orphaned/unit-old-gone",
+            "reading the branch rigger/orphaned/unit-old-gone",
         ),
         (Step::BranchDelete, "branch -D rigger/u/unit-a"),
         (Step::QuarantinedDelete, "branch -D rigger/u/unit-a"),
@@ -46863,7 +47025,6 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         };
         let planted = match step {
             Step::Make => strand_worktree_at(&repo_path, &unit_dir),
-            Step::Reassert => true,
             Step::Discard => {
                 let held = elsewhere.path().join("held");
                 run_git(
@@ -46876,7 +47037,7 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             Step::SeedBranch => run_git(&repo_path, &["branch", &format!("{pm_branch}/held")])
                 .status
                 .success(),
-            Step::Checkpoint | Step::Land | Step::BranchReset => true,
+            Step::Reassert | Step::Checkpoint | Step::Land | Step::BranchReset => true,
             Step::BranchTip => {
                 let quarantined = Event::new(
                     ledger::TYPE_UNIT_STATUS,
@@ -50386,6 +50547,9 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50439,6 +50603,9 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50475,6 +50642,9 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50552,6 +50722,9 @@ fn a_manual_review_paused_unit_defers_the_whole_tree_gate() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -51033,6 +51206,9 @@ fn a_replayed_fan_out_review_reject_appends_no_duplicate_unitfailed() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &rigger_config::config_store::ProjectDefinition,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -51229,6 +51405,9 @@ fn gate_measures_the_committed_artifact_not_the_dirty_worktree() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -54465,7 +54644,7 @@ fn the_build_seam_spawns_the_declared_test_author_under_the_sdet_author_token() 
         cfg.workflow.defaults.test_author = declared.to_string();
         let driver = sdet_lane_driver();
         let load = if loaded {
-            cfg.validate().map(|_| ()).map_err(|e| e.0)
+            cfg.check().map_err(|e| e.0)
         } else {
             Ok(())
         };
@@ -54657,7 +54836,9 @@ fn an_escalated_unit_does_not_integrate_its_code() {
 
     // The unit's durable checkpoint branch survives with its work, for the human.
     assert!(
-        crate::worktree::Worktree::branch_has_work(&repo_path, &unit_branch("s")).unwrap(),
+        GitTrees
+            .branch_has_work(&repo_path, &unit_branch("s"))
+            .unwrap(),
         "the escalated unit's work must remain on its own branch for a human to inspect"
     );
 }
@@ -56006,6 +56187,9 @@ fn a_resolved_plan_critique_gate_does_not_re_run_on_resume() {
         criteria: vec![crit.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -56033,6 +56217,9 @@ fn a_resolved_plan_critique_gate_does_not_re_run_on_resume() {
         criteria: vec![crit.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -58826,6 +59013,9 @@ fn a_parked_plan_critique_gate_keeps_its_review_worktree() {
         criteria: vec![criterion.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

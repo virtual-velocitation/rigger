@@ -19,54 +19,25 @@ view("theater", function (page) {
 
   // THE CURRENT RUN IN THE PROJECT'S WORKFLOW (spec 302). The server says what workflow the project
   // declares today, and the core places the run's pieces in its stages at the moment the slider is
-  // at. `workflow` is the latest answer, with `why` there are no stages where it could not be read,
-  // and null before the first; `asked` counts the requests, so an older answer is dropped.
-  var workflow = null;
-  var asked = 0;
-
-  function ask() {
-    var mine = ++asked;
-    return page.askJson("/api/console/workflow")
-      .catch(function (err) {
-        return { stages: [], why: err.message };
-      })
-      .then(function (answer) {
-        if (mine !== asked) return;
-        workflow = answer;
-        draw();
-      });
-  }
+  // at.
 
   function hint(words) {
     return textEl("p", "hint", words);
   }
 
   function draw() {
-    if (!workflow) return;
-    place.replaceChildren.apply(place, drawing());
+    var workflow = page.workflow();
+    if (workflow) place.replaceChildren.apply(place, drawing(workflow));
   }
 
-  // What the core says of the run at the moment the slider is at, or why it says nothing.
-  function runNow() {
-    try {
-      return page.callOp("view", {
-        name: "theater",
-        position: page.position().at,
-        stages: workflow.stages,
-      });
-    } catch (err) {
-      return { error: err.message };
-    }
-  }
-
-  function drawing() {
-    var now = runNow();
+  function drawing(workflow) {
+    var now = page.runNow("theater");
     if (now.error) return [hint("The run is not drawn: " + now.error)];
     if (now.run === "none") {
       return [hint(page.noRunText)];
     }
     if (now.run === "not-started") {
-      return [hint("The run had not started at the moment the slider shows.")];
+      return [hint(page.notStartedText)];
     }
     var drawn = [
       hint(
@@ -138,13 +109,13 @@ view("theater", function (page) {
     return table;
   }
 
-  // The workflow is asked for when the tab is shown and when a run starts. What is drawn follows
-  // the slider and, live, each event, with no request.
+  // The workflow is asked for when the tab is shown too, since its file may have changed. What is drawn
+  // follows the slider and, live, each event, with no request.
   page.onShown(function () {
     draw();
-    return ask();
+    return page.askWorkflow();
   });
   page.onMoved(draw);
-  page.onRecorded(["RunStarted"], ask);
+  page.onWorkflow(draw);
 });
     </script>

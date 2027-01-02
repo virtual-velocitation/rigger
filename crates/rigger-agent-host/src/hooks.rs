@@ -25,9 +25,10 @@
 use std::path::Path;
 
 use rigger_domain::review::EDITING_TOOLS;
+use rigger_os::file_absence::is_absent;
 use serde_json::{json, Map, Value};
 
-use crate::agent::{AgentFailure, HelperCopy, SpawnHost, TreeDuty};
+use crate::agent::{AgentFailure, HelperCopy, SpawnHost, TreeDuty, MCP_SERVER_NAME};
 use crate::claude_version::HostVersion;
 
 #[derive(Debug, thiserror::Error)]
@@ -69,9 +70,6 @@ fn write_guard_matcher() -> String {
 /// `rigger status` prints first.
 pub const STATUS_LINE_COMMAND: &str = "rigger status --line";
 
-/// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
-pub const MCP_SERVER_NAME: &str = "rigger";
-
 /// The fan-out helpers every persona dispatches (the built-in working discipline names them):
 /// `lookup`, one Haiku instance per graph node, and `verify`, one Sonnet instance for builds
 /// and test runs. The text is this repository's own committed `.claude/agents/` helpers: what
@@ -108,6 +106,7 @@ pub fn resolve_spawn_host(
     Ok(SpawnHost {
         grep_guard: defaults.grep_guard,
         helpers: resolved_helpers(repo_root)?,
+        read_helpers: |root| resolved_helpers(root).ok(),
         producer_output: producer_output.to_string(),
         offered: None,
         spec: None,
@@ -154,17 +153,6 @@ pub fn resolved_helpers(root: &Path) -> Result<Vec<HelperCopy>, Error> {
         ));
     }
     Ok(named.into_iter().map(|(.., copy)| copy).collect())
-}
-
-/// Whether the failed read `e` found no file at the path: nothing there, or a path component
-/// that is no directory. The one test for "an operator's copy that is not there is no copy",
-/// read wherever a project's own file shadows a shipped default, and where a tree's uncommitted
-/// files are listed, for a path no file stands at.
-pub fn is_absent(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
 }
 
 /// The error a helper definition fails with: the helper `label` names, then its `reason`.
@@ -332,7 +320,8 @@ pub const TELL_HOOK_TIMEOUT_SECS: u32 = 60;
 
 /// How long a text a `PreToolUse` hook may add beside a call's result (`additionalContext`) and have
 /// the session read it whole, in UTF-16 code units. Measured on Claude Code 2.1.358: one unit more
-/// and the host saves the text to a file and shows the session a preview.
+/// and the host saves the text to a file and shows the session a preview. It is the page `rigger hook tell`
+/// hands a session of what is unread (spec 245).
 pub const ADDED_CONTEXT_CAP: usize = 10_000;
 
 /// The session host version that added the hook `args` field, the exec form every hook
@@ -350,7 +339,8 @@ pub const MIN_HOST_VERSION: HostVersion = HostVersion {
 /// Merge the hooks bound to one spawn into `existing` settings JSON, preserving every other
 /// setting: under `PreToolUse` the write guard, `guard-write` rooted at `roots` in order, and, for
 /// every tool, `hook tell`, which tells the agent at work what the operator recorded and what others
-/// said and decided about its piece's files since its session began, with [`TELL_HOOK_TIMEOUT_SECS`]; under
+/// said and decided about its piece's files since its session began, a page a call, with
+/// [`TELL_HOOK_TIMEOUT_SECS`]; under
 /// `StopFailure` one entry per [`AgentFailure::CATEGORIES`], `hook stop-failure` recording that
 /// category for `spawn`; and, for a spawn the conductor takes something from the tree at `dir`
 /// of once its session ends (its `duty`), under `Stop` the `hook stop` asking whether the tree is
@@ -1343,19 +1333,13 @@ mod tests {
                 grep_guard: row.grep_guard,
                 ..Default::default()
             };
-            assert_eq!(
-                resolve_spawn_host(&defaults, root.path(), "requirements/")
-                    .map_err(|e| e.to_string()),
-                Ok(SpawnHost {
-                    grep_guard: row.grep_guard,
-                    helpers: row.helpers,
-                    producer_output: "requirements/".to_string(),
-                    offered: None,
-                    spec: None,
-                }),
-                "{}",
-                row.name
-            );
+            let host = resolve_spawn_host(&defaults, root.path(), "requirements/").unwrap();
+            let read_afresh = (host.read_helpers)(root.path());
+            assert_eq!(read_afresh.as_ref(), Some(&row.helpers), "{}", row.name);
+            assert_eq!(host.grep_guard, row.grep_guard, "{}", row.name);
+            assert_eq!(host.helpers, row.helpers, "{}", row.name);
+            assert_eq!(host.producer_output, "requirements/", "{}", row.name);
+            assert_eq!((host.offered, host.spec), (None, None), "{}", row.name);
         }
     }
 
@@ -1457,12 +1441,13 @@ mod tests {
                     root.path(),
                     "specs/"
                 )
-                .map_err(|e| e.to_string()),
-                Err(format!(
+                .unwrap_err()
+                .to_string(),
+                format!(
                     "hooks: helper agent {}: {}",
                     path.display(),
                     (row.reason)(&path)
-                )),
+                ),
                 "{}",
                 row.name
             );

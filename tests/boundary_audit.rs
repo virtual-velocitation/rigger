@@ -1,11 +1,14 @@
-//! THE BOUNDARY GATE: Clean Architecture made mechanical over the whole workspace. Every crate
-//! sits in one ring of the workspace plan (entities and interfaces innermost, the composition root
-//! outermost) and four rules hold on the checked-out tree:
+//! THE BOUNDARY GATE: Clean Architecture made mechanical over the whole workspace, beside
+//! `deny.toml`, which holds which workspace crate may depend on which. Four rules hold on the
+//! checked-out tree:
 //!
-//! 1. DEPENDENCY DIRECTION. A crate's `[dependencies]` / `[build-dependencies]` (including
-//!    target-specific tables) name only workspace crates in its own ring or an inner one. Dev
+//! 1. WHAT REACHES OUTSIDE IS ONE CRATE'S DEPENDENCY. A crate's `[dependencies]` /
+//!    `[build-dependencies]` (including target-specific tables) name an external crate that reaches
+//!    an OS facility or parses source only where [`SOLE_HOLDERS`] lists the crate that holds it:
+//!    those `deny.toml` does not hold, most because outside crates depend on them too. Dev
 //!    dependencies are exempt: a test is its own composition root, the same reason test code
-//!    may construct adapters below.
+//!    may construct adapters below. Beside it, every workspace crate is an entry of `deny.toml` or
+//!    in [`DEPENDED_ON_BY_NONE`], so no crate's dependents go unheld.
 //! 2. ADAPTERS ARE WIRED ONLY IN THE COMPOSITION ROOT. An adapter constructor (a store opener,
 //!    a graph opener, an agent driver) is named in production code only inside the composition
 //!    root or inside that adapter's own files. Anything else reaches past an interface. Beside it,
@@ -18,14 +21,16 @@
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
-//!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
-//!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
+//!    whose code names `scratch_root_of` (a call, a value or a `use`), which only its home in
+//!    `conductor/build_env.rs` holds, or `scratch_root_from_env`, which none does. THE RUN-BRANCH NAMING AUDIT lists
 //!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
 //!    still handing it to a reader hold.
-//! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
-//!    denies.
+//!    Beside them, NO INNER RING REACHES OUTSIDE ITSELF: the domain's production code names neither
+//!    `std::fs` nor `std::os`, and the conductor's neither the environment, a process nor the network.
+//! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. Every workspace crate inherits the root manifest's
+//!    lints, and no item opts out of one it denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
 //!    file under `src/` or `crates/` names the one gate the core once knew, or its tool.
 //!
@@ -55,53 +60,8 @@ use source_audit::{
 };
 
 // ---------------------------------------------------------------------------------------------
-// Rule 1: dependency direction
+// Rule 1: what reaches outside is one crate's dependency
 // ---------------------------------------------------------------------------------------------
-
-/// The ring of every workspace crate, innermost first: 1 entities, use-case rules and interfaces;
-/// 2 application; 3 adapters; 4 delivery; 5 the composition root. A crate may depend only on
-/// crates whose ring is less than or equal to its own.
-const RINGS: &[(&str, u8)] = &[
-    ("rigger-domain", 1),
-    ("rigger-interfaces", 1),
-    ("rigger-conductor", 2),
-    ("rigger-persistence", 3),
-    ("rigger-graph", 3),
-    ("rigger-store-segments", 3),
-    ("rigger-graph-mmap", 3),
-    ("rigger-agent-host", 3),
-    ("rigger-worktree", 3),
-    ("rigger-os", 3),
-    ("rigger-gates", 3),
-    ("rigger-grounder", 3),
-    ("rigger-code-store", 3),
-    ("rigger-config", 3),
-    ("rigger-servers", 4),
-    ("rigger-console", 4),
-    ("rigger-console-wasm", 4),
-    ("rigger", 5),
-];
-
-/// Outward edges that exist today, `(from, to)`, each deleted by the extraction commit named
-/// beside it.
-const EDGE_ALLOWLIST: &[(&str, &str)] = &[
-    // The conductor still calls these adapters directly; each edge goes when the interface its lesson
-    // names is introduced and the composition root injects the adapter.
-    ("rigger-conductor", "rigger-persistence"), // lesson-split-conductor-store-sqlite-edge
-    ("rigger-conductor", "rigger-os"),          // lesson-split-conductor-process-edge
-    ("rigger-conductor", "rigger-worktree"),    // lesson-split-conductor-worktree-git-edge
-    ("rigger-conductor", "rigger-gates"),       // lesson-split-conductor-gates-shell-edge
-    ("rigger-conductor", "rigger-agent-host"),  // lesson-split-conductor-driver-edge
-    ("rigger-conductor", "rigger-grounder"),    // lesson-split-conductor-grounder-edge
-    ("rigger-conductor", "rigger-config"),      // lesson-split-conductor-config-files-edge
-];
-
-/// One workspace crate: its package name and the workspace crates it depends on (normal and
-/// build dependencies only).
-struct Member {
-    name: String,
-    deps: Vec<String>,
-}
 
 /// The quoted strings in `text`, in order.
 fn quoted(text: &str) -> Vec<String> {
@@ -189,44 +149,42 @@ fn read_member(dir: &Path) -> (String, Vec<String>) {
     (name, deps)
 }
 
-/// Every workspace member under `root`, its dependencies narrowed to workspace crates.
-fn workspace(root: &Path) -> Vec<Member> {
-    let raw: Vec<(String, Vec<String>)> =
-        member_dirs(root).iter().map(|d| read_member(d)).collect();
-    let names: Vec<String> = raw.iter().map(|(n, _)| n.clone()).collect();
-    raw.into_iter()
-        .map(|(name, deps)| Member {
-            name,
-            deps: deps.into_iter().filter(|d| names.contains(d)).collect(),
-        })
-        .collect()
-}
+/// External crates only the listed workspace crates may depend on, `(crates, holders)`: each reaches
+/// an OS facility or parses source, so it is one adapter's own, behind the interface that adapter
+/// implements. `deny.toml` holds the rest.
+const SOLE_HOLDERS: &[(&[&str], &[&str])] = &[
+    (&["libc", "rustix", "windows-sys"], &["rigger-os"]),
+    (
+        &[
+            "grep-matcher",
+            "tree-sitter-c-sharp",
+            "tree-sitter-go",
+            "tree-sitter-javascript",
+            "tree-sitter-python",
+            "tree-sitter-rust",
+            "tree-sitter-typescript",
+        ],
+        &["rigger-grounder"],
+    ),
+];
 
-/// Every dependency-direction violation in the workspace at `root`, each a sentence naming the
-/// fix: an unknown crate (with the line to add to [`RINGS`]), or an outward edge.
-fn direction_violations(
-    root: &Path,
-    rings: &[(&str, u8)],
-    allowed: &[(&str, &str)],
+/// Every dependency `members` (as [`read_member`] reads each) declare on an external crate another
+/// crate alone holds, each a sentence.
+fn held_dependency_violations(
+    members: &[(String, Vec<String>)],
+    holders: &[(&[&str], &[&str])],
 ) -> Vec<String> {
-    let ring: BTreeMap<&str, u8> = rings.iter().copied().collect();
     let mut out = Vec::new();
-    for member in workspace(root) {
-        let Some(&from) = ring.get(member.name.as_str()) else {
-            out.push(format!(
-                "crate `{}` has no ring; add `(\"{}\", <ring>),` to RINGS in tests/boundary_audit.rs \
-                 per the workspace plan's ring table",
-                member.name, member.name
-            ));
-            continue;
-        };
-        for dep in &member.deps {
-            let to = ring.get(dep.as_str()).copied().unwrap_or(u8::MAX);
-            if to > from && !allowed.contains(&(member.name.as_str(), dep.as_str())) {
+    for (name, deps) in members {
+        for dep in deps {
+            let held = holders
+                .iter()
+                .find(|(crates, _)| crates.contains(&dep.as_str()));
+            if let Some((_, by)) = held.filter(|(_, by)| !by.contains(&name.as_str())) {
                 out.push(format!(
-                    "`{}` (ring {from}) depends on `{dep}` (ring {to}): dependencies point inward \
-                     only; move the shared item inward or invert the dependency through an interface",
-                    member.name
+                    "`{name}` depends on `{dep}`, which only {} may: reach it through that crate's \
+                     interface",
+                    by.join(", ")
                 ));
             }
         }
@@ -234,65 +192,80 @@ fn direction_violations(
     out
 }
 
+/// Each manifest of `root`'s members, as [`read_member`] reads it.
+fn manifests(root: &Path) -> Vec<(String, Vec<String>)> {
+    member_dirs(root).iter().map(|d| read_member(d)).collect()
+}
+
 #[test]
-fn every_workspace_crate_depends_only_inward() {
-    let violations = direction_violations(&repo_root(), RINGS, EDGE_ALLOWLIST);
+fn each_outside_facility_is_one_crates_dependency() {
+    let violations = held_dependency_violations(&manifests(&repo_root()), SOLE_HOLDERS);
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
 #[test]
-fn every_allowlisted_outward_edge_still_exists() {
-    let root = repo_root();
-    let stale: Vec<String> = EDGE_ALLOWLIST
-        .iter()
-        .filter(|&&(from, to)| {
-            !workspace(&root)
-                .iter()
-                .any(|m| m.name == from && m.deps.iter().any(|d| d == to))
-        })
-        .map(|(from, to)| format!("({from:?}, {to:?})"))
-        .collect();
-    assert!(
-        stale.is_empty(),
-        "EDGE_ALLOWLIST entries whose edge is gone - delete them: {}",
-        stale.join(", ")
+fn a_dependency_another_crate_holds_is_reported() {
+    let member = |name: &str, deps: &[&str]| {
+        (
+            name.to_string(),
+            deps.iter().map(|d| (*d).to_string()).collect(),
+        )
+    };
+    let members = [
+        member("rigger-os", &["libc"]),
+        member("rigger-gates", &["libc", "rigger-domain"]),
+    ];
+    assert_eq!(
+        held_dependency_violations(&members, SOLE_HOLDERS),
+        [
+            "`rigger-gates` depends on `libc`, which only rigger-os may: reach it through that \
+             crate's interface",
+        ]
     );
 }
 
+/// The workspace crates no crate may depend on.
+// Not in deny.toml: under `--workspace` an empty wrapper list bans the crate itself.
+const DEPENDED_ON_BY_NONE: &[&str] = &["rigger", "rigger-console-wasm"];
+
 #[test]
-fn an_outward_edge_and_an_unknown_crate_are_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write_file(
-        root,
-        "Cargo.toml",
-        "[package]\nname = \"rigger\"\n\n[workspace]\nmembers = [\".\", \"crates/*\"]\n",
-    );
-    write_file(
-        root,
-        "crates/domain/Cargo.toml",
-        "[package]\nname = \"rigger-domain\"\n\n[dependencies]\nserde = \"1\"\n\
-         conductor = { path = \"../conductor\", package = \"rigger-conductor\" }\n\n\
-         [dev-dependencies]\nrigger = { path = \"../..\" }\n",
-    );
-    write_file(
-        root,
-        "crates/conductor/Cargo.toml",
-        "[package]\nname = \"rigger-conductor\"\n\n[target.'cfg(unix)'.dependencies]\n\
-         rigger-domain = { path = \"../domain\" }\n",
-    );
-    write_file(
-        root,
-        "crates/stray/Cargo.toml",
-        "[package]\nname = \"rigger-stray\"\n",
-    );
-    let violations = direction_violations(root, RINGS, &[]);
-    assert_eq!(violations.len(), 2, "{violations:#?}");
-    assert!(
-        violations[0].contains("`rigger-domain` (ring 1) depends on `rigger-conductor` (ring 2)")
-    );
-    assert!(violations[1].contains("add `(\"rigger-stray\", <ring>),` to RINGS"));
-    assert!(direction_violations(root, RINGS, &[("rigger-domain", "rigger-conductor")]).len() == 1);
+fn every_workspace_crate_has_its_dependents_held() {
+    let root = repo_root();
+    let members = manifests(&root);
+    let deny = common::fixtures::read_text(&root.join("deny.toml"));
+    let listed: Vec<String> = deny
+        .lines()
+        .filter(|line| line.trim_start().starts_with("{ crate = "))
+        .filter_map(|line| quoted(line).into_iter().next())
+        .filter(|name| name.starts_with("rigger"))
+        .collect();
+    let mut problems = Vec::new();
+    for (name, deps) in &members {
+        let by_none = DEPENDED_ON_BY_NONE.contains(&name.as_str());
+        if listed.contains(name) == by_none {
+            problems.push(format!(
+                "`{name}` must be in exactly one place: a `crate` of `[bans] deny` in deny.toml with \
+                 the crates that may depend on it as its wrappers, or, where none may, \
+                 DEPENDED_ON_BY_NONE in tests/boundary_audit.rs"
+            ));
+        }
+        for dep in deps {
+            if DEPENDED_ON_BY_NONE.contains(&dep.as_str()) {
+                problems.push(format!(
+                    "`{name}` depends on `{dep}`, which no crate may: DEPENDED_ON_BY_NONE"
+                ));
+            }
+        }
+    }
+    let names = listed.iter().map(String::as_str);
+    for name in names.chain(DEPENDED_ON_BY_NONE.iter().copied()) {
+        if !members.iter().any(|(member, _)| member == name) {
+            problems.push(format!(
+                "`{name}` is no workspace crate: delete it from deny.toml or DEPENDED_ON_BY_NONE"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,21 +277,6 @@ fn an_outward_edge_and_an_unknown_crate_are_reported() {
 /// filesystem, an adapter's type), so it waits for an interface. The lesson records the interface plus the
 /// adapter move that lets it join `rigger-domain`.
 const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
-    (
-        "crates/rigger-config/src/config.rs",
-        "Config",
-        "lesson-split-domain-config-validate",
-    ),
-    (
-        "crates/rigger-config/src/config.rs",
-        "lint_gating_verdict_lines",
-        "lesson-split-domain-config-validate",
-    ),
-    (
-        "crates/rigger-config/src/config.rs",
-        "unbounded_wall_clock_advisory",
-        "lesson-split-domain-config-validate",
-    ),
     (
         "crates/rigger-conductor/src/blast_radius_eval.rs",
         "corpus_gates",
@@ -333,11 +291,6 @@ const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
         "crates/rigger-conductor/src/conductor.rs",
         "assert_no_ungated_fanout_unit",
         "lesson-split-domain-conductor-error",
-    ),
-    (
-        "crates/rigger-gates/src/gate.rs",
-        "Runner",
-        "lesson-split-domain-gate-runner-port",
     ),
 ];
 
@@ -564,7 +517,6 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
     (
         "crates/rigger-conductor/src/conductor/faults.rs",
         &[
-            "is_parked",
             "is_interrupted",
             "is_store_fault",
             "carries_marker",
@@ -882,49 +834,7 @@ const DEFERRED_ADAPTER_ITEMS: &[(&str, &str, &str)] = &[];
 /// something an adapter must not know (the conductor, a driver, the dash, the CLI),
 /// `(file, item, what it reaches for, lesson)`. The lesson records the move that removes the
 /// reach; the entry goes when the item stops declaring it at that location.
-const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "a_blast_radius_computed_event_folds_to_nothing_idempotently",
-        "metrics' TYPE_BLAST_RADIUS_COMPUTED, named through the conductor, through a \
-         dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-blast-radius-type",
-    ),
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "consumers_read_the_log_not_the_dropped_machinery_nodes",
-        "metrics::project, through a dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-metrics-project",
-    ),
-    (
-        "crates/rigger-agent-host/src/driver/replay.rs",
-        "tests",
-        "the conductor's run loop, Deps, park recognition and meta/event keys, the root Config and \
-         the gate runner, through a dev-dependency on the root crate",
-        "lesson-split-driver-replay-tests-drive-the-conductor",
-    ),
-    (
-        "crates/rigger-agent-host/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor and config fixtures' conductor, Config and gate vocabulary, through a \
-         dev-dependency on the root crate",
-        "lesson-split-driver-fixtures-name-the-conductor",
-    ),
-    (
-        "crates/rigger-worktree/src/worktree.rs",
-        "tests",
-        "the conductor's run STREAM and the SQLite store it reads the run log from, through a \
-         dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-    (
-        "crates/rigger-worktree/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor, config, store and registry fixtures' conductor, Config, gate, \
-         ingest and registry vocabulary, through a dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-];
+const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
 
 // ---------------------------------------------------------------------------------------------
 // Rule 2: adapters are wired only in the composition root
@@ -1195,6 +1105,7 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
     "crates/rigger-persistence/src/listening_store.rs:record",
+    "crates/rigger-persistence/src/message_store.rs:enter",
     "crates/rigger-persistence/src/message_store.rs:say",
     "crates/rigger-persistence/src/run_store.rs:append_at_head",
     "crates/rigger-persistence/src/run_store.rs:record_rebase",
@@ -1759,18 +1670,14 @@ fn sites_under(
     })
 }
 
-/// Spec 155, THE SITES READ THE HOME: the conductor names the scratch root's precedence,
-/// `scratch_root_from_env`, only in `scratch_root_of`, and `scratch_root_of` only in the run's
-/// method and the shared build cache's resolver, so a change to what keys the root has one
-/// place to change.
+/// Spec 155, THE SITES READ THE HOME: the conductor asks for the scratch root through its `Trees`
+/// interface, so it names `scratch_root_from_env` nowhere, and `scratch_root_of`, which asks, only in the
+/// run's method and the shared build cache's resolver.
 #[test]
 fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
     let root = repo_root();
     let cases: [(&str, &[&str]); 2] = [
-        (
-            "scratch_root_from_env",
-            &["crates/rigger-conductor/src/conductor/build_env.rs:scratch_root_of"],
-        ),
+        ("scratch_root_from_env", &[]),
         (
             "scratch_root_of",
             &[
@@ -1834,6 +1741,108 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
         |root| conductor_sites_naming(root, "scratch_root_from_env"),
         cases,
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule 2, beside it: what the inner rings may not reach for
+// ---------------------------------------------------------------------------------------------
+
+/// The `std` modules each inner ring's production code may not name, `(sources, modules)`: each is
+/// an adapter's, reached through an interface the composition root injects. The domain's
+/// `clippy.toml` bans the rest of its list, tests included; these are the modules a test of the
+/// crate names and its production code may not, which a Clippy list cannot tell apart.
+const OUTSIDE_MODULES: &[(&str, &[&str])] = &[
+    ("crates/rigger-domain/src/", &["fs", "os"]),
+    ("crates/rigger-conductor/src/", &["env", "net", "process"]),
+];
+
+/// The production sites under `root` where an inner ring names one of its [`OUTSIDE_MODULES`], as
+/// `file:item`: the module's name under `std::`, or with no qualifier and `::` after it, the shape a
+/// call or a `use std::{..}` member takes. Another crate's or module's own `process` is none.
+fn outside_reaches(root: &Path) -> BTreeSet<String> {
+    let reaches = |modules: &[&str], toks: &[RawTok], at: usize| {
+        let before = |back: usize| at.checked_sub(back).and_then(|i| toks.get(i));
+        let qualified = ref_punct(before(1), ":") && ref_punct(before(2), ":");
+        let heads_a_path = ref_punct(toks.get(at + 1), ":") && ref_punct(toks.get(at + 2), ":");
+        toks[at].kind == RawKind::Ident
+            && modules.contains(&toks[at].text.as_str())
+            && if qualified {
+                qualifier_before(toks, at).as_deref() == Some("std")
+            } else {
+                heads_a_path
+            }
+    };
+    OUTSIDE_MODULES
+        .iter()
+        .flat_map(|(sources, modules)| {
+            sites_under(root, sources, |toks, at| reaches(modules, toks, at))
+        })
+        .collect()
+}
+
+#[test]
+fn no_inner_ring_names_what_an_adapter_holds() {
+    assert_eq!(
+        outside_reaches(&repo_root()),
+        BTreeSet::new(),
+        "an inner ring reaches outside itself at each of these sites: take the value, or an \
+         interface, as a parameter"
+    );
+}
+
+#[test]
+fn each_reach_outside_an_inner_ring_is_reported_by_file_and_item() {
+    const FILE: &str = "crates/rigger-conductor/src/lib.rs";
+    let cases: &[SiteCase] = &[
+        (
+            "a call through the full path",
+            FILE,
+            "fn full() {\n    std::env::var(\"X\");\n}\n",
+            &["crates/rigger-conductor/src/lib.rs:full"],
+        ),
+        (
+            "a use of the module and a call through it",
+            FILE,
+            "use std::net;\n\nfn call() {\n    net::TcpStream::connect(a);\n}\n",
+            &[
+                "crates/rigger-conductor/src/lib.rs:<top level>",
+                "crates/rigger-conductor/src/lib.rs:call",
+            ],
+        ),
+        (
+            "a member of a std group",
+            FILE,
+            "use std::{fmt, process::Command};\n",
+            &["crates/rigger-conductor/src/lib.rs:<top level>"],
+        ),
+        (
+            "another module of the name, a value, the macro, a comment, a string and a test item",
+            FILE,
+            "fn quiet(env: &Env) {\n    crate::process::end();\n    let e = env.get(env!(\"X\"));\n    \
+             // std::env::var\n    let s = \"std::env::var\";\n}\n\
+             #[cfg(test)]\nfn probe() {\n    std::env::var(\"X\");\n}\n",
+            &[],
+        ),
+        (
+            "a file the domain reads, and an environment read its clippy.toml bans",
+            "crates/rigger-domain/src/lib.rs",
+            "fn read() {\n    std::fs::read(p);\n}\nfn var() {\n    std::env::var(\"X\");\n}\n",
+            &["crates/rigger-domain/src/lib.rs:read"],
+        ),
+        (
+            "what one operating system offers, in the domain",
+            "crates/rigger-domain/src/lib.rs",
+            "fn link() {\n    std::os::unix::fs::symlink(a, b);\n}\n",
+            &["crates/rigger-domain/src/lib.rs:link"],
+        ),
+        (
+            "an adapter crate",
+            "crates/rigger-os/src/lib.rs",
+            "fn os() {\n    std::env::var(\"X\");\n}\n",
+            &[],
+        ),
+    ];
+    assert_site_cases(outside_reaches, cases);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1939,22 +1948,34 @@ fn each_run_branch_naming_is_reported_by_file_and_item() {
 // Rule 3: the principle lints carry no exemption
 // ---------------------------------------------------------------------------------------------
 
-/// The lints the root manifest's `[workspace.lints.clippy]` denies. Clippy is their gate; this
-/// rule only keeps an item from opting out of one with an `allow` or `expect` attribute.
-const PRINCIPLE_LINTS: &[&str] = &["large_enum_variant", "module_inception"];
+/// Every lint the manifest at `root` sets in its `[workspace.lints.*]` tables, as an attribute
+/// names it (`clippy::module_inception`, `unused_lifetimes`).
+fn principle_lints(root: &Path) -> Vec<String> {
+    let manifest = common::fixtures::read_text(&manifest_at(root));
+    [("clippy", "clippy::"), ("rust", "")]
+        .iter()
+        .flat_map(|(tool, prefix)| {
+            table_lines(&manifest, &format!("workspace.lints.{tool}"))
+                .iter()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .filter_map(|line| line.split_once('='))
+                .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
-/// Every `allow`/`expect` of a [`PRINCIPLE_LINTS`] lint over every `.rs` file under `root`'s
+/// Every `allow`/`expect`/`warn` attribute of one of `lints` over every `.rs` file under `root`'s
 /// `src/`, `crates/` and `tests/`, as `file:line: lint`.
-fn lint_exemptions(root: &Path) -> Vec<String> {
+fn lint_exemptions(root: &Path, lints: &[String]) -> Vec<String> {
+    let attribute = regex::Regex::new(r"\b(?:allow|expect|warn)\(([^()]*)\)").unwrap();
     let mut out = Vec::new();
     for (rel, text) in rs_sources_under(root, &["src", "crates", "tests"]) {
-        for (i, line) in text.lines().enumerate() {
-            for lint in PRINCIPLE_LINTS {
-                if ["allow", "expect"]
-                    .iter()
-                    .any(|attr| line.contains(&format!("{attr}(clippy::{lint})")))
-                {
-                    out.push(format!("{rel}:{}: exempts `{lint}`; fix the item", i + 1));
+        for found in attribute.captures_iter(&text) {
+            let line = text[..found.get(0).unwrap().start()].matches('\n').count() + 1;
+            for lint in found[1].split(',').map(str::trim) {
+                if lints.iter().any(|l| l == lint) {
+                    out.push(format!("{rel}:{line}: exempts `{lint}`; fix the item"));
                 }
             }
         }
@@ -1962,10 +1983,71 @@ fn lint_exemptions(root: &Path) -> Vec<String> {
     out
 }
 
+/// Every member of the workspace at `root` whose manifest does not inherit the workspace's lints,
+/// so none of them holds its code.
+fn members_without_the_lints(root: &Path) -> Vec<String> {
+    member_dirs(root)
+        .iter()
+        .filter(|dir| {
+            !table_lines(&common::fixtures::read_text(&manifest_at(dir)), "lints")
+                .iter()
+                .any(|line| line.replace(' ', "") == "workspace=true")
+        })
+        .map(|dir| read_member(dir).0)
+        .collect()
+}
+
 #[test]
 fn principle_lints_carry_no_exemption() {
-    let problems = lint_exemptions(&repo_root());
+    let root = repo_root();
+    let lints = principle_lints(&root);
+    assert!(lints.contains(&"clippy::module_inception".to_string()));
+    let problems = lint_exemptions(&root, &lints);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn every_workspace_crate_inherits_the_principle_lints() {
+    assert_eq!(
+        members_without_the_lints(&repo_root()),
+        Vec::<String>::new(),
+        "add `[lints]` with `workspace = true` to each of these crates' manifests"
+    );
+}
+
+#[test]
+fn an_exempted_lint_and_a_member_without_the_lints_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_file(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"rigger\"\n\n[workspace]\nmembers = [\".\", \"crates/*\"]\n\n\
+         [workspace.lints.rust]\nheld = \"deny\"\n\n[workspace.lints.clippy]\n# a comment = none\n\
+         held_too = \"deny\"\n\n[lints]\nworkspace = true\n",
+    );
+    write_file(
+        root,
+        "crates/stray/Cargo.toml",
+        "[package]\nname = \"rigger-stray\"\n",
+    );
+    // Assembled, so the attribute is no exemption this file carries.
+    let attribute = |lints: &str| format!("#[{}({lints})]\nfn f() {{}}\n", "allow");
+    write_file(
+        root,
+        "src/one.rs",
+        &attribute("dead_code, clippy::held_too"),
+    );
+    write_file(root, "src/other.rs", &attribute("clippy::other, held_too"));
+    write_file(root, "tests/split.rs", &attribute("\n    held,\n"));
+    assert_eq!(
+        lint_exemptions(root, &principle_lints(root)),
+        [
+            "src/one.rs:1: exempts `clippy::held_too`; fix the item",
+            "tests/split.rs:1: exempts `held`; fix the item",
+        ]
+    );
+    assert_eq!(members_without_the_lints(root), ["rigger-stray"]);
 }
 
 // ---------------------------------------------------------------------------------------------

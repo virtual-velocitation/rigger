@@ -1,11 +1,9 @@
-use super::*;
-
-/// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
-/// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
-/// review spawn sites, since the marker survives as a substring.
-pub fn is_parked(e: &Error) -> bool {
-    carries_marker(e, PARKED_MARKER)
-}
+use super::{
+    fault_text, fill, gate, is_parked, ledger, spawn, store_fault, strip_failure_marker,
+    unit_status_marks, worktree, Error, Event, History, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER,
+    EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, META_SPAWN, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER,
+    STREAM,
+};
 
 /// Whether `e` carries the host's [`INTERRUPTED_MARKER`]: a launch the host closed `interrupted`,
 /// which the held-run decorator relaunches on the mark alone.
@@ -283,11 +281,11 @@ pub(super) fn git_step<T, E: Into<worktree::StepError>>(step: Result<T, E>) -> R
 
 /// The branch the checkout at `repo` holds, `None` for a repo-less run or a detached HEAD; a
 /// HEAD git cannot read is a git step's halt ([`git_step`]).
-pub(super) fn checkout_branch(repo: &str) -> Result<Option<String>, Error> {
+pub(super) fn checkout_branch(trees: &dyn History, repo: &str) -> Result<Option<String>, Error> {
     if repo.is_empty() {
         return Ok(None);
     }
-    git_step(worktree::current_branch(repo))
+    git_step(trees.current_branch(repo))
 }
 
 /// The sentinel a CONTENT STEP'S REFUSAL embeds in its error ([`git_step`]): git refused a step
@@ -613,7 +611,7 @@ pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
 pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
-pub(super) const CAUSE_GIT_REFUSED: &str = "git-refused";
+pub(super) const CAUSE_GIT_REFUSED: &str = ledger::CAUSE_GIT_REFUSED;
 pub(super) const CAUSE_UNANSWERED: &str = ledger::CAUSE_UNANSWERED;
 
 /// The most characters of a missed hand-over's last line its evidence records.

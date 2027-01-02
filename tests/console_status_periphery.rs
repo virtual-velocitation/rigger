@@ -17,7 +17,7 @@
 //!
 //! It also drives where `rigger status` and its `--json` form show the run's matters (spec 322), each
 //! line and value compared with what the matter's own functions answer. NOT OWNED HERE: when each kind
-//! of matter stands (`rigger-agent-host`'s `matters.rs` tests and `tests/matters_periphery.rs`).
+//! of matter stands (`rigger-domain`'s `matters.rs` tests and `tests/matters_periphery.rs`).
 
 use crate::common;
 

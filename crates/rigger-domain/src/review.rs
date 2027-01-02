@@ -26,7 +26,7 @@ use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::{
-    record_id_of, Error as StoreError, Event, EventStore, Kept, Place, Position, Revision,
+    record_id_of, utc, Error as StoreError, Event, EventStore, Kept, Place, Position, Revision,
     TypeSelection, META_REPLAY_KEY,
 };
 use crate::glob::glob_matches;
@@ -1690,8 +1690,8 @@ pub enum EntryOf {
         closes: bool,
         open: Vec<OpenWord>,
     },
-    /// An answer, `open` as a decision's, and empty for one that is not known, which decides nothing, and for one
-    /// in a piece's meeting, of which nothing says what it settles.
+    /// An answer, `open` as a decision's, and empty for one that is not known or that hands its question to
+    /// the owner, which decide nothing, and for one in a piece's meeting, of which nothing says what it settles.
     Answer {
         id: String,
         answers: Answered,
@@ -1704,13 +1704,17 @@ pub enum EntryOf {
         text: String,
         reply_to: Option<String>,
     },
-    /// A question about the spec, or one a seat of a piece raised, as this record states it.
+    /// A question about the spec, or one a seat of a piece raised, as this record states it, and whose it is to
+    /// answer as of the moment shown (spec 241): whether it `is_open`, and since when it is the owner's in UTC
+    /// ([`Asked::the_owners_since`]), `None` for an open one that is the orchestrator's.
     Question {
         id: String,
         summary: String,
         quote: String,
         choices: Vec<Choice>,
         recommends: String,
+        is_open: bool,
+        the_owners_since: Option<String>,
     },
     /// The account of the piece, which its builder told again. It decides nothing.
     Account { id: String, summary: String },
@@ -1736,25 +1740,29 @@ fn in_log_order(mut shown: Vec<Entry>) -> Vec<Entry> {
 }
 
 impl EntryOf {
-    /// `event` as the statement of a question, `None` where it states none.
-    fn question(event: &Event) -> Option<Self> {
-        let asked = questions::asked(std::slice::from_ref(event)).pop()?;
-        let question = asked.question;
+    /// `event` as the statement of a question, which `asked` says whose it is now, `None` where it states none of
+    /// those.
+    fn question(event: &Event, asked: &[Asked]) -> Option<Self> {
+        let stated = questions::asked(std::slice::from_ref(event)).pop()?;
+        let now = asked.iter().find(|one| one.id == stated.id)?;
+        let question = stated.question;
         Some(EntryOf::Question {
-            id: asked.id,
-            summary: asked.summary,
+            id: stated.id,
+            summary: stated.summary,
             quote: question.quote,
             choices: question.choices,
             recommends: question.recommends,
+            is_open: now.is_open(),
+            the_owners_since: now.the_owners_since().map(utc),
         })
     }
 
     /// WHAT A SEAT OF A PIECE'S MEETING, OR ITS DECIDER, RECORDED by the decision `event` of its session's, as the
     /// room shows it: a question, an account, or else a decision, of what is listed among what peers decided
     /// ([`is_listed`]). `None` for the rest, as a claim on a question already asked and the entry of what a
-    /// session was told.
-    fn recorded(event: &Event) -> Option<Self> {
-        if let Some(question) = Self::question(event) {
+    /// session was told. `asked` says whose each question is ([`Self::question`]).
+    fn recorded(event: &Event, asked: &[Asked]) -> Option<Self> {
+        if let Some(question) = Self::question(event, asked) {
             return Some(question);
         }
         let is_account = is_an_account(event);
@@ -1841,14 +1849,28 @@ pub struct OpenWord {
 }
 
 /// What an answer says to the question whose id is `question`, `None` where it says that it is not
-/// known.
+/// known, and where it hands the question to the owner, which `for_the_owner` then says why (spec 241).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Answered {
     pub question: String,
     pub says: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_the_owner: Option<String>,
     /// Whether it settles the question ([`questions::Answer::settles`]).
     #[serde(skip)]
     settles: bool,
+}
+
+impl Answered {
+    /// What `answer` says to the question whose id is `question`.
+    pub fn of(question: &str, answer: &questions::Answer) -> Self {
+        Answered {
+            question: question.to_string(),
+            says: answer.form.says().map(str::to_string),
+            for_the_owner: answer.form.for_the_owner().map(str::to_string),
+            settles: answer.settles(),
+        }
+    }
 }
 
 /// Each answer to one of `asked`, by its place, with the id it is under.
@@ -1857,11 +1879,7 @@ fn answers_to<'a>(
 ) -> BTreeMap<Position, (&'a str, Answered)> {
     let of_each = asked.into_iter().flat_map(|asked| {
         asked.answers.iter().map(|answer| {
-            let answered = Answered {
-                question: asked.id.clone(),
-                says: answer.says.clone(),
-                settles: answer.settles(),
-            };
+            let answered = Answered::of(&asked.id, answer);
             (answer.position, (&*answer.id, answered))
         })
     });
@@ -1938,8 +1956,8 @@ impl MeetingRecord {
     /// it and however a request spells the path: one for each spec a turn was asked on. `critiques` holds
     /// every request and result of the critique's own stream and `log` every decision of the project's
     /// record, each in log order; a record holds of them the requests and results on its spec's texts, the
-    /// decisions and questions its meeting hears, and the messages the room may show of it
-    /// ([`is_of_the_room`]), whenever each was sent.
+    /// decisions, questions and answers its meeting hears, one the owner gave in a word passed on among them,
+    /// and the messages the room may show of it ([`is_of_the_room`]), whenever each was sent.
     fn each(critiques: &[Event], log: &[Event], root: &Path) -> Vec<Self> {
         let asked = questions::asked(log);
 
@@ -1989,8 +2007,9 @@ impl MeetingRecord {
         }
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for event in log {
-            // A message governs nothing and asks nothing.
-            if let Some(message) = messages::message(event) {
+            let asked = hearing.remove(&event.position);
+            // A message governs nothing and asks nothing, and one that answers is the owner's, heard as an answer.
+            if let Some(message) = messages::message(event).filter(|_| asked.is_none()) {
                 for (spec, meeting) in &mut meetings {
                     let shown = messages.entry(spec.clone()).or_default();
                     if is_of_the_room(&message, &labels_of(spec), shown) {
@@ -2004,7 +2023,7 @@ impl MeetingRecord {
             let governed = ruling
                 .iter()
                 .flat_map(|ruling| governed_specs(ruling, root));
-            let asked = hearing.remove(&event.position).into_iter().flatten();
+            let asked = asked.into_iter().flatten();
             for spec in governed.chain(asked).collect::<BTreeSet<_>>() {
                 if let Some(meeting) = meetings.get_mut(&spec) {
                     meeting.decisions.push(event.clone());
@@ -2016,6 +2035,12 @@ impl MeetingRecord {
             meeting
         });
         read.collect()
+    }
+
+    /// Whether the decision recorded at `at` is a message.
+    fn holds_a_message(&self, at: Position) -> bool {
+        let decision = self.decisions.iter().find(|event| event.position == at);
+        decision.and_then(messages::message).is_some()
     }
 
     /// Whether nothing of the record was recorded after the place `at`.
@@ -2198,7 +2223,8 @@ impl MeetingRecord {
 
     /// Each record of the author's and of the questions about the spec that a seat is told of
     /// ([`Self::rows`]), as the room shows it: each of [`Self::rulings`], each statement of a question
-    /// about it ([`Self::asked_about_it`]) as that record states it, and each answer to one. A record that
+    /// about it ([`Self::asked_about_it`]) as that record states it, with whose the question is by all that
+    /// the meeting's record holds of it, and each answer to one. A record that
     /// is two of them is shown once. `spans` say which last words were open when each was made
     /// ([`Self::open_at`]), and `ends` which of them closed the meeting.
     fn heard_of_the_author_and_questions(
@@ -2216,7 +2242,7 @@ impl MeetingRecord {
             .collect();
         let shown = self.decisions.iter().filter_map(|event| {
             if stated.contains(&event.position) {
-                return Some((event, EntryOf::question(event)?));
+                return Some((event, EntryOf::question(event, &self.asked)?));
             }
             let answer = answers.remove(&event.position);
             let Some(ruling) = rulings.remove(&event.position) else {
@@ -2367,10 +2393,16 @@ impl MeetingShown {
         })
     }
 
+    /// [`Self::on_a_spec`] of `record`, beside it.
+    fn beside(record: MeetingRecord) -> Option<(Self, MeetingRecord)> {
+        Some((Self::on_a_spec(&record)?, record))
+    }
+
     /// Whether `event`, a decision recorded since the meeting was read from `record`, changes what is shown
     /// of it: one the meeting hears, or a message the room shows of it, while it is open, and whenever it
-    /// comes a question of its own stated again, which may now be about another spec. Until a turn is asked
-    /// for, which reads the meeting again, nothing else recorded after its end is of it.
+    /// comes a record on a question of its own: stated again, which may now be about another spec, or answered
+    /// or handed to the owner, which changes whose it is. Until a turn is asked for, which reads the meeting
+    /// again, nothing else recorded after its end is of it.
     fn is_changed_by(&self, record: &MeetingRecord, event: &Event) -> bool {
         let MeetingRecord {
             asked, spec, root, ..
@@ -2379,7 +2411,7 @@ impl MeetingShown {
         let (is_its_own, states) = question.map_or((false, None), |(id, states)| {
             (asked.iter().any(|asked| asked.id == id), states)
         });
-        if is_its_own && states.is_some() {
+        if is_its_own {
             return true;
         }
         if self.stands != MeetingStands::Open {
@@ -2392,25 +2424,28 @@ impl MeetingShown {
             });
             return is_of_the_room(&message, &labels_of(spec), &said.collect());
         }
-        is_its_own
-            || states.is_some_and(|about| is_one_spec(&about, spec, root))
+        states.is_some_and(|about| is_one_spec(&about, spec, root))
             || terminal_ruling(event, spec, root).is_some()
     }
 }
 
 /// THE MEETINGS EACH MESSAGE AND EACH QUESTION STANDS IN (spec 321): each that `meetings`, on specs, show,
 /// by its id, with its place in every one that shows it, a question's the place of its newest statement there.
-fn standing_in<'a>(meetings: impl IntoIterator<Item = &'a MeetingShown>) -> Standing {
+/// Each comes with the record it was read from. A word of the owner's that answers a question is a message that
+/// a meeting shows as that answer; any other answer stands in none.
+fn standing_in<'a>(
+    meetings: impl IntoIterator<Item = (&'a MeetingShown, &'a MeetingRecord)>,
+) -> Standing {
     let mut standing = Standing::new();
-    for meeting in meetings {
-        let MetOn::Spec { spec } = &meeting.on else {
-            continue;
-        };
+    for (meeting, record) in meetings {
         for entry in &meeting.entries {
-            if let EntryOf::Message { id, .. } | EntryOf::Question { id, .. } = &entry.of {
-                let stands = standing.entry(id.clone()).or_default();
-                stands.insert(spec.clone(), entry.at);
-            }
+            let id = match &entry.of {
+                EntryOf::Message { id, .. } | EntryOf::Question { id, .. } => id,
+                EntryOf::Answer { id, .. } if record.holds_a_message(entry.at) => id,
+                _ => continue,
+            };
+            let stands = standing.entry(id.clone()).or_default();
+            stands.insert(record.spec.clone(), entry.at);
         }
     }
     standing
@@ -2422,16 +2457,19 @@ fn is_of_a_turn(event: &Event) -> bool {
 }
 
 /// Whether `event`, a decision, is one the room may show of a meeting, on whichever spec or piece and begun
-/// whenever: an orchestrator's own message, a question or an answer, one a terminal made that governs
-/// something, or what a seat of a piece's meeting, or its decider, recorded ([`EntryOf::recorded`]).
+/// whenever: a question or an answer, a word of the owner's that answers one included, an orchestrator's own
+/// message, one a terminal made that governs something, or what a seat of a piece's meeting, or its decider,
+/// recorded ([`EntryOf::recorded`]).
 fn may_be_heard(event: &Event) -> bool {
+    if questions::question_on(event).is_some() {
+        return true;
+    }
     if let Some(message) = messages::message(event) {
         return is_own_words(&message);
     }
     let governs = |ruling: Value| string_entries(&ruling["governs"]).next().is_some();
-    questions::question_on(event).is_some()
-        || made_at_a_terminal(event).is_some_and(governs)
-        || (attempt_recorded_in(event).is_some() && EntryOf::recorded(event).is_some())
+    made_at_a_terminal(event).is_some_and(governs)
+        || (attempt_recorded_in(event).is_some() && EntryOf::recorded(event, &[]).is_some())
 }
 
 /// THE SPECS' MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 236): what was read of the two streams they
@@ -2486,7 +2524,7 @@ impl Meetings {
         };
         if spawns.len() > spawns_then || log[log_then..].iter().any(is_changed) {
             let each = MeetingRecord::each(spawns, log, root).into_iter();
-            let each = each.filter_map(|record| Some((MeetingShown::on_a_spec(&record)?, record)));
+            let each = each.filter_map(MeetingShown::beside);
             (self.shown, self.records) = each.unzip();
         }
         self.read_from = (spawns.len(), log.len());
@@ -2527,10 +2565,12 @@ impl Meetings {
         let read = self.shown.iter().zip(&self.records);
         let (still, since): (Vec<_>, Vec<_>) = read.partition(|(_, record)| record.ends_by(at));
         let then = since.into_iter().map(|(_, record)| record.by(at));
-        let then: Vec<MeetingShown> = then
-            .filter_map(|record| MeetingShown::on_a_spec(&record))
-            .collect();
-        standing_in(still.into_iter().map(|(one, _)| one).chain(&then))
+        let then: Vec<_> = then.filter_map(MeetingShown::beside).collect();
+        standing_in(
+            still
+                .into_iter()
+                .chain(then.iter().map(|(one, record)| (one, record))),
+        )
     }
 }
 
@@ -2544,6 +2584,8 @@ struct RunRecord<'a> {
     is_whole: bool,
     /// What was recorded outside every meeting on a piece, as they are.
     outside: &'a [&'a Event],
+    /// Every question on record, whichever meeting it was raised in, as it is by then.
+    asked: &'a [Asked],
     at: Position,
 }
 
@@ -2747,7 +2789,7 @@ impl<'a> PieceRecord<'a> {
             shown.iter().any(|entry| entry.at == turn).then_some(turn)
         };
         let heard = decisions.iter().filter_map(|event| {
-            let of = EntryOf::recorded(event)?;
+            let of = EntryOf::recorded(event, self.of.asked)?;
             Some(recorded(event, made_in(event), of))
         });
         let heard: Vec<Entry> = heard.collect();
@@ -3106,6 +3148,7 @@ impl PieceMeetings {
     /// gone none did, which is said of today.
     pub fn at(&self, heard: &[Event], at: Position) -> Vec<RunShown> {
         let (mut own, outside) = self.by_run(heard, at);
+        let asked = asked_by(heard, at);
         let shown = self.runs.iter().filter_map(|run| {
             let own = own.remove(&*run.started.run)?;
             let record = RunRecord {
@@ -3113,6 +3156,7 @@ impl PieceMeetings {
                 own,
                 is_whole: self.whole_runs.contains(&run.started.run),
                 outside: &outside,
+                asked: &asked,
                 at,
             };
             record.shown()
@@ -3247,11 +3291,13 @@ impl PieceMeetings {
         let at = at.unwrap_or(Position::MAX);
         all.retain(|stands, _| *stands <= at);
         outside.retain(|event| event.position <= at);
+        let asked = asked_by(heard, at);
         let record = RunRecord {
             run,
             own: all.into_values().collect(),
             is_whole: true,
             outside: &outside,
+            asked: &asked,
             at,
         };
         opened.meeting = here(record.shown().as_slice());
@@ -3263,6 +3309,11 @@ impl PieceMeetings {
         }
         Ok(opened)
     }
+}
+
+/// Every question `heard` holds, in log order, by what was recorded of each by the place `at`.
+fn asked_by(heard: &[Event], at: Position) -> Vec<Asked> {
+    questions::asked(&heard[..heard.partition_point(|event| event.position <= at)])
 }
 
 /// The results among `events` whose request is not there, each by the run it is of and the id of its spawn.
@@ -3344,9 +3395,11 @@ mod tests {
         at, ev_at, ev_value, of_run, CountedRead, HandBuiltLog, ReadCountingStore,
     };
     use crate::messages::{tests::said_by, Act, Agent, Passed};
-    use crate::run::live::Piece;
+    use crate::run::live::LiveRun;
     use crate::spawn::spawn_retry_id;
-    use crate::test_support::{a_harm, answering, asking_about, claiming, not_knowing, positioned};
+    use crate::test_support::{
+        a_harm, answering, asking_about, claiming, handing_over, not_knowing, positioned,
+    };
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -4182,6 +4235,15 @@ mod tests {
                 before = now;
             }
         }
+    }
+
+    /// A line the owner typed passed on as his word, which answers the question `answers` where that is one.
+    fn passes(answers: Option<&str>) -> Act {
+        Act::Passes(Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+            answers: answers.map(str::to_string),
+        })
     }
 
     /// The meeting's record over one log of `events`, which holds the critique's own stream and the
@@ -6141,7 +6203,10 @@ mod tests {
     fn as_a_line(entry: &Entry) -> String {
         let by = entry.by.as_deref().unwrap_or("?");
         let answering = |answered: &Answered| {
-            let says = answered.says.as_deref().unwrap_or("not known");
+            let why = answered.for_the_owner.as_ref();
+            let hands = why.map(|why| format!("handed over, {why}"));
+            let says = answered.says.clone().or(hands);
+            let says = says.unwrap_or_else(|| "not known".to_string());
             format!("to {}: {says}", answered.question)
         };
         let told = match &entry.of {
@@ -6203,13 +6268,21 @@ mod tests {
                 quote,
                 choices,
                 recommends,
+                is_open,
+                the_owners_since,
             } => {
                 let choices = choices
                     .iter()
                     .map(|c| format!("{} -> {}", c.choice, c.leads_to));
                 let choices: Vec<String> = choices.collect();
                 let choices = choices.join("; ");
-                format!("{by} question {id}: {summary} | {quote} | {choices} | {recommends}")
+                let whose = match (the_owners_since, is_open) {
+                    (Some(since), true) => format!(" [the owner's since {since}]"),
+                    (None, true) => " [open]".to_string(),
+                    (None, false) => String::new(),
+                    (Some(_), false) => panic!("{id} is settled and somebody's"),
+                };
+                format!("{by} question {id}: {summary} | {quote} | {choices} | {recommends}{whose}")
             }
             EntryOf::Account { id, summary } => format!("{by} account {id}: {summary}"),
             EntryOf::TextChanged { from, to } => format!("text {from} -> {to}"),
@@ -6247,6 +6320,18 @@ mod tests {
         let asked_q1 = "implementer question q-1: wait? | holds\nno work | \
                         wait -> the piece stops; go on -> the piece lands | go on";
         const OPEN: &str = "open";
+        let [his_unknown, his] = ["I don't know", "go on"]
+            .map(|says| said_by(None, passes(Some("q-1")), None, &[], says));
+        let of_his = |at, event: &Event, says| {
+            let id = messages::message(event).unwrap().id;
+            format!("{at} the owner answer {id} to q-1: {says}")
+        };
+        let his_lines = [
+            of_his(2, &his_unknown, "not known"),
+            of_his(3, &his, "go on"),
+        ];
+        let mut under_his_name = answering("a-1", "q-1", "stop");
+        under_his_name["by"] = json!("Owner");
 
         // (the case, the record in order, what the room shows, where the meeting stands)
         type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>, &'a str);
@@ -6407,6 +6492,23 @@ mod tests {
                     "2 ? answer a-1 to q-1: not known",
                     "3 ? decision a-2: It goes on. answers to q-1: go on",
                     "5 critic Remark: What is a turn?",
+                ],
+                OPEN,
+            ),
+            (
+                "what the owner answers, in lines passed on and under his name, and a word that answers nothing",
+                vec![
+                    asks("q-1"),
+                    vec![his_unknown, his, ruled(under_his_name)],
+                    vec![said_by(None, passes(None), None, &[], "hi")],
+                    turn(("critic", 0), REMARK),
+                ],
+                vec![
+                    &question_at_1,
+                    &his_lines[0],
+                    &his_lines[1],
+                    "4 the owner answer a-1 to q-1: stop",
+                    "7 critic Remark: What is a turn?",
                 ],
                 OPEN,
             ),
@@ -6679,16 +6781,11 @@ mod tests {
             piece: None,
         };
         let an_agents = said_by(Some(&agent), Act::Tells, None, ABOUT_IT, "an agent's");
-        let piece = |unit: &str| Piece {
-            run: "r".to_string(),
-            unit: unit.to_string(),
+        let live = |run: &str| LiveRun {
+            run: run.to_string(),
             orchestrator: "engine".to_string(),
         };
-        let meets = Act::Meets([piece("u1"), piece("u2")]);
-        let passes = Act::Passes(Passed {
-            line: "row-1".to_string(),
-            at: at(1),
-        });
+        let meets = Act::Meets([live("r-1"), live("r-2")]);
         let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
         let answer = sent(Act::Answers(id(&ask)), &[], "answer");
         let again = sent(Act::Answers(id(&answer)), &["spec:8"], "again");
@@ -6738,7 +6835,7 @@ mod tests {
                     says(&[], "no label"),
                     vec![an_agents],
                     sent(meets, ABOUT_IT, "rigger's own"),
-                    sent(passes, ABOUT_IT, "the owner's word"),
+                    sent(passes(None), ABOUT_IT, "the owner's word"),
                 ],
                 vec![],
             ),
@@ -6838,6 +6935,67 @@ mod tests {
         );
     }
 
+    /// WHOSE A QUESTION IS (spec 241), on each statement of it, by all the record holds by the place it is read
+    /// at: the owner's since it was raised where that was at a terminal, or since it was handed to him; the
+    /// orchestrator's otherwise; and nobody's once it is settled. A handing over is told with its reason, and
+    /// decides nothing.
+    #[test]
+    fn a_question_says_whose_it_is_by_all_that_is_recorded_by_the_place_shown() {
+        let agents = |id| by_a_spawn(ruled(asking_about(id, SPEC)));
+        let typed = questions::raised_to_the_owner(ruled(asking_about("q-2", SPEC)));
+        let mut log = vec![
+            agents("q-1"),
+            typed,
+            agents("q-1"),
+            ruled(not_knowing("a-1", "q-1")),
+            ruled(handing_over("h-1", "q-1", "only he knows")),
+            ruled(answering("a-2", "q-2", "go on")),
+        ];
+        log.extend(turn_on(HASH, &["critic"], ("critic", 0), REMARK));
+        for (seconds, event) in (1..).zip(&mut log) {
+            event.recorded_at = at(seconds);
+        }
+        let log = [log.split_off(6), log].concat();
+        // The turn stands first, so the meeting is under way at each place from the third on.
+        let record = recorded(log);
+        let since = |seconds| (true, Some(utc(at(seconds))));
+        let (open, settled) = ((true, None), (false, None));
+        // (the place, whose each statement of a question is by then)
+        let rows = [
+            (3, vec![open.clone()]),
+            (5, vec![open.clone(), since(2), open.clone()]),
+            (6, vec![open.clone(), since(2), open]),
+            (7, vec![since(5), since(2), since(5)]),
+            (8, vec![since(5), settled, since(5)]),
+        ];
+        for (place, whose) in rows {
+            let entries = record.by(place).transcript();
+            let shown = entries.iter().filter_map(|entry| match &entry.of {
+                EntryOf::Question {
+                    is_open,
+                    the_owners_since,
+                    ..
+                } => Some((*is_open, the_owners_since.clone())),
+                _ => None,
+            });
+            assert_eq!(shown.collect::<Vec<_>>(), whose, "at {place}");
+        }
+        let entries = record.transcript();
+        let answers = entries
+            .iter()
+            .filter(|entry| matches!(entry.of, EntryOf::Answer { .. }));
+        let answers: Vec<_> = answers.map(|e| (as_a_line(e), e.of.decides())).collect();
+        let told = |line: &str, decides| (line.to_string(), decides);
+        assert_eq!(
+            answers,
+            [
+                told("6 ? answer a-1 to q-1: not known", false),
+                told("7 ? answer h-1 to q-1: handed over, only he knows", false),
+                told("8 ? answer a-2 to q-2: go on", true),
+            ]
+        );
+    }
+
     /// THE MEETINGS THERE ARE (spec 236): one for each spec a turn was asked on, by its place in the
     /// project however a request spells it, each read as [`MeetingRecord::read`] reads it alone, two
     /// specs of one text included. A critique held before there were turns is none.
@@ -6860,7 +7018,10 @@ mod tests {
                 turn(0, "/work/repo/specs/x.md", "builder", NOTHING),
                 turn(1, Y, "builder", NOTHING),
                 turn_on(OTHER_TEXT, TWO, ("critic", 0), REMARK),
-                vec![ruled(answering("a-y", "q-y", "go on"))],
+                vec![
+                    ruled(answering("a-y", "q-y", "go on")),
+                    said_by(None, passes(Some("q-y")), None, &[], "stop"),
+                ],
             ]
             .concat(),
         );
@@ -6938,6 +7099,21 @@ mod tests {
             ("an agent's question about it", agents(), true),
             ("its answer", ruled(answering("a-1", "q-1", "go on")), true),
             (
+                "a word of the owner's that answers nothing",
+                said(passes(None), &[], "hi"),
+                false,
+            ),
+            (
+                "one that answers its question",
+                said(passes(Some("q-1")), &[], "stop"),
+                true,
+            ),
+            (
+                "another question about it",
+                ruled(asking_about("q-5", SPEC)),
+                true,
+            ),
+            (
                 "a question about another",
                 ruled(asking_about("q-3", Y)),
                 false,
@@ -6945,6 +7121,11 @@ mod tests {
             (
                 "its answer, met on by nobody",
                 ruled(answering("a-3", "q-3", "go on")),
+                false,
+            ),
+            (
+                "a word of the owner's that answers it",
+                said(passes(Some("q-3")), &[], "go on"),
                 false,
             ),
             (
@@ -6984,6 +7165,11 @@ mod tests {
                 "its answer after the end",
                 ruled(answering("a-4", "q-4", "go on")),
                 false,
+            ),
+            (
+                "one of the meeting's own handed to the owner after the end",
+                ruled(handing_over("h-5", "q-5", "only he knows")),
+                true,
             ),
             (
                 "a turn that opens it again",
@@ -7055,9 +7241,11 @@ mod tests {
                     then,
                     "{case}: as it stood at {at}"
                 );
+                let by_then = meetings.records.iter().map(|record| record.by(at));
+                let by_then: Vec<_> = by_then.filter_map(MeetingShown::beside).collect();
                 assert_eq!(
                     meetings.standing_at(at),
-                    standing_in(&meetings.at(at)),
+                    standing_in(by_then.iter().map(|(one, record)| (one, record))),
                     "{case}: where each stood at {at}"
                 );
             }
@@ -7066,7 +7254,9 @@ mod tests {
 
     /// THE MEETINGS A MESSAGE STANDS IN (spec 321), in the order of their specs: both where it is about the
     /// specs of two, one where it is about one, none where it was sent before its meeting began or is no
-    /// orchestrator's own; and as of an earlier place, none sent after it.
+    /// orchestrator's own; and as of an earlier place, none sent after it. A word of the owner's that answers a
+    /// question stands where that answer is told, one that answers nothing in none, and nor does an answer that is
+    /// no message.
     #[test]
     fn a_message_stands_in_each_meeting_that_shows_it() {
         let root = Path::new("/work/repo");
@@ -7086,10 +7276,12 @@ mod tests {
             says(None, &["spec:7"]),
             says(None, &["spec:9"]),
             says(Some(&agent), &["spec:7"]),
+            ruled(asking_about("q-1", seven)),
+            said_by(None, passes(Some("q-1")), None, &[], "go on"),
+            said_by(None, passes(None), None, &[], "hi"),
+            ruled(answering("a-1", "q-1", "stop")),
         ];
-        let ids: Vec<Option<String>> = (events.iter())
-            .map(|event| messages::message(event).map(|message| message.id))
-            .collect();
+        let ids: Vec<Option<String>> = events.iter().map(crate::run::graph_node_id).collect();
         let log = HandBuiltLog::new(crate::run::STREAM, events);
         let mut meetings = Meetings::default();
         meetings.read(&log, &log, root).unwrap();
@@ -7103,7 +7295,13 @@ mod tests {
             rows.collect()
         };
         let both = &[seven, eight];
-        let now = expected(&[(2, &[eight]), (4, both), (5, &[seven])]);
+        let now = expected(&[
+            (2, &[eight]),
+            (4, both),
+            (5, &[seven]),
+            (8, &[seven]),
+            (9, &[seven]),
+        ]);
         assert_eq!(meetings.standing_at(Position::MAX), now);
         let by_four = expected(&[(2, &[eight]), (4, both)]);
         assert_eq!(meetings.standing_at(4), by_four);
@@ -7183,9 +7381,10 @@ mod tests {
 
     /// WHAT NO MEETING CAN HEAR IS NOT KEPT between askings, and is not read again either: of the critique's
     /// stream each request and result of a seat's turn is, and of the decisions each question and answer,
-    /// each that a terminal made and that governs something, and each orchestrator's own message, whichever
-    /// spec they are about, since a meeting on it may begin later, and what a seat of a piece's meeting or its
-    /// decider recorded, but no claim and no entry of what its session was told.
+    /// each that a terminal made and that governs something, each orchestrator's own message, and a word of the
+    /// owner's where it answers a question alone, whichever spec they are about, since a meeting on it may begin
+    /// later, and what a seat of a piece's meeting or its decider recorded, but no claim and no entry of what its
+    /// session was told.
     #[test]
     fn of_what_is_read_only_what_a_meeting_can_hear_is_kept() {
         let root = Path::new("/work/repo");
@@ -7196,10 +7395,6 @@ mod tests {
             piece: None,
         };
         let says = |agent, act| said_by(agent, act, None, &["spec:7"], "words");
-        let passed = Passed {
-            line: "row-1".to_string(),
-            at: at(1),
-        };
         let of_the_piece = spawn_turn_id("u", "lens:a", 1, 1);
         let decider = spawn_id("u", crate::spawn::ROLE_ADJUDICATOR, 1);
         let by = |spawn: &str, data| ruled(data).with_meta(crate::spawn::META_SPAWN, spawn);
@@ -7216,7 +7411,8 @@ mod tests {
             (by_a_spawn(ruled(asking_about("q", "specs/z.md"))), true),
             (ruled(answering("a", "q", "go on")), true),
             (says(Some(&agent), Act::Tells), false),
-            (says(None, Act::Passes(passed)), false),
+            (says(None, passes(None)), false),
+            (says(None, passes(Some("q"))), true),
             (says(None, Act::Tells), true),
             (by(&of_the_piece, of_nothing()), true),
             (by(&decider, of_nothing()), true),
@@ -7240,7 +7436,7 @@ mod tests {
         assert_eq!(kept, expected);
 
         let last: Vec<Position> = meetings.last().map(|(at, _)| *at).collect();
-        assert_eq!(last, [4, 16], "the last read of each stream");
+        assert_eq!(last, [4, 17], "the last read of each stream");
         let heard = meetings.heard().iter().map(|event| event.position);
         let decided: Vec<Position> = expected.into_iter().filter(|at| *at > 4).collect();
         assert_eq!(
@@ -7706,9 +7902,18 @@ mod tests {
         let late = format!("{at_5} [after the end]");
         const QUESTION: &str = "4 lens:a question q: wait? | holds\nno work | \
             wait -> the piece stops; go on -> the piece lands | go on";
+        let open = format!("{QUESTION} [open]");
+        let his = format!("{QUESTION} [the owner's since {}]", utc(at(5)));
+        let word = said_by(None, passes(Some("q")), None, &[], "wait");
+        let word_id = messages::message(&word).unwrap().id;
+        let by_his_word = format!("5 the owner answer {word_id} to q: wait");
+        let hands = || Event {
+            recorded_at: at(5),
+            ..ruled(handing_over("h", "q", "only he knows"))
+        };
         // (the case, what follows the run's start, all that is told, where it was last spoken in)
         type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>, Position);
-        let rows: [Row; 15] = [
+        let rows: [Row; 18] = [
             (
                 "recorded before the first turn was asked for",
                 vec![vec![d()], spoken()],
@@ -7790,13 +7995,35 @@ mod tests {
             (
                 "a question",
                 vec![spoken(), vec![asked_of()]],
-                vec![&at_3, QUESTION],
+                vec![&at_3, &open],
                 3,
+            ),
+            (
+                "one handed to the owner",
+                vec![spoken(), vec![asked_of(), hands()]],
+                vec![&at_3, &his, "5 ? answer h to q: handed over, only he knows"],
+                3,
+            ),
+            (
+                "one answered once the meeting had ended",
+                vec![
+                    spoken(),
+                    vec![asked_of(), status("meeting-settled", 1)],
+                    vec![ruled(answering("a", "q", "wait"))],
+                ],
+                vec![&at_3, QUESTION, "5 settled"],
+                5,
+            ),
+            (
+                "one answered by a word of the owner's",
+                vec![spoken(), vec![asked_of(), word]],
+                vec![&at_3, QUESTION, &by_his_word],
+                5,
             ),
             (
                 "and an answer that settles nothing",
                 vec![spoken(), vec![asked_of(), ruled(not_knowing("a", "q"))]],
-                vec![&at_3, QUESTION, "5 ? answer a to q: not known"],
+                vec![&at_3, &open, "5 ? answer a to q: not known"],
                 3,
             ),
             (

@@ -118,7 +118,7 @@ pub fn load_corpus(dir: &Path) -> Result<Vec<CanaryItem>, Error> {
 fn parse_item(s: &str) -> Result<CanaryItem, Error> {
     let (front, body) = split_frontmatter(s).map_err(|e| Error(format!("frontmatter: {}", e.0)))?;
     let mut item: CanaryItem =
-        serde_yaml::from_str(front).map_err(|e| Error(format!("frontmatter: {e}")))?;
+        yaml_serde::from_str(front).map_err(|e| Error(format!("frontmatter: {e}")))?;
     if item.id.trim().is_empty() {
         return Err(Error("canary item is missing an id".into()));
     }
@@ -136,7 +136,7 @@ fn parse_item(s: &str) -> Result<CanaryItem, Error> {
 /// A deterministic content hash over the loaded corpus (MODEL PINNING criterion's scorecard
 /// header): every item's scored fields, in the corpus's own id-sorted order ([`load_corpus`]
 /// already sorts it), fold through the crate's ONE stable content-hash primitive
-/// ([`crate::grounder::symbols::content_hash`]) rather than growing an eighth parallel
+/// ([`rigger_domain::hash::content_hash`]) rather than growing an eighth parallel
 /// FNV-1a copy (the consolidation of the existing seven is separately tracked, out of this
 /// criterion's scope). Any change to any item's content moves the hash; the same corpus
 /// content always hashes the same, across processes and machines.
@@ -158,7 +158,7 @@ pub fn corpus_hash(corpus: &[CanaryItem]) -> String {
         s.push_str(&item.review);
         s.push('\n');
     }
-    crate::grounder::symbols::content_hash(&s)
+    rigger_domain::hash::content_hash(&s)
 }
 
 /// A parsed `--model <tier>=<id>` pin set (MODEL PINNING criterion): tier label
@@ -245,7 +245,6 @@ pub fn record_header(
 ///
 /// `host` is the spawn host the caller resolved once at its start: every reviewer spawn of the
 /// run carries it ([`canary_opts`]).
-#[allow(clippy::too_many_arguments)]
 pub fn run_canary(
     store: &dyn EventStore,
     driver: &dyn AgentDriver,
@@ -317,13 +316,11 @@ pub fn run_canary(
 }
 
 /// The default `--jobs` total concurrent-spawn budget `rigger canary` uses when the
-/// operator does not name one: the crate-wide default worker width
-/// ([`crate::parallel::default_workers`], the ONE default-width authority - reused, not
-/// re-decided here), floored at 2 so the default is ALWAYS greater than one (spec 61's
-/// Done-when text) regardless of what a constrained host's core count reports - unlike
-/// [`crate::parallel::default_workers`] itself, which may honestly report 1.
-pub fn default_jobs() -> usize {
-    crate::parallel::default_workers().max(2)
+/// operator does not name one: `workers`, the width of a parallel walk on this machine, floored
+/// at 2 so the default is ALWAYS greater than one (spec 61's
+/// Done-when text) regardless of what a constrained host's core count reports.
+pub fn default_jobs(workers: usize) -> usize {
+    workers.max(2)
 }
 
 /// Split a total `jobs` spawn-concurrency budget between [`run_canary`]'s two concurrency
@@ -1359,7 +1356,7 @@ mod tests {
         // itself returns 1 - the assertion is on the FORMULA, not the live host's core
         // count, so it can never be host-flaky.
         assert!(
-            default_jobs() > 1,
+            default_jobs(1) > 1,
             "the canary --jobs default must always be greater than one"
         );
     }
@@ -1815,7 +1812,7 @@ mod tests {
 
     /// The panel the flow mapping `yaml` declares, through the workflow file's own deserialize.
     fn declared_panel(yaml: &str) -> ReviewPanel {
-        serde_yaml::from_str(yaml).unwrap_or_else(|e| panic!("parse {yaml}: {e}"))
+        yaml_serde::from_str(yaml).unwrap_or_else(|e| panic!("parse {yaml}: {e}"))
     }
 
     /// `a`, `b`, `x`, `y` and `z` each on their own model and one ladder rung, and what
@@ -2350,15 +2347,20 @@ mod tests {
                 &|_, _| {},
             )
             .unwrap();
-            let carried: Vec<(String, SpawnHost)> = driver
+            let values = |host: &SpawnHost| {
+                let host = host.clone();
+                let guarded = (host.grep_guard, host.helpers);
+                (guarded, host.producer_output, host.offered, host.spec)
+            };
+            let carried: Vec<_> = driver
                 .spawns()
                 .iter()
-                .map(|spawn| (spawn.role.clone(), spawn.host.clone()))
+                .map(|spawn| (spawn.role.clone(), values(&spawn.host)))
                 .collect();
-            let expected: Vec<(String, SpawnHost)> = driver
+            let expected: Vec<_> = driver
                 .spawned_roles()
                 .into_iter()
-                .map(|role| (role, host.clone()))
+                .map(|role| (role, values(&host)))
                 .collect();
             assert_eq!(expected.len(), 7, "grep_guard {grep_guard}: {expected:?}");
             assert_eq!(carried, expected, "grep_guard {grep_guard}");

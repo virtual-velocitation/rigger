@@ -4,16 +4,19 @@
 //! and the items the conductor re-exports keep their `rigger::conductor` path in the root
 //! `rigger` crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::AgentDef;
+use crate::config::{AgentDef, Workflow};
 use crate::spawn::SpawnRequest;
 
 /// The event a planning stage's agent emits to add a unit to the run DAG at
 /// runtime (the living-DAG / spawnUnit mechanic).
 pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
+
+/// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
+pub const MCP_SERVER_NAME: &str = "rigger";
 
 /// The name a headless session sees its live-progress tool under: the spawn-bound `rigger`
 /// server's `rigger_progress`.
@@ -88,7 +91,7 @@ pub struct AgentResult {
 /// the command hands it (a `rigger run`'s item's tree, else the checkout the command runs from),
 /// never set by hand. Two fields are set after that, by the run command: [`SpawnHost::offered`]
 /// from its own read of the session host, and [`SpawnHost::spec`] once its run is begun or adopted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct SpawnHost {
     /// Whether the spawn's settings carry the PreToolUse grep-guard: `defaults.grep_guard`.
     pub grep_guard: bool,
@@ -97,6 +100,9 @@ pub struct SpawnHost {
     /// resolved them in holds one (a `rigger run`'s item's tree, else the checkout the command
     /// runs from), else the embedded text.
     pub helpers: Vec<HelperCopy>,
+    /// The helpers a spawn of the checkout at a directory carries, read afresh as the host keeps
+    /// them; none where a copy cannot be read. A host with no helper files answers an empty list.
+    pub read_helpers: fn(&Path) -> Option<Vec<HelperCopy>>,
     /// The one directory, relative to the tree's root and ending in `/`, a producer's commits
     /// may touch: the project's declared specs location, which a producer's `Stop` hook and the
     /// conductor's landing of its commits each take as the stage's output.
@@ -145,6 +151,16 @@ pub struct HelperCopy {
     /// Whether `text` is the operator's own copy, read from that checkout, rather than the
     /// embedded one.
     pub present: bool,
+}
+
+/// What a use case asks of the definition a project directory holds.
+pub trait RunDefinition: Sync {
+    /// The hash a run over the project at `dir` pins with `helpers`, the copies its spawn host reads:
+    /// none where a file of the definition cannot be read.
+    fn hash(&self, dir: &str, helpers: &[HelperCopy]) -> Option<String>;
+
+    /// The workflow the project at `dir` declares: none where it has none that parses.
+    fn workflow(&self, dir: &str) -> Option<Workflow>;
 }
 
 /// Per-spawn options, built through [`SpawnOpts::new`] from a resolved [`SpawnHost`].
@@ -507,6 +523,13 @@ pub fn parked_spawn(id: &str) -> Error {
     Error(format!(
         "{PARKED_MARKER} spawn {id:?} parked: nothing serves it in-process"
     ))
+}
+
+/// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
+/// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
+/// review spawn sites, since the marker survives as a substring.
+pub fn is_parked(e: &Error) -> bool {
+    e.0.contains(PARKED_MARKER)
 }
 
 /// Sentinel prefixed to the [`Error`] a spawn's in-process emit callback returns when the emit

@@ -19,6 +19,7 @@ use rigger_domain::agent::{
 };
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
+use rigger_domain::messages::{hand_over, Handed};
 use rigger_domain::run::landing::{self, Landed};
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::{made_by_rigger, marked_as};
@@ -709,35 +710,42 @@ pub(crate) fn append_at_head(
 
 /// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
 /// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
-/// answers what it is to be told now ([`telling::due`]), having recorded that it was, and which answers
+/// answers what it is told now of what is due ([`telling::due`]), a page of `page` units or, with none, all of
+/// it ([`hand_over`], spec 245), having recorded that it was, and which answers
 /// the look left out ([`telling::entry`], spec 242). What is told is decided in one compare-and-append
-/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record.
+/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record, and the next its own page.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
 /// records that concern a question only while one of them is an answer still to be told, and reads the run
-/// only once something is due. An answer it leaves out with nothing due is entered with no read of the run,
-/// so one look reads the questions for it and no later one does. It never asks whether a run is live.
-pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
+/// only once something is handed over. An answer it leaves out with nothing handed over is entered with no read of the
+/// run, so one look reads the questions for it and no later one does. It never asks whether a run is live.
+pub fn tell(
+    store: &dyn EventStore,
+    hearer: &Hearer,
+    page: Option<usize>,
+) -> Result<Handed<Due>, Error> {
     let mut since = read_decisions_from(store, STREAM, hearer.at.began_at)?;
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
-    let mut due = telling::due(&since, hearer);
-    if due.is_empty() {
+    let due = telling::due(&since, hearer);
+    let mut handed = hand_over(&due, telling::words, page);
+    if handed.given.is_empty() {
         // Nothing to compare against: calls made at once enter the same answers left out, which is harmless.
-        if let Some(entry) = telling::entry(&since, &due, hearer) {
+        if let Some(entry) = telling::entry(&since, &due, &handed.given, hearer) {
             let appended = store.append(STREAM, ExpectedRevision::Any, &[entry])?;
             appended.one("the answers a session at work left out")?;
         }
-        return Ok(due);
+        return Ok(handed);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        due = telling::due(read, hearer);
-        Ok(telling::entry(read, &due, hearer))
+        let due = telling::due(read, hearer);
+        handed = hand_over(&due, telling::words, page);
+        Ok(telling::entry(read, &due, &handed.given, hearer))
     })?;
-    Ok(due)
+    Ok(handed)
 }
 
 /// RECORD THAT RIGGER FOUND `landed` ([`landing::entry`]), of the run `start` starts, unless one is on
@@ -841,16 +849,18 @@ mod tests {
     };
     use crate::test_support::{
         answering, asking_about, ev, insert_pre_ledger_rows, of_u1, payloads_of_type, run_started,
-        seed_one_shot_fixture, stamped, started, types_of, CountedRead, LandsBehind,
-        ReadCountingStore, SilentAppends,
+        seed_one_shot_fixture, stamped, started, too_long_to_tell, types_of, units, with_unread,
+        CountedRead, LandsBehind, ReadCountingStore, SilentAppends,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::labels::{Kind, Label};
     use rigger_domain::messages::{sent, Named, Saying};
     use rigger_domain::progress::AtWork;
+    use rigger_domain::prompt_surface::TELLING;
     use rigger_domain::retention::PERCEPTION_TYPES;
     use rigger_domain::run::stamp::Stamp;
     use rigger_domain::spawn::META_SPAWN;
+    use serde_json::json;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -1528,6 +1538,18 @@ mod tests {
         }
     }
 
+    /// The session `at` in a run on `spec`, or on none where that is empty, whose piece names `a.rs`.
+    fn hearing<'a>(spec: &'a str, at: &'a AtWork) -> Hearer<'a> {
+        Hearer {
+            spawn: "u/implementer#0",
+            run: "r",
+            at,
+            spec,
+            root: Path::new("/p"),
+            listens: ["file:a.rs".parse().unwrap()].into(),
+        }
+    }
+
     /// The ids [`tell`] tells the session `at` from `store`, in a run on `specs/run.md` whose piece names
     /// `a.rs`.
     fn told(store: &dyn EventStore, at: &AtWork) -> Vec<String> {
@@ -1536,16 +1558,21 @@ mod tests {
 
     /// [`told`], in a run on `spec`, or on none where that is empty.
     fn told_on(spec: &str, store: &dyn EventStore, at: &AtWork) -> Vec<String> {
-        let hearer = Hearer {
-            spawn: "u/implementer#0",
-            run: "r",
-            at,
-            spec,
-            root: Path::new("/p"),
-            listens: ["file:a.rs".parse().unwrap()].into(),
-        };
-        let due = tell(store, &hearer).unwrap();
-        due.into_iter().map(|due| due.id).collect()
+        let handed = tell(store, &hearing(spec, at), None).unwrap();
+        handed.given.into_iter().map(|due| due.id).collect()
+    }
+
+    /// What one call hands the session of [`told`], begun at the record's start, a page of `page` units long:
+    /// the ids, and the words.
+    fn page_told(store: &dyn EventStore, page: Option<usize>) -> (Vec<String>, String) {
+        let at = working_since(0);
+        let handed = tell(store, &hearing("specs/run.md", &at), page).unwrap();
+        assert!(
+            handed.given.is_empty() || handed.words.ends_with(&telling::words(&handed.given)),
+            "the words of what is given come last"
+        );
+        let ids = handed.given.into_iter().map(|due| due.id);
+        (ids.collect(), handed.words)
     }
 
     /// An orchestrator's message about `file`, and its id.
@@ -1860,8 +1887,118 @@ mod tests {
                 root: Path::new("/p"),
                 listens: Default::default(),
             };
-            let told = tell(&SilentAppends { inner: &inner }, &hearer);
-            assert!(matches!(told, Err(Error::Backend(_))), "{case}: {told:?}");
+            let told = tell(&SilentAppends { inner: &inner }, &hearer, None);
+            let why = told.err();
+            assert!(matches!(why, Some(Error::Backend(_))), "{case}: {why:?}");
+        }
+    }
+
+    /// A PAGE OF WHAT A SESSION AT WORK IS DUE (spec 245), rulings, messages, others' decisions and answers alike,
+    /// in the order recorded: all of it where it comes to the page exactly; at one unit more the oldest that
+    /// fit, behind how many stay unread, those alone entered as told, and an answer that waits in no entry as
+    /// left out; then it, and then nothing.
+    #[test]
+    fn a_call_tells_a_page_and_the_next_the_rest_with_no_answer_lost() {
+        let (said, message) = message_about("a.rs");
+        let ids = ["d-1", &*said, "d-peer", "a"];
+        let holding = || {
+            run_holding(vec![
+                decision(asking_about("q", "specs/run.md")),
+                ruling("d-1"),
+                message.clone(),
+                decision_of("r", "v/implementer#0"),
+                decision(answering("a", "q", "wait")),
+            ])
+        };
+        let (all, words) = page_told(&holding(), None);
+        assert_eq!(all, ids);
+        let page = units(&words);
+        assert_eq!(page_told(&holding(), Some(page)), (all, words));
+
+        let store = holding();
+        let (first, words) = page_told(&store, Some(page - 1));
+        assert_eq!(first, ids[..3]);
+        assert!(words.starts_with(&with_unread(1, "")), "{words}");
+        assert!(units(&words) < page, "{words}");
+        let entry = stream(&store).pop().unwrap();
+        let told = entry.decode::<serde_json::Value>().unwrap()["told"].take();
+        let records = told["records"].as_array().unwrap();
+        let named: Vec<_> = records.iter().map(|record| &record["id"]).collect();
+        assert_eq!(named, ids[..3]);
+        assert_eq!(told.get("left_out"), None, "{told}");
+        let (second, words) = page_told(&store, Some(page - 1));
+        assert_eq!(second, ["a"]);
+        assert!(words.starts_with(TELLING), "no count: {words}");
+        let nothing = (vec![], String::new());
+        assert_eq!(page_told(&store, Some(page - 1)), nothing);
+    }
+
+    /// A RECORD LONGER THAN A PAGE (spec 245) is told by no call that has one, nor is any behind it: those before
+    /// it are, and then each call says how many stay unread, at the cost of a call with nothing due, and enters
+    /// nothing but, once, an answer that is not for the session. A call with no page tells them all.
+    #[test]
+    fn a_record_longer_than_a_page_waits_with_those_behind_it_for_a_call_with_none() {
+        let long = json!({"id": "d-2", "governs": ["specs/run.md"], "summary": "y".repeat(10_000)});
+        let inner = run_holding(vec![ruling("d-1"), decision(long), ruling("d-3")]);
+        let page = Some(10_000);
+        let (first, words) = page_told(&inner, page);
+        assert_eq!(first, ["d-1"]);
+        assert!(words.starts_with(&with_unread(2, "")), "{words}");
+        let other = decision(asking_about("q", "specs/other.md"));
+        let left_out = decision(answering("a", "q", "wait"));
+        inner
+            .append(STREAM, ExpectedRevision::Any, &[other, left_out])
+            .unwrap();
+
+        let waits = (vec![], too_long_to_tell(2));
+        assert_eq!(page_told(&inner, page), waits);
+        let entered = stream(&inner);
+        let told = entered.last().unwrap().decode::<serde_json::Value>();
+        let told = told.unwrap()["told"].take();
+        assert_eq!(told["records"], json!([]));
+        assert_eq!(told["left_out"][0]["id"], "a");
+        let store = ReadCountingStore::new(&inner);
+        assert_eq!(page_told(&store, page), waits);
+        let reads = store.reads();
+        assert!(
+            matches!(&reads[..], [CountedRead::Typed { only: true, .. }]),
+            "{reads:?}"
+        );
+        assert_eq!(stream(&inner), entered, "nothing more is entered");
+
+        assert_eq!(page_told(&inner, None).0, ["d-2", "d-3"]);
+        assert_eq!(page_told(&inner, page), (vec![], String::new()));
+    }
+
+    /// CALLS MADE AT ONCE WITH MORE THAN A PAGE DUE (spec 245): wherever the other's whole call lands between two
+    /// reads of this one's, one tells the first page and the other the next, each with the count that stays unread
+    /// behind it, and no record is in both or in neither.
+    #[test]
+    fn of_two_calls_at_once_each_tells_a_page_of_its_own() {
+        // Each longer than the words that count what stays unread.
+        let long = |id: &str| {
+            let summary = "x".repeat(300);
+            decision(json!({"id": id, "governs": ["specs/run.md"], "summary": summary}))
+        };
+        let holding = || run_holding(["d-1", "d-2", "d-3"].map(long).to_vec());
+        let (_, one) = page_told(&run_holding(vec![long("d-1")]), None);
+        let page = Some(units(&with_unread(1, "")) + units(&one));
+        let alone = holding();
+        let counted = ReadCountingStore::new(&alone);
+        page_told(&counted, page);
+        for at in 0..counted.reads().len() {
+            let inner = holding();
+            let counted = ReadCountingStore::new(&inner);
+            let (tell, told) = std::sync::mpsc::channel();
+            counted.after_call(at, move |inner| tell.send(page_told(inner, page)).unwrap());
+            let mut both = vec![page_told(&counted, page)];
+            both.push(told.try_recv().expect("the other called"));
+            both.sort();
+            for ((ids, words), (id, count)) in both.iter().zip([("d-1", 2), ("d-2", 1)]) {
+                assert_eq!(ids, &[id], "behind read {at}");
+                assert!(words.starts_with(&with_unread(count, "")), "{words}");
+            }
+            assert_eq!(page_told(&inner, None).0, ["d-3"], "behind read {at}");
         }
     }
 
@@ -3284,7 +3421,6 @@ mod tests {
     /// reads back `stamped` through `read` (`stamped_why`); a same-criteria resume passing the
     /// DIFFERENT `adopt` values adopts that run, appends no second boundary and keeps `stamped`
     /// (`kept_why`); and a mint with every value empty reads back `bare` (`bare_why`).
-    #[allow(clippy::too_many_arguments)]
     fn assert_stamped_once_at_mint(
         mint: Launch,
         adopt: Launch,

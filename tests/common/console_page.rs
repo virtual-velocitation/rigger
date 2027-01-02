@@ -206,8 +206,8 @@ fn page_elements(page: &str) -> Value {
 /// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
 /// for the meetings on specs and pieces in `askedRoom` with its `url`, each for the project's messages in
 /// `askedMessages` with its `url` and each
-/// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
-/// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
+/// for the file of the project's understanding in `askedUnderstanding` with its `url` and each for the
+/// run's state in `askedState`, until the driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. A click on a fold's summary opens the fold or closes it, which is told after the click is.
 /// An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
@@ -321,7 +321,7 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [], askedState = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -336,6 +336,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (url === "/api/console/understanding/file") askedUnderstanding.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
+  else if (url === "/api/state") askedState.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (url === "/api/console/workflow") askedWorkflow.push(answer);
   else if (url.startsWith("/api/console/words?")) askedWords.push(answer);

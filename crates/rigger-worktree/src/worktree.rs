@@ -5,9 +5,8 @@
 
 use crate::config::RIGGER_DIR;
 use crate::eventstore::Event;
-use crate::spawn::SpawnEvent;
 
-pub use rigger_domain::worktree::{Error, StepError};
+pub use rigger_domain::worktree::*;
 
 use rigger_domain::ledger::{names_an_item, REVIEW_BRANCHES};
 use rigger_domain::reply::{escaped_list, normalize_ws};
@@ -15,61 +14,6 @@ use rigger_domain::run::landing::{landed_pieces, Brought, PieceWork};
 use rigger_domain::run::part_accounts::count::{FileLine, Reached};
 use rigger_domain::run::part_accounts::{Changed, MainLine, Named, Renames, Touched};
 use rigger_domain::run::{current_run_base, current_run_base_tip};
-
-/// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffMode {
-    /// The committed three-dot diff (`from...HEAD`), anchored on the merge-base of `from`
-    /// and `HEAD` - the shared primitive [`Worktree::changed_since_base`] calls with `from` =
-    /// the run branch's CURRENT tip, and the one a resumed
-    /// `RunCtx::integrate_and_emit` uses to recompute the SAME fact against an OLDER `from`
-    /// (round 4, spec 88 criterion 1) - the tip a durably-recorded landing-intent named -
-    /// when `changed_since_base` itself would see nothing: by the time that resume runs, the
-    /// run branch has ALREADY fast-forward-absorbed everything this worktree has, so a fresh
-    /// diff against its CURRENT tip is empty even though real, unrecorded work landed.
-    ///
-    /// Three-dot is the RIGHT choice there: `from` is a branch that may have DIVERGED (other
-    /// units merged into it meanwhile), so anchoring on its merge-base with `HEAD` reports
-    /// only changes new to THIS branch, never unrelated commits that landed on `from` in the
-    /// meantime. Do not use it for a same-branch residue check - see [`DiffMode::Direct`].
-    MergeBase,
-    /// The direct two-dot diff (`from..HEAD`, NOT merge-base-anchored) - a straight
-    /// tree-to-tree comparison of the two shas, regardless of whether either is an ancestor
-    /// of the other. This is for naming residue on `from`'s OWN branch
-    /// (`guard_review_round_tree`, spec 103 criterion 6): `from` there is `round_start_sha`, a
-    /// sha this SAME worktree's tip already passed through, so the files that actually
-    /// differ are whatever the current tree adds on top of it - even in the non-ancestor
-    /// shape (a reviewer's own tooling force-pushing or amending the branch is exactly the
-    /// protocol break this guard exists to catch), where a three-dot diff would instead
-    /// anchor on their merge-base and pull in unrelated files that already differed at
-    /// `from`, over-reporting the round's own residue
-    /// (sdet-u103c6-committed-diff-names-triple-dot-non-ancestor).
-    Direct,
-}
-
-/// One path a diff between two commits changed, as [`Worktree::diff_files`] reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileDiff {
-    /// The path after the change; the deleted path for a deletion.
-    pub path: String,
-    /// The path before a rename or copy.
-    pub old_path: Option<String>,
-    /// git's status letter for the change: `A`, `C`, `D`, `M`, `R` or `T`.
-    pub status: char,
-    /// The lines the change added and removed; none for a binary file.
-    pub lines: Option<(u32, u32)>,
-    /// The path's unified diff with three lines of context, from its `diff --git` header on.
-    pub patch: String,
-}
-
-/// One commit, as [`Worktree::commits_between`] reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitLine {
-    /// The commit's abbreviated sha.
-    pub sha: String,
-    /// The commit message's subject line.
-    pub subject: String,
-}
 
 /// An isolated git worktree for one unit of work.
 pub struct Worktree {
@@ -121,67 +65,6 @@ pub enum RunBranchSetup {
     CreatedFromHead,
 }
 
-/// What [`Worktree::land`] did with the run branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LandOutcome {
-    /// The run branch fast-forwarded to the unit's branch: the unit is on the run branch.
-    Landed,
-    /// The run branch moved after the worktree merge, so a fast-forward was impossible; the
-    /// repo is untouched. Merge the new tip into the worktree and land again.
-    TipMoved,
-    /// The fast-forward was refused because LOCAL content in the repo checkout - untracked,
-    /// or a tracked file dirtied but never committed - sits at one of these paths and would
-    /// be clobbered (spec 103, criterion 8: A REFUSED LANDING NAMES ITS PATHS). The repo is
-    /// untouched, exactly like [`Self::TipMoved`]; unlike a genuine content conflict this
-    /// never touches the unit's own branch either - the paths are sorted and deduplicated.
-    /// The caller decides what the blocked local content means (operator debris to clear,
-    /// or content some unit branch already carries, so nothing is actually lost).
-    Blocked(Vec<String>),
-}
-
-/// The namespace a unit's branch stands in: `rigger/u/<unit>`.
-pub const UNIT_BRANCHES: &str = "rigger/u/";
-
-/// What a speculation lane's tree dir and branch carry after their unit's ([`lane_name`]).
-const LANE_SUFFIX: &str = "-spec";
-
-/// The name speculation lane `lane` of a unit gives its tree dir or its branch, from the unit's
-/// own (`rigger-wt-<unit>`, `rigger/u/<unit>`): lane 0 works the unit's own tree on the unit's
-/// own branch, and every other lane `<name>-spec<lane>`, so no two lanes share either.
-pub fn lane_name(unit_name: &str, lane: u32) -> String {
-    if lane == 0 {
-        unit_name.to_string()
-    } else {
-        format!("{unit_name}{LANE_SUFFIX}{lane}")
-    }
-}
-
-/// The unit's own name inside a name [`lane_name`] gives a lane past 0, read over a tree dir's
-/// name, its slug or a branch alike, or `None` for a name no such lane gives.
-pub fn lane_unit(name: &str) -> Option<&str> {
-    let (unit, lane) = name.rsplit_once(LANE_SUFFIX)?;
-    let numbered = lane
-        .parse::<u32>()
-        .is_ok_and(|n| n > 0 && n.to_string() == lane);
-    (numbered && !unit.is_empty()).then_some(unit)
-}
-
-/// The names a unit's tree or branch named `name` answers the sweeps' questions as (is it live,
-/// does the workflow declare it, is a spawn of it in flight): its own, then, for a speculation
-/// lane's ([`lane_unit`]), its unit's, since a lane works for its unit and its sessions are
-/// recorded as the unit's. A run held with a lane's tree in place so finds the tree at its
-/// release; a name that only looks like a lane's is still answered as its own first.
-pub fn owner_names(name: &str) -> impl Iterator<Item = &str> {
-    std::iter::once(name).chain(lane_unit(name))
-}
-
-/// The namespace a unit's kept tree stands in ([`Worktree::keep_tree_aside`]): `rigger/kept/<unit>`.
-pub const KEPT_REFS: &str = "rigger/kept/";
-
-/// The namespace rigger moves a ref of a unit's into when that ref must make way and holds
-/// commits HEAD lacks: `rigger/orphaned/<unit>-<12-char tip>` ([`orphaned_ref`]).
-pub const ORPHANED_REFS: &str = "rigger/orphaned/";
-
 /// The file name, in a tree's git directory, of the index [`Worktree::keep_tree_aside`] stages
 /// through.
 const KEPT_INDEX: &str = "rigger-kept-index";
@@ -189,27 +72,6 @@ const KEPT_INDEX: &str = "rigger-kept-index";
 /// A tree kept aside ([`Worktree::keep_tree_aside`]): the ref that holds it, short form
 /// ([`kept_ref`]), and its commit, the one type the unit's record carries.
 pub use rigger_domain::ledger::Kept;
-
-/// The outcome of [`Worktree::merge_into_worktree`] (spec 88, criterion 1 round 4, TABLE row
-/// 1: "conflict detection"). This is the FRONT HALF of what a single pre-round-4 `integrate`
-/// method used to do in one call - merging the run branch's tip into the unit's own worktree
-/// and either leaving conflict markers or finishing with a committed, ready-to-land branch -
-/// split out so the
-/// caller (`integrate_and_emit`) can bracket the durable row-1 record around exactly this
-/// mutation and the row-4 record around the separate [`Worktree::land`] call, instead of both
-/// rows sharing one opaque function call with no seam in between.
-pub enum MergeOutcome {
-    /// The merge (or an already-resolved worktree) is fully committed on the unit's OWN
-    /// branch and ready to land via [`Worktree::land`]. Empty for a true no-op stage (nothing
-    /// to merge or land at all) - the caller must not call `land` in that case.
-    Ready(String),
-    /// The merge CONFLICTED: the sorted, deduplicated list of conflicting paths - the
-    /// unmerged ones, or, once none is unmerged, the staged ones whose content still carries
-    /// conflict-marker text the merge introduced - read directly from the worktree (never the
-    /// event log) so a crash-resumed re-check of an already-in-progress merge answers
-    /// identically without re-invoking `git merge` (which git would refuse).
-    Conflict(Vec<String>),
-}
 
 /// Where [`conflict_markers_present`] reads a path's content.
 #[derive(Clone, Copy)]
@@ -223,28 +85,6 @@ enum ScanAt<'a> {
     Index,
     /// The tree of a commit, named by any revision git resolves.
     Commit(&'a str),
-}
-
-/// The outcome of [`Worktree::cherry_pick_onto_run_branch`] (spec 88, criterion 4 - PLAN
-/// AMENDMENTS LAND): landing a `produces` stage's own commits, each touching its output alone,
-/// onto the run branch, so the next plan-critique worktree (branched from the run branch) sees
-/// them.
-pub enum CherryPickOutcome {
-    /// Every named commit applied cleanly, in order: the shas AS THEY LANDED on the run
-    /// branch. Usually distinct new commit objects (cherry-pick mints a fresh committer
-    /// timestamp), but NOT always - a cherry-pick onto its own original parent, applied
-    /// within the same committer-timestamp second, reproduces the byte-identical commit
-    /// object (same tree, parent, author, and now-matching committer), so the landed sha
-    /// can equal the original. Either way this is what is actually reachable on the run
-    /// branch right now - the caller records THIS, never the pre-landing sha it read from
-    /// [`Self::commits_since_base`].
-    Picked(Vec<String>),
-    /// The cherry-pick CONFLICTED partway through and the WHOLE sequence was ABORTED
-    /// (git's cherry-pick sequencer unwinds every commit it had already applied this
-    /// call), so the run branch is left EXACTLY as it was - the textual-conflict sibling
-    /// of [`MergeOutcome::Conflict`]. Carries the conflict detail for the caller's
-    /// remediation feedback.
-    Conflict(String),
 }
 
 impl Worktree {
@@ -452,27 +292,6 @@ impl Worktree {
         let _lock = self.reassert_mu.lock().unwrap();
         Worktree::create(&self.repo, &self.dir, &self.branch, &self.authorized_root)?;
         Ok(())
-    }
-
-    /// Whether the unit's branch has at least one commit beyond the base the run is
-    /// integrating into - i.e. the branch carries committed work to REUSE on resume.
-    /// A branch that exists but never advanced past the base (`git worktree add -b`
-    /// then nothing committed), or no such branch, carries nothing and is treated as no prior
-    /// work. Read fail-closed: a read git cannot answer is an error, never a no, since a no
-    /// sends the unit back to implement over the work it holds.
-    pub fn branch_has_work(repo: &str, branch: &str) -> Result<bool, Error> {
-        if !branch_present(repo, branch)? {
-            return Ok(false);
-        }
-        let base = git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
-        if branch_tip(repo, branch)? == base {
-            return Ok(false);
-        }
-        // The branch carries work iff it has commits the base does not: a non-empty
-        // `base..branch` range.
-        let range = format!("{base}..refs/heads/{branch}");
-        let count = git(repo, &["rev-list", "--count", &range])?;
-        Ok(!matches!(count.trim(), "0" | ""))
     }
 
     /// Delete the unit's branch ref. Called ONLY after a successful integrate has
@@ -1008,7 +827,7 @@ impl Worktree {
         // and a three-dot diff from the merge-base reports only THIS branch's own
         // changes, never the unrelated commits that landed meanwhile.
         let base = self.repo_head()?;
-        self.diff_names(&base, DiffMode::MergeBase)
+        diff_names(&self.dir, &base, DiffMode::MergeBase)
     }
 
     /// The sha the repository's own checkout is at: the base this worktree branched from, or
@@ -1045,88 +864,6 @@ impl Worktree {
     /// ([`changed_between`]).
     pub fn changed_by(&self, to: &str) -> Result<std::collections::HashSet<String>, Error> {
         changed_between(&self.dir, &self.fork_point(to)?, to)
-    }
-
-    /// Every path the direct diff `from..to` changed, sorted by path, each with its status,
-    /// its line counts and its own patch section (`-U3`). Three reads of the one diff, each
-    /// with rename detection and with no external diff, text conversion or colour a user's
-    /// config may set: the statuses, the counts and the patch. They list the same paths in
-    /// the same order; a read where they disagree is an error, never a misattributed patch.
-    pub fn diff_files(&self, from: &str, to: &str) -> Result<Vec<FileDiff>, Error> {
-        let range = format!("{from}..{to}");
-        let read = |form: &[&str]| {
-            let mut args = vec!["diff", "-M", "--no-ext-diff", "--no-textconv", "--no-color"];
-            args.extend_from_slice(form);
-            args.extend([range.as_str(), "--"]);
-            git(&self.dir, &args)
-        };
-        let statuses = read(&["--name-status", "-z"])?;
-        let counts = read(&["--numstat", "-z"])?;
-        let patch = read(&["-U3"])?;
-        file_diffs(&statuses, &counts, &patch)
-            .ok_or_else(|| Error(format!("git diff {range}: its reads list different files")))
-    }
-
-    /// Whether the commits `a` and `b` hold the same tree: the exact form of "nothing changed
-    /// between them", which no diff option or user config can hide.
-    pub fn same_tree(&self, a: &str, b: &str) -> Result<bool, Error> {
-        let tree = |rev: &str| {
-            git(
-                &self.dir,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{rev}^{{tree}}"),
-                ],
-            )
-            .map(|tree| tree.trim().to_string())
-        };
-        Ok(tree(a)? == tree(b)?)
-    }
-
-    /// Every commit reachable from `to` and not from `from`, oldest first, one row each: with
-    /// no signature check and no colour a user's config may set, so no line but a commit's
-    /// own reaches the rows.
-    pub fn commits_between(&self, from: &str, to: &str) -> Result<Vec<CommitLine>, Error> {
-        let range = format!("{from}..{to}");
-        let out = git(
-            &self.dir,
-            &[
-                "log",
-                "--no-show-signature",
-                "--no-color",
-                "--reverse",
-                "--format=%h %s",
-                &range,
-                "--",
-            ],
-        )?;
-        Ok(out
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(sha, subject)| CommitLine {
-                sha: sha.to_string(),
-                subject: subject.to_string(),
-            })
-            .collect())
-    }
-
-    /// The diff between `from` and this worktree's current `HEAD`, name-only, sorted and
-    /// de-duplicated, in the [`DiffMode`] the caller names: runs one `git diff --name-only -z
-    /// <range>` and parses its output, so the two diff MODES (merge-base-anchored three-dot
-    /// vs a direct two-dot tree comparison) never drift the parsing logic apart. Each path is
-    /// spelled as git stores it ([`nul_paths`]), as [`Self::diff_files`] reads it, never
-    /// C-quoted.
-    pub fn diff_names(&self, from: &str, mode: DiffMode) -> Result<Vec<String>, Error> {
-        let range = match mode {
-            DiffMode::MergeBase => format!("{from}...HEAD"),
-            DiffMode::Direct => format!("{from}..HEAD"),
-        };
-        let mut paths = nul_paths(&git(&self.dir, &["diff", "--name-only", "-z", &range])?);
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
     }
 
     /// Every commit already made on this worktree's branch that the run branch's
@@ -1986,38 +1723,6 @@ fn address(url: &str) -> &str {
     at.strip_suffix(".git").unwrap_or(at).trim_end_matches('/')
 }
 
-/// The ref the tree of the unit whose branch is `branch` is kept on ([`Worktree::keep_tree_aside`]):
-/// `rigger/kept/<unit>` for `rigger/u/<unit>`. It stands outside the unit branches, so nothing that
-/// reads or lands a unit's branch reads it.
-pub fn kept_ref(branch: &str) -> String {
-    let unit = branch.strip_prefix(UNIT_BRANCHES).unwrap_or(branch);
-    format!("{KEPT_REFS}{unit}")
-}
-
-/// Whether `kept` holds the tree of the branch `branch` ([`Worktree::keep_tree_aside`]): it was
-/// kept under the branch's own kept ref ([`kept_ref`]), or stood aside from there.
-pub fn is_keep_of(kept: &Kept, branch: &str) -> bool {
-    let reference = kept_ref(branch);
-    kept.reference == reference
-        || kept.reference == orphaned_ref(held_unit(&reference), &kept.commit)
-}
-
-/// The name a ref of `unit`'s (its sanitized id) whose tip is `tip` stands under once rigger moves
-/// it out of the way: `rigger/orphaned/<unit>-<12-char tip>`. Keyed on the tip, so a ref moved at
-/// one tip never collides with one moved at another.
-pub fn orphaned_ref(unit: &str, tip: &str) -> String {
-    format!("{ORPHANED_REFS}{unit}-{}", &tip[..tip.len().min(12)])
-}
-
-/// The unit a held ref or a unit branch names: `<unit>` of `rigger/kept/<unit>` and of
-/// `rigger/u/<unit>`.
-fn held_unit(reference: &str) -> &str {
-    [KEPT_REFS, UNIT_BRANCHES]
-        .iter()
-        .find_map(|namespace| reference.strip_prefix(namespace))
-        .unwrap_or(reference)
-}
-
 /// Whether `commit` is a keep of `tree` on `parents`: it holds that tree, and its parents are
 /// `parents`, in that order.
 fn keeps(repo: &str, commit: &str, tree: &str, parents: &[&str]) -> Result<bool, Error> {
@@ -2048,23 +1753,8 @@ pub fn set_kept_aside(repo: &str, branch: &str) -> Result<Option<String>, Error>
     set_held_aside(repo, &kept_ref(branch))
 }
 
-/// The branches the speculation lanes past 0 of the unit whose branch is `branch` left in `repo`
-/// ([`lane_name`]).
-pub fn lane_branches(repo: &str, branch: &str) -> Result<Vec<String>, Error> {
-    let mut lanes = branch_names_under(repo, UNIT_BRANCHES)?;
-    lanes.retain(|name| lane_unit(name) == Some(branch));
-    Ok(lanes)
-}
-
-/// Set aside each of `lanes` ([`lane_branches`]), as [`set_kept_aside`] sets a kept ref aside.
-pub fn set_lanes_aside(repo: &str, lanes: &[String]) -> Result<(), Error> {
-    lanes
-        .iter()
-        .try_for_each(|lane| set_held_aside(repo, lane).map(drop))
-}
-
 /// [`set_kept_aside`] for the kept ref or the lane's branch `kept`, short form.
-fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
+pub fn set_held_aside(repo: &str, kept: &str) -> Result<Option<String>, Error> {
     let full = format!("refs/heads/{kept}");
     let Some(tip) = ref_commit(repo, &full)? else {
         return Ok(None);
@@ -2558,51 +2248,6 @@ pub use crate::spawn::{
     UNIT_CACHE_PREFIX, UNIT_GATE_SCRATCH_PREFIX, UNIT_REVIEW_CACHE_PREFIX, UNIT_WORKTREE_PREFIX,
 };
 
-/// The shared gate build cache's directory NAME directly under the scratch root (spec 77
-/// Problem statement: the driver's own `CARGO_TARGET_DIR`, observed at up to 39G) - the
-/// ambient/inherited target any gate build with no per-unit `target_dir` override
-/// ([`unit_cache_sibling`]'s `None` case) builds into. Named ONCE here so `rigger reset
-/// --build-cache` (spec 77 criterion 5), the run-teardown reap
-/// ([`crate::worktree::shared_build_cache_guard_path`]'s sibling authority) and every
-/// shared-lock-holding gate build resolve the identical spelling - never a second,
-/// independently-typed literal that could drift.
-pub const SHARED_BUILD_CACHE_NAME: &str = "cargo-target";
-
-/// The guard file's path (spec 77 criterion 5, BOUNDED SHARED CACHE): a SIBLING of the
-/// shared build cache dir under `scratch_root` - BESIDE it, never inside it, so the guard
-/// survives the very rename `rigger reset --build-cache`'s reclaim performs on the cache
-/// itself (three rounds of a prior, now-superseded design proved an in-cache lock cannot
-/// close this class of race: flock is advisory to lock-takers and never gates unlink, so a
-/// lock file that lives inside the directory being renamed/deleted is no protection at
-/// all). This is the ONE naming authority both halves of the exclusion protocol resolve
-/// through: the exclusive, non-blocking attempt `rigger reset --build-cache` makes, and the
-/// shared hold every rigger-launched shared-cache build takes for its whole cargo
-/// invocation - so they can never disagree about which file guards which cache.
-pub fn shared_build_cache_guard_path(scratch_root: &str) -> String {
-    format!("{scratch_root}/{SHARED_BUILD_CACHE_NAME}.lock")
-}
-
-/// The gate store fence's scratch sibling for a STANDALONE REVIEW worktree at
-/// `worktree_dir` (spec 70 criterion 3, widened - u4 round 2 fix for
-/// `adv-u3c70-store-fence-half-wired-review-worktree-call-site-unfenced`): a review
-/// worktree (`rigger-review-<stage>-<attempt>`) owns no per-unit build cache to key off
-/// (unlike [`unit_cache_sibling`]'s unit-worktree case, which `gate::ExecRunner::run`
-/// already fences via its non-empty `target_dir`), yet `run_fan_out_stage`'s EXHAUSTIVE
-/// gate pass (conductor.rs) still runs real store-opening couriers inside one. This is a
-/// direct sibling of the worktree itself - `{worktree_dir}{gate::STORE_FENCE_SUFFIX}` -
-/// the same naming shape as the unit-worktree fence sibling, just not routed through a
-/// build cache that does not exist for this kind. Returns None for anything that is not a
-/// review worktree (a unit worktree - already fenced above - or the empty worktree-less
-/// path), which owns no fence sibling here.
-pub fn review_fence_sibling(worktree_dir: &str) -> Option<String> {
-    let path = std::path::Path::new(worktree_dir);
-    let name = path.file_name()?.to_str()?;
-    if !name.starts_with(REVIEW_TREE_PREFIX) {
-        return None;
-    }
-    Some(format!("{worktree_dir}{}", crate::gate::STORE_FENCE_SUFFIX))
-}
-
 /// Reclaim the per-unit build cache that is a SIBLING of the unit worktree at `worktree_dir`
 /// (Gap 19) - the ONE mutation authority for cache reclamation, called from every worktree
 /// removal path: [`Worktree::remove`] (the dominant graceful teardown) and
@@ -2691,121 +2336,6 @@ fn reap_then_remove_scratch(dir: &str, authorized_root: &str) {
 pub fn reclaim_gate_scratch_sibling(worktree_dir: &str, authorized_root: &str) {
     if let Some(root) = unit_sibling(worktree_dir, UNIT_GATE_SCRATCH_PREFIX) {
         reap_then_remove_scratch(&root, authorized_root);
-    }
-}
-
-/// The spec-83 (criterion 1) worktree-fence verdict for one unit's LATEST requested spawn:
-/// whether the unit's worktree may be reclaimed by the branch GC this pass runs, and the evidence
-/// a log line can name so a vanished (or spared) worktree is attributable from the log
-/// afterward.
-///
-/// A FENCE, not a replacement: a caller consults this only for a unit its OWN liveness
-/// signal (the ledger's terminal read) already reads as terminal - this closes the gap where
-/// that signal races ahead of a straggler spawn still working the SAME unit (a slower confirmatory
-/// review lens after the deciding verdict already integrated the unit - spec 83's `u81c1`
-/// observation), not a parallel or overriding notion of "unit in flight".
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpawnFence {
-    /// No spawn has EVER been requested for this unit - the fence has nothing to add; the
-    /// caller's own liveness signal decides alone.
-    NoSpawn,
-    /// The unit's LATEST requested spawn has no recorded result - keep the worktree live
-    /// regardless of the caller's own terminal read. A MISSING liveness marker is never
-    /// reapable evidence on its own (spec 83 Design): both "no marker yet" and "a fresh
-    /// marker" land here, since only a RECORDED RESULT (a real one, or the liveness fault its
-    /// host records for a silent session) ever moves a spawn out of this arm.
-    InFlight { spawn: String },
-    /// The unit's LATEST requested spawn's result is recorded at event `position` `at` -
-    /// eligible for reclaim. `hung` names whether that result is the liveness fault its host
-    /// recorded ([`crate::spawn::SpawnResult::is_liveness_fault`]) rather
-    /// than a worker- or courier-reported outcome, for a more specific evidence line.
-    Terminal {
-        spawn: String,
-        at: crate::eventstore::Position,
-        hung: bool,
-    },
-}
-
-impl SpawnFence {
-    /// Whether this verdict permits a worktree to be reclaimed this sweep: every arm does
-    /// except [`SpawnFence::InFlight`] - `NoSpawn` has nothing to fence on, so the caller's
-    /// own (pre-spec-83) signal governs alone, exactly as it did before this fence existed.
-    pub fn permits_reclaim(&self) -> bool {
-        !matches!(self, SpawnFence::InFlight { .. })
-    }
-
-    /// The human-readable evidence line named in a sweep's log output for `unit`, so a
-    /// worktree's vanish (or its being spared) is attributable from the log after the fact.
-    pub fn evidence(&self, unit: &str) -> String {
-        match self {
-            SpawnFence::NoSpawn => format!("unit {unit:?}: no spawn ever recorded for it"),
-            SpawnFence::InFlight { spawn } => {
-                format!(
-                    "unit {unit:?}: latest spawn {spawn:?} is in flight (no recorded result yet)"
-                )
-            }
-            SpawnFence::Terminal {
-                spawn,
-                at,
-                hung: false,
-            } => {
-                format!(
-                    "unit {unit:?}: latest spawn {spawn:?} terminal (result recorded at position {at})"
-                )
-            }
-            SpawnFence::Terminal {
-                spawn,
-                at,
-                hung: true,
-            } => {
-                format!(
-                    "unit {unit:?}: latest spawn {spawn:?} hung past its max_wall_clock \
-                     (its liveness fault was recorded at position {at})"
-                )
-            }
-        }
-    }
-}
-
-/// Classify `unit`'s LATEST requested spawn (spec 83, criterion 1): the one whose liveness
-/// governs whether a worktree candidate the caller already reads as terminal may actually be
-/// reclaimed. "Latest" is by REQUEST ORDER in `events` (the last
-/// [`crate::spawn::TYPE_SPAWN_REQUESTED`] whose [`crate::spawn::SpawnRequest::unit`] matches) -
-/// a unit accumulates one spawn per role per attempt (implementer, reviewer, adversary, ...),
-/// and it is the most recently dispatched one that can still be working while an earlier one
-/// already answered.
-///
-/// `events` should already be scoped to the run the caller cares about (e.g.
-/// [`crate::run::current_run`]) - an unscoped slice risks matching a PRIOR run's
-/// identically-named unit's already-resolved spawn as "the latest", which would wrongly
-/// permit a reclaim this fence exists to prevent. Reuses [`crate::spawn::recorded`] /
-/// [`crate::spawn::latest_result_event`] (the SAME spawn-request/result authority every other
-/// liveness reader folds) rather than re-deriving a second notion of "answered".
-pub fn spawn_fence(events: &[Event], unit: &str) -> SpawnFence {
-    let mut latest: Option<crate::spawn::SpawnRequest> = None;
-    for e in events {
-        if e.type_ == crate::spawn::TYPE_SPAWN_REQUESTED {
-            if let Ok(req) = crate::spawn::SpawnRequest::from_event(e) {
-                if req.unit == unit {
-                    latest = Some(req);
-                }
-            }
-        }
-    }
-    let Some(req) = latest else {
-        return SpawnFence::NoSpawn;
-    };
-    match crate::spawn::latest_result_event(events, &req.id) {
-        // The latest result event for this id, at the position it sits at - the one later-wins
-        // pick `result_of` reads too.
-        Ok(Some(event)) => SpawnFence::Terminal {
-            spawn: req.id,
-            at: event.position,
-            hung: crate::spawn::SpawnResult::from_event(event).is_ok_and(|r| r.is_liveness_fault()),
-        },
-        // A malformed result body degrades identically to "no result yet" - the same
-        // conservative direction `result_of`'s own callers already take on decode failure.
-        _ => SpawnFence::InFlight { spawn: req.id },
     }
 }
 
@@ -5001,7 +4531,7 @@ pub struct UncommittedFile {
 /// `status.renames` says, so a rename lists its source and its destination and a copy its
 /// destination alone; then one `git hash-object` over the paths a file stands at, a path
 /// standing for none where the filesystem answers that nothing is there
-/// ([`is_absent`](rigger_agent_host::hooks::is_absent)), whatever its records say. Read fail-closed,
+/// ([`is_absent`](rigger_os::file_absence::is_absent)), whatever its records say. Read fail-closed,
 /// every error naming the tree first: a warning git gives beside its records, since git could
 /// not vouch for the whole tree; a path that is not UTF-8, shown lossily; a symbolic link, whose
 /// target `git hash-object` would hash where `git add` stores the link's own text; and a path
@@ -5044,7 +4574,7 @@ pub fn uncommitted_files(dir: &str, pathspecs: &[&str]) -> Result<Vec<Uncommitte
     for (at, file) in files.iter().enumerate() {
         let path = std::path::Path::new(dir).join(&file.path);
         let found = match std::fs::symlink_metadata(&path) {
-            Err(e) if rigger_agent_host::hooks::is_absent(&e) => continue,
+            Err(e) if rigger_os::file_absence::is_absent(&e) => continue,
             read => metadata_at(&path.to_string_lossy(), read).map_err(|e| unreadable(e.0))?,
         };
         if found.is_some_and(|found| found.file_type().is_symlink()) {
@@ -5133,6 +4663,88 @@ fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<Status
         warning: text(&out.stderr).trim().to_string(),
         stdout: out.stdout,
     })
+}
+
+/// Every path the direct diff `from..to` changed, sorted by path, each with its status,
+/// its line counts and its own patch section (`-U3`). Three reads of the one diff, each
+/// with rename detection and with no external diff, text conversion or colour a user's
+/// config may set: the statuses, the counts and the patch. They list the same paths in
+/// the same order; a read where they disagree is an error, never a misattributed patch.
+pub fn diff_files(dir: &str, from: &str, to: &str) -> Result<Vec<FileDiff>, Error> {
+    let range = format!("{from}..{to}");
+    let read = |form: &[&str]| {
+        let mut args = vec!["diff", "-M", "--no-ext-diff", "--no-textconv", "--no-color"];
+        args.extend_from_slice(form);
+        args.extend([range.as_str(), "--"]);
+        git(dir, &args)
+    };
+    let statuses = read(&["--name-status", "-z"])?;
+    let counts = read(&["--numstat", "-z"])?;
+    let patch = read(&["-U3"])?;
+    file_diffs(&statuses, &counts, &patch)
+        .ok_or_else(|| Error(format!("git diff {range}: its reads list different files")))
+}
+
+/// Whether the commits `a` and `b` hold the same tree: the exact form of "nothing changed
+/// between them", which no diff option or user config can hide.
+pub fn same_tree(dir: &str, a: &str, b: &str) -> Result<bool, Error> {
+    let tree = |rev: &str| {
+        git(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{tree}}"),
+            ],
+        )
+        .map(|tree| tree.trim().to_string())
+    };
+    Ok(tree(a)? == tree(b)?)
+}
+
+/// Every commit reachable from `to` and not from `from`, oldest first, one row each: with
+/// no signature check and no colour a user's config may set, so no line but a commit's
+/// own reaches the rows.
+pub fn commits_between(dir: &str, from: &str, to: &str) -> Result<Vec<CommitLine>, Error> {
+    let range = format!("{from}..{to}");
+    let out = git(
+        dir,
+        &[
+            "log",
+            "--no-show-signature",
+            "--no-color",
+            "--reverse",
+            "--format=%h %s",
+            &range,
+            "--",
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(sha, subject)| CommitLine {
+            sha: sha.to_string(),
+            subject: subject.to_string(),
+        })
+        .collect())
+}
+
+/// The diff between `from` and this worktree's current `HEAD`, name-only, sorted and
+/// de-duplicated, in the [`DiffMode`] the caller names: runs one `git diff --name-only -z
+/// <range>` and parses its output, so the two diff MODES (merge-base-anchored three-dot
+/// vs a direct two-dot tree comparison) never drift the parsing logic apart. Each path is
+/// spelled as git stores it ([`nul_paths`]), as [`Self::diff_files`] reads it, never
+/// C-quoted.
+pub fn diff_names(dir: &str, from: &str, mode: DiffMode) -> Result<Vec<String>, Error> {
+    let range = match mode {
+        DiffMode::MergeBase => format!("{from}...HEAD"),
+        DiffMode::Direct => format!("{from}..HEAD"),
+    };
+    let mut paths = nul_paths(&git(dir, &["diff", "--name-only", "-z", &range])?);
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Every path `dir`'s tree changed since `commit`: the paths its `HEAD` differs from that commit
@@ -6007,11 +5619,6 @@ fn reached(dir: &str, base: &str, since: &str, names: &[Named]) -> Result<Option
     Ok(Some(Reached { commits, is_gone }))
 }
 
-/// How the subject of a commit ends by which rigger takes the landing at `commit` back off a run's branch.
-pub fn takes_back(commit: &str) -> String {
-    format!("(revert {commit})")
-}
-
 /// For each of `commits` of `base` since its commit `since`, in the repository at `dir`, those of `works`, by
 /// their places, whose own commit it is or whose landing it takes back ([`takes_back`]). A piece's own
 /// commits are its tip and each first parent before it, back to what the commit it was made on holds: the
@@ -6660,8 +6267,9 @@ fn finish_git_with_status(
     let answer = match (output, out.status.success()) {
         (GitOutput::Stdout | GitOutput::StdoutOrBoth, true) => out.stdout,
         (GitOutput::Stdout, false) => out.stderr,
-        (GitOutput::StdoutOrBoth, false) => [out.stdout, out.stderr].concat(),
-        (GitOutput::StdoutAndStderr, _) => [out.stdout, out.stderr].concat(),
+        (GitOutput::StdoutOrBoth, false) | (GitOutput::StdoutAndStderr, _) => {
+            [out.stdout, out.stderr].concat()
+        }
     };
     if out.status.success() {
         Ok(answer)
@@ -6743,7 +6351,7 @@ pub fn scratch_root(repo: &str, configured: &str, env_override: Option<&str>) ->
         repo,
         configured,
         env_override,
-        std::env::var_os(crate::driver::replay::CACHE_HOME_ENV),
+        std::env::var_os(rigger_os::home::CACHE_HOME_ENV),
         rigger_os::home_dir(),
     )
 }
@@ -6784,7 +6392,7 @@ pub fn scratch_root_with(
 
 /// Reclaim every entry of `cache_dir` (the `<cache-home>/rigger` directory) that is a
 /// scratch root keyed on a repo which no longer exists: an entry whose name decodes
-/// ([`crate::liveness::decode_marker_filename`]) to an ABSOLUTE path that is absent from
+/// ([`crate::spawn_files::decode_marker_filename`]) to an ABSOLUTE path that is absent from
 /// the filesystem. Everything else is left alone - a root whose repo is present (live or
 /// merely idle), a name that is not an encoded path at all (`test-tmp`, an operator's own
 /// file), a name that decodes to a relative path, and any non-directory. Each root is
@@ -6801,7 +6409,7 @@ pub fn sweep_orphan_scratch_roots(cache_dir: &std::path::Path) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(repo) = crate::liveness::decode_marker_filename(name) else {
+        let Some(repo) = crate::spawn_files::decode_marker_filename(name) else {
             continue;
         };
         let repo = std::path::Path::new(&repo);
@@ -6842,7 +6450,7 @@ pub fn scratch_root_path(repo: &str, configured: &str, env_override: Option<&str
         repo,
         configured,
         env_override,
-        std::env::var_os(crate::driver::replay::CACHE_HOME_ENV),
+        std::env::var_os(rigger_os::home::CACHE_HOME_ENV),
         rigger_os::home_dir(),
     )
 }
@@ -6904,16 +6512,16 @@ fn expand_home(path: String, home: Option<&std::ffi::OsStr>) -> String {
 /// The cache-home scratch root for `repo` (spec 89, criterion 2): `<cache-home>/rigger/
 /// <encoded repo>`. `xdg`/`home` are the caller's own `XDG_CACHE_HOME` value and home directory,
 /// taken as plain arguments rather than read from `std::env` internally - mirroring
-/// [`crate::driver::replay::cache_home_from`]'s own shape - so this stays a PURE function a
+/// [`rigger_os::home::cache_home_from`]'s own shape - so this stays a PURE function a
 /// unit test drives directly with explicit values, never by mutating (and so racing
 /// concurrently-running tests over) the real process environment.
 ///
 /// Reuses TWO existing single authorities rather than inventing a THIRD, narrower identity
-/// scheme: [`crate::driver::replay::cache_home_from`] (the exact XDG-then-`<home>/.cache`
+/// scheme: [`rigger_os::home::cache_home_from`] (the exact XDG-then-`<home>/.cache`
 /// resolution spec 77 already established for the agent scratch root) supplies the
-/// cache home, and [`crate::liveness::marker_filename`] (spec 77's own injective,
+/// cache home, and [`crate::spawn_files::marker_filename`] (spec 77's own injective,
 /// filesystem-safe byte-hex encoding, already the run-id/spawn-id authority
-/// [`crate::driver::replay::spawn_scratch_path`] relies on) turns the repo's path into a
+/// [`crate::spawn_files::spawn_scratch_path`] relies on) turns the repo's path into a
 /// directory component - so two repos, however similar their basenames, can never alias
 /// onto the same cache directory. Deliberately NOT `main.rs`'s `project_identity_at`
 /// machinery (the tracked `.rigger/project.id` file, git-remote hashing, a random
@@ -6933,8 +6541,8 @@ pub fn cache_scratch_root_from(
     if repo.is_empty() {
         return None;
     }
-    let cache_home = crate::driver::replay::cache_home_from(xdg, home)?;
-    let encoded = crate::liveness::marker_filename(repo)?;
+    let cache_home = rigger_os::home::cache_home_from(xdg, home)?;
+    let encoded = crate::spawn_files::marker_filename(repo)?;
     Some(cache_home.join("rigger").join(encoded))
 }
 
@@ -7163,18 +6771,19 @@ mod blob_batch_tests {
 mod tests {
     use super::*;
     use crate::eventstore::Event;
-    use crate::liveness::marker_filename;
     use crate::spawn::SpawnEvent;
+    use crate::spawn_files::marker_filename;
     use crate::test_support::assert_concurrent_creates_succeed;
     use crate::test_support::assert_teardown_reaps_what_is_rooted_inside;
     use crate::test_support::commit_at_fixed_date;
     use crate::test_support::git_commit_all;
     use crate::test_support::git_ok_at;
-    use crate::test_support::run_log;
     use crate::test_support::sleeper_in;
     use crate::test_support::trimmed_stdout;
     use crate::test_support::wait_until;
     use crate::test_support::OwnedChild;
+    use crate::trees::GitTrees;
+    use rigger_domain::worktree::History;
 
     #[test]
     fn a_content_step_is_a_refusal_only_when_git_ran_and_exited_below_128() {
@@ -7637,7 +7246,10 @@ mod tests {
         run_git(&dir, &["commit", "-q", "-m", "accent"]).unwrap();
         let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
         for (reader, got) in [
-            ("diff_names", wt.diff_names(base.trim(), DiffMode::Direct)),
+            (
+                "diff_names",
+                diff_names(&wt.dir, base.trim(), DiffMode::Direct),
+            ),
             (
                 "files_touched_by_commit",
                 wt.files_touched_by_commit(head.trim()),
@@ -7670,7 +7282,10 @@ mod tests {
         );
         let want = vec!["a.txt".to_string()];
         for (reader, got) in [
-            ("diff_names", wt.diff_names("before", DiffMode::Direct)),
+            (
+                "diff_names",
+                diff_names(&wt.dir, "before", DiffMode::Direct),
+            ),
             (
                 "files_touched_by_commit",
                 wt.files_touched_by_commit("after"),
@@ -9104,7 +8719,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let live_repo = tempfile::tempdir().unwrap();
         let live_path = live_repo.path().to_str().unwrap().to_string();
-        let enc = |p: &str| crate::liveness::marker_filename(p).unwrap();
+        let enc = |p: &str| crate::spawn_files::marker_filename(p).unwrap();
         let live = cache.path().join(enc(&live_path));
         let gone = cache
             .path()
@@ -9138,13 +8753,13 @@ mod tests {
         let repo_path = repo.path().to_str().unwrap().to_string();
         let rigger_dir = xdg.path().join("rigger");
         let orphan = rigger_dir
-            .join(crate::liveness::marker_filename(&format!("{repo_path}-gone")).unwrap());
+            .join(crate::spawn_files::marker_filename(&format!("{repo_path}-gone")).unwrap());
         std::fs::create_dir_all(orphan.join("rigger-wt-old")).unwrap();
         let xdg_os = Some(xdg.path().as_os_str().to_os_string());
         let root = scratch_root_with(&repo_path, "", None, xdg_os.clone(), None);
         assert_eq!(
             std::path::Path::new(&root),
-            rigger_dir.join(crate::liveness::marker_filename(&repo_path).unwrap())
+            rigger_dir.join(crate::spawn_files::marker_filename(&repo_path).unwrap())
         );
         assert!(std::path::Path::new(&root).is_dir(), "the root is created");
         assert!(
@@ -9743,7 +9358,7 @@ mod tests {
         git_commit_all(&repo_path, "another unit");
 
         assert_eq!(wt.fork_point("HEAD").unwrap(), fork);
-        let files = wt.diff_files(fork, "HEAD").unwrap();
+        let files = diff_files(&wt.dir, fork, "HEAD").unwrap();
         // (path, status, path before the change, lines added and removed, a line its patch holds)
         type Row = (
             &'static str,
@@ -9776,9 +9391,12 @@ mod tests {
                 file.patch
             );
         }
-        assert_eq!(wt.diff_files(fork, fork).unwrap(), Vec::new(), "no change");
-        let subjects: Vec<String> = wt
-            .commits_between(fork, "HEAD")
+        assert_eq!(
+            diff_files(&wt.dir, fork, fork).unwrap(),
+            Vec::new(),
+            "no change"
+        );
+        let subjects: Vec<String> = commits_between(&wt.dir, fork, "HEAD")
             .unwrap()
             .into_iter()
             .map(|c| c.subject)
@@ -9804,7 +9422,7 @@ mod tests {
         git_commit_all(wt_path.to_str().unwrap(), "type change");
 
         let fork = wt.fork_point("HEAD").unwrap();
-        let files = wt.diff_files(&fork, "HEAD").unwrap();
+        let files = diff_files(&wt.dir, &fork, "HEAD").unwrap();
         let read: Vec<(&str, char, usize)> = files
             .iter()
             .map(|f| {
@@ -9992,7 +9610,7 @@ mod tests {
         write_at(&wt_path, "tail.txt", b"y");
         git_commit_all(wt_path.to_str().unwrap(), "endings");
 
-        let files = wt.diff_files(&fork, "HEAD").unwrap();
+        let files = diff_files(&wt.dir, &fork, "HEAD").unwrap();
         // (path, its line counts, whether its patch holds its own ending)
         type Read<'a> = (&'a str, Option<(u32, u32)>, bool);
         let read: Vec<Read> = files
@@ -10046,14 +9664,13 @@ mod tests {
 
         let mut expected = paths.map(String::from).to_vec();
         expected.sort();
-        let files: Vec<String> = wt
-            .diff_files(&fork, "HEAD")
+        let files: Vec<String> = diff_files(&wt.dir, &fork, "HEAD")
             .unwrap()
             .into_iter()
             .map(|f| f.path)
             .collect();
         assert_eq!(
-            wt.diff_names(&fork, DiffMode::Direct).unwrap(),
+            diff_names(&wt.dir, &fork, DiffMode::Direct).unwrap(),
             expected,
             "diff_names"
         );
@@ -10219,7 +9836,7 @@ mod tests {
         .trim()
         .to_string();
 
-        let rows = wt.commits_between(&parent, &signed).unwrap();
+        let rows = commits_between(&wt.dir, &parent, &signed).unwrap();
         let read: Vec<(bool, &str)> = rows
             .iter()
             .map(|c| (signed.starts_with(&c.sha), c.subject.as_str()))
@@ -10248,16 +9865,14 @@ mod tests {
         run_git(dir, &["checkout", "-q", "rigger/u/merging"]).unwrap();
         run_git(dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]).unwrap();
 
-        let mut subjects: Vec<String> = wt
-            .commits_between(&fork, "HEAD")
+        let mut subjects: Vec<String> = commits_between(&wt.dir, &fork, "HEAD")
             .unwrap()
             .into_iter()
             .map(|c| c.subject)
             .collect();
         subjects.sort();
         assert_eq!(subjects, ["merge side", "own change", "side change"]);
-        let read: Vec<(String, char)> = wt
-            .diff_files(&fork, "HEAD")
+        let read: Vec<(String, char)> = diff_files(&wt.dir, &fork, "HEAD")
             .unwrap()
             .into_iter()
             .map(|f| (f.path, f.status))
@@ -10293,10 +9908,10 @@ mod tests {
             ("a hidden gitlink change", &empty, &linked, false),
         ];
         for (case, a, b, same) in cases {
-            assert_eq!(wt.same_tree(a, b).unwrap(), same, "{case}");
+            assert_eq!(same_tree(&wt.dir, a, b).unwrap(), same, "{case}");
         }
         assert!(
-            wt.same_tree(&base, &"0".repeat(40)).is_err(),
+            same_tree(&wt.dir, &base, &"0".repeat(40)).is_err(),
             "a rev git does not hold"
         );
         wt.remove().unwrap();
@@ -11785,7 +11400,7 @@ mod tests {
         let committed = wt1.commit("rigger: window 1").unwrap();
         assert!(!committed.is_empty(), "window 1 must commit work");
         assert!(
-            Worktree::branch_has_work(&repo_path, branch).unwrap(),
+            GitTrees.branch_has_work(&repo_path, branch).unwrap(),
             "the branch must carry committed work for resume to reuse"
         );
         wt1.remove().unwrap(); // tear down the transient dir; branch survives.
@@ -11817,7 +11432,7 @@ mod tests {
         // After integrate the branch is cleaned up; an interrupted branch is not.
         Worktree::delete_branch(&repo_path, branch).unwrap();
         assert!(
-            !Worktree::branch_has_work(&repo_path, branch).unwrap(),
+            !GitTrees.branch_has_work(&repo_path, branch).unwrap(),
             "delete_branch removes the checkpoint after it has served its purpose"
         );
     }
@@ -11851,7 +11466,7 @@ mod tests {
                 run_git(&repo_path, args).unwrap();
             }
             assert_eq!(
-                Worktree::branch_has_work(&repo_path, "rigger/u/s").ok(),
+                GitTrees.branch_has_work(&repo_path, "rigger/u/s").ok(),
                 want,
                 "{what}"
             );
@@ -12255,235 +11870,7 @@ mod tests {
         );
     }
 
-    // --- Spec 83, criterion 1: THE FENCE (direct `spawn_fence` unit tests) ---
-
-    use crate::conductor::STREAM;
-    use crate::eventstore::sqlite::Store;
-    use crate::eventstore::{EventStore, ExpectedRevision};
     use crate::spawn::SpawnResult;
-
-    #[test]
-    fn spawn_fence_is_no_spawn_when_the_unit_has_never_requested_one() {
-        assert_eq!(spawn_fence(&[], "ghost-unit"), SpawnFence::NoSpawn);
-        assert!(SpawnFence::NoSpawn.permits_reclaim());
-    }
-
-    #[test]
-    fn spawn_fence_is_in_flight_when_the_latest_spawn_has_no_recorded_result() {
-        let store = Store::open(":memory:").unwrap();
-        let req = crate::spawn::test_request("u1", "u1", "implementer", 0, "task");
-        store
-            .append(STREAM, ExpectedRevision::Any, &[req.to_event().unwrap()])
-            .unwrap();
-        let events = run_log(&store);
-
-        let fence = spawn_fence(&events, "u1");
-        assert_eq!(
-            fence,
-            SpawnFence::InFlight {
-                spawn: req.id.clone()
-            }
-        );
-        assert!(
-            !fence.permits_reclaim(),
-            "an in-flight latest spawn must NOT permit a reclaim"
-        );
-        assert!(fence.evidence("u1").contains(&req.id));
-    }
-
-    #[test]
-    fn spawn_fence_is_terminal_at_the_results_position_once_a_real_result_lands() {
-        let store = Store::open(":memory:").unwrap();
-        let req = crate::spawn::test_request("u2", "u2", "implementer", 0, "task");
-        store
-            .append(STREAM, ExpectedRevision::Any, &[req.to_event().unwrap()])
-            .unwrap();
-        let res = SpawnResult::ok(&req.id, "done");
-        let pos = store
-            .append(STREAM, ExpectedRevision::Any, &[res.to_event().unwrap()])
-            .unwrap()
-            .one("result")
-            .unwrap();
-        let events = run_log(&store);
-
-        let fence = spawn_fence(&events, "u2");
-        assert_eq!(
-            fence,
-            SpawnFence::Terminal {
-                spawn: req.id.clone(),
-                at: pos,
-                hung: false,
-            }
-        );
-        assert!(fence.permits_reclaim());
-        let ev = fence.evidence("u2");
-        assert!(ev.contains(&req.id) && ev.contains(&pos.to_string()));
-    }
-
-    #[test]
-    fn spawn_fence_is_terminal_at_the_position_of_its_spawns_latest_result() {
-        let req = crate::spawn::test_request("u5", "u5", "implementer", 0, "task");
-        let real = || SpawnResult::ok(&req.id, "done").to_event().unwrap();
-        // (case, the events appended after the request, the index among them of the result the
-        // fence reads as the one that ended the spawn)
-        let rows = [
-            // A decoy AFTER the real result reuses the SAME id in a DIFFERENT event type (a
-            // re-parked `SpawnRequested`, unrealistic in production but constructible directly
-            // on the log) - its JSON body still decodes successfully as a `SpawnResult` (both
-            // share the `id` field, and `SpawnResult`'s other fields all default), so the pick
-            // must match on TYPE *and* id, or the wrong-typed decoy's LATER position (or no
-            // position at all) would leak into the evidence instead of the real result's.
-            (
-                "a later request reusing the id is no result",
-                vec![real(), req.to_event().unwrap()],
-                0,
-            ),
-            (
-                "a real result recorded after a liveness fault supersedes it, hang and position",
-                vec![
-                    SpawnResult::liveness_fault(&req.id, "stale marker", "infra")
-                        .to_event()
-                        .unwrap(),
-                    real(),
-                ],
-                1,
-            ),
-        ];
-        for (case, after, ended_by) in rows {
-            let store = Store::open(":memory:").unwrap();
-            store
-                .append(STREAM, ExpectedRevision::Any, &[req.to_event().unwrap()])
-                .unwrap();
-            let positions: Vec<_> = after
-                .into_iter()
-                .map(|e| {
-                    store
-                        .append(STREAM, ExpectedRevision::Any, &[e])
-                        .unwrap()
-                        .one("event")
-                        .unwrap()
-                })
-                .collect();
-            assert_eq!(
-                spawn_fence(&run_log(&store), "u5"),
-                SpawnFence::Terminal {
-                    spawn: req.id.clone(),
-                    at: positions[ended_by],
-                    hung: false,
-                },
-                "{case}"
-            );
-        }
-    }
-
-    #[test]
-    fn spawn_fence_names_a_liveness_fault_result_as_hung() {
-        let store = Store::open(":memory:").unwrap();
-        let mut req = crate::spawn::test_request("u3", "u3", "implementer", 0, "task");
-        req.max_wall_clock = Some(60);
-        store
-            .append(STREAM, ExpectedRevision::Any, &[req.to_event().unwrap()])
-            .unwrap();
-        let fault = SpawnResult::liveness_fault(&req.id, "stale marker", "infra");
-        let pos = store
-            .append(STREAM, ExpectedRevision::Any, &[fault.to_event().unwrap()])
-            .unwrap()
-            .one("result")
-            .unwrap();
-        let events = run_log(&store);
-
-        let fence = spawn_fence(&events, "u3");
-        assert_eq!(
-            fence,
-            SpawnFence::Terminal {
-                spawn: req.id.clone(),
-                at: pos,
-                hung: true,
-            }
-        );
-        assert!(
-            fence.permits_reclaim(),
-            "a hung latest spawn IS reclaimable"
-        );
-        assert!(fence.evidence("u3").contains("hung"));
-    }
-
-    #[test]
-    fn spawn_fence_tracks_only_the_units_latest_spawn_across_roles_and_attempts() {
-        // Two roles for the SAME unit: the implementer already answered (attempt 0), but the
-        // review-tier spawn requested AFTER it (attempt 1, a distinct role) has not - the
-        // fence must follow the LATEST request, not the first one, keeping the worktree live.
-        let store = Store::open(":memory:").unwrap();
-        let impl_req = crate::spawn::test_request("u4", "u4", "implementer", 0, "task");
-        store
-            .append(
-                STREAM,
-                ExpectedRevision::Any,
-                &[impl_req.to_event().unwrap()],
-            )
-            .unwrap();
-        store
-            .append(
-                STREAM,
-                ExpectedRevision::Any,
-                &[SpawnResult::ok(&impl_req.id, "done").to_event().unwrap()],
-            )
-            .unwrap();
-
-        let review_req = crate::spawn::test_request("u4", "u4", "adversary", 1, "review");
-        store
-            .append(
-                STREAM,
-                ExpectedRevision::Any,
-                &[review_req.to_event().unwrap()],
-            )
-            .unwrap();
-        let events = run_log(&store);
-
-        let fence = spawn_fence(&events, "u4");
-        assert_eq!(
-            fence,
-            SpawnFence::InFlight {
-                spawn: review_req.id.clone()
-            },
-            "the LATEST spawn (the still-unanswered review) governs, not the answered implementer"
-        );
-    }
-
-    #[test]
-    fn spawn_fence_scoped_out_of_a_prior_run_never_sees_its_resolved_spawn() {
-        // A prior run's unit shared the same slug and its spawn is long resolved; an
-        // UNSCOPED read would wrongly see it as terminal. Scoping to the current run (as
-        // the conductor's branch GC does) must show `NoSpawn` instead - the current run
-        // never requested anything for this unit.
-        let store = Store::open(":memory:").unwrap();
-        let prior =
-            crate::spawn::test_request("reused-slug", "reused-slug", "implementer", 0, "task");
-        store
-            .append(STREAM, ExpectedRevision::Any, &[prior.to_event().unwrap()])
-            .unwrap();
-        store
-            .append(
-                STREAM,
-                ExpectedRevision::Any,
-                &[SpawnResult::ok(&prior.id, "done").to_event().unwrap()],
-            )
-            .unwrap();
-        store
-            .append(
-                STREAM,
-                ExpectedRevision::Any,
-                &[Event::new(
-                    crate::run::TYPE_RUN_STARTED,
-                    br#"{"run":"r2","criteria":["c"]}"#.to_vec(),
-                )],
-            )
-            .unwrap();
-        let events = run_log(&store);
-        let scoped = crate::run::current_run(&events);
-
-        assert_eq!(spawn_fence(&scoped, "reused-slug"), SpawnFence::NoSpawn);
-    }
 
     /// A `SpawnRequested` event for `unit`, unanswered - the shape `spawn_fence` reads as
     /// "in flight".
@@ -17087,22 +16474,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_build_cache_guard_path_is_a_sibling_lock_file_of_the_cache_dir() {
-        // spec 77 criterion 5 (BOUNDED SHARED CACHE): the guard lives BESIDE the cache
-        // (never inside it), named from the SAME `SHARED_BUILD_CACHE_NAME` constant every
-        // reader of this cache uses - so `rigger reset --build-cache`'s exclusive attempt
-        // and every gate build's shared hold can never disagree about which file guards
-        // which cache, and the rename this reclaim performs on the cache itself can never
-        // touch (or invalidate) the guard.
-        assert_eq!(
-            shared_build_cache_guard_path("/scratch"),
-            "/scratch/cargo-target.lock"
-        );
-        assert!(shared_build_cache_guard_path("/scratch")
-            .ends_with(&format!("{SHARED_BUILD_CACHE_NAME}.lock")));
-    }
-
-    #[test]
     fn create_adopts_a_branch_still_checked_out_in_a_prior_processes_worktree() {
         // Driver-process disposability (Gap 12): a killed `rigger run` leaves its
         // worktree REGISTERED with the branch checked out. A later process derives a
@@ -17944,7 +17315,7 @@ mod tests {
             "precondition: the deterministic dir is gone after remove"
         );
         assert!(
-            Worktree::branch_has_work(&repo_path, branch).unwrap(),
+            GitTrees.branch_has_work(&repo_path, branch).unwrap(),
             "precondition: the durable branch still carries the checkpoint work"
         );
 
@@ -18398,33 +17769,6 @@ mod tests {
             "the failed keep names its step the same way each time: {failures:?}"
         );
         wt.remove().unwrap();
-    }
-
-    /// A keep is of the branch it was kept for, on that branch's own kept ref and set aside from it
-    /// alike, and of no other lane of the unit's.
-    #[test]
-    fn a_keep_is_of_the_one_branch_it_was_kept_for() {
-        let (tip, other) = ("a".repeat(40), "b".repeat(40));
-        let branch = "rigger/u/u1";
-        let lane = lane_name(branch, 1);
-        let rows = [
-            (kept_ref(branch), true, false),
-            (kept_ref(&lane), false, true),
-            (orphaned_ref("u1", &tip), true, false),
-            (orphaned_ref("u1-spec1", &tip), false, true),
-            (orphaned_ref("u1-spec1", &other), false, false),
-        ];
-        for (reference, of_branch, of_lane) in rows {
-            let kept = Kept {
-                reference: reference.clone(),
-                commit: tip.clone(),
-            };
-            assert_eq!(
-                (is_keep_of(&kept, branch), is_keep_of(&kept, &lane)),
-                (of_branch, of_lane),
-                "{reference}"
-            );
-        }
     }
 
     /// A REPEATED KEEP OF THE SAME TREE KEEPS THE SAME COMMIT: a keep made again over the tree an

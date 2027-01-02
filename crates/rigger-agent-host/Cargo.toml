@@ -3,7 +3,7 @@ name = "rigger-agent-host"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Rigger's agent-host adapters: the drivers behind the AgentDriver interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the per-spawn liveness markers, the peers side-car, the installed hooks and the supervised child guard."
+description = "Rigger's agent-host adapters: the drivers behind the AgentDriver interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the installed hooks and the supervised child guard."
 
 [lib]
 name = "rigger_agent_host"
@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # root forwards both features, so every lane compiles exactly the surface it did before.
 default = ["store"]
 store = ["rigger-domain/store", "rigger-os/store", "rigger-persistence/store"]
-core = ["rigger-domain/core", "rigger-os/core", "rigger-persistence/core", "rigger-root/core"]
+core = ["rigger-domain/core", "rigger-os/core", "rigger-persistence/core"]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
@@ -32,20 +32,12 @@ thiserror = "2"
 # The headless host's fresh session id.
 uuid = { version = "1", features = ["v4"] }
 # The machine's own time zone, which a person names the time he typed a line in (spec 227).
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+time = { version = "0.3", default-features = false, features = ["local-offset"] }
 
 [dev-dependencies]
 tempfile = "3"
 regex = "1"
 serial_test = "3"
-# The replay driver's tests drive the conductor's run loop, and the shared fixtures name the
-# conductor, config, gate, canary, ingest and worktree vocabulary (recorded in
-# tests/boundary_audit.rs ADAPTER_VIOLATIONS). A test is its own composition root, so it
-# reaches them through the root package as a dev-dependency, renamed because the shared
-# fixtures already call this crate `rigger`. No default features, so the dev-dependency never
-# widens the root's lane when both crates are tested in one invocation; `core` above forwards to
-# it, so this crate's core-lane tests build the root in the same lane as every other dependency.
-rigger-root = { package = "rigger", path = "../..", default-features = false }
 
 [lints]
 workspace = true

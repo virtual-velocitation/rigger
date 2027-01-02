@@ -25,11 +25,48 @@ repository = "https://github.com/virtual-velocitation/rigger"
 members = [".", "crates/rigger-console-wasm", "crates/rigger-domain", "crates/rigger-persistence", "crates/rigger-graph", "crates/rigger-os", "crates/rigger-worktree", "crates/rigger-gates", "crates/rigger-agent-host", "crates/rigger-grounder", "crates/rigger-config", "crates/rigger-conductor", "crates/rigger-console", "crates/rigger-servers", "crates/rigger-code-store"]
 resolver = "2"
 
-# THE PRINCIPLES AS LINTS (workspace split, step 0): an enum whose largest variant dwarfs the
-# rest and a module named after its parent are compile errors in every workspace crate.
+# THE PRINCIPLES AS LINTS: each lint denied here states a written engineering principle and is a
+# compile or a lint error in every workspace crate, with no exemption (tests/boundary_audit.rs).
+[workspace.lints.rust]
+# YAGNI: no speculative parameter.
+unused_lifetimes = "deny"
+
 [workspace.lints.clippy]
+# Clean Architecture: what a crate may not name is its own clippy.toml's list.
+disallowed_macros = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+# SOLID: one home and one shape for a type.
 large_enum_variant = "deny"
 module_inception = "deny"
+# A file names what it uses from another: a consumer depends on that alone.
+wildcard_imports = "deny"
+# DRY: the same logic or bound is not written twice.
+duplicated_attributes = "deny"
+if_same_then_else = "deny"
+ifs_same_cond = "deny"
+match_same_arms = "deny"
+same_functions_in_if_condition = "deny"
+trait_duplication_in_bounds = "deny"
+type_repetition_in_bounds = "deny"
+# YAGNI: nothing speculative, unfinished or left over from debugging.
+dbg_macro = "deny"
+extra_unused_lifetimes = "deny"
+extra_unused_type_parameters = "deny"
+only_used_in_recursion = "deny"
+todo = "deny"
+unimplemented = "deny"
+unused_async = "deny"
+# A name says exactly what the thing holds or does.
+disallowed_names = "deny"
+enum_variant_names = "deny"
+just_underscores_and_digits = "deny"
+misnamed_getters = "deny"
+wrong_self_convention = "deny"
+# Nothing fails silently.
+unused_result_ok = "deny"
+# A count is no measure of simplicity.
+too_many_arguments = "allow"
 
 [lints]
 workspace = true
@@ -197,68 +234,37 @@ rigger-servers = { path = "crates/rigger-servers", default-features = false }
 # The owned store (ring 3): the shared file format and the code store, its lanes forwarded above.
 rigger-code-store = { path = "crates/rigger-code-store", default-features = false }
 serde = { version = "1", features = ["derive"] }
-# The declarative failure taxonomy (spec 10, unit 2) matches a failure's captured
-# output against a rule's `output_regex`. Pure-Rust and non-optional: `output_regex`
-# matching must resolve in every lane (including the `core` lane's wasm target), so
-# `regex` is declared as a direct dependency rather than leaning on any transitive pull.
-regex = "1"
 serde_json = "1"
-# Structural (not text-searched) dotted-path recovery for a `deny_unknown_fields`
-# violation on any workflow.yml-tree config struct (spec 102 Design amendment,
-# THE DOTTED PATH IS TRACKED STRUCTURALLY - the one admitted new dependency): wraps
-# the config deserializer so the path comes from the actual field/key accesses the
-# deserializer performs, never from searching the rendered error text.
-serde_path_to_error = "0.1"
-serde_yaml = "0.9"
+yaml_serde = "0.10"
 thiserror = "2"
 
-# THE CORE LANE IS PURE (spec 93, criterion 1): these crates are exactly the ones
-# the `store`-gated modules need and the pure `core` subset must never see - each is
-# either a native-only binding (`rusqlite`'s bundled sqlite C code, `rustix`'s Linux
-# syscalls) or fails to even COMPILE for `wasm32-unknown-unknown`
-# without extra opt-in (`tokio`'s `mio` epoll backend, `kurrentdb`'s tonic/TLS stack,
-# `uuid`'s `getrandom` entropy source). Cargo resolves a target-cfg'd dependency table
-# ahead of any feature flag, so this is what actually keeps the nested wasm build (spec
-# 93, criterion 3) from ever attempting to compile them - the `store`/`core` feature
-# split (above) additionally keeps the MODULES that use them out of the `core` lane's
-# own native build, but only a target-cfg'd table stops the wasm target from trying to
-# build the crates themselves. `not(target_arch = "wasm32")` is unconditional on every
-# other target, so `default` and `--no-default-features` (native) are byte-for-byte
-# unaffected: these are exactly as mandatory there as they were before this split.
+# Native-only: `uuid`'s `getrandom` entropy source does not compile for
+# `wasm32-unknown-unknown`, which the `core` lane also builds for (spec 93, criterion 1). Cargo
+# resolves a target's table ahead of any feature, so this table, not the lane's features, keeps a
+# crate out of that build. A store
+# engine, its runtime and the OS's own calls are their adapter crates' dependencies, never the
+# root's (deny.toml and tests/boundary_audit.rs).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
-# The reaper's ONLY sanctioned way to signal a process it does not own a `Child` handle to
-# (spec 78): `kill_process`/`test_kill_process`, never a `Command::new("kill")` shell-out and
-# never `libc`. `default-features = false` + explicit `std`+`process` selects the linux_raw
-# backend on Linux, so the `--no-default-features` build pulls no `libc` crate edge and
-# reaps identically (verified: `cargo tree -e normal --no-default-features -i libc` finds no
-# `libc` edge before or after this dependency). Pinned to the 1.x line (not the older 0.38.x
-# also present transitively) because `Pid::from_raw` in 1.x accepts negative raw values and
-# rejects only zero - the reaper's own explicit `pid > 1` guard is therefore load-bearing,
-# never delegated to the type; 1.1.4 is already resolved transitively in `Cargo.lock`, so
-# adding it direct at that version is a no-op for dependency resolution.
-rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
-# The KurrentDB EventStore adapter (the trait's server-backed implementation) is part of
-# the product, compiled into every NATIVE build: the shared-store capability (many rigger
-# instances appending to one KurrentDB so agent context is shared across a team) is
-# reachable in the default binary with a runtime flag, never a recompile. `kurrentdb` is
-# the async gRPC client and `tokio` is the runtime that bridges its async API onto the
-# (sync) EventStore interface - both unconditional on every native target. The sqlite backend
-# stays the default; `--eventstore kurrentdb` is the runtime opt-in.
-kurrentdb = { version = "1.2" }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
 tempfile = "3"
 # Opens what a saved copy of the console page holds, for the suites that read one. Pinned to the SAME
 # spec as rigger-servers's own, which compresses it, so Cargo unifies to one build.
 miniz_oxide = "0.9"
+# What the suites drive a server store through beside the adapter: its client, and the runtime
+# that client needs.
+kurrentdb = { version = "1.2" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+# The patterns the source audits read the tree with.
+regex = "1"
+# Whether a test runs as root, which no permission it sets can stop.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 # A raw connection for the periphery layer to open a BUILT graph.db as an independent
 # reader and inspect what the public `Projector` API deliberately does not expose: the
 # names in `sqlite_master` and the `EXPLAIN QUERY PLAN` a query resolves to. Pinned to the
-# SAME spec as the normal dependency above so Cargo unifies to one build (no second copy).
-rusqlite = { version = "0.32", features = ["bundled"] }
+# SAME spec as the persistence crate's own so Cargo unifies to one build (no second copy).
+rusqlite = { version = "0.41", features = ["bundled"] }
 # Serializes tests that share a process-global resource (the current working directory,
 # a fixed dashboard port) so `cargo test`'s default thread-per-test parallelism cannot
 # interleave them. In-process `#[serial(<key>)]` is sufficient - no cross-binary
@@ -268,7 +274,7 @@ serial_test = "3"
 # a container to run the backend-agnostic store contract against it. A test-only
 # concern, so it is a dev-dependency and never sits in the production dependency
 # tree, even though the adapter it exercises is now compiled into every build.
-testcontainers = { version = "0.27" }
+testcontainers = { version = "0.29" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # `O_NONBLOCK` for the test witness's FIFO read end (`tests/common/witness.rs`), opened before any

@@ -132,7 +132,7 @@ the decision that brings it into the meeting.
 A seat owes a turn on a text when it has none, when its last one holds the text open (a remark, or
 words for the author), or when something it was not given was recorded after that turn was asked
 for: another seat's remark on the text, a decision governing the spec, a question asked about the
-spec or stated again, or an answer that stands. An "I don't know" changes nothing, and another
+spec or stated again, or an answer that says something. An "I don't know" changes nothing, and another
 seat's words for the author put no seat in debt. The critic's cold read was handed no remark, so any
 remark on the text calls the critic back.
 

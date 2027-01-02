@@ -26,6 +26,7 @@ use common::served::{body_of, connect_with_retry};
 use rigger::contextgraph::Graph;
 use rigger::dash::{self, DashInputs};
 use rigger::eventstore::Event;
+use rigger::ledger::{self, HandOver};
 use serde_json::Value;
 
 /// One event of `type_` with a JSON body, positioned the way the store would stamp it so a
@@ -329,4 +330,35 @@ fn release_ready_carries_a_multi_unit_count_across_the_wire() {
         rr["pr_command"],
         "git push origin rigger-run:pr/r1\ngh pr create --base main --head pr/r1"
     );
+}
+
+/// THE LINES `rigger status` PRINTS cross the socket beside the handoff (spec 323): those
+/// [`ledger::ReleaseReady::lines`] gives of the run the handoff is of, and none of a run with no handoff.
+#[test]
+fn the_state_carries_the_lines_rigger_status_prints_of_the_handoff() {
+    let done: &[(&str, &str)] = &[
+        ("RunStarted", r#"{"run":"r1","spec":"specs/x.md"}"#),
+        ("UnitStarted", r#"{"id":"u1"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+    ];
+    let events = positioned(done);
+    let printed = ledger::project(&events)
+        .unwrap()
+        .release_ready(
+            "rigger-run",
+            "origin/main",
+            || Some(HandOver::PullRequest),
+            || None,
+        )
+        .expect("the run is done")
+        .lines();
+    // (case, the events, the lines the wire carries)
+    let rows = [
+        ("done", events, Some(Value::from(printed))),
+        ("unfinished", positioned(&done[..2]), None),
+    ];
+    for (case, events, lines) in rows {
+        let v = served_state(events);
+        assert_eq!(v.get("release_lines"), lines.as_ref(), "{case}: {v}");
+    }
 }

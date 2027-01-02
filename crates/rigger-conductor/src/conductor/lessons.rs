@@ -1,4 +1,4 @@
-use super::*;
+use super::{contextgraph, json, Error, RunCtx, UnitTree};
 
 impl RunCtx<'_> {
     /// Record a `LessonLearned` about `unit_name`, answering its append's outcome. `about` names
@@ -11,7 +11,7 @@ impl RunCtx<'_> {
     /// was not written, and so does the lesson on a re-planner's files, whose tree goes next.
     pub(super) fn emit_lesson(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         unit_name: &str,
         summary: &str,
         key: Option<&str>,

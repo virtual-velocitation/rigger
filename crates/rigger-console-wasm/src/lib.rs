@@ -26,10 +26,12 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use rigger_console::console;
-use rigger_console::console::theater::{theater, DeclaredStage, Theater};
+use rigger_console::console::next::next;
+use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
 use rigger_domain::run::META_RUN_ID;
@@ -148,8 +150,11 @@ thread_local! {
 /// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
-/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
-/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
+/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) and
+/// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
+/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
+/// `to_the_owner`, by which it says whose a question is (spec 241), and `nanos`, a decision's past its
+/// `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -176,6 +181,10 @@ struct WireEvent {
     // correctly; `scrub_track` degrades to no ticks rather than erroring on its absence.
     #[serde(default)]
     recorded_at: Option<u64>,
+    // The nanoseconds past that second, which a decision is sent with: the owner's "I don't know" gives a
+    // question back by when he typed it, which may be in the second the question was handed to him.
+    #[serde(default)]
+    nanos: Option<u32>,
     // The record's `META_SPAWN` stamp, absent on an unstamped one: a claim's piece is the piece
     // of the spawn that made it.
     #[serde(default)]
@@ -187,12 +196,16 @@ struct WireEvent {
     clone: Option<String>,
     #[serde(default)]
     host: Option<String>,
-    // The key an end-of-run gate's verdict is known by, absent on every other record.
+    // The key an end-of-run gate's verdict, or the attempt a piece ended unmerged at, is known by,
+    // absent on every other record.
     #[serde(default)]
     replay_key: Option<String>,
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
     #[serde(default)]
     actor: Option<String>,
+    // The record's `META_TO_THE_OWNER` mark, on a question raised at a terminal alone.
+    #[serde(default)]
+    to_the_owner: Option<String>,
 }
 
 impl WireEvent {
@@ -204,8 +217,9 @@ impl WireEvent {
         let mut e = Event::new(self.type_, bytes);
         e.position = self.position;
         if let Some(secs) = self.recorded_at {
+            let nanos = self.nanos.unwrap_or_default();
             e.recorded_at =
-                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos);
         }
         for (key, said) in [
             (META_SPAWN, self.spawn),
@@ -214,6 +228,7 @@ impl WireEvent {
             (META_HOST, self.host),
             (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
+            (META_TO_THE_OWNER, self.to_the_owner),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
@@ -401,10 +416,9 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater` is no facet of that fold: it is drawn at the position its
-/// input names ([`op_theater`]). Every other name (`plan`/`brief`/`health`/
-/// `next_steps`) is a documented `{"error": ...}` reply, never a stall or a stub return shaped
-/// like real data.
+/// `console::fold` computes. `theater` and `next` are no facets of that fold: each is read at the
+/// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
+/// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
         Ok(v) => v,
@@ -415,16 +429,17 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
         "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
-        "theater" => op_theater(session, input),
+        "theater" => op_of_the_run(session, input, theater),
+        "next" => op_of_the_run(session, input, next),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
 
-/// The Theater's input beside its name: the position it is drawn at, explicit as
+/// The input of a view of the run beside its name: the position it is read at, explicit as
 /// [`PaletteCommandsInput`]'s is but never left out, and the stages the project declares, none
 /// where they could not be read.
 #[derive(serde::Deserialize)]
-struct TheaterInput {
+struct OfTheRunInput {
     position: u64,
     stages: Vec<DeclaredStage>,
 }
@@ -432,18 +447,25 @@ struct TheaterInput {
 /// What stands of the run at the position asked of.
 #[derive(serde::Serialize)]
 #[serde(tag = "run", rename_all = "kebab-case")]
-enum TheaterReply {
+enum OfTheRunReply<T> {
     /// The log holds no run.
     None,
     /// The log holds a run, which had not started by then, whatever run came before it.
     NotStarted,
-    Started(Theater),
+    Started(T),
 }
 
-/// `view("theater")` (spec 302): the run at the position asked of in the stages asked with, or an
-/// error saying why the session holds none to draw.
-fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
-    let asked: TheaterInput = match serde_json::from_slice(input) {
+/// What answers a view of the run: its records, the configured remediation bound and the stages.
+type OfTheRun<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+
+/// `view("theater")` (spec 302) and `view("next")` (spec 323): what `read` answers of the run at the
+/// position asked of in the stages asked with, or an error saying why the session holds none to read.
+fn op_of_the_run<T: serde::Serialize>(
+    session: &ConsoleSession,
+    input: &[u8],
+    read: OfTheRun<T>,
+) -> Vec<u8> {
+    let asked: OfTheRunInput = match serde_json::from_slice(input) {
         Ok(v) => v,
         Err(e) => return error_reply(format!("view: malformed input: {e}")),
     };
@@ -451,14 +473,14 @@ fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         return error_reply(why);
     }
     let reply = match current_run_start(&session.events) {
-        None => TheaterReply::None,
-        Some(start) if asked.position < start.position => TheaterReply::NotStarted,
+        None => OfTheRunReply::None,
+        Some(start) if asked.position < start.position => OfTheRunReply::NotStarted,
         Some(_) => {
             let events = events_up_to(&session.events, Some(asked.position));
             let asked_before = events_up_to(&session.asked_before, Some(asked.position));
-            let read = read_beside(&asked_before, &events);
-            match theater(&read, session.max_retries, asked.stages) {
-                Ok(drawn) => TheaterReply::Started(drawn),
+            let records = read_beside(&asked_before, &events);
+            match read(&records, session.max_retries, asked.stages) {
+                Ok(answer) => OfTheRunReply::Started(answer),
                 Err(e) => return error_reply(format!("view: {e}")),
             }
         }
@@ -1030,6 +1052,38 @@ mod dispatch_tests {
         assert_eq!(v["blockers"], serde_json::json!([]), "{v:?}");
     }
 
+    /// The page's fold orders the owner's "I don't know" against a handing over to the nanosecond (spec 241),
+    /// as the record does: typed in the second the question was handed to him, it gives it back only where it
+    /// was typed no earlier; and a record sent with its second alone is read at that second's start.
+    #[test]
+    fn the_owners_i_dont_know_is_ordered_within_a_second_as_on_the_record() {
+        use serde_json::json;
+        let wire = |position: u64, secs: u64, data: serde_json::Value| json!({"type": "DecisionMade", "position": position, "recorded_at": secs, "data": data});
+        let is_the_owners = |nanos: Option<u32>, typed: u32| {
+            let choices = json!([{"choice": "a", "leads_to": "b"}]);
+            let question =
+                json!({"spec": "x.md", "quote": "q", "choices": choices, "recommends": "a"});
+            let asks = wire(1, 90, json!({"id": "q-1", "question": question}));
+            let why = json!({"question": "q-1", "for_the_owner": "only he knows"});
+            let mut hands = wire(2, 100, json!({"id": "h-1", "answer": why}));
+            hands["nanos"] = json!(nanos);
+            let at = json!({"secs_since_epoch": 100, "nanos_since_epoch": typed});
+            let unsure = json!({
+                "id": "m-1", "answer": {"question": "q-1", "says": "I don't know"},
+                "message": {"passes": {"line": "l-1", "at": at}},
+            });
+            let read = [asks, hands, wire(3, 101, unsure)].map(|sent| {
+                let sent: WireEvent = serde_json::from_str(&sent.to_string()).unwrap();
+                sent.into_event()
+            });
+            let asked = rigger_domain::questions::asked(&read);
+            asked[0].the_owners_since().is_some()
+        };
+        for (nanos, typed, is_his) in [(Some(7), 6, true), (Some(7), 7, false), (None, 0, false)] {
+            assert_eq!(is_the_owners(nanos, typed), is_his, "{nanos:?} {typed}");
+        }
+    }
+
     /// `fold_push` appends ONE event onto whatever `fold_reset` already loaded, and answers
     /// the RECOMPUTED fold over the whole accumulated stream - not just the pushed event.
     #[test]
@@ -1190,12 +1244,17 @@ mod dispatch_tests {
         {"type":"UnitIntegrated","data":{"id":"u"},"position":9}
     ]}"#;
 
-    /// The Theater's view of `s` at `position`, in a workflow of two stages.
-    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+    /// The view `name` of `s` at `position`, in a workflow of two stages.
+    fn view_at(s: &mut ConsoleSession, name: &str, position: u64) -> serde_json::Value {
         let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
             {"name":"plan","needs":[],"fans_out":false}]"#;
-        let input = format!(r#"{{"name":"theater","position":{position},"stages":{stages}}}"#);
+        let input = format!(r#"{{"name":"{name}","position":{position},"stages":{stages}}}"#);
         call(s, "view", &input)
+    }
+
+    /// [`view_at`] of the Theater.
+    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+        view_at(s, "theater", position)
     }
 
     /// THE THEATER FOLLOWS THE POSITION IT IS ASKED AT (spec 302), each of its stages in order with
@@ -1257,6 +1316,45 @@ mod dispatch_tests {
         }
     }
 
+    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with: before
+    /// the run set out it says so, and a record pushed or a scrub made since changes nothing of an
+    /// earlier moment.
+    #[test]
+    fn what_is_next_is_answered_at_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let not_started = serde_json::json!({"run": "not-started"});
+        let started =
+            |states: serde_json::Value, entries: serde_json::Value, at_hand: Option<u32>| {
+                serde_json::json!({"run": "started", "states": states, "entries": entries,
+                "at_hand": at_hand, "standing": []})
+            };
+        let nothing_yet = started(serde_json::json!([]), serde_json::json!([]), None);
+        let ready = |unit: &str| {
+            let entry = serde_json::json!({"kind": "ready-to-build", "unit": unit});
+            started(serde_json::json!([]), serde_json::json!([entry]), Some(0))
+        };
+        let later = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":100}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", later)] {
+            call(&mut s, op, input);
+            for (position, want) in [
+                (4, &not_started),
+                (5, &nothing_yet),
+                (6, &ready("plan")),
+                (99, &ready("plan")),
+            ] {
+                let answer = view_at(&mut s, "next", position);
+                assert_eq!(&answer, want, "{position}, after {op}");
+            }
+        }
+        let done = started(
+            serde_json::json!([{"state": "done"}]),
+            serde_json::json!([]),
+            None,
+        );
+        assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
+    }
+
     /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
     /// 302): `fold_push` answers the dock at the head, whatever `fold_at` answered last, and a record
     /// held already is answered with the moment that was asked for.
@@ -1282,11 +1380,11 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (spec 302) the Theater says which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302 and 323) the Theater and what is next say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
-    fn the_theater_tells_no_run_from_a_run_that_is_not_loaded() {
+    fn a_view_of_the_run_tells_no_run_from_a_run_that_is_not_loaded() {
         let undecoded = r#"{"events":[{"type":"DagRecorded","data":null,"position":1}]}"#;
         let undecodable =
             "fold_reset: invalid type: null, expected struct DagRecorded at line 1 column 4";
@@ -1310,19 +1408,28 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            assert_eq!(theater_at(&mut s, 1), want, "{resets:?}");
+            for name in ["theater", "next"] {
+                assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
+            }
         }
     }
 
-    /// The Theater asked without the position it is to be drawn at is refused, never drawn live.
+    /// The Theater, or what is next, asked without the position it is to be read at is refused, never
+    /// answered live.
     #[test]
-    fn the_theater_is_never_drawn_at_a_position_it_was_not_given() {
+    fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        let v = call(&mut s, "view", r#"{"name":"theater","stages":[]}"#);
-        let why = v["error"].as_str().unwrap_or_default();
-        let asked = "view: malformed input: missing field `position`";
-        assert!(why.starts_with(asked), "{v:?}");
+        for name in ["theater", "next"] {
+            let v = call(
+                &mut s,
+                "view",
+                &format!(r#"{{"name":"{name}","stages":[]}}"#),
+            );
+            let why = v["error"].as_str().unwrap_or_default();
+            let asked = "view: malformed input: missing field `position`";
+            assert!(why.starts_with(asked), "{v:?}");
+        }
     }
 
     /// `statusline` is a direct shortcut to the SAME field `view("statusline")` answers -

@@ -5,9 +5,18 @@
     .owed td:nth-child(2){overflow-wrap:break-word}
     .owed td:last-child{white-space:nowrap}
     .overdue{color:var(--crit);font-weight:600}
+    /* A run's brief (spec 323). The words of a record keep their lines. */
+    .brief{max-width:74ch;margin-bottom:28px}
+    .brief h2{font-family:var(--ui);font-size:20px;font-weight:600;margin:12px 0 4px;text-wrap:balance;overflow-wrap:anywhere}
+    .brief h3{font-size:13px;font-weight:600;margin:16px 0 4px}
+    .brief p,.brief ul,.brief ol{margin:0 0 10px;overflow-wrap:anywhere}
+    .brief ul{padding-left:20px}
+    .brief li{margin-bottom:6px}
+    .brief .said{white-space:pre-wrap}
+    .brief .reason{display:block;color:var(--ink2)}
     /* The open run (spec 301). */
-    #open a{color:var(--accent)}
-    #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+    #openTop a{color:var(--accent)}
+    #openTop h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
     #open h3{font-size:13px;font-weight:600;margin:16px 0 4px}
     .story{list-style:none;margin:8px 0;padding:0;font-size:13.5px}
     .story li{display:flex;flex-wrap:wrap;gap:0 14px;padding:4px 0}
@@ -25,6 +34,12 @@
     .runs tr.opens a{display:block;color:inherit}
     </style>
     <section class="view" data-view="brief" hidden>
+      <div id="openTop" hidden>
+        <a id="openBack" href="#/brief">Back to the runs</a>
+        <p class="hint" id="openToday" hidden>As of today: the time slider does not move this run.</p>
+        <div id="openHeading"></div>
+      </div>
+      <div class="brief" id="runBrief"></div>
       <div id="lists">
         <p class="hint" id="owedBound" hidden></p>
         <p class="hint" id="owedNone" hidden></p>
@@ -41,9 +56,6 @@
         </table>
       </div>
       <div id="open" hidden>
-        <a id="openBack" href="#/brief">Back to the runs</a>
-        <p class="hint" id="openToday" hidden>As of today: the time slider does not move this run.</p>
-        <div id="openHeading"></div>
         <div id="openAccount"></div>
         <div id="openStory"></div>
         <div id="openFeed" hidden>
@@ -92,6 +104,83 @@ view("brief", function (page) {
     document.getElementById("owedBound").hidden = true;
     sayInPlaceOf("owed", "What is owed could not be read: " + why);
   });
+
+  // A RUN'S BRIEF (spec 323): of the open run, under what it is headed by, and with none open of the
+  // clone's current one, above the two lists, where the page says why there is none. Any record of the
+  // run can change it. `briefed` is the answer drawn, null while none stands.
+  var runBrief = document.getElementById("runBrief");
+  var briefed = null;
+  function clearBrief() {
+    briefed = null;
+    runBrief.replaceChildren();
+  }
+  function sayInBrief(words) {
+    briefed = null;
+    runBrief.replaceChildren(textEl("p", "hint", words));
+  }
+  function redrawBrief() {
+    if (briefed) drawBrief(briefed);
+  }
+  // The run the brief and its hand-over are about: the open one, else the clone's current one.
+  function briefedRun() {
+    return openRun() || page.currentRun().id;
+  }
+  var askBriefOf = runAsker(
+    "/api/console/run/brief",
+    {
+      clear: clearBrief,
+      draw: function (answer) {
+        briefed = answer;
+        drawBrief(answer);
+      },
+      // The heading says that the project has no such run.
+      none: clearBrief,
+      failed: function (why) {
+        sayInBrief("The brief could not be read: " + why);
+      },
+    },
+    briefedRun
+  );
+  // ITS HAND-OVER, for the clone's current run alone, which a saved copy reads none of: the "ready to
+  // merge" matter the stream holds, else the lines `rigger status` prints of it, which the run's state
+  // answers. `handOver` is what that last said: its lines, and why it could not be read, "" where it could.
+  var handOver;
+  function forgetHandOver() {
+    handOver = { lines: [], why: "" };
+  }
+  forgetHandOver();
+  function isCurrentRun() {
+    return briefedRun() === page.currentRun().id;
+  }
+  function keepHandOver(lines, why) {
+    handOver = { lines: lines, why: why };
+    redrawBrief();
+  }
+  function handOverUnread(why) {
+    keepHandOver([], why);
+  }
+  var askHandOver = runAsker(
+    "/api/state",
+    {
+      clear: forgetHandOver,
+      from: function () {
+        return isCurrentRun() ? "/api/state" : "";
+      },
+      draw: function (state) {
+        keepHandOver(state.release_lines || [], "");
+      },
+      none: handOverUnread,
+      failed: handOverUnread,
+    },
+    briefedRun
+  );
+
+  function askBrief() {
+    askBriefOf();
+    askHandOver();
+    var why = openRun() ? "" : page.currentRun().why;
+    if (why) sayInBrief(why);
+  }
 
   // THE OPEN RUN (spec 301): the run the address names stands in the place of the two lists. Its
   // heading counts what the run's row of the list counts, so the same RUN_TYPES can change it.
@@ -212,24 +301,25 @@ view("brief", function (page) {
     return brief.scrollHeight - brief.scrollTop - brief.clientHeight <= brief.clientHeight;
   }
 
-  // What asks `path` about the open run, and nothing with none open. `place` is where the answer
-  // goes: `draw` takes it, `none` is told that the project has no such run and `failed` why it
-  // could not be read. `clear` empties the place as soon as another run is open or none is, so
-  // nothing of one run stands under the address of another, and an answer to what was asked before
-  // that is dropped, though the same run is open again by then. A place read in parts has `from`
-  // too: given the address about the run, it gives that of the part it wants, or "" when it wants
+  // What asks `path` about the run whose id `run` gives, the open one where that is left out, and nothing
+  // where it gives "". `place` is where the answer goes: `draw` takes it, `none` is told that the project
+  // has no such run and `failed` why it could not be read. `clear` empties the place as soon as that is
+  // another run or none, so nothing of one run stands under the address of another, and an answer to what
+  // was asked before that is dropped, though it is the same run again by then. A place read in parts has
+  // `from` too: given the address about the run, it gives that of the part it wants, or "" when it wants
   // none.
-  function runAsker(path, place) {
+  function runAsker(path, place, run) {
+    run = run || openRun;
     var asked = "";
     var shown = "";
     function whileOpen(act) {
       return function (given) {
-        if (asked === openRun()) act(given);
+        if (asked === run()) act(given);
       };
     }
     var ask = asker(
       function () {
-        asked = openRun();
+        asked = run();
         var about = asked && path + "?id=" + encodeURIComponent(asked);
         return about && place.from ? place.from(about) : about;
       },
@@ -238,8 +328,8 @@ view("brief", function (page) {
       whileOpen(place.none)
     );
     return function () {
-      if (shown !== openRun()) {
-        shown = openRun();
+      if (shown !== run()) {
+        shown = run();
         asked = null;
         place.clear();
       }
@@ -356,6 +446,9 @@ view("brief", function (page) {
     );
   }
 
+  // Ahead of how many they are.
+  var UNREAD = "Records of this run that could not be read, and are left out: ";
+
   function piecesTable(pieces) {
     var table = textEl("table", "runs", "");
     table.setAttribute("aria-label", "The run's pieces");
@@ -378,25 +471,308 @@ view("brief", function (page) {
     return table;
   }
 
+  // A line of the brief, of the `kind` it carries, holding `parts`: words, and facts each in an element
+  // of its own.
+  function lineOf(tag, kind, parts) {
+    var line = page.partsIn(document.createElement(tag), parts);
+    line.setAttribute("data-kind", kind);
+    return line;
+  }
+
+  // Words of the record, or what it says of a moment, as a fact.
+  function said(words) {
+    return textEl("span", "said", words);
+  }
+
+  function hintLine(kind, parts) {
+    var line = lineOf("p", kind, parts);
+    line.className = "hint";
+    return line;
+  }
+
+  function block(part, kids) {
+    var drawn = document.createElement("div");
+    drawn.setAttribute("data-part", part);
+    drawn.replaceChildren.apply(drawn, kids);
+    return drawn;
+  }
+
+  function unreadLines(count) {
+    return count === 0 ? [] : [hintLine("unread", [UNREAD, page.fact(count), "."])];
+  }
+
+  // The `entries` of a part of the brief, a line for each, over how many of its records could not be read.
+  function entriesOf(part, line) {
+    var list = document.createElement("ul");
+    list.replaceChildren.apply(list, part.entries.map(line));
+    return unreadLines(part.unread).concat(part.entries.length ? [list] : []);
+  }
+
+  // The block of such a part under its `title`, or none where it has nothing to show.
+  function partBlock(name, title, part, line) {
+    var lines = entriesOf(part, line);
+    return lines.length ? [block(name, [textEl("h3", "", title)].concat(lines))] : [];
+  }
+
+  // Each block of a run's brief in order, one with nothing to show left out. Where the archive may hold
+  // more of the run, no place of a piece, no count and no length of time is told. What came of the run
+  // is told all the same, since no archive takes the records that say it.
+  function drawBrief(answer) {
+    var lacks = openArchiveText(answer);
+    var release = releaseLines();
+    var blocks = [].concat(
+      headlineBlock(answer, release.length > 0),
+      lacks ? block("archive", [textEl("p", "hint", lacks), textEl("p", "hint", NOT_TOLD)]) : [],
+      figuresBlock(answer, lacks !== ""),
+      summaryBlock(answer, lacks !== ""),
+      accountsBlock(answer),
+      partBlock("landed", "Landed", answer.landed, landedLine),
+      partBlock("failed", "Rejects and why", answer.failed, failedLine),
+      partBlock("decisions", "Decisions taken", answer.decisions, decisionLine),
+      nextBlock(answer),
+      releaseBlock(release),
+      block("footer", [textEl("p", "hint", "This page is made from the run's own records, in the words they hold.")])
+    );
+    runBrief.replaceChildren.apply(runBrief, blocks);
+  }
+
+  var NOT_TOLD =
+    "Where its pieces stood, how many agents it asked for and how long it took are not told here.";
+
+  function headlineBlock(answer, isReady) {
+    var name = answer.name ? said(answer.name) : "This run";
+    var stands = isReady ? " - ready to hand over, as of " : " - where things stand at ";
+    return block("headline", [
+      lineOf("h2", isReady ? "ready" : "headline", [name, stands, said(whenText(answer.at))]),
+    ]);
+  }
+
+  // Each line of the hand-over as its kind and its words, none where there is nothing to hand over.
+  function releaseLines() {
+    if (!isCurrentRun()) return [];
+    var merge = page.readyToMerge();
+    if (!merge) {
+      return handOver.lines.map(function (line) {
+        return ["release", line];
+      });
+    }
+    return merge.commands
+      .map(function (command) {
+        return ["command", command];
+      })
+      .concat([["caution", merge.caution]]);
+  }
+
+  // The Release block of `lines`, or, with none because the state could not be read, why it could not.
+  function releaseBlock(lines) {
+    var drawn = lines.map(function (line) {
+      return lineOf("div", line[0], [said(line[1])]);
+    });
+    if (!drawn.length && isCurrentRun() && handOver.why) {
+      drawn = [hintLine("release-unread", ["How to hand it over could not be read: ", said(handOver.why)])];
+    }
+    return drawn.length ? [block("release", [textEl("h3", "", "Release")].concat(drawn))] : [];
+  }
+
+  function figuresBlock(answer, mayLack) {
+    var figures = [["run", ["Run ", page.fact(answer.run)]]];
+    if (!mayLack) {
+      figures.push(
+        ["elapsed", [said(ageText(answer.elapsed_s)), " elapsed"]],
+        ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
+      );
+    }
+    if (!mayLack && answer.tally) {
+      var tally = answer.tally;
+      figures.push(["landed", [page.fact(tally.landed), " of ", page.fact(tally.planned), " pieces landed"]]);
+    }
+    var line = textEl("p", "hint", "");
+    page.partsIn(
+      line,
+      joined(figures, " \u00b7 ", function (figure) {
+        return lineOf("span", figure[0], figure[1]);
+      })
+    );
+    return block("figures", [line]);
+  }
+
+  // What `draw` makes of each of `list`, with the words `between` two of them.
+  function joined(list, between, draw) {
+    return list.flatMap(function (one, at) {
+      return at ? [between, draw(one)] : [draw(one)];
+    });
+  }
+
+  // Where the units of `kind` stand, a clause for each.
+  function clauses(kind, units) {
+    return joined(units, "; ", function (unit) {
+      var attempt = unit.attempt === null ? [] : [", attempt ", page.fact(unit.attempt)];
+      return lineOf("span", kind, [page.fact(unit.id), ": ", said(unit.state)].concat(attempt));
+    });
+  }
+
+  function summaryBlock(answer, mayLack) {
+    var lines = unreadLines(answer.unread);
+    if (!answer.workflow_recorded) {
+      lines.push(
+        hintLine("no-workflow", [
+          "The run's workflow is not on record, so a step of its own may stand here as a piece.",
+        ])
+      );
+    }
+    if (!mayLack) {
+      var plan = planText(answer.plan, answer.pieces.length === 0);
+      if (answer.planning.length) {
+        var making = ["The plan is not made yet: "].concat(clauses("planning", answer.planning), ".");
+        lines.push(page.partsIn(document.createElement("p"), making));
+      } else if (plan) {
+        lines.push(hintLine("plan-" + answer.plan, [plan]));
+      }
+      if (answer.pieces.length) {
+        lines.push(page.partsIn(document.createElement("p"), clauses("piece", answer.pieces).concat(".")));
+      }
+    }
+    return block("summary", lines.concat(lineOf("p", "at-work", ["Agents at work: ", page.fact(answer.at_work), "."])));
+  }
+
+  // What is said of a run's closing account at each place it can be, as `rigger status` says it.
+  var CLOSING_IS = {
+    "not-recorded": function () {
+      return ["What the run says of itself is not recorded."];
+    },
+    "not-yet": function () {
+      return ["The run has told no closing account yet."];
+    },
+    "not-written": function () {
+      return ["No closing account was written."];
+    },
+    "cannot-tell": function () {
+      return ["Whether the run ended with no closing account cannot be told, since its plan is not there to read."];
+    },
+    "one-piece": function (closing) {
+      return ["The run's closing account is that of its one piece, ", page.fact(closing.account.unit)].concat(
+        checkedParts(closing.checked),
+        "."
+      );
+    },
+    written: function (closing) {
+      var account = closing.account;
+      return ["The run's closing account"].concat(
+        checkedParts(closing.checked),
+        ": ",
+        said(account.summary),
+        " Planned: ",
+        said(account.planned),
+        " Delivered: ",
+        said(account.delivered),
+        " Changed: ",
+        said(account.changed)
+      );
+    },
+  };
+
+  function checkedParts(checked) {
+    if (checked.by) return [", checked by ", page.fact(checked.by)];
+    if (checked["refused-by"]) return [", refused by ", page.fact(checked["refused-by"])];
+    return [", checked by nobody"];
+  }
+
+  // The closing account, and under it each piece's own, which a run from before accounts has none of.
+  function accountsBlock(answer) {
+    var closing = answer.closing;
+    return block(
+      "accounts",
+      [lineOf("p", closing.state, CLOSING_IS[closing.state](closing))].concat(
+        answer.accounts ? entriesOf(answer.accounts, accountLine) : []
+      )
+    );
+  }
+
+  function accountLine(account) {
+    return lineOf(
+      "li",
+      "account",
+      [page.fact(account.unit), ": ", said(account.summary)].concat(
+        account.not_done ? [" Not done: ", said(account.not_done)] : []
+      )
+    );
+  }
+
+  function landedLine(landed) {
+    return lineOf(
+      "li",
+      "landed",
+      [page.fact(landed.unit)].concat(
+        landed.criterion ? [" - ", said(landed.criterion)] : [],
+        ", landed at ",
+        said(whenText(landed.at)),
+        landed.commit ? [", commit ", page.fact(landed.commit)] : ", with no commit on record",
+        ", rejects before: ",
+        page.fact(landed.rejects)
+      )
+    );
+  }
+
+  // What the failure of an attempt is called by its cause (rigger_domain::ledger), ahead of its reasons.
+  function causeParts(cause) {
+    if (cause === "reject") return [" was rejected"];
+    if (cause.startsWith("gate:")) return [" failed the check"];
+    if (cause === "git-refused") return [" was refused by git"];
+    return [" failed, its cause: ", page.fact(cause)];
+  }
+
+  function failedLine(failed) {
+    var reasons = failed.reasons.map(function (reason) {
+      var line = textEl("div", "reason", "");
+      line.appendChild(said(reason));
+      return line;
+    });
+    return lineOf(
+      "li",
+      failed.cause,
+      [page.fact(failed.unit), ", attempt ", page.fact(failed.attempt)].concat(causeParts(failed.cause), reasons)
+    );
+  }
+
+  function decisionLine(taken) {
+    return lineOf(
+      "li",
+      "decision",
+      [page.fact(taken.id), " (", said(page.byText(taken.by)), "): ", said(taken.words)].concat(
+        taken.replaced_by ? [" Replaced by ", page.fact(taken.replaced_by), "."] : []
+      )
+    );
+  }
+
+  // What is next in the run, as the console's rail draws it. Of a run that is no clone's current one the
+  // dash answers the states it holds and nothing to come.
+  function nextBlock(answer) {
+    var lines = [textEl("h3", "", "What happens next")];
+    if (answer.no_clones_current) {
+      lines.push(
+        lineOf("p", "no-clones-current", [
+          "Nothing moves this run: a later run of its clone took its place, or its clone is gone.",
+        ])
+      );
+    }
+    var isSaid = answer.no_clones_current && !answer.next.states.length;
+    return block("next", lines.concat(isSaid ? [] : page.nextDrawn(answer.next)));
+  }
+
   function drawAccount(answer) {
     var noPieces = answer.pieces.length === 0;
-    function said(words) {
+    function hints(words) {
       return words === "" ? [] : [textEl("p", "hint", words)];
     }
     openAccount.replaceChildren.apply(
       openAccount,
       [].concat(
-        said("From the facts on record: no closing account was written."),
-        said(openArchiveText(answer)),
+        hints(openArchiveText(answer)),
         textEl("h3", "", "What was asked"),
         setOutTexts(answer.asked),
         textEl("h3", "", "What came of it"),
-        said(planText(answer.plan, noPieces)),
-        said(
-          answer.unread === 0
-            ? ""
-            : "Records of this run that could not be read, and are left out: " + answer.unread + "."
-        ),
+        hints(planText(answer.plan, noPieces)),
+        hints(answer.unread === 0 ? "" : UNREAD + answer.unread + "."),
         noPieces ? [] : piecesTable(answer.pieces)
       )
     );
@@ -620,7 +996,7 @@ view("brief", function (page) {
     return link;
   }
 
-  // An age in its largest unit and the one below it, a zero one left out.
+  // A length of time in its largest unit and the one below it, a zero one left out.
   function ageText(seconds) {
     var units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
     var said = units.map(function (unit) {
@@ -679,7 +1055,9 @@ view("brief", function (page) {
 
   function showRunOrLists() {
     document.getElementById("lists").hidden = openRun() !== "";
-    document.getElementById("open").hidden = openRun() === "";
+    ["openTop", "open"].forEach(function (id) {
+      document.getElementById(id).hidden = openRun() === "";
+    });
   }
 
   // A saved copy of a run holds no list of runs to go back to, and no server narrows the feed of one.
@@ -689,10 +1067,17 @@ view("brief", function (page) {
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);
-  [showRunOrLists, askOwed, askRuns, askHeading, askAccount, askStory, askFeed].forEach(function (act) {
+  [showRunOrLists, askBrief, askOwed, askRuns, askHeading, askAccount, askStory, askFeed].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
+  page.onRecorded(null, askBrief);
+  // A matter that goes, as once the work is merged, leaves the state's lines to be read again.
+  page.onMatters(function () {
+    askHandOver();
+    redrawBrief();
+  });
+  page.onUnread(askBrief);
   page.onRecorded(RUN_TYPES, askRuns);
   page.onRecorded(RUN_TYPES, askHeading);
   page.onRecorded(ACCOUNT_TYPES, askAccount);

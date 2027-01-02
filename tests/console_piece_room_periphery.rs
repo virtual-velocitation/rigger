@@ -44,7 +44,7 @@ use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::review;
-use rigger::run::live::Piece;
+use rigger::run::live::LiveRun;
 use rigger::run::stamp::Stamp;
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{
@@ -809,12 +809,14 @@ fn decided(seat: &str, id: &str, made_in: Option<&str>) -> Value {
     led(decision, seat, made_in)
 }
 
-/// The question `id` that `seat` raised, as [`asking_about`] words it about [`SPEC`].
-fn questioned(seat: &str, id: &str, made_in: Option<&str>) -> Value {
+/// The question `id` that `seat` raised, as [`asking_about`] words it about [`SPEC`], the orchestrator's where it
+/// `is_open`.
+fn questioned(seat: &str, id: &str, made_in: Option<&str>, is_open: bool) -> Value {
     let data = asking_about(id, SPEC);
     let of = &data["question"];
     let question = json!({"by": seat, "kind": "question", "id": id, "summary": data["summary"],
-        "quote": of["quote"], "choices": of["choices"], "recommends": of["recommends"]});
+        "quote": of["quote"], "choices": of["choices"], "recommends": of["recommends"],
+        "is_open": is_open, "the_owners_since": null});
     led(question, seat, made_in)
 }
 
@@ -889,7 +891,7 @@ fn what_a_seat_decides_and_asks_in_a_later_turn_of_its_session_leads_to_that_tur
     let recorded = |made_in| {
         vec![
             decided("lens:arch", "d-1", Some(made_in)),
-            questioned("lens:arch", "q-1", Some(made_in)),
+            questioned("lens:arch", "q-1", Some(made_in), false),
             answered(&orchestrator, "a-1", Some("go on")),
         ]
     };
@@ -981,14 +983,15 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
     let second = |made_in| decided(reviewer, "d-2", made_in);
     let told_again = || accounted(BUILDER, Some("turn"));
     let replied = || said(BUILDER, "answer", ANSWER);
-    let asks_of = || questioned(reviewer, "q-1", None);
+    let asks_of = || questioned(reviewer, "q-1", None, true);
+    let settled = || questioned(reviewer, "q-1", None, false);
     let unknown = || answered(&name, "a-1", None);
     let settles = || answered(&name, "a-2", Some("go on"));
     // What stands once the builder has replied, and after the answers.
     let upto = move || vec![held(), first(Some("lost")), lost(), second(None)];
     let of_the_judge = |made_in| decided(judge, "d-3", made_in);
     let before = || {
-        let more = [told_again(), replied(), asks_of(), unknown(), settles()];
+        let more = [told_again(), replied(), settled(), unknown(), settles()];
         upto().into_iter().chain(more).collect::<Vec<_>>()
     };
     let with = |more: Vec<Value>| before().into_iter().chain(more).collect::<Vec<_>>();
@@ -1268,17 +1271,17 @@ fn an_orchestrators_message_on_a_file_the_piece_names_is_drawn_with_the_answer_t
     let reply = says_of("engine", &["--answers", &ask], &["tag:x"], "it does");
     let agent = handed(ours, &arch);
     say_with(root, &agent, &[], ITS_OWN, "an agent's");
-    let piece = |unit: &str| Piece {
-        run: "r-1".to_string(),
-        unit: unit.to_string(),
+    let live = |run: &str| LiveRun {
+        run: run.to_string(),
         orchestrator: "docs".to_string(),
     };
     let passed = Passed {
         line: "row-1".to_string(),
         at: UNIX_EPOCH,
+        answers: None,
     };
     for (act, text) in [
-        (Act::Meets([piece("solo"), piece("u2")]), "rigger's own"),
+        (Act::Meets([live("r-1"), live("r-2")]), "rigger's own"),
         (Act::Passes(passed), "the owner's word"),
     ] {
         let saying = Saying {

@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    handover_halt, infra_crash, infra_halt, infra_mark_key, json, ledger, Error, GateOutcome,
+    HandoverMiss, InfraRetries, Integration, IntegrationApproval, RunCtx, Stage, UnitTree,
+    CAUSE_INFRA_GATE, CAUSE_INFRA_SPAWN, META_SPAWN, MISSING, STATUS_INFRA_HALT,
+    STATUS_INFRA_RETRY,
+};
 
 impl RunCtx<'_> {
     /// Record an infrastructure failure of `unit`'s stage run at `attempt` under `infra`'s
@@ -93,7 +98,7 @@ impl RunCtx<'_> {
     /// `infra`, and the landing reruns those itself. Every other result returns as it was.
     pub(super) fn integrate_under_infra_retry(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         st: &Stage,
         attempts: u32,
         approval: IntegrationApproval,

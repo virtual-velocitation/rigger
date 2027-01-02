@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::agent::TYPE_UNIT_PROPOSED;
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
-    RunState, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
+    DagRecorded, RunState, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED,
 };
 use crate::questions::stamp;
 use crate::wave::served_criterion;
@@ -240,23 +241,46 @@ impl Run<'_> {
 /// its start: those of its latest plan, or where it recorded none those its proposals leave planned,
 /// and every one it started. A record that does not decode names none.
 pub fn counted_pieces(events: &[Event]) -> BTreeSet<String> {
-    let (starts, records): (Vec<&Event>, Vec<&Event>) =
-        events.iter().partition(|e| e.type_ == TYPE_RUN_STARTED);
     let mut state = RunState::new();
-    for e in &records {
+    for e in events.iter().filter(|e| e.type_ != TYPE_RUN_STARTED) {
         let _ = state.apply(e);
     }
-    let planned = records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
-    if let (false, Some(start)) = (planned, starts.first()) {
-        let run = Run {
-            id: None,
-            start,
-            started: start.decode(),
-            records,
-        };
-        state.owed = run.proposed();
-    }
+    state.owed.extend(proposed_alone(events));
     state.unit_ids().into_iter().map(str::to_string).collect()
+}
+
+/// The units the proposals of a run that recorded no plan leave planned ([`Run::proposed`]), `events`
+/// being that run's from its start: none of one that recorded a plan, though it does not decode.
+fn proposed_alone(events: &[Event]) -> BTreeSet<String> {
+    let (starts, records): (Vec<&Event>, Vec<&Event>) =
+        events.iter().partition(|e| e.type_ == TYPE_RUN_STARTED);
+    let planned = records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+    let Some(start) = starts.first().filter(|_| !planned) else {
+        return BTreeSet::new();
+    };
+    let run = Run {
+        id: None,
+        start,
+        started: start.decode(),
+        records,
+    };
+    run.proposed()
+}
+
+/// A stand-in for the plan of a run that recorded its proposals alone, which a fold that knows no
+/// proposal reads in that plan's place: of its [`counted_pieces`], made when the run started. `None`
+/// where a plan is on record, one that does not decode included, or no proposal stands for one.
+pub fn plan_proposed(events: &[Event]) -> Option<Event> {
+    if proposed_alone(events).is_empty() {
+        return None;
+    }
+    let plan = DagRecorded::of(&counted_pieces(events), Vec::new());
+    let mut plan = Event::new(
+        TYPE_DAG_RECORDED,
+        serde_json::json!(plan).to_string().into_bytes(),
+    );
+    plan.recorded_at = events.first()?.recorded_at;
+    Some(plan)
 }
 
 /// What the list reads of a proposal's body.
@@ -276,7 +300,6 @@ pub(super) struct Proposed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::DagRecorded;
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
         at, ev, ev_at, positions_of, stamped, CountedRead, HandBuiltLog, ReadCountingStore,

@@ -317,7 +317,6 @@ pub fn get_raw_reading_record(
 /// provider of an opened run is `run`, whose workflow provider is `workflow`, whose provider of the
 /// parts words name is `words`, whose part provider is `part`, whose provider of the project's memory
 /// is `memory` and whose provider of where places stand in the code is `places`.
-#[allow(clippy::too_many_arguments)]
 fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
@@ -385,7 +384,6 @@ pub fn serving_understanding(
 
 /// The address of a dash served on an ephemeral loopback port over the whole-graph provider `graph`
 /// and the providers [`get_raw_reading`] names, every other one panicking.
-#[allow(clippy::too_many_arguments)]
 fn serving(
     graph: impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> GraphRead + Send + Sync + 'static,
     runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,

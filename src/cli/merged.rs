@@ -5,7 +5,10 @@
 //! records once the whole of it is there, with the commit that brought each piece
 //! ([`Landings::record_found`]).
 
-use crate::cli::*;
+use crate::cli::{
+    conductor, hand_over, joined_with_archive, ledger, on_the_run, runscope, Archive, Event,
+    HandOver, KeptStore, Res, StoreLocation, StoreSelection,
+};
 use rigger::worktree::{Error, Landing};
 use rigger_domain::run::landing::{self, Landed, Shown};
 use rigger_domain::run::RunStarted;

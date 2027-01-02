@@ -187,7 +187,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a question about a spec that lacks a part, rules something, takes the id of a decision,
 /// lesson or finding that is no question, restates a question an answer stands for, or, from a
 /// run's spawn, takes an earlier run's question's id, an answer to one that a run's spawn wrote,
-/// that lacks a part, claims or rules something, takes the id of any record or names no question,
+/// that lacks a part, claims or rules something, takes the id of any record, names no question, hands
+/// the owner a question an answer stands for, or is another's while an answer of the owner's stands,
 /// and a claim on one already asked that names no question, rules something or takes the id of any
 /// record ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), and last an
@@ -201,7 +202,7 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// whose id a question holds then reads the run as well; an unstamped answer that is whole and
 /// rules nothing, and a claim on a question already asked that names one and rules nothing, stamped
 /// or not, read those of its own id and of the question's it names
-/// ([`run::read::read_records`]). A landing reads every run's start. Any other emit reads nothing. The error reads "refusing to
+/// ([`run::read::read_records`]), and one that hands its question to the owner or is not his own then reads the run as well. A landing reads every run's start. Any other emit reads nothing. The error reads "refusing to
 /// emit ..."; each surface prefixes its own name.
 ///
 /// Of an account it refuses nothing of that answers about files, it records with each answer which account of

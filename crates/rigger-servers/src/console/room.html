@@ -478,7 +478,8 @@ view("room", function (page) {
   }
 
   function kindText(entry) {
-    var to = entry.answers && "answer to " + entry.answers.question;
+    var of = entry.answers;
+    var to = of && (of.for_the_owner ? "handing over of " + of.question + " to the owner" : "answer to " + of.question);
     switch (entry.kind) {
       case "turn":
         return SAYS[entry.says];
@@ -514,12 +515,13 @@ view("room", function (page) {
       entry.after_the_end && "Asked for before the meeting ended and recorded after.",
       entry.kind === "message" && on.piece === undefined && "The seats were not given this.",
       entry.kind === "change" && "Commit " + entry.commit,
+      entry.is_open && page.whoseText(entry.the_owners_since),
     ].filter(Boolean);
   }
 
   // The words of a message, each part on its own.
   function words(entry) {
-    var answered = entry.answers && page.answerWords(entry.answers.says);
+    var answered = entry.answers && page.answerWords(entry.answers);
     switch (entry.kind) {
       case "turn":
       case "ruling":

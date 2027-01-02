@@ -18,7 +18,7 @@ use std::time::Duration;
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::export::serde::de::DeserializeOwned;
-use zbus::zvariant::{Fd, ObjectPath, OwnedValue, Str, Type};
+use zbus::{Fd, ObjectPath, OwnedVariant, Str, Type};
 
 /// One call as a bus delivers it: destination, path, interface and member, and its body.
 pub type Call<B> = (
@@ -35,7 +35,7 @@ pub type LogindInhibit = (String, String, String, String);
 
 /// The body of a call to the portal's `Inhibit`: the parent window, the flags and the options
 /// of the inhibitor it asks for.
-pub type PortalInhibit = (String, u32, HashMap<String, OwnedValue>);
+pub type PortalInhibit = (String, u32, HashMap<String, OwnedVariant>);
 
 /// The bus name the bus driver answers under: a call addressed to it is a call to the bus itself.
 const BUS_DRIVER: &str = "org.freedesktop.DBus";
@@ -131,10 +131,8 @@ where
             .build()
             .expect("the fake bus's runtime");
         runtime.block_on(async {
-            let stream = tokio::net::UnixStream::from_std(stream).expect("the accepted stream");
             let mut messages = Builder::unix_stream(stream)
                 .server(zbus::Guid::generate())
-                .expect("a bus-side connection")
                 .p2p()
                 .build_message_stream()
                 .await
@@ -226,7 +224,7 @@ async fn respond(bus: &zbus::Connection, handle: &str, code: u32) -> zbus::Resul
         handle,
         "org.freedesktop.portal.Request",
         "Response",
-        &(code, HashMap::<String, OwnedValue>::new()),
+        &(code, HashMap::<String, OwnedVariant>::new()),
     )
     .await
 }
@@ -299,7 +297,7 @@ pub fn portal_inhibit(reason: &str) -> Call<PortalInhibit> {
         (
             String::new(),
             12,
-            HashMap::from([("reason".to_string(), OwnedValue::from(Str::from(reason)))]),
+            HashMap::from([("reason".to_string(), OwnedVariant::from(Str::from(reason)))]),
         ),
     )
 }

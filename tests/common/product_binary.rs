@@ -27,12 +27,15 @@ pub const RUN_MARKERS: [&str; 4] = [
 /// its records are in ([`rigger::run::stamp::STAMPS`]), so the product binary it runs is outside a
 /// run, and of no named orchestrator, however this suite was started. The scratch root of a run
 /// this suite was started from ([`rigger::worktree::SCRATCH_ROOT_ENV`]) goes too, or the product
-/// would build in, and sweep, that live run's own. A test that drives one of them sets it on `cmd`
+/// would build in, and sweep, that live run's own. So does the session a host names to what it starts
+/// ([`rigger::claude_typed::SESSION_ENV`]), or the product would read its messages as that session where a
+/// test means a terminal. A test that drives one of them sets it on `cmd`
 /// afterwards, which wins.
 pub fn outside_a_run(cmd: &mut Command) -> &mut Command {
     for marker in RUN_MARKERS {
         cmd.env_remove(marker);
     }
+    cmd.env_remove(rigger::claude_typed::SESSION_ENV);
     for (_, var) in rigger::run::stamp::STAMPS {
         cmd.env_remove(var);
     }

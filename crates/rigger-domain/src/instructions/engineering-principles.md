@@ -10,12 +10,15 @@ rules know nothing of stores, processes, the agent host, git, HTTP or the termin
 are owned by the inner layer; adapters (a store, a projector, a host, the git worktree,
 the dashboard, the CLI) implement them from outside and are wired in exactly one composition
 root. A use case never imports an adapter; an adapter never holds domain rules. Framework
-and I/O types stop at the adapter boundary and are translated into domain types there. The
+and I/O types stop at the adapter boundary and are translated into domain types there. What is
+specific to one agent host or one OS lives in that host's or OS's adapter and nowhere else. The
 inner layer compiling without the outer layers, with no filesystem, process, network or clock,
 is the mechanical proof that it is clean.
 
 **SOLID.** Single responsibility: one package per concern, one module per responsibility, one
-reason to change per type. Open/closed: extend through the existing interfaces and enums; a new
+reason to change per type. A name says exactly what the thing holds, in general terms. It names a
+technology, a backend, a host or an OS only when the thing is that one's implementation behind an
+interface. Open/closed: extend through the existing interfaces and enums; a new
 behavior is a new adapter or variant, never a branch bolted into a caller.
 Liskov: an adapter honors its interface's whole contract and passes its conformance tests unchanged.
 Interface segregation: interfaces stay small; a consumer depends on the interface it uses. Dependency
@@ -43,5 +46,7 @@ skill, a hook) is specified and tested as behavior: given a state, when the oper
 then the observable outcome, in a periphery test named for the behavior and exercising the
 real surface, never the internals.
 
-When you find a violation you did not cause, record it as a `LessonLearned` naming the file
-and the principle; do not extend it.
+When you find a violation you did not cause, record it as a `DecisionMade` naming the file and
+the principle and saying that its fix is owed; do not extend it. An agent in a run cannot open an
+obligation, so the orchestrator makes your record one it owes. A recorded violation is not a fixed
+one, and a list of allowed exceptions is never added to.

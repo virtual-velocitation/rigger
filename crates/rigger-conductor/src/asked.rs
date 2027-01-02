@@ -381,7 +381,7 @@ mod tests {
     }
 
     /// EACH LAUNCH IS GIVEN THE ANSWER THAT STANDS WHEN IT STARTS (spec 201), in its prompt and in
-    /// the options a host tells a continued session from: the latest that says something, ahead
+    /// the options a host tells a continued session from: with none of the owner's, the latest that says something, ahead
     /// of its question, whatever launch of the same spawn came before it. An "I don't know" and an
     /// answer to another question change none, and a question no answer stands for says so.
     #[test]

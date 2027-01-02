@@ -1,5 +1,6 @@
-//! Lines `rigger reset`, `rigger setup`, `rigger emit`, `rigger run`, `rigger resume-unit` and `rigger
-//! status` print to an operator that a test must name: each has its one home here, and the binary prints it from here. None is a
+//! Lines `rigger reset`, `rigger setup`, `rigger emit`, `rigger run`, `rigger say`, `rigger
+//! resume-unit` and `rigger status` print to an operator that a test must name: each has its one home
+//! here, and the binary prints it from here. None is a
 //! prompt text, so none is in a [`crate::prompt_surface`] registry. Pure over plain values, so the
 //! core lane ships it.
 
@@ -86,6 +87,39 @@ pub fn log_left_as_it_stands_line(label: &str) -> String {
 
 /// How `rigger reset --onto` is given.
 pub const ONTO_USAGE: &str = "rigger reset --onto <connection string>";
+
+/// How `rigger say` is given.
+pub const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
+                             \"<text>\" | rigger say [--json] --owner [<time>] [--answers <question>] | \
+                             rigger say --read [--json]";
+
+/// Why `rigger say --owner` refuses `given`, which stands beside it.
+pub fn owner_takes(given: &str) -> String {
+    format!(
+        "--owner takes a time of day, HH:MM or HH:MM:SS, or nothing, --answers with the id of a \
+         question, and no words: its words are the line a person typed, not {given:?}"
+    )
+}
+
+/// Why `rigger say --owner` refuses `--answers` with no id, or given twice (spec 241).
+pub const ANSWERS_ONE_QUESTION: &str = "--answers beside --owner takes the id of one question";
+
+/// Why a line of the owner's is not passed on as the answer to `id`, which no question has (spec 241).
+pub fn answers_no_question(id: &str) -> String {
+    format!(
+        "say: no question on the project's record has the id {id:?}, so nothing was sent; `rigger \
+         owed` lists each question still open with its id"
+    )
+}
+
+/// Why a line of the owner's, typed at `typed`, is not passed on as the answer to the question `id`, which
+/// was raised after that, at `raised` (spec 241).
+pub fn answers_a_later_question(id: &str, typed: &str, raised: &str) -> String {
+    format!(
+        "say: the line was typed at {typed}, before the question {id:?} was raised, at {raised}, so \
+         it answers nothing and nothing was sent; the owner's answer is a line he typed since"
+    )
+}
 
 /// What every command that meets the file of a record that moved onto `server` says of it: the
 /// refusal of an append there (`Store::moved_onto`), and what a command says that refuses or

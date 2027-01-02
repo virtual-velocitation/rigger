@@ -124,7 +124,8 @@ impl McpSession {
 
     /// `rigger_peers` over `files` (empty = all): each call reads the store afresh from the run's
     /// boundary (spec 101), so the first call already sees every decision recorded before it that is
-    /// no obligation, no question about a spec, no answer to one and no claim on one.
+    /// no obligation, no question about a spec, no answer to one but a line of the owner's passed on, and no
+    /// claim on one.
     pub fn peers(&mut self, files: &[&str]) -> serde_json::Value {
         self.tool_call("rigger_peers", serde_json::json!({ "files": files }))
     }

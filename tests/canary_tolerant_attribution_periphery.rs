@@ -122,7 +122,7 @@ fn assert_caught_by(id: &str, anchor: &str, caught_by: &[&str], why: &str) {
         &test_spawn_host(),
         &lens_only_panel(),
         &corpus,
-        default_jobs(),
+        default_jobs(rigger::parallel::default_workers()),
         &|_, _| {},
     )
     .expect("run_canary succeeds through the public entry");

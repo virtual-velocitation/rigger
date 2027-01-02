@@ -17,9 +17,9 @@ use host_fixtures::{release, wait_until, waiting_shell};
 use rigger_domain::sleep_hold::{SleepHold, Unavailable};
 use rigger_os::keep_awake::{OsSleepHold, BUS_DRIVER};
 use std::path::Path;
-use zbus::blocking::fdo::DBusProxy;
-use zbus::blocking::Connection;
-use zbus::names::BusName;
+use std::pin::Pin;
+use zbus::export::futures_core::Stream;
+use zbus::{block_on, Connection, MessageStream};
 
 /// The bus name logind owns on the system bus.
 const LOGIND: &str = "org.freedesktop.login1";
@@ -30,34 +30,51 @@ type Listed = (String, String, String, String, u32, u32);
 /// One inhibitor by what, who, why and mode.
 type Inhibitor = (String, String, String, String);
 
-/// Logind's answer to an `Inhibit` this test asks for itself, with the arguments the adapter
-/// passes for `reason`.
-fn inhibit(bus: &Connection, reason: &str) -> zbus::Result<zbus::Message> {
-    bus.call_method(
-        Some(LOGIND),
-        "/org/freedesktop/login1",
-        Some("org.freedesktop.login1.Manager"),
-        "Inhibit",
-        &("sleep:idle", "rigger", reason, "block"),
-    )
+/// The error reply that refuses an `Inhibit` this test asks for itself, with the arguments the adapter
+/// passes for `reason`: who sent it, and its name and detail as the adapter words them.
+fn refusal(bus: &Connection, reason: &str) -> (Option<String>, String) {
+    block_on(async {
+        let mut errors = MessageStream::for_match_rule("type='error'", bus, None)
+            .await
+            .expect("the error replies this connection receives");
+        bus.call_method(
+            Some(LOGIND),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "Inhibit",
+            &("sleep:idle", "rigger", reason, "block"),
+        )
+        .await
+        .expect_err("the bus refuses this test's own inhibitor, as it refused the adapter's");
+        let reply = std::future::poll_fn(|cx| Pin::new(&mut errors).poll_next(cx))
+            .await
+            .expect("the connection stands")
+            .expect("the bus answers Inhibit with an error reply");
+        let (header, body) = (reply.header(), reply.body());
+        let name = header.error_name().expect("an error reply names its error");
+        let detail = body.deserialize().unwrap_or("no details");
+        (
+            header.sender().map(|sender| sender.to_string()),
+            format!("{name}: {detail}"),
+        )
+    })
 }
 
 /// The inhibitors logind lists for `reason`, a reason unique to one run of the test. They are
 /// found by the reason, not the uid and pid logind lists: a test run inside a user or PID
 /// namespace knows its own ids by other numbers than logind does.
 fn inhibitors_for(bus: &Connection, reason: &str) -> Vec<Inhibitor> {
-    let listed: Vec<Listed> = bus
-        .call_method(
-            Some(LOGIND),
-            "/org/freedesktop/login1",
-            Some("org.freedesktop.login1.Manager"),
-            "ListInhibitors",
-            &(),
-        )
-        .expect("logind lists its inhibitors")
-        .body()
-        .deserialize()
-        .expect("ListInhibitors answers a(ssssuu)");
+    let listed: Vec<Listed> = block_on(bus.call_method(
+        Some(LOGIND),
+        "/org/freedesktop/login1",
+        Some("org.freedesktop.login1.Manager"),
+        "ListInhibitors",
+        &(),
+    ))
+    .expect("logind lists its inhibitors")
+    .body()
+    .deserialize()
+    .expect("ListInhibitors answers a(ssssuu)");
     listed
         .into_iter()
         .filter(|(_, _, why, ..)| why == reason)
@@ -69,10 +86,16 @@ fn inhibitors_for(bus: &Connection, reason: &str) -> Vec<Inhibitor> {
 /// does: asked after an `Inhibit`, which starts an activatable logind, so `None` means no
 /// logind runs on the bus, neither started nor startable.
 fn logind_owner(bus: &Connection) -> Option<String> {
-    let driver = DBusProxy::new(bus).expect("the bus driver answers");
-    match driver.get_name_owner(BusName::try_from(LOGIND).unwrap()) {
-        Ok(owner) => Some(owner.to_string()),
-        Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
+    let owner = block_on(bus.call_method(
+        Some(BUS_DRIVER),
+        "/org/freedesktop/DBus",
+        Some(BUS_DRIVER),
+        "GetNameOwner",
+        &LOGIND,
+    ));
+    match owner {
+        Ok(owner) => Some(owner.body().deserialize().expect("GetNameOwner answers s")),
+        Err(zbus::Error::FDO(e)) if matches!(*e, zbus::fdo::Error::NameHasNoOwner(_)) => None,
         Err(e) => panic!("GetNameOwner answers an owner or NameHasNoOwner: {e}"),
     }
 }
@@ -97,7 +120,7 @@ fn the_inhibitor_stands_while_its_guard_does_and_ends_with_it() {
             .as_nanos()
     );
     let held = OsSleepHold.acquire(reason);
-    let bus = match Connection::system() {
+    let bus = match block_on(Connection::system()) {
         Ok(bus) => bus,
         Err(e) => {
             assert_eq!(
@@ -138,12 +161,7 @@ fn the_inhibitor_stands_while_its_guard_does_and_ends_with_it() {
         }
         Err(why) => why,
     };
-    let refusal = inhibit(&bus, reason)
-        .expect_err("the bus refuses this test's own inhibitor, as it refused the adapter's");
-    let zbus::Error::MethodError(_, _, reply) = &refusal else {
-        panic!("the bus answered Inhibit with no error reply: {refusal}");
-    };
-    let sender = reply.header().sender().map(|sender| sender.to_string());
+    let (sender, refusal) = refusal(&bus, reason);
     match logind_owner(&bus) {
         Some(_) if sender.as_deref() == Some(BUS_DRIVER) => {
             assert_eq!(

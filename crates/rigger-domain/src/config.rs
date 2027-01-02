@@ -1,13 +1,10 @@
 //! The declarative surface of Rigger: agent definition files (markdown with YAML
 //! frontmatter) and a workflow YAML, loaded and parsed into runtime types. Plain value
-//! types plus the pure parsing/lint functions; nothing here depends on the conductor.
-//!
-//! The disk reads (`load`, `read_agents_dir`, `read_store_config`, ...) and
-//! [`Config::validate`] (which also probes `PATH` via [`crate::gate`]) live in
-//! [`crate::config_store`] (spec 93, criterion 1) - that module's doc has the split
-//! rationale (mirrors [`crate::spawn`]/[`crate::spawn_store`]).
+//! types plus the pure parsing, checking and lint functions; nothing here depends on the
+//! conductor. Reading them from a project's files, and looking a gate's `requires` up on `PATH`, is
+//! the config adapter's.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::failure;
 use crate::run_at::{RunAt, RunAtMap};
 use crate::spawn::{ReviewKind, STEP_TOKEN_SEPARATOR};
+
+/// The checks that read nothing but the configuration.
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod check;
 
 /// The per-project state directory at a project's root (like `.git/`): the declarative
 /// surface (`workflow.yml`, `agents/`, `instructions/`, `seat/`) and every store rigger keeps.
@@ -45,13 +46,13 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// violation, on any config struct, at any nesting depth, reads the same way. What the
 /// parser wrote after the field's name follows: the keys it accepts there, and the position
 /// where it gives one (spec 231). Every OTHER parse error (a type mismatch, a missing field,
-/// malformed YAML, ...) is not this shape and passes through with `serde_yaml`'s own message
+/// malformed YAML, ...) is not this shape and passes through with `yaml_serde`'s own message
 /// unchanged.
 ///
 /// THE DOTTED PATH IS TRACKED STRUCTURALLY (spec 102 Design, amended at
-/// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `serde_yaml`
+/// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `yaml_serde`
 /// deserializer, never from searching the rendered error text. Three earlier rounds tried
-/// exactly that - reformatting `serde_yaml`'s own already-path-prefixed message by
+/// exactly that - reformatting `yaml_serde`'s own already-path-prefixed message by
 /// scanning it for delimiters (`": "`, `` "unknown field `" ``, `` "`, expected " ``) -
 /// and each round's fix admitted a new way an operator-controlled key or value could echo
 /// whichever delimiter the scan anchored on, up to a genuinely ambiguous input (an unknown
@@ -70,7 +71,7 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// mismatch whose invalid VALUE happens to contain the text `"unknown field \`"`) reuses
 /// that same structural certainty instead of scanning for a marker: with the exact,
 /// already-trusted parent path and field name in hand, the only question left is whether
-/// `serde_yaml`'s own message is literally `"<parent>: unknown field \`<field>\`..."` (or,
+/// `yaml_serde`'s own message is literally `"<parent>: unknown field \`<field>\`..."` (or,
 /// at the document root, `"unknown field \`<field>\`..."`) - a plain prefix check against
 /// two known strings, never a search for a delimiter that content elsewhere in the message
 /// could also contain, so it cannot be fooled by what either string happens to hold.
@@ -78,7 +79,7 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// Two bugs in HOW that plan is carried out (not in where the path comes from) surfaced a
 /// round later, both in this function's own recomposition of `e.path()`'s segments back
 /// into text: (1) the parent-path join was unconditional `.join(".")` over pre-stringified
-/// segments, which puts a "." before a `Segment::Seq` index - `serde_yaml`'s own rendering
+/// segments, which puts a "." before a `Segment::Seq` index - `yaml_serde`'s own rendering
 /// (and `serde_path_to_error::Path`'s own `Display`, relied on for the FULL path) never
 /// does, so the classification silently missed every unknown field inside a `Vec<T>`
 /// element. (2) the reported path joined a `Segment::Map` key's raw text with the same "."
@@ -94,7 +95,7 @@ pub fn parse_yaml_naming_unknown_keys<T>(body: &str) -> Result<T, String>
 where
     T: serde::de::DeserializeOwned,
 {
-    let de = serde_yaml::Deserializer::from_str(body);
+    let de = yaml_serde::Deserializer::from_str(body);
     serde_path_to_error::deserialize(de).map_err(|e| {
         // Segments computed from the tracker's path BEFORE `into_inner` consumes `e`.
         let segments: Vec<serde_path_to_error::Segment> = e.path().iter().cloned().collect();
@@ -104,7 +105,7 @@ where
             // unknown-key shape by construction.
             return inner_msg;
         };
-        // RAW (unescaped) rendering: must match `serde_yaml`'s own message text exactly, so
+        // RAW (unescaped) rendering: must match `yaml_serde`'s own message text exactly, so
         // it uses the same Seq-skips-separator rule that text does, never escaping (escaping
         // would make a dot-bearing key's `expected_prefix` diverge from `inner_msg`, which
         // never escapes either).
@@ -126,7 +127,7 @@ where
 }
 
 /// Render `segments` as a dotted path, reproducing `serde_path_to_error::Path`'s (and
-/// `serde_yaml`'s own internal `Path`'s) separator rule: no "." before a `Segment::Seq`
+/// `yaml_serde`'s own internal `Path`'s) separator rule: no "." before a `Segment::Seq`
 /// index, so `[N]` glues to its parent exactly like both libraries' `Display` impls already
 /// do. Neither exposes a public way to build a `Path` over a sub-slice of segments, so this
 /// is the only way to keep a PREFIX rendering (`segments[..len-1]`) in step with their
@@ -135,7 +136,7 @@ where
 /// `escape_keys` additionally backslash-escapes a literal "." or "\\" inside a
 /// `Segment::Map`/`Segment::Enum` key's own text, so the returned string can always be told
 /// apart from one where that "." was a real separator: with escaping off this exactly
-/// reproduces the raw text `serde_yaml` embeds in its own message (needed to classify it);
+/// reproduces the raw text `yaml_serde` embeds in its own message (needed to classify it);
 /// with escaping on it produces the path reported to the operator.
 fn render_path_segments(segments: &[serde_path_to_error::Segment], escape_keys: bool) -> String {
     use serde_path_to_error::Segment;
@@ -241,18 +242,18 @@ fn effort_text<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    fn text(value: serde_yaml::Value) -> String {
+    fn text(value: yaml_serde::Value) -> String {
         match value {
-            serde_yaml::Value::String(written) => written,
-            serde_yaml::Value::Number(number) => number.to_string(),
-            serde_yaml::Value::Bool(flag) => flag.to_string(),
-            serde_yaml::Value::Tagged(tagged) => text(tagged.value),
-            serde_yaml::Value::Null
-            | serde_yaml::Value::Sequence(_)
-            | serde_yaml::Value::Mapping(_) => String::new(),
+            yaml_serde::Value::String(written) => written,
+            yaml_serde::Value::Number(number) => number.to_string(),
+            yaml_serde::Value::Bool(flag) => flag.to_string(),
+            yaml_serde::Value::Tagged(tagged) => text(tagged.value),
+            yaml_serde::Value::Null
+            | yaml_serde::Value::Sequence(_)
+            | yaml_serde::Value::Mapping(_) => String::new(),
         }
     }
-    serde_yaml::Value::deserialize(deserializer).map(text)
+    yaml_serde::Value::deserialize(deserializer).map(text)
 }
 
 /// Gate is a verification command plus how much it is trusted.
@@ -663,7 +664,7 @@ impl ReviewPanel {
     /// The panel's review sequence, the one authority every reader of its roster goes through:
     /// the entries of the `steps` list in their declared order when it is `Some`, else the
     /// CANONICAL SEQUENCE of the map keys ([`keyed_steps`]). Total, since a parse that skips
-    /// `Config::validate` reads it too: an entry names a step per key it set, and the map keys
+    /// `Config::check` reads it too: an entry names a step per key it set, and the map keys
     /// beside a list are not read. The `tiers` light panel is a panel of its own and names no
     /// step here.
     pub fn steps(&self) -> Vec<ReviewStep> {
@@ -998,7 +999,7 @@ pub struct Defaults {
     #[serde(default)]
     pub review: ReviewPanel,
     /// A retired key nothing reads, kept so a workflow still carrying it parses and
-    /// `Config::validate` refuses it at any value, naming the line to delete.
+    /// `Config::check` refuses it at any value, naming the line to delete.
     #[serde(default)]
     pub budget: Option<u32>,
     /// The remediation depth: how many attempts a failed unit gets before it
@@ -1087,7 +1088,7 @@ pub struct Defaults {
     #[serde(default)]
     pub test_author: String,
     /// A retired key nothing reads, kept so a workflow still carrying it parses and
-    /// `Config::validate` refuses it at any value, naming the line to delete.
+    /// `Config::check` refuses it at any value, naming the line to delete.
     #[serde(default)]
     pub max_unit_added_lines: Option<u32>,
 }
@@ -1653,7 +1654,7 @@ impl Workflow {
     /// Build the runtime failure taxonomy this workflow classifies failures through
     /// (spec 10, unit 2). When `defaults.failure_rules` is authored, it is the ordered,
     /// first-match-wins rule set (each rule's `output_regex` compiled and `class`
-    /// validated here - the SINGLE conversion the conductor and [`Config::validate`] both
+    /// validated here - the SINGLE conversion the conductor and [`Config::check`] both
     /// call, so a bad rule fails at load). When it is empty (the common case), the
     /// shipped [`failure::Taxonomy::default`] is used, preserving spec-07 semantics.
     pub fn failure_taxonomy(&self) -> Result<failure::Taxonomy, Error> {
@@ -2232,6 +2233,141 @@ pub fn step_adjudicator(steps: &[ReviewStep]) -> Option<&str> {
     steps.iter().find_map(ReviewStep::adjudicator)
 }
 
+/// Config is a fully loaded, validated harness configuration.
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    pub agents: BTreeMap<String, AgentDef>,
+    pub workflow: Workflow,
+    /// The operator instruction layer (`.rigger/instructions/*.md`, filename order), composed
+    /// into every spawned agent's system prompt ([`crate::instructions::compose`]): a file
+    /// named as a built-in entry replaces that entry in place, its body not blank, or switches
+    /// it off, its body blank, and every other file follows the built-in layer.
+    pub instructions: Vec<crate::instructions::Instruction>,
+    /// The project directory this configuration was loaded from: the directory a run's definition hash
+    /// reads ([`RunDefinition`](crate::agent::RunDefinition)). Empty for a configuration built in memory,
+    /// which has no on-disk definition to hash.
+    pub dir: String,
+}
+
+/// The gating (verdict-bearing) agent ids across the WHOLE config: every review panel's
+/// adjudicator (the `defaults.review` panel and every per-stage `review` override, each
+/// including its light tier via [`ReviewPanel::gating_agent_ids`]) plus every stage's
+/// own standalone `adjudicator` (the plan-critique / decomposition-review gate). Deduped
+/// and ordered by a `BTreeSet` so the lint below reports a deterministic first offender.
+fn gating_agent_ids(cfg: &Config) -> BTreeSet<String> {
+    let critique_gate = plan_critique_gate_name(cfg);
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    ids.extend(cfg.workflow.defaults.review.gating_agent_ids());
+    for (name, st) in &cfg.workflow.stages {
+        // Skip the plan-critique gate stage's standalone adjudicator: the conductor builds ITS
+        // prompt via `build_dag_critique_prompt`, which ALWAYS appends the result-channel verdict
+        // line, so its persona need not carry one (adj-u18-1r3 FP#2). If that same agent id ALSO
+        // serves a per-unit review adjudicator (via `defaults.review` above, or another stage's
+        // `review`/`adjudicator` below), it is still collected through those paths and stays
+        // linted - the per-unit `build_prompt` path injects no verdict line.
+        if !st.adjudicator.is_empty() && critique_gate.as_deref() != Some(name.as_str()) {
+            ids.insert(st.adjudicator.clone());
+        }
+        ids.extend(st.review.gating_agent_ids());
+    }
+    ids
+}
+
+/// The name of the plan-critique / DAG-critique gate stage, if the workflow wires one - the
+/// review-only stage (no `agent`) that carries a standalone `adjudicator` and `needs` the producer
+/// (the planner). This mirrors `wave::critique_gate_name`'s ROLE-based recognition over the
+/// same `Stage` fields. The conductor drives THAT gate's adjudicator with a prompt from
+/// `build_dag_critique_prompt`, which appends the result-channel verdict line unconditionally, so
+/// the gate's own persona need not carry it (adj-u18-1r3 FP#2). `config` is the lower layer and
+/// cannot depend upward on `conductor`, so this small structural predicate is read here directly
+/// from the config; it is a CLASSIFIER over the same fields, not a second copy of the gate's
+/// behavior. Returns `None` for a non-decomposing workflow (no producer) or one with no such gate,
+/// so an ordinary standalone stage adjudicator is never mistaken for the injected gate.
+fn plan_critique_gate_name(cfg: &Config) -> Option<String> {
+    let producer = cfg
+        .workflow
+        .stages
+        .iter()
+        .find(|(_, st)| !st.produces.is_empty())
+        .map(|(name, _)| name.clone())?;
+    cfg.workflow
+        .stages
+        .iter()
+        .find(|(_, st)| {
+            st.agent.is_empty() && !st.adjudicator.is_empty() && st.needs.contains(&producer)
+        })
+        .map(|(name, _)| name.clone())
+}
+
+/// Static lint (spec 18, unit 1): every GATING agent's persona prompt must instruct it to
+/// put its verdict on the RESULT channel - the integration gate reads a gating spawn's
+/// result output for a `{"verdict":...}` line and NEVER reads emitted events, so a persona
+/// whose only verdict path is `rigger_emit` is a guaranteed stall (the gate finds no
+/// verdict, folds it as a non-approval, and the unit remediates until it escalates). The
+/// check is deterministic (a certain hang), so it is a HARD error naming the exact fix.
+///
+/// Called from `rigger validate` (and, once wired by unit 2, at run start) - NOT from
+/// [`load`], so the run-start refusal stays a separate, deliberate wiring over this one
+/// authority rather than a second copy of the check.
+pub fn lint_gating_verdict_lines(cfg: &Config) -> Result<(), Error> {
+    for id in gating_agent_ids(cfg) {
+        // A missing id is already a referential error (`Config::check`); skip here so
+        // this lint reports only the verdict-line defect, never a duplicate "unknown agent".
+        let Some(agent) = cfg.agents.get(&id) else {
+            continue;
+        };
+        if !puts_verdict_on_result_channel(&agent.prompt) {
+            return Err(err(format!(
+                "agent {id:?} is a gating role but its prompt never instructs it to end its \
+                 output with a verdict line (e.g. {{\"verdict\":\"approve\"}}). The integration \
+                 gate reads the result channel, not emitted events; a verdict emitted only via \
+                 rigger_emit will never gate. Add the verdict line to the agent's output."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Advisory (spec 19c, unit 3): warn when some GATING role's `max_wall_clock` resolves to `0`,
+/// unbounded - its own value is `0`, or it sets none and `defaults.max_wall_clock` is `0` - so a
+/// gating agent that hangs is never swept (the liveness watchdog only times out a spawn with a
+/// non-zero bound - see [`resolve_wall_clocks`], which no-ops on a `0` default). Returns the
+/// warning line naming those gating roles and the fix, or `None` when every gating role
+/// resolves to a non-zero bound.
+///
+/// Reuses the single [`gating_agent_ids`] authority - the SAME gating-role set the
+/// verdict-line lint ([`lint_gating_verdict_lines`]) inspects - so "which roles gate" is
+/// defined once, never a second parallel definition. Non-fatal by construction: the caller
+/// (`rigger validate`) prints it to stderr without changing the exit status, like the other
+/// advisories.
+pub fn unbounded_wall_clock_advisory(cfg: &Config) -> Option<String> {
+    // The gating roles whose bound resolves to `0`: their own value, or the default they
+    // inherit (already folded onto them at load when it is non-zero). `gating_agent_ids`
+    // returns a sorted `BTreeSet`, so the collected roster is deterministic. A gating id absent
+    // from `agents` is a referential error (`Config::check`), reported there, not here.
+    let unbounded: Vec<String> = gating_agent_ids(cfg)
+        .into_iter()
+        .filter(|id| {
+            cfg.agents.get(id).is_some_and(|a| {
+                a.max_wall_clock
+                    .unwrap_or(cfg.workflow.defaults.max_wall_clock)
+                    == 0
+            })
+        })
+        .map(|id| format!("{id:?}"))
+        .collect();
+    if unbounded.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "warning: gating role(s) {} resolve max_wall_clock to 0 (unbounded), so a hung gating \
+         agent is never swept and the run stalls silently. Set a non-zero max_wall_clock \
+         (seconds) on those roles, or leave theirs unset under a non-zero \
+         defaults.max_wall_clock.",
+        unbounded.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2270,7 +2406,7 @@ mod tests {
             let text = format!(
                 "defaults: {{speculation_width: {width}}}\nstages:\n  {implement}\n  s: {stage}\n"
             );
-            let workflow: Workflow = serde_yaml::from_str(&text).unwrap();
+            let workflow: Workflow = yaml_serde::from_str(&text).unwrap();
             let raced = workflow.effective_speculation_width(&workflow.stages["s"]);
             assert_eq!(raced, want, "{text}");
         }
@@ -2519,7 +2655,7 @@ mod tests {
                 "{ steps: [{ adjudicator: z }], tiers: { light: { steps: [{ adversary: x }] } } }",
                 vec![z()],
             ),
-            // `Config::validate` refuses these, but a parse that skips it reads them too, so
+            // `Config::check` refuses these, but a parse that skips it reads them too, so
             // `steps` answers: an entry names the steps of the keys it set, and the map keys
             // beside a list are not read.
             ("{ steps: [{}] }", vec![]),
@@ -2757,6 +2893,41 @@ mod tests {
                 "gating_agent_ids of {panel:?}"
             );
             assert_eq!(panel.agent_ids(), all, "agent_ids of {panel:?}");
+        }
+    }
+
+    /// The gating ids a config collects read each panel through its accessors, in either form:
+    /// a map form naming one agent as lens and adjudicator, a list form naming one agent in two
+    /// steps and a tiers panel, a list naming its adjudicator after the rest.
+    #[test]
+    fn gating_agent_ids_read_a_panel_of_either_form_and_its_light_panel() {
+        for (panel, gating) in [
+            ("{ lenses: [a, b], adjudicator: a }", vec!["a"]),
+            (
+                "{ steps: [{ lenses: [a, b] }, { adversary: a }, { adjudicator: b }] }",
+                vec!["b"],
+            ),
+            (
+                "{ adjudicator: z, tiers: { threshold: 1, light: { adjudicator: y } } }",
+                vec!["y", "z"],
+            ),
+            (
+                "{ steps: [{ adjudicator: z }], tiers: { light: { steps: [{ adjudicator: z }] } } }",
+                vec!["z"],
+            ),
+            ("{ steps: [{ lenses: [a] }, { adversary: x }] }", vec![]),
+        ] {
+            let body = format!("stages:\n  s:\n    agent: worker\n    review: {panel}\n");
+            let cfg = Config {
+                workflow: parse_yaml_naming_unknown_keys(&body)
+                    .unwrap_or_else(|e| panic!("parse {body}: {e}")),
+                ..Default::default()
+            };
+            assert_eq!(
+                gating_agent_ids(&cfg),
+                gating.into_iter().map(str::to_string).collect(),
+                "{panel}"
+            );
         }
     }
 }

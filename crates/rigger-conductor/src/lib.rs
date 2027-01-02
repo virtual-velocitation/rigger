@@ -2,7 +2,7 @@
 //! that walks the stage DAG, runs each stage's agent through the `AgentDriver` interface and its gates
 //! through the gate runner, advances units under the safety rails and emits the event stream the
 //! ledger and the context graph project from. It still names several adapters directly (each
-//! edge recorded in tests/boundary_audit.rs EDGE_ALLOWLIST); the root `rigger` crate re-exports
+//! edge marked in deny.toml as owed for removal); the root `rigger` crate re-exports
 //! it under its historical `rigger::conductor` path.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -23,6 +23,9 @@ pub mod conductor;
 pub mod held;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hold_controller;
+/// A map over a slice on several threads, its results in the slice's order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod parallel;
 /// The conductor's and the canary's prompt texts (spec 121): the protocols, the retry and
 /// review-round blocks, the grounding sections and the plan-critique and canary prompts, each one
 /// const whose doc comment opens with its class.
@@ -38,32 +41,21 @@ pub mod verdict_mac;
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_agent_host::driver;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::liveness;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_config::config;
-#[cfg(any(feature = "store", not(feature = "core")))]
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
-    blocker, canary, failure, instructions, ledger, metrics, playbooks, retention, run, safety,
+    blocker, canary, config, failure, ingest, instructions, ledger, metrics, playbooks, retention,
+    run, safety,
 };
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_gates::gate;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_grounder::{grounder, ingest};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{budget, parallel};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_os::spawn_files;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::spawn_store;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_worktree::worktree;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod contextgraph {
     pub use rigger_domain::contextgraph::*;
@@ -83,11 +75,33 @@ mod eventstore {
     pub use rigger_persistence::eventstore::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod gate {
+    pub use rigger_domain::gate::*;
+    /// The runner the tests run a gate's own command through.
+    #[cfg(test)]
+    pub use rigger_gates::gate::*;
+}
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod grounder {
+    pub use rigger_domain::grounder::*;
+    /// The grounders the tests ground a run through.
+    #[cfg(test)]
+    pub use rigger_grounder::grounder::*;
+}
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {
     /// The minimal request the tests build, defined once with the shared fixtures.
     #[cfg(test)]
     pub(crate) use crate::test_support::test_request;
     pub use rigger_domain::spawn::*;
+}
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod worktree {
+    pub use rigger_domain::worktree::*;
+    /// The trees git keeps, which the tests run over.
+    #[cfg(test)]
+    pub use rigger_worktree::worktree::*;
 }
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
@@ -124,6 +138,9 @@ mod event_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/fold.rs"]
 mod fold_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/spawn_call.rs"]
+mod spawn_call_fixtures;
 // The scratch fixture the fold fixtures name through `super::`, compiled here from the same
 // file as the root crate's tests.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -186,6 +203,7 @@ mod spawn_fixtures;
 use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
     git_fixtures::git_out,
+    spawn_call_fixtures::hold_naming,
     spawn_fixtures::test_spawn_host,
 };
 // The needle the plan-critique fixtures name through `super::`.
@@ -210,5 +228,6 @@ mod test_support {
     pub use crate::ledger_fixtures::*;
     pub use crate::plan_critique_fixtures::*;
     pub use crate::questions_fixtures::*;
+    pub use crate::spawn_call_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }
