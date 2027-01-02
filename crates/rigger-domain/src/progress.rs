@@ -843,8 +843,8 @@ mod tests {
         assert_eq!(stream_of(""), "progress");
     }
     use crate::eventstore::Event;
-    use crate::run::META_RUN_ID;
-    use crate::spawn::SpawnEvent;
+    use crate::run::{RunHeld, RunReleased, META_RUN_ID};
+    use crate::spawn::{SpawnEvent, SpawnResult};
     use std::collections::HashMap;
     use std::time::SystemTime;
 
@@ -972,6 +972,195 @@ mod tests {
             "reading the mcp servers: arm",
             Some(20),
         );
+    }
+
+    /// `event` as a store records it `millis` milliseconds after the epoch.
+    fn recorded_at_ms(mut event: Event, millis: u64) -> Event {
+        event.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        event
+    }
+
+    /// WHICH REQUESTS ARE OPEN (spec 324): each with no result, and each launched again, whose latest
+    /// result is a liveness fault and whose latest launch is open and was recorded in a later second
+    /// than that fault; by spawn id, whichever of the two each is.
+    #[test]
+    fn the_open_requests_are_those_with_no_result_and_those_launched_again() {
+        const AGENT: &str = "u/implementer#0";
+        const WAITING: &str = "u/lens:sdet#0";
+        let requested = |id: &str| {
+            let request = SpawnRequest {
+                id: id.into(),
+                unit: "u".into(),
+                stage: "build".into(),
+                ..SpawnRequest::default()
+            };
+            recorded_at_ms(request.to_event().unwrap(), 10_000)
+        };
+        let answered = |result: SpawnResult, ms| recorded_at_ms(result.to_event().unwrap(), ms);
+        let fault = || {
+            answered(
+                SpawnResult::liveness_fault(AGENT, "silent", "infra"),
+                60_400,
+            )
+        };
+        let held = recorded_at_ms(RunHeld::default().to_event().unwrap(), 50_000);
+        let released = recorded_at_ms(RunReleased::default().to_event().unwrap(), 90_000);
+        let launched = |launch, ms| recorded_at_ms(opened(AGENT, launch), ms);
+        let closed = |launch, ms| {
+            let close = SpawnLaunched::closed(AGENT, launch, "s", ENDED_STOPPED, "");
+            recorded_at_ms(close.to_stamped_event("run-1").unwrap(), ms)
+        };
+        let stopped = || vec![launched(0, 11_000), closed(0, 60_600)];
+        let then = |mut records: Vec<Event>, more: Vec<Event>| {
+            records.extend(more);
+            records
+        };
+        let silent = || vec![requested(AGENT), fault()];
+        let released_run = vec![requested(AGENT), held, fault(), released];
+        // (case, the run's records, its launch records, the requests that are open)
+        type Row = (
+            &'static str,
+            Vec<Event>,
+            Vec<Event>,
+            &'static [&'static str],
+        );
+        let rows: Vec<Row> = vec![
+            ("no record", vec![], vec![], &[]),
+            (
+                "a request with no result and no launch record",
+                vec![requested(AGENT)],
+                vec![],
+                &[AGENT],
+            ),
+            (
+                "a run held and released, its silent agent launched again",
+                released_run.clone(),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[AGENT],
+            ),
+            (
+                "that run before the new launch",
+                released_run,
+                stopped(),
+                &[],
+            ),
+            (
+                "a fault whose own launch was never closed",
+                silent(),
+                vec![launched(0, 11_000)],
+                &[],
+            ),
+            (
+                "a launch recorded after the fault, in its second",
+                silent(),
+                then(stopped(), vec![launched(1, 60_999)]),
+                &[],
+            ),
+            (
+                "a launch recorded as the next second starts",
+                silent(),
+                then(stopped(), vec![launched(1, 61_000)]),
+                &[AGENT],
+            ),
+            (
+                "a new launch that closed",
+                silent(),
+                then(stopped(), vec![launched(1, 100_000), closed(1, 110_000)]),
+                &[],
+            ),
+            (
+                "a closed launch after one left open",
+                silent(),
+                vec![
+                    launched(0, 70_000),
+                    launched(1, 100_000),
+                    closed(1, 110_000),
+                ],
+                &[],
+            ),
+            (
+                "a fault and then a good result",
+                then(
+                    silent(),
+                    vec![answered(SpawnResult::ok(AGENT, "done"), 120_000)],
+                ),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[],
+            ),
+            (
+                "an error that is no liveness fault",
+                vec![
+                    requested(AGENT),
+                    answered(SpawnResult::failed(AGENT, "boom"), 60_400),
+                ],
+                vec![launched(0, 11_000), launched(1, 100_000)],
+                &[],
+            ),
+            (
+                "a fault, and a new launch of another agent",
+                silent(),
+                then(
+                    stopped(),
+                    vec![recorded_at_ms(opened("u/adversary#0", 1), 100_000)],
+                ),
+                &[],
+            ),
+            (
+                "an agent launched again beside one with no result",
+                then(vec![requested(WAITING)], silent()),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[AGENT, WAITING],
+            ),
+        ];
+        for (case, run_events, launches, open) in rows {
+            let item = |id: &&str| WaveItem {
+                id: id.to_string(),
+                unit: "u".into(),
+                stage: "build".into(),
+            };
+            let want: Vec<WaveItem> = open.iter().map(item).collect();
+            assert_eq!(
+                open_requests(&run_events, &launches).unwrap(),
+                want,
+                "{case}"
+            );
+        }
+    }
+
+    /// An agent launched again after a silence stop is in the view with its last report, from before
+    /// the stop, and the sign of life its marker gives, and is out of it once that launch closes.
+    #[test]
+    fn consolidate_answers_an_agent_launched_again_with_its_last_report_and_sign_of_life() {
+        let request = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
+        let id = request.id.as_str();
+        let fault = SpawnResult::liveness_fault(id, "silent", "infra");
+        let run_events = [
+            recorded_at_ms(request.to_event().unwrap(), 10_000),
+            recorded_at_ms(fault.to_event().unwrap(), 60_000),
+        ];
+        let mut progress_events = vec![
+            recorded_at_ms(opened(id, 0), 11_000),
+            recorded_at_ms(said(id, "ran the tests"), 30_000),
+            recorded_at_ms(opened(id, 1), 100_000),
+        ];
+        let ages = HashMap::from([(id.to_string(), 7)]);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(130);
+        let view = |progress_events: &[Event]| {
+            let view = consolidate(&run_events, progress_events, &ages, now).unwrap();
+            serde_json::to_value(view).unwrap()
+        };
+        assert_eq!(
+            view(&progress_events),
+            serde_json::json!([{
+                "id": id, "unit": "u", "stage": "u", "latest_activity": "ran the tests",
+                "activity_age_s": 100, "liveness_age_s": 7,
+            }])
+        );
+
+        let close = SpawnLaunched::closed(id, 1, "s", ENDED_COMPLETED, "");
+        let close = close.to_stamped_event("run-1").unwrap();
+        progress_events.push(recorded_at_ms(close, 120_000));
+        assert_eq!(view(&progress_events), serde_json::json!([]));
     }
 
     #[test]

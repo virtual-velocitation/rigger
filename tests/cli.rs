@@ -30507,6 +30507,117 @@ fn status_json_appends_no_dashboard_entry_when_none_was_ever_recorded() {
     );
 }
 
+/// AN AGENT LAUNCHED AGAIN AFTER A SILENCE STOP IS AT WORK (spec 324): given a run held, its agent
+/// stopped for silence, and released two hours ago, when a later driver launches the agent again under
+/// its id, then `rigger status` lists it with its last report and its marker's age, `rigger dash` gives
+/// it the same age, and `rigger watch` hears its heartbeat in the quiet store; and once that launch
+/// closes, each reads the run as it did before the launch, with no agent at work.
+#[test]
+fn an_agent_launched_again_after_a_silence_stop_is_at_work_until_that_launch_closes() {
+    use common::cli::{
+        backdate_store_file_by, backdate_the_log_by, liveness_fault_body, one_unanswered_spawn,
+        plant_marker, record_launch, seed_owned, served_state, temp_rigger_project, SPAWN,
+    };
+    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
+    use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
+    const RUN: &str = "r1";
+    const SILENT_FOR: u64 = 300;
+    let project = temp_rigger_project();
+    let root = project.path();
+    let opens = |launch| SpawnLaunched {
+        spawn: SPAWN.to_string(),
+        launch,
+        session_id: format!("s{launch}"),
+        ..Default::default()
+    };
+    let closes = |launch, ended| {
+        let close = SpawnLaunched::closed(SPAWN, launch, format!("s{launch}"), ended, "");
+        record_launch(root, RUN, &close);
+    };
+    seed_owned(root, &one_unanswered_spawn(RUN, Some(600)));
+    record_launch(root, RUN, &opens(0));
+    run_rigger_ok(root, &["progress", SPAWN, "ran the tests"]);
+    let held = serde_json::to_string(&RunHeld::default()).unwrap();
+    let released = serde_json::to_string(&RunReleased::default()).unwrap();
+    seed_owned(
+        root,
+        &[
+            (TYPE_RUN_HELD, held),
+            (rigger::spawn::TYPE_SPAWN_RESULT, liveness_fault_body(SPAWN)),
+            (TYPE_RUN_RELEASED, released),
+        ],
+    );
+    closes(0, ENDED_STOPPED);
+    let two_hours = Duration::from_secs(2 * 3600);
+    backdate_the_log_by(root, two_hours);
+    backdate_store_file_by(root, "progress.db", two_hours);
+    let scratch = common::default_scratch_root(root);
+    let marker = rigger::liveness::marker_path(scratch.to_str().unwrap(), RUN, SPAWN).unwrap();
+    plant_marker(&marker, SILENT_FOR);
+
+    // Each number in `text`, with every other character between them.
+    let split_ages = |text: &str| {
+        let words = text.split_inclusive(' ').map(|word| {
+            let digits = word.trim_start_matches('(');
+            let digits = digits.split('s').next().unwrap();
+            match digits.parse::<u64>() {
+                Ok(age) => (word.replacen(digits, "N", 1), Some(age)),
+                Err(_) => (word.to_string(), None),
+            }
+        });
+        let (words, ages): (Vec<String>, Vec<Option<u64>>) = words.unzip();
+        (words.concat(), ages.into_iter().flatten().collect())
+    };
+    // What `rigger status` prints of each agent at work, its ages apart; the ages the dash gives; and
+    // how many lines of `rigger watch` say that no heartbeat is heard.
+    let reads = || {
+        let status = run_rigger_ok(root, &["status"]);
+        let lines: Vec<&str> = status.lines().collect();
+        let agents: Vec<(String, (String, Vec<u64>))> = (lines.windows(2))
+            .filter(|pair| pair[1].starts_with("      doing: "))
+            .map(|pair| (pair[0].to_string(), split_ages(pair[1])))
+            .collect();
+        let state = served_state(root);
+        let activity = state["activity"].as_array().unwrap().iter();
+        let dash: Vec<Option<u64>> = activity
+            .map(|agent| agent["liveness_age_s"].as_u64())
+            .collect();
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let unheard = watched.lines();
+        let unheard = unheard.filter(|line| line.starts_with("heartbeat staleness"));
+        (agents, dash, unheard.count())
+    };
+    let nobody = (vec![], vec![], 1);
+    assert_eq!(reads(), nobody, "before the agent is launched again");
+
+    record_launch(root, RUN, &opens(1));
+    let (agents, dash, unheard) = reads();
+    let [(agent, (doing, ages))] = &agents[..] else {
+        panic!("status lists the one agent: {agents:?}");
+    };
+    assert_eq!(agent, &format!("  {SPAWN} [implement]"));
+    assert_eq!(
+        doing,
+        "      doing: ran the tests (Ns ago) | heartbeat Ns ago outside holds | last store event: \
+         UnitStarted (Ns ago)"
+    );
+    // Only this test's own wall-clock time sits above each age.
+    let near = |age: u64, want: u64| (want..want + 120).contains(&age);
+    assert!(
+        matches!(ages[..], [report, heartbeat, event]
+            if near(report, 7200) && near(heartbeat, SILENT_FOR) && near(event, 7200)),
+        "{ages:?}"
+    );
+    assert!(
+        matches!(dash[..], [Some(age)] if near(age, SILENT_FOR)),
+        "{dash:?}"
+    );
+    assert_eq!(unheard, 0, "the agent's heartbeat is heard");
+
+    closes(1, ENDED_COMPLETED);
+    assert_eq!(reads(), nobody, "once that launch closed");
+}
+
 /// Spec 69, criterion 4's third clause, the case every `--json` test above left untried: a
 /// POPULATED in-flight-agent array with the dashboard entry appended alongside it - the shape a
 /// consumer that looks an agent up by id reads. Every prior `--json` test in this file seeds NO
