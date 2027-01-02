@@ -118,7 +118,7 @@ pub fn load_corpus(dir: &Path) -> Result<Vec<CanaryItem>, Error> {
 fn parse_item(s: &str) -> Result<CanaryItem, Error> {
     let (front, body) = split_frontmatter(s).map_err(|e| Error(format!("frontmatter: {}", e.0)))?;
     let mut item: CanaryItem =
-        serde_yaml::from_str(front).map_err(|e| Error(format!("frontmatter: {e}")))?;
+        yaml_serde::from_str(front).map_err(|e| Error(format!("frontmatter: {e}")))?;
     if item.id.trim().is_empty() {
         return Err(Error("canary item is missing an id".into()));
     }
@@ -1814,7 +1814,7 @@ mod tests {
 
     /// The panel the flow mapping `yaml` declares, through the workflow file's own deserialize.
     fn declared_panel(yaml: &str) -> ReviewPanel {
-        serde_yaml::from_str(yaml).unwrap_or_else(|e| panic!("parse {yaml}: {e}"))
+        yaml_serde::from_str(yaml).unwrap_or_else(|e| panic!("parse {yaml}: {e}"))
     }
 
     /// `a`, `b`, `x`, `y` and `z` each on their own model and one ladder rung, and what

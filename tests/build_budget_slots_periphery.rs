@@ -16,7 +16,7 @@
 //! committed `build.max_concurrent` reaches `RunCtx::build_budget()` and constrains
 //! REAL concurrent gate builds inside a real `conductor::run` wave, nor that
 //! `build.max_concurrent` round-trips through the real on-disk `config::load` path
-//! (only a bare `serde_yaml::from_str` literal is unit-tested in `config.rs`).
+//! (only a bare `yaml_serde::from_str` literal is unit-tested in `config.rs`).
 //!
 //! This file closes those gaps, over the crate's PUBLIC surface only, using REAL
 //! production types and REAL subprocesses:
@@ -205,7 +205,7 @@ fn an_exhausted_budget_gates_a_real_build_but_never_a_real_agent_spawn() {
 
 #[test]
 fn build_config_max_concurrent_round_trips_through_the_real_on_disk_loader() {
-    // config.rs's own unit test parses `BuildConfig` via a bare `serde_yaml::
+    // config.rs's own unit test parses `BuildConfig` via a bare `yaml_serde::
     // from_str` literal - it never goes through the real `.rigger/workflow.yml`-
     // on-disk loading path (`config::load`), which also reads the agents
     // directory and calls `Config::validate`.

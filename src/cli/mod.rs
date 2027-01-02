@@ -6408,7 +6408,7 @@ fn read_docs_overlay(root: &Path) -> Result<DocsOverlay, Box<dyn std::error::Err
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DocsOverlay::default()),
         Err(e) => return Err(setup_read_error(&path, e)),
     };
-    serde_yaml::from_str(&raw)
+    yaml_serde::from_str(&raw)
         .map_err(|e| format!("{} is not a valid docs overlay: {e}", path.display()).into())
 }
 
@@ -13753,7 +13753,7 @@ mod tests {
     /// width follows the build slot count.
     #[test]
     fn defaults_max_parallel_units_is_unset_when_the_key_is_absent() {
-        let wf: config::Workflow = serde_yaml::from_str("stages: {}\ngates: {}\n")
+        let wf: config::Workflow = yaml_serde::from_str("stages: {}\ngates: {}\n")
             .expect("a workflow with no defaults: block must still parse");
         assert_eq!(
             wf.defaults.max_parallel_units, 0,

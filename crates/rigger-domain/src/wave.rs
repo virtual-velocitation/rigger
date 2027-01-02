@@ -611,7 +611,7 @@ mod tests {
 
     /// A workflow parsed from its YAML, as `workflow.yml` carries it.
     fn workflow(yaml: &str) -> Workflow {
-        serde_yaml::from_str(yaml).expect("a well-formed workflow")
+        yaml_serde::from_str(yaml).expect("a well-formed workflow")
     }
 
     const PLAN: &str = "  plan:\n    agent: planner\n    produces: dag\n";
@@ -678,7 +678,7 @@ mod tests {
             name: name.to_string(),
             stage: Stage {
                 name: name.to_string(),
-                ..serde_yaml::from_str(fields).expect("a well-formed stage")
+                ..yaml_serde::from_str(fields).expect("a well-formed stage")
             },
             test_author: test_author.to_string(),
         };

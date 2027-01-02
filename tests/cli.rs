@@ -35344,7 +35344,7 @@ fn seed_done_run_with_persisted_base(root: &Path, base: &str) {
 /// PUBLIC config-load boundary. The run's opt-out reads `Workflow::dash_enabled()` off the
 /// workflow the binary loads through the public `rigger::config::load`; this drives that REAL load
 /// path - parse AND validate a FULL, valid `workflow.yml` on disk (agents + stages + defaults), the
-/// exact fixture `rigger run` loads - rather than a bare `serde_yaml::from_str` of a one-key
+/// exact fixture `rigger run` loads - rather than a bare `yaml_serde::from_str` of a one-key
 /// document. It therefore guards the whole outside-in surface an in-crate unit test cannot reach.
 /// First, the new `dash` key is PUBLIC and honored end-to-end through `config::load`. Second,
 /// BACK-COMPAT: a pre-existing `workflow.yml` that says nothing about the dash still loads and keeps

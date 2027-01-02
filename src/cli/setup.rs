@@ -2326,9 +2326,9 @@ struct SetSpec {
 /// that no command can read is refused before the first write.
 fn parse_template_set(set: &TemplateSet) -> Result<SetSpec, String> {
     let refuse = |why: String| set_refusal(&set.key, why);
-    let mut spec: SetSpec = serde_yaml::from_str(&set.set).map_err(|e| refuse(e.to_string()))?;
+    let mut spec: SetSpec = yaml_serde::from_str(&set.set).map_err(|e| refuse(e.to_string()))?;
     let declared: Option<std::collections::BTreeMap<String, config::Gate>> =
-        serde_yaml::from_str(&spec.gates).map_err(|e| refuse(format!("gates: {e}")))?;
+        yaml_serde::from_str(&spec.gates).map_err(|e| refuse(format!("gates: {e}")))?;
     let declared = declared.unwrap_or_default();
     for (stage, ids) in [("implement", &spec.implement), ("checkin", &spec.checkin)] {
         if let Some(id) = ids.iter().find(|id| !declared.contains_key(*id)) {
@@ -4469,14 +4469,14 @@ mod tests {
         // Every agent id a scaffolded workflow references.
         let referenced_by = |workflow: &str| -> BTreeSet<String> {
             let wf: config::Workflow =
-                serde_yaml::from_str(workflow).expect("the scaffolded workflow must parse");
+                yaml_serde::from_str(workflow).expect("the scaffolded workflow must parse");
             wf.agent_ids().collect()
         };
         let referenced = referenced_by(&scaffold_workflow(None));
         for (label, _, workflow) in every_rendering() {
             // A set's rendering names its own implementer, on both unit stages, in place of the
             // language-neutral `implementer`; every other id is the no-set rendering's.
-            let wf: config::Workflow = serde_yaml::from_str(&workflow).unwrap();
+            let wf: config::Workflow = yaml_serde::from_str(&workflow).unwrap();
             let implementer = &wf.stages["implement"].agent;
             assert_eq!(&wf.stages["checkin"].agent, implementer, "{label}");
             let mut want = referenced.clone();
@@ -4688,7 +4688,7 @@ mod tests {
     /// canonical-parser` / `adv-checkin-uphold-sharpen-arch-agent-ids-silent-swallow`): a
     /// workflow.yml carrying an unrecognized key must fail `get_referenced_agent_ids` with
     /// a real `Err` naming the dotted path, not the empty-repo `Ok(HashSet::new())` a raw
-    /// `serde_yaml::from_str` bypassing `deny_unknown_fields`'s canonical parser used to
+    /// `yaml_serde::from_str` bypassing `deny_unknown_fields`'s canonical parser used to
     /// produce. A PRESENT-but-malformed workflow is never the same signal as an ABSENT one
     /// (the empty-repo case the prior test above still covers): only the latter may resolve
     /// to an empty set.

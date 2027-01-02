@@ -4,9 +4,9 @@
 use std::path::Path;
 
 /// The repository's `scaffold/rust/set.yml`, the Rust set `--template <repository root>` loads.
-pub fn rust_set() -> serde_yaml::Value {
+pub fn rust_set() -> yaml_serde::Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scaffold/rust/set.yml");
-    serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// The persona the repository's Rust set carries under `implementer:`.
