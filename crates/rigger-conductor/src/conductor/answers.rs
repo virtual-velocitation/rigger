@@ -71,22 +71,25 @@ impl RunCtx<'_> {
     }
 
     /// What is on record in `accounts` of the system, and of each group and concept that one of `paths` is in or,
-    /// deleted, was, for `writer`, whose tree is at `dir`, those with an account or a correction alone
-    /// ([`PartAccounts::known`]). The graph is opened only where some record tells of a part, and where it
-    /// cannot be read what the system is for is all there is.
+    /// deleted, was, for the writer at `dir`, whose tree `line` shows, a writer of the run whose records are
+    /// `run`, those with an account or a correction alone ([`PartAccounts::known`]). Git is asked and the graph
+    /// opened only where some record tells of a part, and where the graph cannot be read what the system is for
+    /// is all there is.
     fn parts_on_record(
         &self,
         accounts: Option<&PartAccounts>,
-        writer: &Writer,
+        line: &dyn FileLine,
+        run: &[Event],
         dir: &str,
         paths: &[&str],
     ) -> String {
         let Some(accounts) = accounts else {
             return String::new();
         };
+        let writer = Writer::of(line, run);
         let head = self.head_in(dir).ok();
         let tree = head.as_ref().and_then(Tree::of);
-        let known = accounts.known(tree.as_ref(), writer, paths);
+        let known = accounts.known(tree.as_ref(), &writer, paths);
         let known = known.iter().map(|(part, told)| on_record(part, told));
         known.collect()
     }
@@ -112,8 +115,7 @@ impl RunCtx<'_> {
             .collect();
         let line = self.line_in(dir);
         let accounts = self.parts_told(&*line)?;
-        let writer = Writer::of(&*line, run);
-        let parts = self.parts_on_record(accounts.as_ref(), &writer, dir, &paths);
+        let parts = self.parts_on_record(accounts.as_ref(), &*line, run, dir, &paths);
         let of_any = |text: &str, slot: &str, known: &str| match known.is_empty() {
             true => String::new(),
             false => fill(text, &[(slot, known)]),
@@ -256,8 +258,7 @@ impl RunCtx<'_> {
         };
         let written: String = told.iter().map(of_piece).collect();
         let files: Vec<&str> = files.iter().map(String::as_str).collect();
-        let writer = Writer::of(&*line, run);
-        let parts = self.parts_on_record(on_record.as_ref(), &writer, dir, &files);
+        let parts = self.parts_on_record(on_record.as_ref(), &*line, run, dir, &files);
         let or_none = |told: String| match told.is_empty() {
             true => REVIEW_PARTS_NONE.to_string(),
             false => told,
