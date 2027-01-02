@@ -542,8 +542,10 @@ fn the_rail_lists_what_is_next_at_the_moment_the_slider_shows() {
 /// what is next, and the one that closes it takes it out, each asking the brief of the clone's current run
 /// again, once however often it is sent, and that of no other run, and moving the slider nowhere; the
 /// newest record stepped to holds the agent as the live page does, the fault stepped back to holds nobody,
-/// and a page opened while the agent works holds the same at each. Nothing the page was sent names the
-/// folder the agent was launched in or the project's.
+/// and a page opened while the agent works holds the same at each. Once records of the run came while it
+/// worked and after, the earlier of them stepped back to holds the agent, though its launch has closed. An
+/// open launch of the run before, of an agent of the same id, puts nobody there. Nothing the page was sent
+/// names the folder the agent was launched in or the project's.
 #[test]
 fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
     let agent = "u-a/implementer#0";
@@ -581,10 +583,12 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
     for store in ["events.db", "progress.db"] {
         backdate_store_file_by(root, store, Duration::from_secs(7200));
     }
+    record_launch(root, "r0", &opens(0));
 
     let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
+    let (dash, served) = dash_over(root, state.path());
     let snapshot = || json_at(&served, "/api/console/snapshot");
+    let workflow = json_at(&served, "/api/console/workflow");
     let before = snapshot();
     let [head, progress_head] = ["head", "progress_head"].map(|key| before[key].as_u64().unwrap());
     let mut stream = open_stream_with_progress_since(served.parse().unwrap(), head, progress_head);
@@ -615,7 +619,6 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
             const NOBODY = {nobody}, WORKS = {at_work}, AT_THE_FAULT = {at_the_fault};
             const HEAD = {head}, FAULT = SNAPSHOT.events.find(function(e){{ return e.type === "SpawnResult"; }}).position;
             {drive}"#,
-            workflow = json_at(&served, "/api/console/workflow"),
             nobody = rail(json!([]), &[close], None),
             at_work = rail(json!([]), &[works, close], Some(0)),
             at_the_fault = rail(json!([["held", ""]]), &[close], None),
@@ -675,6 +678,39 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
         true,
         &opened_since,
         "the rail holds an agent at work as the page opens",
+    );
+
+    let decided = |id: &str| {
+        let decision = json!({"id": id, "summary": "said"});
+        seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, decision));
+    };
+    // A dash keeps each record as it first read it, so none is up while the stores are aged.
+    drop(dash);
+    record_launch(root, "r1", &opens(2));
+    decided("while-it-works");
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(3600));
+    }
+    record_launch(root, "r1", &closes(2, ENDED_COMPLETED));
+    decided("once-it-ended");
+    let (_dash, served) = dash_over(root, state.path());
+    let stepped_back = over_a_run(
+        &json_at(&served, "/api/console/snapshot"),
+        r#"
+        const at = function(type){ return SNAPSHOT.events.filter(function(e){ return e.type === type; }).map(function(e){ return e.position; }); };
+        const [WHILE, SINCE] = at("DecisionMade"), [RELEASED] = at("RunReleased");
+        same(drawn(), NOBODY, "live, its launch closed");
+        slide(WHILE); same(drawn(), WORKS, "at a record made while it worked");
+        slide(RELEASED); same(drawn(), NOBODY, "at the release, before it was launched again");
+        slide(SINCE); same(drawn(), NOBODY, "at the newest record");
+        "#,
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &stepped_back,
+        "an earlier moment holds who was at work by then",
     );
 }
 
