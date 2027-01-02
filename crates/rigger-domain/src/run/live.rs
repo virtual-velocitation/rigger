@@ -1331,4 +1331,42 @@ mod tests {
             );
         }
     }
+
+    /// EVERY RUN ON RECORD, and where it was followed (spec 239): by the next start of its own clone, or, where it
+    /// names none, by any, one that does not decode among them; not by its own second start, nor by another
+    /// clone's. It stood at each place before that one and not there, and at none where its clone is gone today.
+    #[test]
+    fn every_run_is_on_record_with_where_it_was_followed() {
+        let events = vec![
+            old_start("old"),                                 // 1
+            start("a-1", A),                                  // 2
+            start("b-1", B),                                  // 3
+            start("a-1", A),                                  // 4, started again
+            u1("UnitStarted"),                                // 5
+            start("a-2", A),                                  // 6
+            from(ev("RunStarted", "not a start"), A, "host"), // 7
+            start("gone-1", "/work/gone"),                    // 8
+        ];
+        let events = crate::test_support::positioned(events);
+        let gone = |path: &str, host: &str| (path, host) == ("/work/gone", "host");
+        let runs = runs_on_record(&events, gone);
+        let told = runs.iter().map(|run| {
+            let (id, began) = (&*run.started.run, run.start.position);
+            let stood = (1..=8).filter(|at| run.stood_at(*at)).max();
+            (id, began, run.followed, stood)
+        });
+        let expected = [
+            ("old", 1, Some(2), Some(1)),
+            ("a-1", 2, Some(6), Some(5)),
+            ("b-1", 3, None, Some(8)),
+            ("a-2", 6, Some(7), Some(6)),
+            ("gone-1", 8, None, None),
+        ];
+        assert_eq!(told.collect::<Vec<_>>(), expected);
+        let standing = runs.iter().filter(|run| run.stood_at(Position::MAX));
+        let standing: Vec<String> = standing.map(|run| run.started.run.clone()).collect();
+        let kept = standing_starts(&events, gone).into_iter();
+        let kept: Vec<String> = kept.filter_map(started_run).collect();
+        assert_eq!(standing, kept, "those a reset keeps");
+    }
 }

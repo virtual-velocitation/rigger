@@ -6,8 +6,9 @@
 //! runs told apart, the number each attempt reads as, each change with the checks that ran on it, the decider
 //! and its ruling, what a seat decided, asked and told, each leading to the turn that made it, the orchestrators'
 //! messages to the piece, why a meeting failed, what an open room shows of what is recorded meanwhile and of an
-//! earlier moment, what moves a run up the list, what an address opens, and what is told once another record stands in
-//! the place of the one read.
+//! earlier moment, what moves a run up the list, what an address opens, what is told once another record stands in
+//! the place of the one read, and the meetings of a run its clone has begun another after, whatever a reset moved to
+//! the archive and whether that can be read.
 
 use crate::common;
 use crate::console_page::{
@@ -15,10 +16,11 @@ use crate::console_page::{
 };
 
 use common::cli::{
-    clone_at, copy_record, emit_decision, handed, init_event_log, read_run_events, run_payloads,
-    run_rigger_ok, say_with, seed_on_the_run, seed_turn, temp_project, this_host, SeatTurn,
-    ORCHESTRATOR,
+    clone_at, copy_record, emit_decision, handed, init_event_log, read_run_events, rigger_file,
+    run_payloads, run_rigger_ok, say_with, seed_on_the_run, seed_turn, temp_project, this_host,
+    SeatTurn, ORCHESTRATOR,
 };
+use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
     a_harm, answering, asking_about, claiming, ev_value, not_knowing, piece_account, stamped,
     NOTHING, OF_B, REJECT_FEATURE, REMARK,
@@ -39,6 +41,8 @@ use rigger::ledger::{
 };
 use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED;
+use rigger::retention::EPISODE_ARCHIVE;
+use rigger::review;
 use rigger::run::live::Piece;
 use rigger::run::stamp::Stamp;
 use rigger::run::TYPE_RUN_STARTED;
@@ -1822,35 +1826,57 @@ fn a_pieces_meeting_is_addressed_by_its_name_whatever_that_holds() {
 }
 
 /// ANOTHER RECORD AT THE SAME PLACE, put there while nobody asks: a dash that has told of a run's meeting answers,
-/// once an earlier copy of the record is put back, and once that goes on with other words at the very place of
-/// those it had read, what a dash started there just now does.
+/// once an earlier copy of the record is put back, and once that goes on with other words, or another seat asked,
+/// at the very place of what it had read, what a dash started there just now does.
 #[test]
 fn a_runs_record_replaced_while_nobody_asks_is_told_as_a_fresh_dash_tells_it() {
     let (dir, clone, name) = a_run_under_way();
     let (root, host) = (dir.path(), this_host());
     let ours = ["r-1", &*clone, &*host, &*name];
-    let id = turn("lens:arch", 0, 1);
+    let (id, other) = (turn("lens:arch", 0, 1), turn("lens:sdet", 0, 1));
+    let copied = || {
+        let copy = temp_project();
+        init_event_log(copy.path());
+        copy_record(root, copy.path());
+        copy
+    };
+    let begun = copied();
     record(root, ours, [asks(&id)]);
-    let earlier = temp_project();
-    init_event_log(earlier.path());
-    copy_record(root, earlier.path());
+    let asked_once = copied();
     record(root, ours, [says(&id, REMARK)]);
-    let heard = [said("lens:arch", "remark", REMARK)];
-    let anew = [said("lens:arch", "nothing", NOTHING)];
+    let heard_once = copied();
+    let heard = |says, words| vec![said("lens:arch", says, words)];
 
-    // (the case, what is recorded on the earlier copy, what the meeting then holds)
+    // (the case, the record read and what the meeting then holds, the earlier copy put back, what is recorded on
+    // it, what the meeting holds since)
     let cases = [
-        ("the copy alone", None, vec![asked("lens:arch")]),
-        ("gone on from", Some(says(&id, NOTHING)), anew.to_vec()),
+        (
+            "the copy alone",
+            (&heard_once, heard("remark", REMARK)),
+            &asked_once,
+            None,
+            vec![asked("lens:arch")],
+        ),
+        (
+            "gone on from",
+            (&heard_once, heard("remark", REMARK)),
+            &asked_once,
+            Some(says(&id, NOTHING)),
+            heard("nothing", NOTHING),
+        ),
+        (
+            "gone on from with another seat asked",
+            (&asked_once, vec![asked("lens:arch")]),
+            &begun,
+            Some(asks(&other)),
+            vec![asked("lens:sdet")],
+        ),
     ];
-    let read = temp_project();
-    init_event_log(read.path());
-    copy_record(root, read.path());
-    for (case, goes_on, holds) in cases {
+    for (case, (read, first), earlier, goes_on, holds) in cases {
         copy_record(read.path(), root);
         let state = tempfile::tempdir().unwrap();
         let (_dash, served) = dash_over(root, state.path());
-        assert_eq!(told(root, &json_at(&served, ROOM)), heard, "{case}: first");
+        assert_eq!(told(root, &json_at(&served, ROOM)), first, "{case}: first");
         copy_record(earlier.path(), root);
         record(root, ours, goes_on);
         let room = json_at(&served, ROOM);
@@ -1863,7 +1889,7 @@ fn a_runs_record_replaced_while_nobody_asks_is_told_as_a_fresh_dash_tells_it() {
 /// shown and, the same, in the list, where each line says when its meeting began, to the second.
 #[test]
 fn each_way_a_meeting_stands_reads_otherwise() {
-    let ways = ["open", "settled", "approved", "sent_back", "failed"];
+    let ways = ["open", "settled", "approved", "sent_back", "failed", "left"];
     let line = |(attempt, stands)| json!({"run": "r-1", "piece": "solo", "attempt": attempt, "stands": stands, "began": attempt, "reads_as": 1});
     let lines: Vec<Value> = (0..).zip(ways).map(line).collect();
     let run = json!({"run": "r-1", "spec": "", "started": 1, "clone": null, "last": 1, "meetings": lines});
@@ -1880,7 +1906,7 @@ fn each_way_a_meeting_stands_reads_otherwise() {
           read.add(saidBy(["roomStands"])[0]);
           same(elapse(), [3000], "asked again"); await settle();
         }}
-        same([read.size, read.has(null)], [{ways}, false], "over the meeting shown");
+        same([read.size, read.has(null), read.has("undefined")], [{ways}, false, false], "over the meeting shown");
         const lines = list("roomList")[0].kids.flatMap(function(e){{ return e.tagName === "UL" ? e.kids : []; }}).map(texts);
         same(lines.map(function(line){{ return line[1]; }}), Array.from(read), "and in the list");
         same(new Set(lines.map(function(line){{ return line[2]; }})).size, {ways}, "each with when it began");
@@ -1933,4 +1959,313 @@ fn a_piece_reviewed_by_a_panel_that_is_no_meeting_is_not_listed_and_its_run_is_n
         "##
     ));
     drive_page("#/room", "UTC", true, &drive, "what the room does not list");
+}
+
+/// A seat asked in a run that holds no more, which never answered.
+fn never_answered(seat: &str) -> Value {
+    json!({"by": seat, "kind": "never_answered"})
+}
+
+/// What `rooms` answers once a reset has moved the ended runs' agents' starts from the log of `root`.
+fn after_a_reset(root: &Path, rooms: impl Fn() -> Vec<Value>) -> Vec<Value> {
+    let asks = |root| {
+        let events = read_run_events(root);
+        let asks = events.iter().filter(|e| e.type_ == TYPE_SPAWN_REQUESTED);
+        asks.count()
+    };
+    let before = asks(root);
+    run_rigger_ok(root, &["reset", "--runs"]);
+    assert!(asks(root) < before, "premise: agents' starts are moved");
+    rooms()
+}
+
+/// A MEETING IN A RUN SINCE FOLLOWED, held by a run of the built `rigger` whose builder changed the code twice
+/// and whose decider ruled, reads the same before `rigger reset --runs`, after it, and from a dash started after
+/// it: in the list, by a dash up since before its clone began another run as by one started then, and opened,
+/// each word, change, check and ruling as it read while its run stood.
+#[test]
+fn a_meeting_in_a_run_since_followed_reads_the_same_whatever_a_reset_moved() {
+    let met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, HELD]), (BUILDER, &[ANSWER, ANSWER])],
+        verdict: APPROVES,
+        leaves: &[
+            (BUILDER, 0, "change.rs", BROKEN),
+            (BUILDER, 1, "change.rs", MENDED),
+        ],
+        ..Play::default()
+    });
+    assert!(met.landed(), "{}", met.output);
+    let root = met.project.path();
+    let (_, run) = the_run(root);
+    let (clone, name) = clone_at(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let url = asked_for(&run, 0);
+    let stood = json_at(&served, &url);
+    let line = [json!([run, ["solo", 0, "approved"]])];
+    assert_eq!(listed(&stood), line);
+    let kinds = stood["meeting"]["entries"].as_array().unwrap().iter();
+    let kinds: Vec<&str> = kinds.map(|entry| entry["kind"].as_str().unwrap()).collect();
+    for kind in ["turn", "change", "ruling", "ended"] {
+        assert!(kinds.contains(&kind), "premise: {kind} is told: {kinds:?}");
+    }
+
+    let ours = ["r-2", &*clone, &this_host(), &*name];
+    record(root, ours, [starts("r-2", ANOTHER)]);
+    let answers = || vec![json_at(&served, ROOM), json_at(&served, &url)];
+    let followed = answers();
+    for room in &followed {
+        assert_eq!(room["meeting"], stood["meeting"], "as while its run stood");
+        assert_eq!(listed(room), line);
+        assert_eq!(room["meetings"], followed[0]["meetings"]);
+    }
+    let fresh = || {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        vec![json_at(&served, ROOM), json_at(&served, &url)]
+    };
+    assert_eq!(fresh(), followed, "a dash started before the reset");
+    assert_eq!(after_a_reset(root, answers), followed, "after it");
+    assert_eq!(fresh(), followed, "a dash started after it");
+    let row = |room: &Value| {
+        let (row, line) = (&room["meetings"][0], &room["meetings"][0]["meetings"][0]);
+        json!([row["spec"], row["started"], row["clone"], line["reads_as"]])
+    };
+    assert_eq!(row(&followed[0]), row(&stood), "how it is named");
+}
+
+/// A MEETING THAT NEVER ENDED, in a run its clone began another after, reads as left, by a dash up all along as by
+/// one started since, before a reset and after it: with what was said, the seat that never answered and a change
+/// whose gates no longer run, and no message sent once its run had been followed. As of a place before that it is
+/// open. Nobody says it is in progress: it stands behind an open one, whenever that was last spoken in.
+#[test]
+fn a_meeting_that_never_ended_in_a_run_since_followed_reads_as_left() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let [arch, sdet, _] = REVIEWERS.map(|seat| turn(seat, 0, 1));
+    let says_of = |text| {
+        let who = [(ORCHESTRATOR, "docs")];
+        say_with(root, &who, &[], &["file:src/solo.rs"], text)
+    };
+    record(root, OF_B, [starts("run-b", ANOTHER), asks(&arch)]);
+    record(root, ours, begun("solo", "src/solo.rs"));
+    record(root, ours, [asks(&arch), asks(&sdet), says(&arch, REMARK)]);
+    let id = says_of("in mid meeting");
+    let changed = status(STATUS_CHECKS_START, 0).with_meta(META_WORKTREE_SHA, "c0ffee");
+    record(root, ours, [changed]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let url = asked_for("r-1", 0);
+    let stood = json_at(&served, &url);
+    let message = json!({"by": "docs", "kind": "message", "id": id, "text": "in mid meeting", "reply_to": null});
+    let told_by = |asked: Value, running| {
+        vec![
+            asked,
+            said("lens:arch", "remark", REMARK),
+            message.clone(),
+            change("c0ffee", &[], running),
+        ]
+    };
+    assert_eq!(told(root, &stood), told_by(asked("lens:sdet"), true));
+    let (of_b, line) = (json!(["run-b", ["solo", 0, "open"]]), |stands| {
+        json!(["r-1", ["solo", 0, stands]])
+    });
+    assert_eq!(listed(&stood), [line("open"), of_b.clone()]);
+
+    record(root, ["r-2", &clone, &host, &name], [starts("r-2", SPEC)]);
+    says_of("once its run was followed");
+    let events = read_run_events(root);
+    let change = events.iter().rfind(|e| e.type_ == TYPE_UNIT_STATUS);
+    let then = format!("{url}&at={}", change.unwrap().position);
+    let answers = || [&url, &then].map(|url| json_at(&served, url)).to_vec();
+    let left = answers();
+    assert_eq!(listed(&left[0]), [of_b, line("left")]);
+    assert_eq!(left[0]["meeting"]["stands"], "left");
+    let whole = told_by(never_answered("lens:sdet"), false);
+    assert_eq!(told(root, &left[0]), whole);
+    assert_eq!(left[1]["meeting"], stood["meeting"], "as it stood then");
+    let fresh = || {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        [&url, &then].map(|url| json_at(&served, url)).to_vec()
+    };
+    assert_eq!(fresh(), left, "a dash started since");
+    assert_eq!(after_a_reset(root, answers), left, "after a reset");
+    assert_eq!(fresh(), left, "and a dash started after it");
+
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {stood}); await settle();
+        const heard = drawn()[0], open = saidBy(["roomStands"])[0];
+        same(elapse(), [3000], "asked again"); await settle();
+        askedRoom[askedRoom.length - 1](true, {left}); await settle();
+        same([heard[0], drawn()[0][0]], ["lens:sdet", "lens:sdet"], "the seat asked");
+        same(drawn()[0][1] === heard[1], false, "is no longer waited for");
+        same(saidBy(["roomStands"])[0] === open, false, "nor is the meeting open");
+        "##,
+        left = left[0],
+    ));
+    let address = "#/room/piece/r-1/solo/0";
+    drive_page(address, "UTC", true, &drive, "a meeting that was left");
+}
+
+/// A MEETING WHOSE TURNS WERE ALL ASKED AND NONE RECORDED is listed while its run stands. Once its clone began
+/// another run no dash lists it, neither the one up since before nor one started later, and its address opens it
+/// from both, as left, before a reset as after it.
+#[test]
+fn a_meeting_in_which_nobody_answered_is_listed_while_its_run_stands_and_opens_by_its_address_since(
+) {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let ids = ["lens:arch", "lens:sdet"].map(|seat| turn(seat, 0, 1));
+    record(root, ours, ids.iter().map(|id| asks(id)));
+    // That its host found a session silent is no answer.
+    let silent = SpawnResult::liveness_fault(&*ids[0], "it went silent", "hang");
+    record(root, ours, [silent.to_event().unwrap()]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let url = asked_for("r-1", 0);
+    let stood = json_at(&served, &url);
+    assert_eq!(listed(&stood), [json!(["r-1", ["solo", 0, "open"]])]);
+    assert_eq!(told(root, &stood), ["lens:arch", "lens:sdet"].map(asked));
+
+    record(root, ["r-2", &clone, &host, &name], [starts("r-2", SPEC)]);
+    let none = json!({"meetings": [], "meeting": null});
+    let answers = || vec![json_at(&served, ROOM), json_at(&served, &url)];
+    let since = answers();
+    assert_eq!(since[0], none);
+    assert_eq!(listed(&since[1]), Vec::<Value>::new());
+    assert_eq!(since[1]["meeting"]["stands"], "left");
+    let seats = ["lens:arch", "lens:sdet"].map(never_answered);
+    assert_eq!(told(root, &since[1]), seats);
+    let fresh = || {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        vec![json_at(&served, ROOM), json_at(&served, &url)]
+    };
+    assert_eq!(fresh(), since, "a dash started since");
+    assert_eq!(after_a_reset(root, answers), since, "after a reset");
+    assert_eq!(fresh(), since, "and a dash started after it");
+}
+
+/// A record on which three runs of one clone followed each other, the first two with a meeting on `solo` in which
+/// one reviewer spoke and the third with none, and a spec's meeting, spoken in first.
+fn two_runs_since_followed() -> tempfile::TempDir {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let on_a_spec = SeatTurn {
+        spec: ANOTHER,
+        hash: "fedcba9876543210",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_turn(root, on_a_spec, NOTHING);
+    let id = turn("lens:arch", 0, 1);
+    for (run, words) in [("r-1", REMARK), ("r-2", HELD)] {
+        if run != "r-1" {
+            record(root, [run, &clone, &host, &name], [starts(run, SPEC)]);
+        }
+        let meets = [asks(&id), says(&id, words), status("meeting-settled", 0)];
+        record(root, [run, &clone, &host, &name], meets);
+    }
+    record(root, ["r-3", &clone, &host, &name], [starts("r-3", SPEC)]);
+    dir
+}
+
+/// WITH THE ARCHIVE DAMAGED the list is whole, a spec's meeting opens, and the meeting of a sealed run says why it
+/// cannot be read, asked for by its address and where the room opens it as the one last spoken in; the page says
+/// so under its name. With the archive gone from beside the log it says that the record holds its turns no more.
+#[test]
+fn with_the_archive_damaged_the_list_stands_and_a_sealed_runs_meeting_says_why_it_cannot_be_read() {
+    let dir = two_runs_since_followed();
+    let root = dir.path();
+    let asked_on_a_spec = format!("{ROOM}?spec={}", escaped(ANOTHER));
+    run_rigger_ok(root, &["reset", "--runs"]);
+    let archive = rigger_file(root, EPISODE_ARCHIVE);
+    assert!(archive.is_file(), "premise: the runs are sealed");
+    let (whole, on_a_spec) = (room_of(root, None), room_of(root, Some(ANOTHER)));
+    let lines = [
+        json!(["r-2", ["solo", 0, "settled"]]),
+        json!(["r-1", ["solo", 0, "settled"]]),
+        json!([ANOTHER, "settled"]),
+    ];
+    assert_eq!(listed(&whole), lines);
+    let heard = [said("lens:arch", "for_the_decider", HELD), ended()];
+    assert_eq!(
+        told(root, &whole),
+        heard,
+        "the one last spoken in is opened"
+    );
+
+    drop(move_the_archive_aside(root));
+    let gone = room_of(root, None);
+    let kind = EpisodeArchive::NotADatabase;
+    let damaged = kind.stands_beside(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let unread = json_at(&served, ROOM);
+    for (case, room) in [("gone", &gone), ("damaged", &unread)] {
+        assert_eq!(room["meetings"], whole["meetings"], "{case}: the list");
+        assert_eq!(room["meeting"], Value::Null, "{case}");
+    }
+    let of = |run: &str, why: &str| json!({"run": run, "piece": "solo", "attempt": 0, "why": why});
+    assert_eq!(unread["unread"], of("r-2", &kind.words(&damaged)));
+    assert_eq!(gone["unread"], of("r-2", review::NO_LONGER_HELD));
+    let first = json_at(&served, &asked_for("r-1", 0));
+    assert_eq!(first["unread"], of("r-1", &kind.words(&damaged)));
+    assert_eq!(json_at(&served, &asked_on_a_spec), on_a_spec);
+
+    let drive = over_the_room(&format!(
+        r##"
+        const WHY = {why};
+        askedRoom[1](true, {unread}); await settle();
+        const said = saidBy(["roomName", "roomSaid"]);
+        same([said[0], said[1].includes(WHY)], ["solo", true], "under its name, why");
+        same([saidBy(["roomOf"])[0] === null, drawn()], [false, []], "of its run, and nothing of it is drawn");
+        same(location.hash, "#/room/piece/r-2/solo/0", "its address, which is asked for next");
+        askedRoom[askedRoom.length - 1](true, {whole}); await settle();
+        same([drawn().length, saidBy(["roomSaid"])], [2, [null]], "once it can be read, it is drawn");
+        "##,
+        why = json!(kind.words(&damaged)),
+    ));
+    drive_page(
+        "#/room",
+        "UTC",
+        true,
+        &drive,
+        "a meeting that cannot be read",
+    );
+}
+
+/// A RUN IS READ ONCE AS ITS MEETING IS OPENED and by no later asking, whichever other run another window shows: a
+/// dash that opened the meetings of two sealed runs answers both whole, in turn, once the archive they were read
+/// from is gone, and as they stood at a place.
+#[test]
+fn a_run_opened_in_one_window_is_not_read_again_for_another() {
+    let dir = two_runs_since_followed();
+    let root = dir.path();
+    run_rigger_ok(root, &["reset", "--runs"]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let windows = ["r-1", "r-2"].map(|run| asked_for(run, 0));
+    let open = || windows.each_ref().map(|url| json_at(&served, url));
+    let first = open();
+    for (room, words) in first.iter().zip([
+        said("lens:arch", "remark", REMARK),
+        said("lens:arch", "for_the_decider", HELD),
+    ]) {
+        assert_eq!(told(root, room), [words, ended()]);
+    }
+    drop(move_the_archive_aside(root));
+    for n in 1..=2 {
+        assert_eq!(open(), first, "asked for again, {n}");
+    }
+    let spoken = first[0]["meeting"]["entries"][0]["at"].as_u64().unwrap();
+    let then = json_at(&served, &format!("{}&at={spoken}", windows[0]));
+    assert_eq!(then["meeting"]["stands"], "open", "its run stood then");
+    assert_eq!(told(root, &then), [said("lens:arch", "remark", REMARK)]);
 }

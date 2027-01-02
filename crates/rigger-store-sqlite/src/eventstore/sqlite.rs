@@ -2425,6 +2425,32 @@ mod tests {
         }
     }
 
+    /// AN EVENT A RESET MOVED was held, where nothing stands at its position and the log has issued it; not one in
+    /// whose place another stands, nor one past the log's end, as in a copy from before it was recorded.
+    #[test]
+    fn an_event_that_left_the_log_was_held_at_a_position_the_log_has_issued() {
+        let s = Store::open(":memory:").unwrap();
+        let another = Event::new("A", b"{}".to_vec()).id;
+        assert!(
+            !s.has_held_event(&(1, another.clone())).unwrap(),
+            "an empty log"
+        );
+        let events = ["A", "B", "C"].map(|type_| Event::new(type_, b"{}".to_vec()));
+        s.append("one", ExpectedRevision::Any, &events).unwrap();
+        let leaves = "DELETE FROM events WHERE position IN (2, 3)";
+        s.conn.lock().unwrap().execute(leaves, []).unwrap();
+        for (position, id, held) in [
+            (1, &events[0].id, true),
+            (1, &another, false),
+            (2, &events[1].id, true),
+            (3, &events[2].id, true),
+            (4, &events[2].id, false),
+        ] {
+            let was_held = s.has_held_event(&(position, id.clone())).unwrap();
+            assert_eq!(was_held, held, "{id} at {position}");
+        }
+    }
+
     #[test]
     fn rename_stream_prefix_moves_history_preserving_revisions() {
         let s = Store::open(":memory:").unwrap();

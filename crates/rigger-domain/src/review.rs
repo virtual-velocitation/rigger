@@ -5875,6 +5875,7 @@ mod tests {
             }
             EntryOf::Lost { why } => format!("{by} lost: {why}"),
             EntryOf::Asked => format!("{by} asked, no answer yet"),
+            EntryOf::NeverAnswered => format!("{by} never answered"),
             EntryOf::Change(change) => {
                 let gates = change.gates.iter().map(|ran| match &ran.red {
                     None => format!("{} green", ran.gate),
@@ -7022,6 +7023,41 @@ mod tests {
         met.expect("a turn was asked for").clone()
     }
 
+    /// The same meeting as the room lists it once another run of its clone followed the one that recorded `events`,
+    /// `None` where it lists none: the same to a dash up since that run stood as to one started once what a reset
+    /// moves has left the record.
+    fn listed_since(events: Vec<Event>) -> Option<MeetingShown> {
+        let stood = a_run("r-1", A, events);
+        let since = [stood.clone(), a_run("r-2", A, Vec::new())].concat();
+        let mut moved = since.clone();
+        for event in &mut moved {
+            if crate::retention::EPISODIC_TYPES.contains(&&*event.type_) {
+                *event = of_run(ev_value("Moved", json!({})), "r-1", A);
+            }
+        }
+        let mut heard = Meetings::default();
+        let mut listed = |meetings: &mut PieceMeetings, log: Vec<Event>| {
+            let log = HandBuiltLog::new(crate::run::STREAM, log);
+            heard.read(&log, &log, Path::new("/work/repo")).unwrap();
+            let runs = meetings.read(&log, heard.heard(), |_, _| false).unwrap();
+            runs.to_vec()
+        };
+        let mut up = PieceMeetings::default();
+        listed(&mut up, stood);
+        let told = listed(&mut up, since);
+        let fresh = listed(&mut PieceMeetings::default(), moved);
+        assert_eq!(told, fresh, "by a dash up all along, and one started since");
+        let mut held = fresh.into_iter().flat_map(|run| run.meetings);
+        held.find(|meeting| meeting.on == on_u("r-1", 1))
+    }
+
+    /// Whether anything a seat said is told of `meeting`, or that its session was lost.
+    fn has_words(meeting: &MeetingShown) -> bool {
+        let is_heard =
+            |entry: &Entry| matches!(entry.of, EntryOf::Turn { .. } | EntryOf::Lost { .. });
+        meeting.entries.iter().any(is_heard)
+    }
+
     /// WHAT THE ROOM SHOWS OF A CHANGE THE BUILDER MADE (spec 239): where its checks began, its commit, and each
     /// gate that ran on it once, in the order they first ran, with its last verdict and what a red one said;
     /// that they run until the record says they are done, by what follows only then. No gate of another
@@ -7509,6 +7545,12 @@ mod tests {
             let lines: Vec<String> = meeting.entries.iter().map(as_a_line).collect();
             assert_eq!(lines, told, "{case}");
             assert_eq!(meeting.last.at, last, "{case}: its last word");
+            let since = listed_since(events.concat()).map(|listed| listed.last.at);
+            let expected = has_words(&meeting).then_some(last);
+            assert_eq!(
+                since, expected,
+                "{case}: as listed once its run was followed"
+            );
         }
     }
 
@@ -7582,7 +7624,7 @@ mod tests {
     /// heard by then is not shown as asked, and words recorded after it that were asked for before say so.
     #[test]
     fn a_pieces_meeting_ends_where_its_attempt_does_and_was_last_spoken_in_at_its_newest_word() {
-        use MeetingStands::{Approved, Failed, Open, SentBack, Settled};
+        use MeetingStands::{Approved, Failed, Left, Open, SentBack, Settled};
         const UNJUDGED: &str = ledger::STATUS_SPECULATION_UNJUDGED;
         let spoken = || exchange(1, &[("lens:a", NOTHING)]);
         let asked = || asked_in_the_room(&["lens:b"], 1);
@@ -7676,6 +7718,7 @@ mod tests {
             ),
         ];
         for (case, events, stands, ended, last) in rows {
+            let since = listed_since(events.concat()).map(|one| (one.stands, one.last.at));
             let log = HandBuiltLog::new(crate::run::STREAM, a_run("r-1", A, events.concat()));
             let mut meetings = PieceMeetings::default();
             let meeting = &meetings.read(&log, &[], |_, _| false).unwrap()[0].meetings[0];
@@ -7692,6 +7735,9 @@ mod tests {
                 ended.is_none() || !meeting.entries.iter().any(is_asked),
                 "{case}: no seat is waited for once it has ended"
             );
+            let stood = if stands == Open { Left } else { stands };
+            let listed = has_words(meeting).then_some((stood, last));
+            assert_eq!(since, listed, "{case}: as listed once its run was followed");
         }
 
         let late = [
@@ -7832,13 +7878,12 @@ mod tests {
         }
     }
 
-    /// WHICH RUNS ARE SHOWN, AND UNDER WHAT NAME (spec 239): the newest run of each clone that is there in
-    /// which a turn of a piece was asked for, by its spec, its start and its clone, with a meeting for each
-    /// attempt of each piece in the order they began, whatever another run calls its pieces. Not the run a
-    /// clone's next one followed, one of a clone that is gone, nor one whose piece a panel reviewed that held
-    /// no meeting.
+    /// WHICH RUNS ARE SHOWN, AND UNDER WHAT NAME (spec 239): every run on record in which a turn of a piece was
+    /// asked for, the one a clone's next one followed and that of a clone that is gone among them, by its spec,
+    /// its start and its clone, with a meeting for each attempt of each piece in the order they began, whatever
+    /// another run calls its pieces. Not one whose piece a panel reviewed that held no meeting.
     #[test]
-    fn each_clones_newest_run_is_shown_with_a_meeting_for_each_attempt_of_each_piece() {
+    fn every_run_is_shown_with_a_meeting_for_each_attempt_of_each_piece() {
         let turn = |piece: &str, attempt| {
             let id = spawn_turn_id(piece, "lens:a", attempt, 1);
             vec![starting(&id, "", &[]), saying(&id, REMARK)]
@@ -7888,6 +7933,11 @@ mod tests {
             ((run, clone), held.collect::<Vec<_>>())
         });
         let expected = [
+            (("a-1", Some(A)), vec![("a-1", "u", 0, at(102))]),
+            (
+                ("gone-1", Some("/work/gone")),
+                vec![("gone-1", "u", 0, at(105))],
+            ),
             (
                 ("a-2", Some(A)),
                 vec![
@@ -7900,7 +7950,8 @@ mod tests {
         ];
         assert_eq!(named.collect::<Vec<_>>(), expected);
         let started: Vec<_> = (runs.iter()).map(|run| (&*run.spec, run.started)).collect();
-        assert_eq!(started, [(SPEC, at(109)), (SPEC, at(112))]);
+        let of_each = [100, 103, 109, 112].map(|n| (SPEC, at(n)));
+        assert_eq!(started, of_each);
     }
 
     /// A RUN STARTED AGAIN under its own id, as one driven on from its record is, is one run: from its first
@@ -7932,8 +7983,9 @@ mod tests {
 
     /// ASKED AGAIN AND AGAIN, the runs' meetings show after each record what a first reading of the whole
     /// record shows. An asking asks the log's head, and where that stands still nothing else; where it moved,
-    /// each of its two reads hands back no more than the one record that is new, and no agent's start from
-    /// before the first of the runs that stand. As of each place by then they show what was shown there.
+    /// each of its two reads hands back no more than the one record that is new: of a run that no longer stands
+    /// what it is listed by alone, and no agent's start from before the first of the runs that stand. As of each
+    /// place by then they show what was shown there.
     #[test]
     fn each_asking_of_the_runs_reads_what_is_new_and_shows_what_a_first_reading_would() {
         let ours = a_run(
@@ -7970,20 +8022,20 @@ mod tests {
                     types,
                     materialized,
                     ..
-                } => (*from, types.len() == 1, *materialized),
+                } => (*from, types == LISTED_TYPES, *materialized),
                 _ => panic!("{n}: no other read is made: {read:?}"),
             });
             let typed: Vec<_> = typed.collect();
             let new: usize = typed.iter().map(|(.., materialized)| materialized).sum();
             let type_ = &*events[n - 1].type_;
-            let (is_start, is_decision) = (type_ == TYPE_RUN_STARTED, type_ == TYPE_DECISION_MADE);
-            // Of the run of the clone that is gone its start is read, and nothing else.
-            let is_read = is_start || (n > gone.len() && !is_decision);
+            let is_listed = LISTED_TYPES.contains(&type_);
+            // Of the run of the clone that is gone its seat's start is not read.
+            let is_read = is_listed || (n > gone.len() && type_ != TYPE_DECISION_MADE);
             assert_eq!(new, usize::from(is_read), "{n}: what is read: {typed:?}");
-            let starts_read = typed.iter().filter(|(_, is_starts, _)| *is_starts).count();
-            assert_eq!(starts_read, 1, "{n}: the starts are read once");
+            let listed_read = typed.iter().filter(|(_, is_listed, _)| *is_listed).count();
+            assert_eq!(listed_read, 1, "{n}: what lists the runs is read once");
             let first = Revision::try_from(gone.len()).unwrap();
-            let others = typed.iter().filter(|(_, is_starts, _)| !is_starts);
+            let others = typed.iter().filter(|(_, is_listed, _)| !is_listed);
             let others: Vec<_> = others.map(|(from, ..)| *from).collect();
             assert_eq!(others.len(), usize::from(n > gone.len()), "{n}");
             assert!(others.iter().all(|from| *from >= first), "{n}: {others:?}");
@@ -8001,30 +8053,33 @@ mod tests {
         let held: Vec<usize> = (stood.last().unwrap().iter())
             .map(|run| run.meetings[0].entries.len())
             .collect();
-        assert_eq!(held, [9, 1], "both runs are told whole");
+        assert_eq!(held, [0, 9, 1], "both runs that stand are told whole");
     }
 
-    /// A CLONE THAT IS THERE AGAIN, whose run started before every other that stands, has its meetings read
-    /// though nothing was recorded since; and one that goes takes its run from what is shown.
+    /// A CLONE THAT IS THERE AGAIN, whose run started before every other that stands, has its meetings told whole
+    /// though nothing was recorded since; and one that goes leaves its meeting, which the list tells by a line.
     #[test]
-    fn the_run_of_a_clone_that_is_there_again_is_read_and_one_that_goes_is_not_shown() {
+    fn the_run_of_a_clone_that_is_there_again_is_read_and_one_that_goes_is_left() {
+        use MeetingStands::{Left, Open};
         let of = |run, clone| a_run(run, clone, exchange(1, &[("lens:a", REMARK)]));
         let log = HandBuiltLog::new(crate::run::STREAM, [of("a-1", A), of("b-1", B)].concat());
         let mut meetings = PieceMeetings::default();
-        let none: &[&str] = &[];
-        for (gone, shown) in [
-            (&[A][..], &["b-1"][..]),
-            (&[], &["a-1", "b-1"]),
-            (&[B], &["a-1"]),
-            (&[A, B], none),
-            (&[], &["a-1", "b-1"]),
+        // (the clones that are gone, how the meeting of each run stands and how many entries it is told with)
+        let (whole, line) = ((Open, 1), (Left, 0));
+        for (gone, told) in [
+            (&[A][..], [&line, &whole]),
+            (&[], [&whole, &whole]),
+            (&[B], [&whole, &line]),
+            (&[A, B], [&line, &line]),
+            (&[], [&whole, &whole]),
         ] {
             let is_gone = |path: &str, _: &str| gone.contains(&path);
             let runs = meetings.read(&log, &[], is_gone).unwrap();
-            let named: Vec<&str> = runs.iter().map(|run| &*run.run).collect();
-            assert_eq!(named, shown, "without {gone:?}");
-            let turns = runs.iter().map(|run| run.meetings[0].entries.len());
-            assert!(turns.eq(shown.iter().map(|_| 1)), "without {gone:?}");
+            let met = runs.iter().map(|run| &run.meetings[0]);
+            let met: Vec<_> = met
+                .map(|met| (met.stands.clone(), met.entries.len()))
+                .collect();
+            assert_eq!(met.iter().collect::<Vec<_>>(), told, "without {gone:?}");
         }
     }
 
@@ -8083,9 +8138,434 @@ mod tests {
         let log = HandBuiltLog::new(crate::run::STREAM, log);
         let mut meetings = PieceMeetings::default();
         meetings.read(&log, &[], |_, _| false).unwrap();
-        let held = meetings.records.events().iter().map(|e| e.position);
-        assert_eq!(held.collect::<Vec<_>>(), kept);
-        let last: Vec<Position> = meetings.last().map(|(at, _)| *at).collect();
-        assert_eq!(last, [1, 11], "the start, and the last of the others");
+        let (listed, whole) = (meetings.listed.events(), meetings.whole.events());
+        let mut held: Vec<Position> = listed.iter().chain(whole).map(|e| e.position).collect();
+        held.sort();
+        assert_eq!(held, [&[1], &*kept].concat(), "and the start");
+        let last = [meetings.last(), meetings.last_moved()].map(|last| last.unwrap().0);
+        assert_eq!(
+            last,
+            [8, 11],
+            "the last that no reset moves, and of the others"
+        );
+    }
+
+    /// The turn of `lens:a` at `attempt` of the piece `u`, as it is asked for and as it says [`REMARK`].
+    fn asks_at(attempt: u32) -> Event {
+        starting(&spawn_turn_id("u", "lens:a", attempt, 1), "", &[])
+    }
+    fn says_at(attempt: u32) -> Event {
+        saying(&spawn_turn_id("u", "lens:a", attempt, 1), REMARK)
+    }
+
+    /// THE LINE OF A MEETING IN A RUN THAT WAS FOLLOWED (spec 239) is told by what no reset moves: it began at the
+    /// mark of its review's start, which is recorded as it is, or with none on record at its first word, and reads
+    /// as the number its piece was at there, whatever was counted since; a lane that ended with nobody ruling
+    /// failed, and the line names no cause. It has no entries, and no line is told of an attempt no seat of which
+    /// answered, a session its host found silent among them.
+    #[test]
+    fn a_meeting_in_a_followed_run_is_listed_by_what_no_reset_moves() {
+        use MeetingStands::{Failed, Left};
+        let begins = |attempt| status(ledger::STATUS_REVIEW_ROUND_START, attempt);
+        let fails = |attempts: u32, attempt: u32| {
+            let data = json!({"id": "u", "attempts": attempts, "attempt": attempt});
+            ev_value(ledger::TYPE_UNIT_FAILED, data)
+        };
+        let silent = |attempt| {
+            let id = spawn_turn_id("u", "lens:a", attempt, 1);
+            let fault = SpawnResult::liveness_fault(id, "it went silent", "hang");
+            fault.to_event().unwrap()
+        };
+        let unjudged = || status(ledger::STATUS_SPECULATION_UNJUDGED, 1);
+        let lost = || Failed { cause: None };
+        // (the case, what follows the run's start, where its meeting began, the number it reads as, how it stands)
+        type Row<'a> = (&'a str, Vec<Event>, Option<(Position, u32, MeetingStands)>);
+        let rows: [Row; 8] = [
+            (
+                "its review's start is marked",
+                vec![begins(1), asks_at(1), says_at(1)],
+                Some((2, 1, Left)),
+            ),
+            (
+                "and with no mark of it",
+                vec![asks_at(1), says_at(1)],
+                Some((3, 1, Left)),
+            ),
+            (
+                "the mark of a builder's change begins none",
+                vec![
+                    begins(1),
+                    asks_at(1),
+                    says_at(1),
+                    changed("c1"),
+                    all_green(),
+                ],
+                Some((2, 1, Left)),
+            ),
+            (
+                "an attempt was counted before",
+                vec![
+                    begins(0),
+                    asks_at(0),
+                    fails(1, 0),
+                    begins(1),
+                    asks_at(1),
+                    says_at(1),
+                ],
+                Some((5, 2, Left)),
+            ),
+            (
+                "one was counted before its first word",
+                vec![begins(1), asks_at(1), fails(1, 2), says_at(1)],
+                Some((2, 1, Left)),
+            ),
+            (
+                "a lane nobody ruled on, red on its change",
+                vec![
+                    begins(1),
+                    asks_at(1),
+                    says_at(1),
+                    changed("c1"),
+                    ran("ok", Some("no")),
+                    unjudged(),
+                ],
+                Some((2, 1, lost())),
+            ),
+            ("asked and not heard", vec![begins(1), asks_at(1)], None),
+            ("found silent", vec![begins(1), asks_at(1), silent(1)], None),
+        ];
+        for (case, events, told) in rows {
+            let listed = listed_since(events);
+            let entries = listed.as_ref().map(|one| one.entries.len());
+            assert_eq!(entries, told.as_ref().map(|_| 0), "{case}");
+            let line = listed.map(|one| (one.began.at, one.reads_as.unwrap(), one.stands));
+            assert_eq!(line, told, "{case}");
+        }
+    }
+
+    /// What reads a run whole of `store` for [`PieceMeetings::open`], as the dash does, with none missing.
+    fn opening<'s>(
+        store: &'s dyn EventStore,
+    ) -> impl Fn(&str) -> Result<(Vec<Event>, Option<String>), StoreError> + 's {
+        |id| {
+            let stream = crate::run::STREAM;
+            let place = crate::run::opened::find_run(store, stream, id, |_, _| false)?;
+            let place = place.expect("the run is on record");
+            Ok((place.read(store, stream)?, None))
+        }
+    }
+
+    /// WHAT IS READ FOR THE LIST, over a record with an old run of one clone that stands and ended runs of another
+    /// before and after its start: the first asking reads no agent's start from before that start, though it lists
+    /// each run; a second with nothing recorded between reads no event; and one after a record of another kind
+    /// reads none of a meeting.
+    #[test]
+    fn the_list_of_every_run_reads_no_agents_start_from_before_the_first_that_stands() {
+        let of = |run, clone| a_run(run, clone, exchange(1, &[("lens:a", REMARK)]));
+        let begun = [
+            of("a-1", A),
+            of("b-1", B),
+            of("a-2", A),
+            a_run("a-3", A, vec![]),
+        ]
+        .concat();
+        let progress = ev_value(
+            crate::progress::TYPE_AGENT_PROGRESS,
+            json!({"activity": "reads"}),
+        );
+        let all = [begun.clone(), vec![of_run(progress, "b-1", B)]].concat();
+        let mut meetings = PieceMeetings::default();
+        // (the record, the events each read hands back, by the types of it)
+        let (listed, whole) = (LISTED_TYPES, WHOLE_TYPES);
+        for (n, (events, read)) in [
+            // Each start and each word; of b-1's run and since, the agents asked.
+            (&begun, vec![(listed, 0, 7), (whole, 3, 2)]),
+            (&begun, vec![]),
+            (&all, vec![(listed, 10, 0), (whole, 8, 0)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let log = HandBuiltLog::new(crate::run::STREAM, events.clone());
+            let store = ReadCountingStore::new(&log);
+            let runs = meetings.read(&store, &[], |_, _| false).unwrap();
+            let named: Vec<&str> = runs.iter().map(|run| &*run.run).collect();
+            assert_eq!(named, ["a-1", "b-1", "a-2"], "asking {n}");
+            let typed =
+                |(types, from, materialized): (&[&str], Revision, usize)| CountedRead::Typed {
+                    stream: crate::run::STREAM.to_string(),
+                    from,
+                    only: true,
+                    types: types.iter().map(|type_| type_.to_string()).collect(),
+                    materialized,
+                };
+            let expected = [CountedRead::LogHead]
+                .into_iter()
+                .chain(read.into_iter().map(typed));
+            assert_eq!(store.reads(), expected.collect::<Vec<_>>(), "asking {n}");
+        }
+    }
+
+    /// A RUN THAT NO LONGER STANDS IS READ ONCE, as a meeting of it is opened, and by no later asking: not as
+    /// another window opens one of another, nor as of a place. Each is told whole, and a run that stands, a spec's
+    /// meeting and a run that is not on record are read by none.
+    #[test]
+    fn a_run_is_read_once_as_its_meeting_is_opened_whichever_other_is_shown() {
+        let of = |run, words| a_run(run, A, exchange(1, &[("lens:a", words)]));
+        let events = [of("a-1", REMARK), of("a-2", NOTHING), of("a-3", REMARK)].concat();
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let store = ReadCountingStore::new(&log);
+        let mut meetings = PieceMeetings::default();
+        meetings.read(&store, &[], |_, _| false).unwrap();
+        let (now, read) = (Instant::now(), opening(&store));
+        let before = store.reads().len();
+        let on_a_spec = MetOn::Spec {
+            spec: SPEC.to_string(),
+        };
+        let words = |at: &str, says: &str| vec![format!("{at} lens:a {says}")];
+        // (what is opened, as of where, what is told of it, whether it is read)
+        let askings = [
+            (
+                on_u("a-1", 1),
+                None,
+                words("3", "Remark: What is a turn?"),
+                true,
+            ),
+            (
+                on_u("a-2", 1),
+                None,
+                words("6", "Nothing: Nothing to add."),
+                true,
+            ),
+            (
+                on_u("a-1", 1),
+                None,
+                words("3", "Remark: What is a turn?"),
+                false,
+            ),
+            (
+                on_u("a-2", 1),
+                Some(5),
+                words("5", "asked, no answer yet"),
+                false,
+            ),
+            (
+                on_u("a-2", 1),
+                None,
+                words("6", "Nothing: Nothing to add."),
+                false,
+            ),
+            (
+                on_u("a-3", 1),
+                None,
+                words("9", "Remark: What is a turn?"),
+                false,
+            ),
+            (on_u("a-1", 2), None, vec![], false),
+            (on_u("a-4", 1), None, vec![], false),
+            (on_a_spec, None, vec![], false),
+        ];
+        let mut made = before;
+        for (n, (on, at, told, is_read)) in askings.into_iter().enumerate() {
+            let opened = meetings.open(&on, &[], at, now, &read).unwrap();
+            assert_eq!((&opened.on, &opened.unread), (&on, &None), "asking {n}");
+            let entries = opened.meeting.into_iter().flat_map(|one| one.entries);
+            let lines: Vec<String> = entries.map(|entry| as_a_line(&entry)).collect();
+            assert_eq!(lines, told, "asking {n}");
+            let reads = store.reads().len();
+            assert_eq!(reads > made, is_read, "asking {n}: {:?}", store.reads());
+            made = reads;
+        }
+    }
+
+    /// HOW LONG A RUN READ WHOLE IS HELD: for [`HELD_FOR`] since a meeting of it was last asked for, and for
+    /// [`TRIED_AGAIN_AFTER`] since it was read where some of it could not be, whoever asks meanwhile.
+    #[test]
+    fn a_run_read_whole_is_held_while_it_is_asked_for_and_one_not_all_read_is_tried_again() {
+        let of = |run| a_run(run, A, exchange(1, &[("lens:a", REMARK)]));
+        let log = HandBuiltLog::new(crate::run::STREAM, [of("a-1"), of("a-2")].concat());
+        let (begun, tick) = (Instant::now(), Duration::from_nanos(1));
+        let once = |after: Duration| after + tick;
+        let why = || Some("it is damaged".to_string());
+        // (why some of it could not be read, when it is asked for since it first was, whether it is read then)
+        type Row = (Option<String>, Vec<(Duration, bool)>);
+        let rows: [Row; 3] = [
+            (None, vec![(HELD_FOR, false), (HELD_FOR * 2, false)]),
+            (None, vec![(HELD_FOR, false), (once(HELD_FOR * 2), true)]),
+            (
+                why(),
+                vec![
+                    (TRIED_AGAIN_AFTER / 2, false),
+                    (TRIED_AGAIN_AFTER, false),
+                    (once(TRIED_AGAIN_AFTER), true),
+                ],
+            ),
+        ];
+        for (n, (unread, askings)) in rows.into_iter().enumerate() {
+            let mut meetings = PieceMeetings::default();
+            meetings.read(&log, &[], |_, _| false).unwrap();
+            let first = [(Duration::ZERO, true)];
+            for (after, is_read) in first.into_iter().chain(askings) {
+                let mut reads = 0;
+                let read = |_: &str| {
+                    reads += 1;
+                    Ok::<_, StoreError>((Vec::new(), unread.clone()))
+                };
+                let on = on_u("a-1", 1);
+                let opened = meetings.open(&on, &[], None, begun + after, read).unwrap();
+                assert_eq!(reads, usize::from(is_read), "{n}: after {after:?}");
+                let lost = || Some(NO_LONGER_HELD.to_string());
+                assert_eq!(opened.unread, unread.clone().or_else(lost), "{n}");
+            }
+        }
+    }
+
+    /// A RUN DRIVEN ON SINCE IT WAS READ WHOLE, and followed again, is read again, whoever held what it was.
+    #[test]
+    fn a_run_driven_on_and_followed_again_is_read_again() {
+        let of = |run, events| a_run(run, A, events);
+        let first = [
+            of("a-1", exchange(1, &[("lens:a", REMARK)])),
+            of("a-2", vec![]),
+        ]
+        .concat();
+        let on_again = of("a-1", exchange(2, &[("lens:a", NOTHING)]));
+        let since = [first.clone(), on_again, of("a-3", vec![])].concat();
+        let mut meetings = PieceMeetings::default();
+        let now = Instant::now();
+        for (events, turns) in [(first, 1), (since, 2)] {
+            let log = HandBuiltLog::new(crate::run::STREAM, events);
+            meetings.read(&log, &[], |_, _| false).unwrap();
+            let on = on_u("a-1", 1);
+            let opened = meetings.open(&on, &[], None, now, opening(&log)).unwrap();
+            let entries = opened.meeting.map(|one| one.entries.len());
+            assert_eq!(entries, Some(turns), "each turn said so far");
+        }
+    }
+
+    /// WHAT IS SAID OF A MEETING THAT CANNOT BE READ, or not all of it, by what the read of its run gave: the
+    /// reason that gave, whether or not the meeting is there, as what is missing is not known; that the record
+    /// holds it no more, where it is listed and nothing else is there; and of an attempt the record never spoke of
+    /// nothing. A read that fails holds nothing, and the next is made.
+    #[test]
+    fn a_meeting_that_cannot_be_read_says_why() {
+        let events = a_run("a-1", A, exchange(1, &[("lens:a", REMARK)]));
+        let next = a_run("a-2", A, Vec::new());
+        let log = HandBuiltLog::new(crate::run::STREAM, [events, next].concat());
+        let (all, _) = opening(&log)("a-1").unwrap();
+        let why = Some("it is damaged");
+        // (the attempt, whether its requests are read, why some are not, whether it is shown, what is said)
+        let rows = [
+            (1, true, None, true, None),
+            (1, true, why, true, why),
+            (1, false, why, false, why),
+            (1, false, None, false, Some(NO_LONGER_HELD)),
+            (2, false, why, false, why),
+            (2, true, None, false, None),
+        ];
+        for (n, (attempt, is_held, unread, is_shown, said)) in rows.into_iter().enumerate() {
+            let mut meetings = PieceMeetings::default();
+            meetings.read(&log, &[], |_, _| false).unwrap();
+            let on = on_u("a-1", attempt);
+            let now = Instant::now();
+            let fails = |_: &str| Err("the log is locked");
+            let failed = meetings.open(&on, &[], None, now, fails);
+            assert_eq!(failed, Err("the log is locked"), "{n}");
+            let records = if is_held { all.clone() } else { Vec::new() };
+            let read = |id: &str| {
+                assert_eq!(id, "a-1");
+                Ok::<_, &str>((records, unread.map(str::to_string)))
+            };
+            let opened = meetings.open(&on, &[], None, now, read).unwrap();
+            assert_eq!(opened.meeting.is_some(), is_shown, "{n}");
+            assert_eq!(opened.unread.as_deref(), said, "{n}");
+        }
+    }
+
+    /// A MEETING THAT WAS LEFT (spec 239) is over where its run could hold no more: of a run its clone began another
+    /// after, at that start, and of a clone that is gone, at the run's own last record. What was said outside the
+    /// room by then is of it, and nothing later. Its seats never answered and its gates run no more. As of a place
+    /// before the start that followed it the meeting was open, and as of any place left where its clone is gone.
+    #[test]
+    fn a_meeting_is_left_where_its_run_could_hold_no_more() {
+        use MeetingStands::{Left, Open};
+        let says = |text| said_by(None, Act::Tells, None, &["file:src/u.rs"], text);
+        let started = json!({"id": "u", "spec_criterion": "it works"});
+        let radius = json!({"id": "u", "precise": ["src/u.rs"], "safe": []});
+        let (b, c) = (spawn_turn_id("u", "lens:b", 1, 1), "/work/c");
+        let of_a = vec![
+            ev_value(ledger::TYPE_UNIT_STARTED, started),
+            ev_value(crate::metrics::TYPE_BLAST_RADIUS_COMPUTED, radius),
+            asks_at(1),
+            starting(&b, "", &[]),
+            says_at(1),
+            says("by then"),
+            changed("c1"),
+        ];
+        let events = [
+            a_run("a-1", A, of_a),
+            vec![says("a word later")],
+            a_run("c-1", c, Vec::new()),
+            a_run("a-2", A, Vec::new()),
+            vec![says("once it was followed")],
+        ]
+        .concat();
+        // With no start after it, where a clone is gone its run's own last record is what there is to go by.
+        let only = HandBuiltLog::new(crate::run::STREAM, events[..9].to_vec());
+        let log = HandBuiltLog::new(crate::run::STREAM, events);
+        let mut room = Meetings::default();
+        room.read(&log, &log, Path::new("/work/repo")).unwrap();
+        let store = ReadCountingStore::new(&log);
+        let lines = |asked: &str, until: &str, running: &str| -> Vec<String> {
+            let asked = format!("5 lens:b {asked}");
+            let change = format!("8 implementer change c1: {running}");
+            let until = (!until.is_empty()).then(|| format!("9 engine says {until}"));
+            let told = [
+                &*asked,
+                "6 lens:a Remark: What is a turn?",
+                "7 engine says by then",
+                &change,
+            ];
+            told.map(str::to_string).into_iter().chain(until).collect()
+        };
+        let (waits, never) = ("asked, no answer yet", "never answered");
+        // (the clones that are gone, as of where, how it stands, what is told)
+        let rows = [
+            (None, None, Left, lines(never, "a word later", "")),
+            (None, Some(11), Left, lines(never, "a word later", "")),
+            (
+                None,
+                Some(10),
+                Open,
+                lines(waits, "a word later", " [running]"),
+            ),
+            (Some(A), None, Left, lines(never, "a word later", "")),
+            (Some(A), Some(10), Left, lines(never, "a word later", "")),
+        ];
+        for (n, (gone, at, stands, told)) in rows.into_iter().enumerate() {
+            let mut meetings = PieceMeetings::default();
+            let is_gone = |path: &str, _: &str| Some(path) == gone;
+            let heard = room.heard();
+            let runs = meetings.read(&store, heard, is_gone).unwrap().to_vec();
+            let runs = at.map_or(runs, |at| meetings.at(heard, at));
+            assert_eq!(runs[0].meetings[0].stands, stands, "{n}: in the list");
+            let (on, now) = (on_u("a-1", 1), Instant::now());
+            let opened = meetings.open(&on, heard, at, now, opening(&store)).unwrap();
+            let meeting = opened.meeting.expect("it is told");
+            let entries: Vec<String> = meeting.entries.iter().map(as_a_line).collect();
+            assert_eq!((meeting.stands, entries), (stands, told), "{n}");
+        }
+
+        let mut meetings = PieceMeetings::default();
+        let heard = &room.heard()[..2];
+        meetings.read(&only, heard, |path, _| path == A).unwrap();
+        let store = ReadCountingStore::new(&only);
+        let (on, now) = (on_u("a-1", 1), Instant::now());
+        let opened = meetings
+            .open(&on, heard, None, now, opening(&store))
+            .unwrap();
+        let entries = opened.meeting.unwrap().entries;
+        let entries: Vec<String> = entries.iter().map(as_a_line).collect();
+        assert_eq!(entries, lines(never, "", ""));
     }
 }
