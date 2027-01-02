@@ -3,15 +3,15 @@
 //! account leaves with no answer that fits ([`RunCtx::silent_files`]), as it hands back and after each turn
 //! of a meeting, what it is told of each ([`RunCtx::silent_block`]), and what its reviewers are given of
 //! those it answered ([`RunCtx::answers_block`]) and of the parts ([`RunCtx::parts_block`]), for want of an
-//! account of which no hand-back is refused. Which account of a file or a part exists for the writer, and
-//! whether an answer fits it, is the domain's to say ([`part_accounts`]), over what git shows of the
-//! writer's tree and the graph has in it.
+//! account of which no hand-back is refused. Which account of a file or a part exists for the writer, or
+//! whether the owner's correction does (spec 249), and whether an answer fits it, is the domain's to say
+//! ([`part_accounts`]), over what git shows of the writer's tree and the graph has in it.
 
 use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{PartAccounts, Tree};
-use rigger_domain::run::part_accounts::{self, Standing, Stands, Writer};
+use rigger_domain::run::part_accounts::{self, Standing, Writer};
 
 use super::{
     accounts, debug_escaped, fill, git_step, infra_fault, normalize_ws, was_asked, AccountOf,
@@ -64,21 +64,31 @@ impl RunCtx<'_> {
             .map_err(infra_fault)
     }
 
-    /// What is on record of the system, and of each group and concept that one of `paths` is in or, deleted,
-    /// was, for the writer at `dir`, a writer of the run whose records are `run`, those with an account alone
+    /// What is on record of the parts of the project, `line` answering what git shows; none where no record
+    /// tells of any.
+    fn parts_told<'l>(&self, line: &'l dyn FileLine) -> Result<Option<PartAccounts<'l>>, Error> {
+        PartAccounts::read(self.deps.store, STREAM, line).map_err(infra_fault)
+    }
+
+    /// What is on record in `accounts` of the system, and of each group and concept that one of `paths` is in or,
+    /// deleted, was, for `writer`, whose tree is at `dir`, those with an account or a correction alone
     /// ([`PartAccounts::known`]). The graph is opened only where some record tells of a part, and where it
-    /// cannot be read the system's account is all there is.
-    fn parts_on_record(&self, run: &[Event], dir: &str, paths: &[&str]) -> Result<String, Error> {
-        let line = self.line_in(dir);
-        let accounts = PartAccounts::read(self.deps.store, STREAM, &*line).map_err(infra_fault)?;
+    /// cannot be read what the system is for is all there is.
+    fn parts_on_record(
+        &self,
+        accounts: Option<&PartAccounts>,
+        writer: &Writer,
+        dir: &str,
+        paths: &[&str],
+    ) -> String {
         let Some(accounts) = accounts else {
-            return Ok(String::new());
+            return String::new();
         };
         let head = self.head_in(dir).ok();
         let tree = head.as_ref().and_then(Tree::of);
-        let known = accounts.known(tree.as_ref(), &Writer::of(&*line, run), paths);
+        let known = accounts.known(tree.as_ref(), writer, paths);
         let known = known.iter().map(|(part, told)| on_record(part, told));
-        Ok(known.collect())
+        known.collect()
     }
 
     /// The code view of the head as the tree at `dir` reads it, or why there is none.
@@ -89,8 +99,9 @@ impl RunCtx<'_> {
 
     /// What the writer of `st` at `dir` is asked about the files its work changes and the parts of the
     /// project it changes the purpose of; and what is on record of each file it is grounded on that has an
-    /// account, or may: the one that exists for it, with any dispute on it, or that it could not be told;
-    /// and so of the parts those files are in ([`Self::parts_on_record`]).
+    /// account, or may, or that the owner corrected: the one that exists for it, with any dispute on it, his
+    /// correction with its id, or that it could not be told; and so of the parts those files are in
+    /// ([`Self::parts_on_record`]).
     pub(super) fn files_ask(&self, st: &Stage, run: &[Event], dir: &str) -> Result<String, Error> {
         let seed = self.grounded_seed(st);
         let paths: Vec<&str> = seed.iter().map(String::as_str).collect();
@@ -99,7 +110,10 @@ impl RunCtx<'_> {
             .filter(|(_, standing)| *standing != Standing::NotRecorded)
             .map(|(path, standing)| on_record(path, &standing.lines()))
             .collect();
-        let parts = self.parts_on_record(run, dir, &paths)?;
+        let line = self.line_in(dir);
+        let accounts = self.parts_told(&*line)?;
+        let writer = Writer::of(&*line, run);
+        let parts = self.parts_on_record(accounts.as_ref(), &writer, dir, &paths);
         let of_any = |text: &str, slot: &str, known: &str| match known.is_empty() {
             true => String::new(),
             false => fill(text, &[(slot, known)]),
@@ -167,7 +181,8 @@ impl RunCtx<'_> {
 
     /// What a reviewer of `unit`'s change in the tree at `dir` is given of the `answers` its writer gave
     /// about the files it changed: each, and beneath one that its account holds or holds no longer, that
-    /// account, by the path the piece left the file at where it has landed. Empty for none.
+    /// account, and beneath any given over the owner's correction, that correction, by the path the piece left the
+    /// file at where it has landed. Empty for none.
     pub(super) fn answers_block(
         &self,
         run: &[Event],
@@ -194,7 +209,7 @@ impl RunCtx<'_> {
                 }
                 (_, of) => of
                     .as_ref()
-                    .map(Stands::lines)
+                    .map(Standing::lines)
                     .map_or(String::new(), |of| indented(&of)),
             };
             let slots = [
@@ -210,9 +225,9 @@ impl RunCtx<'_> {
     }
 
     /// What a reviewer of work in the tree at `dir` is given of the parts of the project: to look for an
-    /// account of one that is owed, each of those `told`, by the piece that wrote it, and what is on record
-    /// of the parts that `files`, every path at which the work changed the tree, are in or, deleted, were
-    /// ([`Self::parts_on_record`]).
+    /// account of one that is owed, each of those `told`, by the piece that wrote it, with the owner's correction
+    /// beneath one written over that, and what is on record of the parts that `files`, every path at which the
+    /// work changed the tree, are in or, deleted, were ([`Self::parts_on_record`]).
     pub(super) fn parts_block(
         &self,
         run: &[Event],
@@ -220,6 +235,12 @@ impl RunCtx<'_> {
         told: &[(&str, &[accounts::PartAnswer])],
         files: &HashSet<String>,
     ) -> Result<String, Error> {
+        let line = self.line_in(dir);
+        let on_record = self.parts_told(&*line)?;
+        let his_words = |over: &accounts::Existed| match (&on_record, over) {
+            (Some(on_record), accounts::Existed::Correction(id)) => on_record.his_words(id),
+            _ => None,
+        };
         let of_piece = |(unit, parts): &(&str, &[accounts::PartAnswer])| -> String {
             let one = |part: &accounts::PartAnswer| {
                 let (_, words) = part.says.told();
@@ -228,13 +249,15 @@ impl RunCtx<'_> {
                     ("part", &*debug_escaped(&part.named())),
                     ("words", &normalize_ws(words)),
                 ];
-                fill(REVIEW_PART, &slots)
+                let over = his_words(&part.over).unwrap_or_default();
+                fill(REVIEW_PART, &slots) + &indented(&over)
             };
             parts.iter().map(one).collect()
         };
         let written: String = told.iter().map(of_piece).collect();
         let files: Vec<&str> = files.iter().map(String::as_str).collect();
-        let parts = self.parts_on_record(run, dir, &files)?;
+        let writer = Writer::of(&*line, run);
+        let parts = self.parts_on_record(on_record.as_ref(), &writer, dir, &files);
         let or_none = |told: String| match told.is_empty() {
             true => REVIEW_PARTS_NONE.to_string(),
             false => told,

@@ -7,8 +7,9 @@
 //! still holds ([`Answer`], spec 221), and what a group of the code, a concept or the system is for
 //! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. The owner alone says what one of
 //! these is for with no change beside it, by a correction ([`Correction`], spec 249), which is no account of a
-//! piece or a run and answers for none. This module
-//! declares the record's shape, the emit guard's step that refuses a malformed one or another's
+//! piece or a run and answers for none; a writer that says something of the same names it in its entry, as the
+//! record then does ([`Existed::Correction`]). This module declares the record's shape, the emit guard's step
+//! that refuses a malformed one or another's
 //! ([`refuse_emit`]), what the decisions of a correction and of its acceptance hold ([`correcting`],
 //! [`accepting`]), and the one read of each fact for a run: the account a hand-back carries
 //! ([`account_of`], [`closing_of`]), a piece's newest ([`of_piece`]), every piece's ([`pieces`]), the
@@ -131,6 +132,9 @@ pub struct Answer {
     /// Which account of the file existed for the writer, as rigger recorded it with the answer
     /// ([`say_what_existed`]).
     pub over: Existed,
+    /// The id of the owner's correction its writer says it was shown, by which the emit guard judges it
+    /// ([`super::part_accounts::refuse_unseen`]).
+    pub correction: Option<String>,
 }
 
 /// What the writer of a change says a part of the project is for (spec 221).
@@ -143,6 +147,8 @@ pub struct PartAnswer {
     pub says: Says,
     /// Which account of the part existed for the writer, as rigger recorded it ([`say_of_parts`]).
     pub over: Existed,
+    /// As an [`Answer`]'s.
+    pub correction: Option<String>,
     /// Its members in its writer's tree, as rigger recorded them; none for the system, and where the
     /// graph could not give them.
     pub members: Option<Vec<String>>,
@@ -262,12 +268,14 @@ pub struct Whose {
     pub unit: String,
 }
 
-/// Which account of a file or a part existed for the writer of an entry about it.
+/// What existed of a file or a part for the writer of an entry about it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Existed {
     None,
     Account(Whose),
+    /// The owner's correction of this id, which stood in place of any account.
+    Correction(String),
     /// Git failed, or two accounts had no order, when the answer was given; or nothing was recorded.
     #[default]
     #[serde(rename = "could not be told")]
@@ -285,6 +293,7 @@ struct OfFile {
     only: Option<String>,
     not_recorded: Option<bool>,
     generated: Option<String>,
+    correction: Option<String>,
 }
 
 /// An entry of `parts`. Unknown keys are admitted and ignored.
@@ -293,6 +302,7 @@ struct OfPart {
     of: PartKind,
     member: Option<String>,
     account: String,
+    correction: Option<String>,
 }
 
 /// What an `account` is read as.
@@ -529,6 +539,7 @@ fn answer(entry: &Value) -> Result<Answer, String> {
         path: of.path,
         says: says?,
         over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
+        correction: of.correction,
     })
 }
 
@@ -550,6 +561,7 @@ fn part_answer(entry: &Value) -> Result<PartAnswer, String> {
         member,
         says: Says::Account(of.account),
         over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
+        correction: of.correction,
         members: recorded_under(entry, MEMBERS_KEY),
     })
 }
@@ -644,7 +656,8 @@ pub fn accepting(id: &str, correction: &Correction) -> Value {
 }
 
 /// Record with each answer about a file that `event` carries which account of that file existed for its
-/// writer, which `existed` answers by its path, whatever the writer said of it itself.
+/// writer, or which correction of the owner's, which `existed` answers by its path, whatever the writer said of
+/// it itself.
 pub fn say_what_existed(event: &mut Event, existed: impl Fn(&str) -> Existed) {
     change_each(event, FILES_KEY, |_, entry| {
         let over = existed(entry["path"].as_str().unwrap_or_default());
@@ -653,8 +666,8 @@ pub fn say_what_existed(event: &mut Event, existed: impl Fn(&str) -> Existed) {
 }
 
 /// Record with each account of a part that `event` carries, `told` having one for each in their order, the
-/// members that part had for its writer, none where they could not be read, and which account of it
-/// existed, whatever the writer said of either itself. The system has no members to record.
+/// members that part had for its writer, none where they could not be read, and which account of it existed, or
+/// which correction of the owner's, whatever the writer said of either itself. The system has no members to record.
 pub fn say_of_parts(event: &mut Event, told: &[(Option<Vec<String>>, Existed)]) {
     change_each(event, PARTS_KEY, |at, entry| {
         let (members, over) = &told[at];
@@ -813,8 +826,13 @@ pub fn refuse_parts(event: &Event, why: &str) -> String {
 
 /// `text`, the emit guard's refusal of `event`, for `why`.
 fn refusal(event: &Event, text: &str, why: &str) -> String {
+    refused_for(event, text, ("why", why))
+}
+
+/// `text`, the emit guard's refusal of `event`, whose id it names, filled with `slot` beside that.
+pub(super) fn refused_for(event: &Event, text: &str, slot: (&str, &str)) -> String {
     let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-    fill(text, &[("id", &id), ("why", why)])
+    fill(text, &[("id", &id), slot])
 }
 
 /// The account of a piece `event` is, if any.

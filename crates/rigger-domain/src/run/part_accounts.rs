@@ -1,23 +1,28 @@
 //! WHAT A FILE, OR A WHOLE PART OF THE PROJECT, IS FOR (spec 221). Of a file this is the one read of it: of
-//! the accounts the writers of any run told of a file ([`Answer`]), the one that stands, which is the latest on the main line whenever rigger found it
-//! there, but that what a writer knew of the file alone never stands over a whole account; with who
+//! the accounts the writers of any run told of a file ([`Answer`]), the one that stands, which is the latest on
+//! the main line whenever rigger found it there, but that what a writer knew of the file alone never stands
+//! over a whole account; with who
 //! reviewed it, who confirmed it since and the disputes standing on it; those that are pending, not being
 //! on the main line; and those it replaced or that landed beside it ([`Accounts::of`]). By the same rules it
 //! answers which account of a file exists for a writer ([`existing`]), which the emit guard records
 //! with each answer, so that no reader works it out from times, which the writer is given and by which a
-//! file it left changed is told to have no answer that fits ([`Changed::is_silent`]), and which account an
-//! answer is of ([`answered`]), which its reviewers are given. Where a piece's work came to be is read
-//! off its run's records and the landing on record, and, where that does not name it, off git, which is
-//! the caller's to ask ([`MainLine`]); a piece that changed nothing is where what it landed on is. A file
+//! file it left changed is told to have no answer that fits ([`Changed::is_silent`]), and which account, or
+//! which correction of the owner's, an answer is of ([`answered`]), which its reviewers are given. Where a
+//! piece's work came to be is read off its run's records and the landing on record, and, where that does not
+//! name it, off git, which is the caller's to ask ([`MainLine`]); a piece that changed nothing is where what it
+//! landed on is. A file
 //! the main line renamed is read under each name it had there, in the time it had it. What a person or an agent asks for also says how many changes reached the file
 //! since the account that stands landed, and whether the main line deleted it ([`Accounts::show`],
 //! [`count`]). What `rigger reset --runs` moves off the log changes no answer. It is pure and compiles in
 //! the `core` lane, so the terminal and an agent are told the same words ([`FileAccount::lines`]).
 //! What a group of the code, a concept or the system is for stands by the same rules, over those accounts
 //! that are of it ([`parts`]). WHAT THE OWNER SAYS either is for, his correction (spec 249), stands over all
-//! of these until he accepts the account beside it or corrects that again ([`which_stands`]), and a file keeps
+//! of these until an account written over it, directly or through another ([`Said::corrects`]), is on the main
+//! line, he accepts the account beside it or he corrects that again ([`which_stands`]), and a file keeps
 //! it under the names the main line gives that ([`names_since`]), and by a path that line renamed it away from
-//! while no other file is there ([`is_anothers`]); what exists for a writer is as yet what lies beneath.
+//! while no other file is there ([`is_anothers`]). While it stands it is what exists for a writer, unless an
+//! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
+//! refused where it does not name that ([`refuse_unseen`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -27,8 +32,8 @@ use std::slice;
 use std::time::SystemTime;
 
 use super::accounts::{
-    answers_of, correction_of, ended_by_the_owner, handed_back, Answer, Corrected, Correction,
-    Existed, HandedBack, Review, Says, Whose,
+    answers_of, correction_of, ended_by_the_owner, handed_back, refused_for, Answer, Corrected,
+    Correction, Existed, HandedBack, Review, Says, Whose,
 };
 use super::landing::{self, landed_units, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
@@ -42,9 +47,10 @@ use crate::ledger::{
     TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
-    fill, PART_ACCEPTED, PART_BENEATH, PART_BENEATH_UNTOLD, PART_BESIDE, PART_BY_THE_OWNER,
-    PART_CANNOT_TELL, PART_CONFIRMED, PART_CORRECTED, PART_CORRECTED_AGAIN, PART_DISPUTED,
-    PART_GENERATED, PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED,
+    debug_escaped, fill, ACCOUNT_NOT_IT, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_ACCEPTED,
+    PART_BENEATH, PART_BENEATH_UNTOLD, PART_BESIDE, PART_BY_THE_OWNER, PART_CANNOT_TELL,
+    PART_CONFIRMED, PART_CORRECTED, PART_CORRECTED_AGAIN, PART_DISPUTED, PART_GENERATED,
+    PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REPLACED_BY,
     PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_OWNER, PART_REVIEW_TO_COME,
     PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED, PART_UNSEEN,
     PART_UNSEEN_CORRECTION, PART_UNTOLD, PART_WHOLE, PART_WRITTEN,
@@ -172,7 +178,7 @@ const LIFE_TYPES: [&str; 11] = [
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileAccount {
     /// The owner's correction that stands, which is then what it is for.
-    pub correction: Option<Correction>,
+    pub correction: Option<StandingCorrection>,
     /// What is where no correction stands, and lies beside one that does.
     pub standing: Standing,
     /// What became of the file since the account that stands landed, where that was asked
@@ -188,13 +194,27 @@ pub struct FileAccount {
     pub beside: Vec<Account>,
 }
 
-/// What ended a correction: the owner's decision of this id, and when he made it.
+/// The owner's correction that stands, or that a writer was shown as it stood.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ending {
-    /// Whether by that he corrected the file or the part again, and did not accept the account beside it.
-    pub is_again: bool,
-    pub id: String,
-    pub at: SystemTime,
+pub struct StandingCorrection {
+    pub correction: Correction,
+    /// Who said since that it still holds, and who that a part of it does not, as of an account
+    /// ([`Stands::confirmed`]).
+    pub confirmed: Vec<Told>,
+    pub disputed: Vec<(Told, String)>,
+    /// Whose accounts were written over it, of which none is known to be on the main line while it stands.
+    pub written_over: Vec<Whose>,
+}
+
+/// What ended a correction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The owner corrected the file or the part again, by the decision of this id, made then.
+    Again { id: String, at: SystemTime },
+    /// He accepted the account beside it, by that.
+    Accepted { id: String, at: SystemTime },
+    /// An account written over it, which who is told here told, came onto the main line.
+    Replaced(Told),
 }
 
 /// A correction of the owner's on record.
@@ -228,10 +248,10 @@ fn corrections(decisions: &[Event]) -> Vec<OnRecord> {
         // What ends none is not asked what it ends.
         let ended = (!found.is_empty()).then(|| ended_by_the_owner(event));
         if let Some(ended) = ended.flatten() {
-            let ending = Ending {
-                is_again: correction.is_some(),
-                id: graph_node_id(event).unwrap_or_default(),
-                at: event.recorded_at,
+            let (id, at) = (graph_node_id(event).unwrap_or_default(), event.recorded_at);
+            let ending = match correction {
+                Some(_) => Ending::Again { id, at },
+                None => Ending::Accepted { id, at },
             };
             for one in found.iter_mut().filter(|one| one.correction.id == ended) {
                 one.named.get_or_insert((place, ending.clone()));
@@ -249,24 +269,28 @@ fn corrections(decisions: &[Event]) -> Vec<OnRecord> {
 }
 
 /// WHICH CORRECTION OF ONE FILE OR PART STANDS, of `own`, those of it on record in the order of the log: the
-/// last, unless the owner ended it by name. Each other ended by the first decision after it by which he did
-/// that or corrected the file or the part again, so none that another replaced comes back.
-fn which_stands(own: &[&OnRecord]) -> (Option<Correction>, Vec<(Correction, Ending)>) {
+/// last, unless the owner ended it by name or an account written over it is on the main line, the first of which
+/// `replaced` answers. Each other ended by the first decision after it by which he did that or corrected the file
+/// or the part again, or by such an account where he had not named it, so none that another replaced comes back.
+fn which_stands<'r>(
+    own: &[&'r OnRecord],
+    replaced: impl Fn(&OnRecord) -> Option<Told>,
+) -> (Option<&'r OnRecord>, Vec<(Correction, Ending)>) {
     let (mut stands, mut ended) = (None, Vec::new());
     for (at, one) in own.iter().enumerate() {
-        let again = own.get(at + 1).map(|next| {
-            let Correction { id, at, .. } = &next.correction;
-            let ending = Ending {
-                is_again: true,
-                id: id.clone(),
-                at: *at,
-            };
-            (next.place, ending)
-        });
-        let first = one.named.clone().into_iter().chain(again);
-        match first.min_by_key(|(place, _)| *place) {
-            Some((_, ending)) => ended.push((one.correction.clone(), ending)),
-            None => stands = Some(one.correction.clone()),
+        let next = own.get(at + 1);
+        let named = one.named.as_ref();
+        let named = named.filter(|(place, _)| next.is_none_or(|next| *place <= next.place));
+        let again = || {
+            let Correction { id, at, .. } = &next?.correction;
+            let (id, at) = (id.clone(), *at);
+            Some(Ending::Again { id, at })
+        };
+        let ending = named.map(|(_, ending)| ending.clone());
+        let ending = ending.or_else(|| replaced(one).map(Ending::Replaced));
+        match ending.or_else(again) {
+            Some(ending) => ended.push((one.correction.clone(), ending)),
+            None => stands = Some(*one),
         }
     }
     (stands, ended)
@@ -361,7 +385,7 @@ fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
     corrections
 }
 
-/// Which account of a file stands.
+/// Which account of a file stands, or what exists of it for a writer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Standing {
     /// None is on the main line.
@@ -372,15 +396,19 @@ pub enum Standing {
     /// which it may have one.
     CannotTell(Vec<Account>),
     Stands(Stands),
+    /// The owner's correction exists for the writer, in place of whatever account lies beneath it.
+    Corrected(StandingCorrection),
 }
 
 impl Standing {
-    /// The account that stands, or each of those one of which does; none where there is none.
-    fn accounts(&self) -> &[Account] {
+    /// The id of the correction it is, and the account that stands, or each of those one of which does; neither
+    /// where there is none.
+    fn which(&self) -> (Option<&str>, &[Account]) {
         match self {
-            Standing::Stands(stands) => slice::from_ref(&stands.account),
-            Standing::CannotTell(each) => each,
-            Standing::NotRecorded => &[],
+            Standing::Stands(stands) => (None, slice::from_ref(&stands.account)),
+            Standing::CannotTell(each) => (None, each),
+            Standing::NotRecorded => (None, &[]),
+            Standing::Corrected(of) => (Some(&of.correction.id), &[]),
         }
     }
 }
@@ -499,6 +527,18 @@ impl Writer {
         names.get(self.steps().len()).copied()
     }
 
+    /// Those of its `names` by which a correction of the owner's is of the file: the one it had where the run left
+    /// the main line, and each its tree gave it since that no step until then had renamed another file away from,
+    /// as he may have read that tree.
+    fn known_by<'p>(&self, names: &[&'p str]) -> Vec<&'p str> {
+        let is_its = |(at, name): &(usize, &&str)| {
+            let mut until = self.steps().iter().skip(*at).flat_map(|step| &step.files);
+            !until.any(|(was, _)| was == **name)
+        };
+        let names = names.iter().enumerate().filter(is_its);
+        names.map(|(_, name)| *name).collect()
+    }
+
     /// What exists for it of a file of which no account is found.
     fn none_found(&self) -> Standing {
         match self.renamed {
@@ -511,7 +551,8 @@ impl Writer {
 /// WHICH ACCOUNT OF EACH FILE OF `paths` EXISTS FOR `writer`, by what the runs on `stream` of `store` say,
 /// `line` answering what git shows: that of the last piece of its own run to have landed one on the run's
 /// branch, a whole one where any did, else the one that stands on the main line, each by the path the file
-/// had there; with the disputes on it that are on the main line or that its own run landed. Where git
+/// had there; with the disputes on it that are on the main line or that its own run landed. While a correction
+/// of the owner's stands, that is what exists, unless its own run landed an account written over it. Where git
 /// cannot tell what was renamed, one found by the path it has now is its own, and whether there is another
 /// cannot be told.
 pub fn existing(
@@ -530,17 +571,20 @@ pub fn existing(
     Ok(names.iter().map(exists).collect())
 }
 
-/// THE ACCOUNT EACH OF `answers`, given by `writer`, IS OF, read as [`existing`] is, for those that say that
-/// it holds or holds no longer: the one recorded with the answer, or the one that exists now where which
-/// could not be told, if one does.
+/// WHAT EACH OF `answers`, given by `writer`, IS OF, read as [`existing`] is: the owner's correction it was
+/// recorded over, whatever became of that since; and of those that say that an account holds or holds no longer,
+/// the one recorded with the answer, or what exists now where which could not be told, if one does.
 pub fn answered(
     store: &dyn EventStore,
     stream: &str,
     line: &dyn MainLine,
     writer: &Writer,
     answers: &[Answer],
-) -> Result<Vec<Option<Stands>>, Error> {
-    let is_of_one = |answer: &&Answer| matches!(answer.says, Says::Holds | Says::NoLonger(_));
+) -> Result<Vec<Option<Standing>>, Error> {
+    let is_of_an_account = |answer: &Answer| matches!(answer.says, Says::Holds | Says::NoLonger(_));
+    let is_of_one = |answer: &&Answer| {
+        is_of_an_account(answer) || matches!(answer.over, Existed::Correction(_))
+    };
     let names = (answers.iter().filter(is_of_one)).flat_map(|answer| writer.names(&answer.path));
     let names: Vec<&str> = names.collect();
     let told = match names.is_empty() {
@@ -551,18 +595,64 @@ pub fn answered(
         let told = told.as_ref().filter(|_| is_of_one(&answer))?;
         let names = writer.names(&answer.path);
         let said = told.said_to(writer, &names);
-        let recorded = |one: &&Said| match &answer.over {
-            Existed::Account(whose) => one.whose() == *whose,
-            _ => false,
+        let given = match &answer.over {
+            Existed::Account(whose) => {
+                let mut recorded = said.iter().filter(|one| one.whose() == *whose);
+                let account = recorded.find_map(Said::account);
+                let given = |account| told.given(writer, account, Sight::Clear, &said);
+                account.map(given).map(Standing::Stands)
+            }
+            Existed::Correction(id) => {
+                let mut corrections = told.corrections.iter().map(|one| &one.correction);
+                let recorded = corrections.find(|one| one.id == *id);
+                let given = |one| StandingCorrection::of(one, &said, Some(writer));
+                recorded.map(given).map(Standing::Corrected)
+            }
+            Existed::None | Existed::Untold => None,
         };
-        let given = said.iter().filter(recorded).find_map(Said::account);
-        let given = given.map(|account| told.given(writer, account, Sight::Clear, &said));
-        given.or_else(|| match told.for_writer(writer, &names) {
-            Standing::Stands(stands) => Some(stands),
-            _ => None,
+        given.or_else(|| {
+            let exists = told.for_writer(writer, &names);
+            let is_one = matches!(exists, Standing::Stands(_) | Standing::Corrected(_));
+            (is_one && is_of_an_account(answer)).then_some(exists)
         })
     };
     Ok(answers.iter().map(of).collect())
+}
+
+/// THE EMIT GUARD'S REFUSAL OF WHAT A WRITER SAYS OF A FILE OR A PART WITHOUT WHAT EXISTS OF IT IN FRONT OF IT
+/// (spec 249): of `event`, its account, where one of `entries` is not right, each how the file or the part is
+/// called, the correction its entry names, if any, and what exists of it for the writer. Where that is the
+/// owner's correction, an entry names that one; where it is anything else, or nothing, none; and where nothing
+/// could be told of what exists, whichever it names is taken, as no one can say that it is another. The one
+/// refusal tells each entry that is not right, with what exists.
+pub fn refuse_unseen<'e>(
+    event: &Event,
+    entries: impl IntoIterator<Item = (String, Option<&'e str>, &'e Standing)>,
+) -> Result<(), String> {
+    let wrong = |(part, named, exists): (String, Option<&str>, &Standing)| {
+        let (text, correction) = match (exists, named) {
+            (Standing::Corrected(of), named) if named == Some(&of.correction.id) => return None,
+            (Standing::Corrected(of), _) => (ACCOUNT_UNSEEN, of.correction.id.clone()),
+            (Standing::CannotTell(each), _) if each.is_empty() => return None,
+            (_, named) => (ACCOUNT_NOT_IT, debug_escaped(named?)),
+        };
+        let slots = [
+            ("part", &*part),
+            ("correction", &correction),
+            ("told", &exists.lines().join("\n")),
+        ];
+        Some(fill(text, &slots))
+    };
+    let wrong: Vec<String> = entries.into_iter().filter_map(wrong).collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let entries = wrong.join("\n");
+    Err(refused_for(
+        event,
+        ACCOUNT_REFUSED_UNSEEN,
+        ("entries", &entries),
+    ))
 }
 
 /// A file a piece of work left changed, one it deleted apart.
@@ -581,7 +671,7 @@ impl Changed {
     /// is left without an account, where none did and the file was there before; any other answer fits. Which
     /// existed is what was recorded with the answer, and what exists now only where that could not be told:
     /// of two with no order none is there to confirm and none is wanting, and that one only may be there is
-    /// held against no answer.
+    /// held against no answer. The owner's correction counts as an account does.
     pub fn is_silent(&self, answers: &[Answer], exists: &Standing) -> bool {
         if matches!(exists, Standing::Stands(stands) if stands.account.form == Form::Generated) {
             return false;
@@ -590,7 +680,8 @@ impl Changed {
             return true;
         };
         let (had_one, had_none) = match (&answer.over, exists) {
-            (Existed::Account(_), _) | (Existed::Untold, Standing::Stands(_)) => (true, false),
+            (Existed::Account(_) | Existed::Correction(_), _)
+            | (Existed::Untold, Standing::Stands(_) | Standing::Corrected(_)) => (true, false),
             (Existed::None, _) | (Existed::Untold, Standing::NotRecorded) => (false, true),
             (Existed::Untold, Standing::CannotTell(each)) => (each.len() < 2, each.len() < 2),
         };
@@ -827,10 +918,10 @@ impl Run {
 }
 
 impl Said<'_> {
-    /// The account of its file or part this gives, if any. What a writer knew of a file that had an account
-    /// is no answer at all.
+    /// The account of its file or part this gives, if any. What a writer knew of a file that had an account, or
+    /// that the owner corrected, is no answer at all.
     fn account(&self) -> Option<Account> {
-        let had_one = matches!(self.over, Existed::Account(_));
+        let had_one = matches!(self.over, Existed::Account(_) | Existed::Correction(_));
         let (form, words) = match self.says {
             Says::Account(words) => (Form::Whole, words),
             Says::Only(words) if !had_one => (Form::Only, words),
@@ -877,16 +968,35 @@ impl Said<'_> {
         (self.on_line.as_ref()).is_some_and(|on| !matches!(on.place, Place::Untold))
     }
 
-    /// Whether it says of the very account that is `whose` that it holds, or what of it does not.
-    fn is_of(&self, whose: &Whose) -> bool {
-        let is_of_it = matches!(self.over, Existed::Account(of) if of == whose);
-        is_of_it && matches!(self.says, Says::Holds | Says::NoLonger(_))
+    /// Whether its piece is known to be on the main line, or landed in the run of `writer`, where one reads.
+    fn reached(&self, writer: Option<&Writer>) -> bool {
+        self.is_there() || writer.is_some_and(|writer| self.landed_in(&writer.run).is_some())
+    }
+
+    /// The id of the owner's correction it was RECORDED OVER, directly or through other accounts among `said`, what
+    /// is said of the same file or part; none where it was over none.
+    fn corrects<'s>(&'s self, said: &'s [Said]) -> Option<&'s str> {
+        let before = |one: &&'s Said| match one.over {
+            Existed::Account(whose) => said.iter().find(|before| before.whose() == *whose),
+            _ => None,
+        };
+        // Of two pieces of a run each can be over the other, once one was taken back out.
+        let mut each = iter::successors(Some(self), before).take(said.len() + 1);
+        each.find_map(|one| match one.over {
+            Existed::Correction(id) => Some(&**id),
+            _ => None,
+        })
+    }
+
+    /// Whether it says of the very account or correction that `of` is that it holds, or what of it does not.
+    fn is_of(&self, of: &Existed) -> bool {
+        self.over == of && matches!(self.says, Says::Holds | Says::NoLonger(_))
     }
 
     /// Whether it counts as an answer about the account that is `whose` on the main line: it is one
     /// ([`Self::is_of`]), and its piece is there.
     fn answers_for(&self, whose: &Whose) -> bool {
-        self.is_there() && self.is_of(whose)
+        self.is_there() && self.is_of(&Existed::Account(whose.clone()))
     }
 }
 
@@ -895,7 +1005,8 @@ impl<'l> Accounts<'l> {
     /// `None` where no record answers about any of them, by any name it has had on the base of a run that
     /// answered about some file, and the owner corrected none. The decisions of the whole log are read, where
     /// one of them answers about a file every run's start, and only where one does about these the rest of the
-    /// records from the first run that did.
+    /// records from the first run that did. Of a file he corrected what is said by the name it has now is read too,
+    /// as an account of that name may have ended the correction.
     pub fn read(
         store: &dyn EventStore,
         stream: &str,
@@ -912,7 +1023,9 @@ impl<'l> Accounts<'l> {
         if answered.is_empty() {
             return Ok(Self::with_corrections(None, line, corrections));
         }
-        let paths: BTreeSet<&str> = paths.iter().copied().collect();
+        let corrected = corrections.iter().filter_map(|one| one.names.last());
+        let corrected = corrected.map(String::as_str);
+        let paths: BTreeSet<&str> = paths.iter().copied().chain(corrected).collect();
         let mut names: Vec<(String, String, Vec<Named>)> = Vec::new();
         let answers = |start: &Event, id: &str| {
             let its: Vec<&String> = (answered.iter().filter(|(run, _)| *run == id))
@@ -1053,9 +1166,41 @@ impl<'l> Accounts<'l> {
     /// WHAT THE FILE `path`, one of those read, IS FOR: what the owner's correction that stands says, and beside
     /// it the account that would stand without it, which is what it is for where none does.
     pub fn of(&self, path: &str) -> FileAccount {
-        let its = |one: &&OnRecord| one.names.iter().any(|name| name == path);
+        let (stands, ended) = self.which_of_a_file(&[path]);
+        let correction = stands.map(|one| {
+            let said = self.said_of(one);
+            StandingCorrection::of(&one.correction, &said, None)
+        });
+        self.told_of(&self.said(path))
+            .corrected_by(correction, ended)
+    }
+
+    /// Which of the corrections of the file that has or had one of `names` stands ([`which_stands`]), and those
+    /// that ended, each replaced by an account of the file by the name it has now.
+    fn which_of_a_file(&self, names: &[&str]) -> (Option<&OnRecord>, Vec<(Correction, Ending)>) {
+        let its = |one: &&OnRecord| one.names.iter().any(|name| names.contains(&&**name));
         let own: Vec<&OnRecord> = self.corrections.iter().filter(its).collect();
-        self.told_of(&self.said(path)).corrected_by(&own)
+        which_stands(&own, |one| {
+            let said = self.said_of(one);
+            let id = Some(&*one.correction.id);
+            self.first(said.iter().filter(|over| over.corrects(&said) == id))
+        })
+    }
+
+    /// What the last hand-back of each piece of every run answers about the file `one` is a correction of.
+    fn said_of(&self, one: &OnRecord) -> Vec<Said<'_>> {
+        let now = one.names.last();
+        now.map_or_else(Vec::new, |name| self.said(name))
+    }
+
+    /// Who told the first of `accounts` that is known to be on the main line, if any is.
+    fn first<'s>(&self, accounts: impl Iterator<Item = &'s Said<'s>>) -> Option<Told> {
+        let there = accounts.filter(|one| one.is_there() && one.account().is_some());
+        let first = there.reduce(|first, one| match self.is_later(first, one) {
+            true => one,
+            false => first,
+        });
+        first.map(Said::told)
     }
 
     /// What is told of the file or the part of which the runs say `said`, whatever the owner says of it. One
@@ -1098,26 +1243,38 @@ impl<'l> Accounts<'l> {
     /// What exists for `writer` ([`existing`]) of the file that has had `names` in its tree
     /// ([`Writer::names`]), each one of those read.
     fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
+        let (stands, _) = self.which_of_a_file(&writer.known_by(names));
+        let correction = stands.map(|one| &one.correction);
         let on_main = || writer.on_main(names).map(|name| self.of(name).standing);
-        self.exists(writer, &self.said_to(writer, names), || {
+        self.exists(writer, &self.said_to(writer, names), correction, || {
             on_main().unwrap_or_default()
         })
     }
 
     /// What exists for `writer` of the file or the part of which the runs say `said` to it: the account of
     /// the last piece of its own run to have landed one there, a whole one where any did, else the one that
-    /// stands on the main line, which `on_main` answers.
+    /// stands on the main line, which `on_main` answers. Where `correction`, the owner's, stands of it, of its
+    /// own run's only one written over that counts ([`Said::corrects`]), and where there is none, that
+    /// correction is what exists.
     fn exists(
         &self,
         writer: &Writer,
         said: &[Said],
+        correction: Option<&Correction>,
         on_main: impl FnOnce() -> Standing,
     ) -> Standing {
+        let has_sight = |one: &&Said| {
+            correction.is_none_or(|correction| one.corrects(said) == Some(&correction.id))
+        };
         let told = said.iter().filter(|one| one.account().is_some());
+        let told = told.filter(has_sight);
         let landed = told.filter_map(|one| Some((one.landed_in(&writer.run)?, one)));
         let last = landed.max_by_key(|(at, one)| (!one.is_of_a_part(), *at));
         if let Some(account) = last.and_then(|(_, last)| last.account()) {
             return Standing::Stands(self.given(writer, account, Sight::Clear, said));
+        }
+        if let Some(correction) = correction {
+            return Standing::Corrected(StandingCorrection::of(correction, said, Some(writer)));
         }
         match on_main() {
             Standing::Stands(Stands { account, sight, .. }) => {
@@ -1131,9 +1288,9 @@ impl<'l> Accounts<'l> {
     /// `account`, whose writer had `sight` of the one before, as `writer` is given it: with who among `said`
     /// confirmed or disputed it on the main line or in the writer's own run.
     fn given(&self, writer: &Writer, account: Account, sight: Sight, said: &[Said]) -> Stands {
-        let counts = |one: &&Said| one.is_there() || one.landed_in(&writer.run).is_some();
-        let answers = said.iter().filter(|one| one.is_of(&account.told.whose));
-        let (confirmed, disputed) = answers_to(answers.filter(counts));
+        let of_it = Existed::Account(account.told.whose.clone());
+        let answers = said.iter().filter(|one| one.is_of(&of_it));
+        let (confirmed, disputed) = answers_to(answers.filter(|one| one.reached(Some(writer))));
         Stands {
             account,
             sight,
@@ -1275,10 +1432,48 @@ fn newest_first(said: &[&Said]) -> Vec<Account> {
     accounts
 }
 
+impl StandingCorrection {
+    /// `correction`, with who among `said` confirmed or disputed it on the main line or, as it is
+    /// given to `writer` where one reads, in that writer's own run.
+    fn of(correction: &Correction, said: &[Said], writer: Option<&Writer>) -> Self {
+        let over_it = Existed::Correction(correction.id.clone());
+        let answers = said
+            .iter()
+            .filter(|one| one.is_of(&over_it) && one.reached(writer));
+        let (confirmed, disputed) = answers_to(answers);
+        let id = Some(&*correction.id);
+        let wrote = said.iter().filter(|one| one.account().is_some());
+        let wrote = wrote.filter(|one| one.corrects(said) == id);
+        StandingCorrection {
+            correction: correction.clone(),
+            confirmed,
+            disputed,
+            written_over: wrote.map(Said::whose).collect(),
+        }
+    }
+
+    /// His words, and who confirmed and disputed them since, line by line.
+    fn lines(&self) -> Vec<String> {
+        let words = self.correction.lines(PART_STANDS);
+        [words, since_told(&self.confirmed, &self.disputed)].concat()
+    }
+}
+
 impl FileAccount {
-    /// The same of a file or a part whose corrections on record are `own` ([`which_stands`]).
-    fn corrected_by(self, own: &[&OnRecord]) -> Self {
-        let (correction, ended) = which_stands(own);
+    /// The same of a file or a part of which the owner's `correction` stands, if any, and each of `ended` ended:
+    /// the writer of an account that replaced one of these saw what it replaced.
+    fn corrected_by(
+        mut self,
+        correction: Option<StandingCorrection>,
+        ended: Vec<(Correction, Ending)>,
+    ) -> Self {
+        if let Standing::Stands(Stands { account, sight, .. }) = &mut self.standing {
+            let by =
+                |ending: &Ending| matches!(ending, Ending::Replaced(by) if *by == account.told);
+            if ended.iter().any(|(_, ending)| by(ending)) {
+                *sight = Sight::Clear;
+            }
+        }
         FileAccount {
             correction,
             ended,
@@ -1287,9 +1482,9 @@ impl FileAccount {
     }
 
     /// What a person at a terminal and an agent are told of it, line by line: the owner's correction that
-    /// stands, if any; the account that stands, or would without that, with what became of the file since, or
-    /// that none does; then those pending, those beside it and those replaced, each with who wrote and
-    /// reviewed it.
+    /// stands, if any, with who confirmed and disputed it; the account that stands, or would without that, with
+    /// what became of the file since, or that none does; then those pending, those beside it and those
+    /// replaced, each with who wrote and reviewed it.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = self.by_the_owner();
         lines.extend(self.stood());
@@ -1301,7 +1496,7 @@ impl FileAccount {
     /// The owner's correction that stands, if any.
     fn by_the_owner(&self) -> Vec<String> {
         let stands = self.correction.iter();
-        stands.flat_map(|of| of.lines(PART_STANDS)).collect()
+        stands.flat_map(StandingCorrection::lines).collect()
     }
 
     /// The account that stands, or that none does; beside a correction, the one that would, if any, and what it
@@ -1346,11 +1541,11 @@ impl Correction {
 
 impl Ending {
     fn line(&self) -> String {
-        let how = match self.is_again {
-            true => PART_CORRECTED_AGAIN,
-            false => PART_ACCEPTED,
-        };
-        decided(how, self.at, &self.id)
+        match self {
+            Ending::Again { id, at } => decided(PART_CORRECTED_AGAIN, *at, id),
+            Ending::Accepted { id, at } => decided(PART_ACCEPTED, *at, id),
+            Ending::Replaced(by) => by.line(PART_REPLACED_BY, ""),
+        }
     }
 }
 
@@ -1365,17 +1560,19 @@ fn lines_of(called: &str, accounts: &[Account]) -> Vec<String> {
 }
 
 impl Standing {
-    /// Which account existed, as it is recorded with an answer of a writer for whom this is what exists.
+    /// What existed, as it is recorded with an answer of a writer for whom this is what exists.
     pub fn existed(&self) -> Existed {
         match self {
             Standing::NotRecorded => Existed::None,
             Standing::CannotTell(_) => Existed::Untold,
             Standing::Stands(stands) => Existed::Account(stands.account.told.whose.clone()),
+            Standing::Corrected(of) => Existed::Correction(of.correction.id.clone()),
         }
     }
 
-    /// What a reader is told of it, line by line: the account, or that there is none, or that whether there
-    /// is one could not be told, or none that is known to be the latest, and each that may be.
+    /// What a reader is told of it, line by line: the account or the owner's correction, or that there is none,
+    /// or that whether there is one could not be told, or none that is known to be the latest, and each that
+    /// may be.
     pub fn lines(&self) -> Vec<String> {
         match self {
             Standing::NotRecorded => vec![PART_NOT_RECORDED.to_string()],
@@ -1384,23 +1581,29 @@ impl Standing {
                 let none = vec![PART_CANNOT_TELL.to_string()];
                 [none, lines_of(PART_UNORDERED, each)].concat()
             }
-            Standing::Stands(stands) => stands.lines(),
+            Standing::Stands(stands) => stands.called(PART_STANDS),
+            Standing::Corrected(of) => of.lines(),
         }
     }
 
-    /// What a reader is told of it where the owner's `correction` stands, line by line: the account that would
-    /// without that, or each that may, and whether it is the one he corrected; nothing where none is.
-    fn beside(&self, correction: &Correction) -> Vec<String> {
-        let is = |account: &Account| match correction.of.over() {
-            Existed::Account(of) if *of == account.told.whose => PART_CORRECTED.to_string(),
-            _ => PART_UNSEEN_CORRECTION.to_string(),
+    /// What a reader is told of it where the owner's correction `of` stands, line by line: the account that would
+    /// without that, or each that may, and whether it is the one he corrected or was written without sight of his
+    /// words; nothing where none is.
+    fn beside(&self, of: &StandingCorrection) -> Vec<String> {
+        let is = |account: &Account| {
+            let whose = &account.told.whose;
+            match of.correction.of.over() {
+                Existed::Account(corrected) if corrected == whose => Some(PART_CORRECTED),
+                _ if of.written_over.contains(whose) => None,
+                _ => Some(PART_UNSEEN_CORRECTION),
+            }
+            .map(str::to_string)
         };
         match self {
-            Standing::NotRecorded => Vec::new(),
             Standing::CannotTell(each) => {
                 let each = each.iter().flat_map(|account| {
                     let lines = account.lines(PART_UNORDERED).into_iter();
-                    lines.chain([is(account)])
+                    lines.chain(is(account))
                 });
                 [PART_BENEATH_UNTOLD.to_string()]
                     .into_iter()
@@ -1408,19 +1611,17 @@ impl Standing {
                     .collect()
             }
             Standing::Stands(stands) => {
-                [stands.called(PART_BENEATH), vec![is(&stands.account)]].concat()
+                let lines = stands.called(PART_BENEATH).into_iter();
+                lines.chain(is(&stands.account)).collect()
             }
+            Standing::NotRecorded | Standing::Corrected(_) => Vec::new(),
         }
     }
 }
 
 impl Stands {
-    /// The account, who wrote and reviewed it, and who confirmed and disputed it since, line by line.
-    pub fn lines(&self) -> Vec<String> {
-        self.called(PART_STANDS)
-    }
-
-    /// The same, called `called`.
+    /// The account, called `called`, who wrote and reviewed it, and who confirmed and disputed it since, line by
+    /// line.
     fn called(&self, called: &str) -> Vec<String> {
         let mut lines = self.account.lines(called);
         match &self.sight {
@@ -1434,12 +1635,17 @@ impl Stands {
             }
             Sight::Untold => lines.push(PART_SIGHT_UNTOLD.to_string()),
         }
-        let confirmed = self.confirmed.iter();
-        lines.extend(confirmed.map(|told| told.line(PART_CONFIRMED, "")));
-        let disputed = self.disputed.iter();
-        lines.extend(disputed.map(|(told, part)| told.line(PART_DISPUTED, part)));
+        lines.extend(since_told(&self.confirmed, &self.disputed));
         lines
     }
+}
+
+/// Who `confirmed` and who `disputed` what stands, line by line.
+fn since_told(confirmed: &[Told], disputed: &[(Told, String)]) -> Vec<String> {
+    let confirmed = confirmed.iter().map(|told| told.line(PART_CONFIRMED, ""));
+    let disputed = disputed.iter();
+    let disputed = disputed.map(|(told, part)| told.line(PART_DISPUTED, part));
+    confirmed.chain(disputed).collect()
 }
 
 impl Account {

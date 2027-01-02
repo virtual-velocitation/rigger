@@ -192,9 +192,11 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// the owner a question an answer stands for, or is another's while an answer of the owner's stands,
 /// and a claim on one already asked that names no question, rules something or takes the id of any
 /// record ([`rigger_domain::questions::refuse_emit`]),
-/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), and last an
+/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), then an
 /// account of a part that names a member of none, or of several, or the part of another
-/// ([`run::part_accounts::parts::recorded`]). A
+/// ([`run::part_accounts::parts::recorded`]), and last an account that says something of a file or a part whose
+/// correction by the owner exists for its writer and does not name that, or that names one where another thing,
+/// or nothing, does ([`run::part_accounts::refuse_unseen`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
@@ -207,9 +209,10 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// emit ..."; each surface prefixes its own name.
 ///
 /// Of an account it refuses nothing of that answers about files, it records with each answer which account of
-/// that file existed for its writer ([`run::accounts::say_what_existed`]), as `line` shows what of every
-/// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
-/// told of those files besides ([`run::part_accounts::existing`]). So of one that tells what parts of the
+/// that file, or which correction of the owner's, existed for its writer
+/// ([`run::accounts::say_what_existed`]), as `line` shows what of every run's work is on the main line and what
+/// the writer's tree renamed; that one emit reads what every run told of those files besides
+/// ([`run::part_accounts::existing`]). So of one that tells what parts of the
 /// project are for, with the members each group and concept has ([`run::accounts::say_of_parts`]) in the
 /// writer's tree, what its work added included ([`run::part_accounts::parts::Tree`]), by the graph, which
 /// `head` opens for that emit alone; where it cannot be read the emit is taken and says so.
@@ -261,25 +264,43 @@ pub fn check_emit(
     let Some(writer) = writer else {
         return Ok(());
     };
-    if !told.is_empty() {
-        let has_members = told.iter().any(|one| one.of != PartKind::System);
-        let head = has_members.then(head).and_then(Result::ok);
-        let tree = head.as_ref().and_then(parts::Tree::of);
-        let parts = tree.as_ref().map(parts::Tree::parts);
-        let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
-        let recorded = recorded.map_err(|e| e.to_string())?;
-        let recorded = recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?;
-        run::accounts::say_of_parts(event, &recorded);
-    }
-    if !answers.is_empty() {
-        let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
-        let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
-        let exists = exists.map_err(|e| e.to_string())?;
-        run::accounts::say_what_existed(event, |path| {
-            let at = paths.iter().position(|of| *of == path);
-            at.map_or_else(Default::default, |at| exists[at].existed())
-        });
-    }
+    let recorded = match told.is_empty() {
+        true => Vec::new(),
+        false => {
+            let has_members = told.iter().any(|one| one.of != PartKind::System);
+            let head = has_members.then(head).and_then(Result::ok);
+            let tree = head.as_ref().and_then(parts::Tree::of);
+            let parts = tree.as_ref().map(parts::Tree::parts);
+            let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
+            let recorded = recorded.map_err(|e| e.to_string())?;
+            recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?
+        }
+    };
+    let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
+    let exists = match paths.is_empty() {
+        true => Vec::new(),
+        false => run::part_accounts::existing(store, stream, line, &writer, &paths)
+            .map_err(|e| e.to_string())?,
+    };
+    let of_files = answers.iter().zip(&exists);
+    let of_files = of_files.map(|(answer, exists)| {
+        let path = rigger_domain::prompt_surface::debug_escaped(&answer.path);
+        (path, answer.correction.as_deref(), exists)
+    });
+    let of_parts = told.iter().zip(&recorded);
+    let of_parts = of_parts.map(|(part, (_, exists))| {
+        let named = rigger_domain::prompt_surface::debug_escaped(&part.named());
+        (named, part.correction.as_deref(), exists)
+    });
+    run::part_accounts::refuse_unseen(event, of_files.chain(of_parts))?;
+    let recorded: Vec<_> = (recorded.into_iter())
+        .map(|(members, exists)| (members, exists.existed()))
+        .collect();
+    run::accounts::say_of_parts(event, &recorded);
+    run::accounts::say_what_existed(event, |path| {
+        let at = paths.iter().position(|of| *of == path);
+        at.map_or_else(Default::default, |at| exists[at].existed())
+    });
     Ok(())
 }
 
