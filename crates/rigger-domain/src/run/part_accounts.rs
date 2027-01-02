@@ -4371,6 +4371,12 @@ mod tests {
         for (case, at, corrected, line, path, given) in cases {
             let events = [vec![began("r", at)], corrected].concat();
             let existed = given.map_or(Existed::None, |id| Existed::Correction(id.to_string()));
+            let its: Vec<&str> = given.into_iter().collect();
+            let were = were_corrections(events.clone(), &line, path, &["1", "2"]);
+            assert_eq!(
+                were, its,
+                "{case}: that of the other file never was of this"
+            );
             assert_eq!(exists(events, &line, path).existed(), existed, "{case}");
         }
 
@@ -4411,7 +4417,7 @@ mod tests {
     /// WHAT A WRITER SAYS IS REFUSED WHERE IT DOES NOT NAME WHAT EXISTS FOR IT: where that is the owner's
     /// correction, its id and no other; where it is anything else, or nothing, none; and where nothing of what
     /// exists could be told, whatever it names is taken. Each entry that is not right is told in the one refusal,
-    /// with what exists.
+    /// with what exists, and whether the id it names was ever a correction of its file is asked of that one alone.
     #[test]
     fn an_entry_is_taken_only_where_it_names_the_correction_that_exists_or_none_does() {
         let (events, line) = (
@@ -4450,9 +4456,23 @@ mod tests {
             fill(ACCOUNT_NOT_IT, &slots)
         };
         let event = &tells("r/u", "a")[0];
-        let refused = |entries: &[String]| {
+        let wrong = |part: &str, told: String, exists: &Standing, is_made_up| Unseen {
+            part: part.to_string(),
+            told,
+            exists: exists.clone(),
+            is_made_up,
+        };
+        let refused = |unseen: Vec<Unseen>| {
+            let entries: Vec<&str> = unseen.iter().map(|one| &*one.told).collect();
             let slots = [("id", "d"), ("entries", &*entries.join("\n"))];
-            Err(fill(ACCOUNT_REFUSED_UNSEEN, &slots))
+            let why = fill(ACCOUNT_REFUSED_UNSEEN, &slots);
+            Err(Refusal { why, unseen })
+        };
+        // Which entry was asked about, and by which id: every id but this one was never a correction of its file.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let was_his = |at: usize, id: &str| {
+            asked.borrow_mut().push((at, id.to_string()));
+            Ok(id == "1")
         };
         let (none, untold) = (Standing::NotRecorded, Standing::CannotTell(vec![]));
         // (what exists, what the entry names, what is wrong with it)
@@ -4471,18 +4491,68 @@ mod tests {
             (&untold, None, None),
             (&untold, Some("1"), None),
         ];
-        for (at, (exists, named, wrong)) in cases.into_iter().enumerate() {
+        for (at, (exists, named, told)) in cases.into_iter().enumerate() {
             let entry = ("f".to_string(), named, exists);
-            let expected = wrong.map_or(Ok(()), |wrong| refused(&[wrong]));
-            assert_eq!(refuse_unseen(event, [entry]), expected, "{at}");
+            let is_made_up = named.is_some_and(|id| id != "1");
+            let expected = told.map_or(Ok(()), |told| {
+                refused(vec![wrong("f", told, exists, is_made_up)])
+            });
+            assert_eq!(refuse_unseen(event, [entry], was_his), expected, "{at}");
         }
+        asked.take();
         let entries = [
             ("f".to_string(), None, &corrected),
             ("g".to_string(), None, &none),
             ("h".to_string(), Some("1"), &none),
         ];
-        let each = [unseen("f"), not_it("h", "1", &none)];
-        assert_eq!(refuse_unseen(event, entries), refused(&each));
-        assert_eq!(refuse_unseen(event, []), Ok(()));
+        let each = vec![
+            wrong("f", unseen("f"), &corrected, false),
+            wrong("h", not_it("h", "1", &none), &none, false),
+        ];
+        assert_eq!(refuse_unseen(event, entries, was_his), refused(each));
+        assert_eq!(asked.take(), [(2, "1".to_string())]);
+        assert_eq!(refuse_unseen(event, [], was_his), Ok(()));
+
+        let unread = |_: usize, _: &str| Err("the log cannot be read".to_string());
+        let entry = ("f".to_string(), Some("2"), &corrected);
+        let why = Refusal::from("the log cannot be read".to_string());
+        assert_eq!(refuse_unseen(event, [entry], unread), Err(why));
+    }
+
+    /// AN ID WAS A CORRECTION OF A FILE whether that stands or ended; that of another file, the decision by which
+    /// he accepted the account beside it and an id on no record never were.
+    #[test]
+    fn an_id_was_a_correction_of_a_file_whatever_became_of_that_since() {
+        let corrected = vec![
+            corrects("1", FILE, ""),
+            corrects("2", FILE, ""),
+            accepts("a", "2"),
+            corrects("3", "g", ""),
+        ];
+        // (what the owner decided, the file, the ids that were corrections of it)
+        let cases: [(&[Event], &str, &[&str]); 4] = [
+            (&[], FILE, &[]),
+            (&corrected, FILE, &["1", "2"]),
+            (&corrected, "g", &["3"]),
+            (&corrected, "h", &[]),
+        ];
+        for (events, path, his) in cases {
+            let ids = ["1", "2", "3", "a", "4", ""];
+            let was = were_corrections(events.to_vec(), &LineSeen::default(), path, &ids);
+            assert_eq!(was, his, "{path}");
+        }
+    }
+
+    /// Those of `ids` that were corrections of the file `path` to a writer of the last run of `events`.
+    fn were_corrections<'i>(
+        events: Vec<Event>,
+        line: &LineSeen,
+        path: &str,
+        ids: &[&'i str],
+    ) -> Vec<&'i str> {
+        let writer = Writer::of(line, &events);
+        let log = log(events);
+        let was = |id: &&&str| was_corrected_by(&log, STREAM, line, &writer, path, id).unwrap();
+        ids.iter().filter(was).copied().collect()
     }
 }

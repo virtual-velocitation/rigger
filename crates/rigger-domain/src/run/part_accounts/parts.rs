@@ -2972,6 +2972,51 @@ mod tests {
         assert_eq!(read(system, &line(), None, "."), Some(stands(None)));
     }
 
+    /// AN ID WAS A CORRECTION OF A PART where that was of one the part is or was, whether it stands or ended; one
+    /// of a part it has nothing of, of a part of another kind or of a file never was, and neither was any where
+    /// the graph does not say which part is meant.
+    #[test]
+    fn an_id_was_a_correction_of_a_part_it_was_ever_of() {
+        let groups: [&[&str]; 2] = [&["src/a", "src/a::f"], &["src/b"]];
+        let graph = view_of_parts(&groups, &[&["docs/a.md", "src/a"]], &[], &[]);
+        let graph = Parts::of(&graph);
+        let of_a_file = json!({"of": "correction", "files": [{"path": "src/a", "account": "x"}]});
+        let of_a_file = json!({"id": "file", "summary": "s", "account": of_a_file});
+        let events = vec![
+            corrects("ended", "group", groups[0], ""),
+            corrects("group", "group", groups[0], ""),
+            corrects("split", "group", &["src/a", "src/c", "src/d"], ""),
+            corrects("other", "group", groups[1], ""),
+            corrects("concept", "concept", &["docs/a.md", "src/a"], ""),
+            corrects("system", "system", &[], ""),
+            ev_value(TYPE_DECISION_MADE, of_a_file),
+        ];
+        let ids = [
+            "ended", "group", "split", "other", "concept", "system", "file", "none", "",
+        ];
+        // (the kind, its member, whether the graph can be read, the ids that were corrections of that part)
+        let cases: [(&str, &str, bool, &[&str]); 5] = [
+            ("group", "src/a::f", true, &["ended", "group", "split"]),
+            ("group", "src/b", true, &["other"]),
+            ("concept", "docs/a.md", true, &["concept"]),
+            ("system", "", false, &["system"]),
+            ("group", "src/a::f", false, &[]),
+        ];
+        let (log, line) = (log(events), line());
+        let writer = Writer::of(&line, &[]);
+        for (of, member, can_be_read, his) in cases {
+            let told = json!([{"of": of, "member": member, "account": "x"}]);
+            let told = &parts_of(&telling("r/u", ("parts", told), None)[0])[0];
+            let graph = can_be_read.then_some(&graph);
+            let was = |id: &&str| {
+                was_corrected_by(&log, STREAM, &line, &writer, graph, told, id).unwrap()
+            };
+            let mut were = ids.to_vec();
+            were.retain(was);
+            assert_eq!(were, his, "{of} {member}: {can_be_read}");
+        }
+    }
+
     /// The account beside the correction of a part says how it fits that part, as one that stands does; a later
     /// correction and an acceptance end the one before as they do a file's; and a writer is given the correction
     /// and not the account.

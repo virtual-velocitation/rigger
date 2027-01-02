@@ -29707,7 +29707,7 @@ fn the_spec_line_names_the_recorded_path_only_where_the_agents_tree_holds_a_file
                 &worktree::InRepo(""),
                 &crate::test_support::no_head,
             );
-            guarded.map(|()| asks)
+            guarded.map(|()| asks).map_err(|refused| refused.why)
         };
         let by_spawn = judged(shown.clone(), "s/implementer#0");
         assert_eq!(by_spawn, Ok(true), "{case}");
