@@ -575,7 +575,7 @@ pub(crate) fn status_read_by_a_person(args: &[String]) -> bool {
 /// fence (`STORE_FENCE_ENV`), a gate's channel (`GATE_SOCKET_ENV`) or the clone a session was handed
 /// (`CLONE_ENV`) is set. A relaunch checks nothing there, `rigger say` sends an agent's message alone and
 /// gives an agent alone what it is to be told,
-/// `rigger listen` neither chooses nor prints anything, `rigger prime` prints no count of what is owed
+/// `rigger listen` neither chooses nor prints anything, `rigger correct` corrects nothing, `rigger prime` prints no count of what is owed
 /// and neither reads nor prints the seat, and what a session's keeper left running is neither printed nor removed
 /// ([`left_running_lines`]).
 pub(crate) fn inside_a_run() -> bool {

@@ -1080,7 +1080,8 @@ pub struct WhatFor<'v> {
 /// `rigger graph --show`; `None` where `asked` names neither a part of the project in `graph`, nor an account
 /// of one, nor a file. It names a file where the working tree at `tree` holds it, whatever the graph `located`
 /// by that name; and where that tree does not, as it does not a file another branch made or one deleted
-/// since, a path some record answers about, whether the graph located nothing or the node of that very path,
+/// since, a path some record answers about, if only the owner's correction of it (spec 249), whether the graph
+/// located nothing or the node of that very path,
 /// which each decision that names one leaves. `read` answers what is on record of what is asked for
 /// ([`parts::show`]), and is asked of nothing else.
 pub fn what_for<'v, E>(

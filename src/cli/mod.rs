@@ -48,6 +48,7 @@ use rigger_worktree::discover::{discover, rev_parse, Location, Repository};
 use rigger::config::{INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE};
 use rigger::prompt_surface::GREP_GUARD_MESSAGE;
 
+mod correct;
 mod critique;
 mod dashboard;
 mod eval;
@@ -67,6 +68,7 @@ mod say;
 mod setup;
 mod talk;
 mod validate;
+pub(crate) use correct::*;
 pub(crate) use critique::*;
 pub(crate) use dashboard::*;
 pub(crate) use eval::*;
@@ -414,7 +416,7 @@ fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String,
 }
 
 /// The base a start records on the run it mints, which its hand-over names and its landing is judged
-/// on: `base`, the ref [`resolve_run_base`] answered. Where that was not `chosen` and does not
+/// on, and which the owner's correction of an account records (spec 249): `base`, the ref [`resolve_run_base`] answered. Where that was not `chosen` and does not
 /// resolve in `repo`, the main checkout, it is the branch checked out there, whose tip the run is then cut
 /// from; a checkout on no branch, or on an item ([`ledger::names_an_item`]), records `base` still.
 fn recorded_run_base(repo: &str, base: &str, chosen: bool) -> String {

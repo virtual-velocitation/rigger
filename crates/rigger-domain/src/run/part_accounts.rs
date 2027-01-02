@@ -14,7 +14,10 @@
 //! [`count`]). What `rigger reset --runs` moves off the log changes no answer. It is pure and compiles in
 //! the `core` lane, so the terminal and an agent are told the same words ([`FileAccount::lines`]).
 //! What a group of the code, a concept or the system is for stands by the same rules, over those accounts
-//! that are of it ([`parts`]).
+//! that are of it ([`parts`]). WHAT THE OWNER SAYS either is for, his correction (spec 249), stands over all
+//! of these until he accepts the account beside it or corrects that again ([`which_stands`]), and a file keeps
+//! it under the names the main line gives that ([`names_since`]); what exists for a writer is as yet what lies
+//! beneath.
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -23,10 +26,15 @@ use std::iter;
 use std::slice;
 use std::time::SystemTime;
 
-use super::accounts::{answers_of, handed_back, Answer, Existed, HandedBack, Review, Says, Whose};
+use super::accounts::{
+    answers_of, correction_of, ended_by_the_owner, handed_back, Answer, Corrected, Correction,
+    Existed, HandedBack, Review, Says, Whose,
+};
 use super::landing::{self, landed_units, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
-use super::{current_run_base, current_run_base_tip, current_run_id, read_decisions};
+use super::{
+    current_run_base, current_run_base_tip, current_run_id, graph_node_id, read_decisions,
+};
 use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::eventstore::{utc, Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
@@ -34,10 +42,12 @@ use crate::ledger::{
     TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
-    fill, PART_BESIDE, PART_CANNOT_TELL, PART_CONFIRMED, PART_DISPUTED, PART_GENERATED,
-    PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED,
-    PART_REVIEW_ENDED, PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS,
-    PART_UNORDERED, PART_UNSEEN, PART_UNTOLD, PART_WHOLE, PART_WRITTEN,
+    fill, PART_ACCEPTED, PART_BENEATH, PART_BENEATH_UNTOLD, PART_BESIDE, PART_BY_THE_OWNER,
+    PART_CANNOT_TELL, PART_CONFIRMED, PART_CORRECTED, PART_CORRECTED_AGAIN, PART_DISPUTED,
+    PART_GENERATED, PART_NOT_RECORDED, PART_ONLY, PART_PENDING, PART_REFUSED, PART_REPLACED,
+    PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_OWNER, PART_REVIEW_TO_COME,
+    PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED, PART_UNSEEN,
+    PART_UNSEEN_CORRECTION, PART_UNTOLD, PART_WHOLE, PART_WRITTEN,
 };
 use crate::reply::unbroken;
 use crate::spawn::TYPE_SPAWN_RESULT;
@@ -116,6 +126,19 @@ impl After {
     }
 }
 
+/// What came onto the main line `base` after its commit `commit`, as far as `since` tells.
+fn after<'s>(since: &'s [After], base: &str, commit: &str) -> Option<&'s [Touched]> {
+    let mut of_it = since.iter().filter(|after| after.base == base);
+    of_it.find_map(|after| after.since(commit))
+}
+
+/// Ask `line` what came onto the main line `base` after its commit `commit`, where `since` does not tell.
+fn ask_after(since: &mut Vec<After>, line: &dyn MainLine, base: &str, commit: &str) {
+    if is_a_main_line(base) && after(since, base, commit).is_none() {
+        since.extend(After::of(line, base, commit));
+    }
+}
+
 /// What one step to a writer's tree renamed ([`MainLine::renamed`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Renames {
@@ -143,6 +166,9 @@ const LIFE_TYPES: [&str; 11] = [
 /// What a file is for, as a person is told of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileAccount {
+    /// The owner's correction that stands, which is then what it is for.
+    pub correction: Option<Correction>,
+    /// What is where no correction stands, and lies beside one that does.
     pub standing: Standing,
     /// What became of the file since the account that stands landed, where that was asked
     /// ([`Accounts::show`]).
@@ -150,9 +176,105 @@ pub struct FileAccount {
     /// Those whose piece is not on the main line, the newest told first, as the next are.
     pub pending: Vec<Account>,
     pub replaced: Vec<Account>,
+    /// The owner's corrections that ended, each with what ended it.
+    pub ended: Vec<(Correction, Ending)>,
     /// Those of what a writer knew of the file alone that landed beside a whole account, which one of
     /// these never replaces.
     pub beside: Vec<Account>,
+}
+
+/// What ended a correction: the owner's decision of this id, and when he made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ending {
+    /// Whether by that he corrected the file or the part again, and did not accept the account beside it.
+    pub is_again: bool,
+    pub id: String,
+    pub at: SystemTime,
+}
+
+/// A correction of the owner's on record.
+struct OnRecord {
+    correction: Correction,
+    /// Its place among the decisions of the log.
+    place: usize,
+    /// The first of them by which he ended it by name, by its place.
+    named: Option<(usize, Ending)>,
+    /// The names of the file it is of ([`names_since`]); none of a part.
+    names: Vec<String>,
+}
+
+/// The owner's corrections among `decisions`, in their order.
+fn corrections(decisions: &[Event]) -> Vec<OnRecord> {
+    let mut found: Vec<OnRecord> = Vec::new();
+    for (place, event) in decisions.iter().enumerate() {
+        let correction = correction_of(event);
+        // What ends none is not asked what it ends.
+        let ended = (!found.is_empty()).then(|| ended_by_the_owner(event));
+        if let Some(ended) = ended.flatten() {
+            let ending = Ending {
+                is_again: correction.is_some(),
+                id: graph_node_id(event).unwrap_or_default(),
+                at: event.recorded_at,
+            };
+            for one in found.iter_mut().filter(|one| one.correction.id == ended) {
+                one.named.get_or_insert((place, ending.clone()));
+            }
+        }
+        found.extend(correction.map(|correction| OnRecord {
+            correction,
+            place,
+            named: None,
+            names: Vec::new(),
+        }));
+    }
+    found
+}
+
+/// WHICH CORRECTION OF ONE FILE OR PART STANDS, of `own`, those of it on record in the order of the log: the
+/// last, unless the owner ended it by name. Each other ended by the first decision after it by which he did
+/// that or corrected the file or the part again, so none that another replaced comes back.
+fn which_stands(own: &[&OnRecord]) -> (Option<Correction>, Vec<(Correction, Ending)>) {
+    let (mut stands, mut ended) = (None, Vec::new());
+    for (at, one) in own.iter().enumerate() {
+        let again = own.get(at + 1).map(|next| {
+            let Correction { id, at, .. } = &next.correction;
+            let ending = Ending {
+                is_again: true,
+                id: id.clone(),
+                at: *at,
+            };
+            (next.place, ending)
+        });
+        let first = one.named.clone().into_iter().chain(again);
+        match first.min_by_key(|(place, _)| *place) {
+            Some((_, ending)) => ended.push((one.correction.clone(), ending)),
+            None => stands = Some(one.correction.clone()),
+        }
+    }
+    (stands, ended)
+}
+
+/// The names the file at `path` of a main line has had there by what `steps` of that line changed since, one
+/// after another, but those another file had after it. Once another has the one it has now, it is gone.
+fn names_since(path: &str, steps: &[Touched]) -> Vec<String> {
+    let mut names = vec![path.to_string()];
+    let mut now = Some(path.to_string());
+    for Touched { files, .. } in steps {
+        let mut moved = files.iter().filter(|(was, _)| was.is_some() && *was == now);
+        let moved = moved.next().map(|(_, to)| to.clone());
+        // What is at a name it had is its own only where it moved there, or is there still.
+        let is_anothers = |name: &String| {
+            let its = |was: &Option<String>| match was {
+                Some(_) => *was == now,
+                None => moved.is_none() && now.as_ref() == Some(name),
+            };
+            files.iter().any(|(was, to)| to == name && !its(was))
+        };
+        names.retain(|name| !is_anothers(name) && Some(name) != moved.as_ref());
+        names.extend(moved.clone());
+        now = moved.or(now).filter(|now| names.contains(now));
+    }
+    names
 }
 
 /// Which account of a file stands.
@@ -404,6 +526,8 @@ pub struct Accounts<'l> {
     names: Vec<(String, String, Vec<Named>)>,
     /// Each landing on record.
     landings: Vec<Event>,
+    /// The owner's corrections of files, or of parts, in the order of the log.
+    corrections: Vec<OnRecord>,
 }
 
 /// A run that did.
@@ -685,9 +809,9 @@ impl Said<'_> {
 impl<'l> Accounts<'l> {
     /// What the runs on `stream` of `store` say of the files `paths`, `line` answering what git shows;
     /// `None` where no record answers about any of them, by any name it has had on the base of a run that
-    /// answered about some file. The decisions of the whole log are read, where one of them answers about a
-    /// file every run's start, and only where one does about these the rest of the records from the first
-    /// run that did.
+    /// answered about some file, and the owner corrected none. The decisions of the whole log are read, where
+    /// one of them answers about a file every run's start, and only where one does about these the rest of the
+    /// records from the first run that did.
     pub fn read(
         store: &dyn EventStore,
         stream: &str,
@@ -700,8 +824,9 @@ impl<'l> Accounts<'l> {
             .filter_map(|event| Some((said_run(event).flatten()?, answers_of(event))))
             .flat_map(|(run, answers)| answers.into_iter().map(move |answer| (run, answer.path)))
             .collect();
+        let corrections = Self::corrections_of(line, &decisions, paths);
         if answered.is_empty() {
-            return Ok(None);
+            return Ok(Self::with_corrections(None, line, corrections));
         }
         let paths: BTreeSet<&str> = paths.iter().copied().collect();
         let mut names: Vec<(String, String, Vec<Named>)> = Vec::new();
@@ -723,7 +848,47 @@ impl<'l> Accounts<'l> {
             asked.any(|(.., named)| named.iter().any(|name| its.contains(&&name.path)))
         };
         let accounts = Self::of_runs(store, stream, line, &decisions, answers)?;
-        Ok(accounts.map(|accounts| Accounts { names, ..accounts }))
+        let accounts = accounts.map(|accounts| Accounts { names, ..accounts });
+        Ok(Self::with_corrections(accounts, line, corrections))
+    }
+
+    /// The owner's corrections among `decisions` of the files `paths`, each followed along the main line from
+    /// the commit it was recorded at; where git cannot tell, it is of its path as recorded.
+    fn corrections_of(line: &dyn MainLine, decisions: &[Event], paths: &[&str]) -> Vec<OnRecord> {
+        let (mut corrections, mut since) = (corrections(decisions), Vec::new());
+        corrections.retain_mut(|one| {
+            let Corrected::File(Answer { path, .. }) = &one.correction.of else {
+                return false;
+            };
+            let steps = one.correction.made_at.as_ref().and_then(|(base, commit)| {
+                ask_after(&mut since, line, base, commit);
+                after(&since, base, commit)
+            });
+            one.names = names_since(path, steps.unwrap_or_default());
+            one.names.iter().any(|name| paths.contains(&&**name))
+        });
+        corrections
+    }
+
+    /// `accounts`, or those of no run where there are none, with the owner's `corrections`; none where there are
+    /// neither.
+    fn with_corrections(
+        accounts: Option<Self>,
+        line: &'l dyn MainLine,
+        corrections: Vec<OnRecord>,
+    ) -> Option<Self> {
+        let of_no_run = || Accounts {
+            line,
+            runs: Vec::new(),
+            names: Vec::new(),
+            landings: Vec::new(),
+            corrections: Vec::new(),
+        };
+        let accounts = accounts.or_else(|| (!corrections.is_empty()).then(of_no_run))?;
+        Some(Accounts {
+            corrections,
+            ..accounts
+        })
     }
 
     /// What the runs on `stream` of `store` say that `are_asked` picks, by the start and the id of each;
@@ -767,6 +932,7 @@ impl<'l> Accounts<'l> {
             runs,
             names: Vec::new(),
             landings,
+            corrections: Vec::new(),
         }))
     }
 
@@ -790,13 +956,17 @@ impl<'l> Accounts<'l> {
         Ok(Some(told))
     }
 
-    /// WHAT THE FILE `path`, one of those read, IS FOR. One that does not stand was replaced, unless it is of
-    /// what its writer knew alone and none that stands, or may, is known to be later.
+    /// WHAT THE FILE `path`, one of those read, IS FOR: what the owner's correction that stands says, and beside
+    /// it the account that would stand without it, which is what it is for where none does.
     pub fn of(&self, path: &str) -> FileAccount {
-        self.told_of(&self.said(path))
+        let its = |one: &&OnRecord| one.names.iter().any(|name| name == path);
+        let own: Vec<&OnRecord> = self.corrections.iter().filter(its).collect();
+        self.told_of(&self.said(path)).corrected_by(&own)
     }
 
-    /// What is told of the file or the part of which the runs say `said`, as [`Accounts::of`] has it.
+    /// What is told of the file or the part of which the runs say `said`, whatever the owner says of it. One
+    /// that does not stand was replaced, unless it is of what its writer knew alone and none that stands, or
+    /// may, is known to be later.
     fn told_of(&self, said: &[Said]) -> FileAccount {
         let (on_line, off): (Vec<_>, Vec<_>) = (said.iter())
             .filter(|one| one.account().is_some())
@@ -824,10 +994,10 @@ impl<'l> Accounts<'l> {
         };
         FileAccount {
             standing,
-            since: None,
             pending: newest_first(&off),
             replaced: newest_first(&replaced),
             beside: newest_first(&beside),
+            ..FileAccount::default()
         }
     }
 
@@ -1012,17 +1182,87 @@ fn newest_first(said: &[&Said]) -> Vec<Account> {
 }
 
 impl FileAccount {
-    /// What a person at a terminal and an agent are told of it, line by line: the account that stands, with
-    /// what became of the file since, or that none does, then those pending, those beside it and those replaced, each with who wrote and
+    /// The same of a file or a part whose corrections on record are `own` ([`which_stands`]).
+    fn corrected_by(self, own: &[&OnRecord]) -> Self {
+        let (correction, ended) = which_stands(own);
+        FileAccount {
+            correction,
+            ended,
+            ..self
+        }
+    }
+
+    /// What a person at a terminal and an agent are told of it, line by line: the owner's correction that
+    /// stands, if any; the account that stands, or would without that, with what became of the file since, or
+    /// that none does; then those pending, those beside it and those replaced, each with who wrote and
     /// reviewed it.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = self.standing.lines();
+        let mut lines = self.by_the_owner();
+        lines.extend(self.stood());
         lines.extend(self.since.iter().flat_map(Since::lines));
-        lines.extend(lines_of(PART_PENDING, &self.pending));
-        lines.extend(lines_of(PART_BESIDE, &self.beside));
-        lines.extend(lines_of(PART_REPLACED, &self.replaced));
+        lines.extend(self.others());
         lines
     }
+
+    /// The owner's correction that stands, if any.
+    fn by_the_owner(&self) -> Vec<String> {
+        let stands = self.correction.iter();
+        stands.flat_map(|of| of.lines(PART_STANDS)).collect()
+    }
+
+    /// The account that stands, or that none does; beside a correction, the one that would, if any, and what it
+    /// is to that.
+    fn stood(&self) -> Vec<String> {
+        match &self.correction {
+            Some(correction) => self.standing.beside(correction),
+            None => self.standing.lines(),
+        }
+    }
+
+    /// Those that do not stand: pending, beside the one that does, and replaced, the owner's corrections that
+    /// ended among these.
+    fn others(&self) -> Vec<String> {
+        let replaced = self.replaced.iter();
+        let replaced = replaced.map(|of| (of.told.at, of.lines(PART_REPLACED)));
+        let ended = self.ended.iter().map(|(of, ending)| {
+            let lines = [of.lines(PART_REPLACED), vec![ending.line()]].concat();
+            (of.at, lines)
+        });
+        let mut earlier: Vec<(SystemTime, Vec<String>)> = replaced.chain(ended).collect();
+        earlier.sort_by_key(|(at, _)| Reverse(*at));
+        let mut lines = lines_of(PART_PENDING, &self.pending);
+        lines.extend(lines_of(PART_BESIDE, &self.beside));
+        lines.extend(earlier.into_iter().flat_map(|(_, lines)| lines));
+        lines
+    }
+}
+
+impl Correction {
+    /// What it says and that the owner wrote it, called `called`.
+    fn lines(&self, called: &str) -> Vec<String> {
+        let slots = [("account", called), ("words", &unbroken(self.of.words()))];
+        let written = decided(PART_BY_THE_OWNER, self.at, &self.id);
+        vec![
+            fill(PART_WHOLE, &slots),
+            written,
+            PART_REVIEW_OWNER.to_string(),
+        ]
+    }
+}
+
+impl Ending {
+    fn line(&self) -> String {
+        let how = match self.is_again {
+            true => PART_CORRECTED_AGAIN,
+            false => PART_ACCEPTED,
+        };
+        decided(how, self.at, &self.id)
+    }
+}
+
+/// `text` of the owner's decision `id`, which he made `at` then.
+fn decided(text: &str, at: SystemTime, id: &str) -> String {
+    fill(text, &[("at", &utc(at)), ("id", id)])
 }
 
 /// The lines of each of `accounts`, called `called`.
@@ -1053,12 +1293,42 @@ impl Standing {
             Standing::Stands(stands) => stands.lines(),
         }
     }
+
+    /// What a reader is told of it where the owner's `correction` stands, line by line: the account that would
+    /// without that, or each that may, and whether it is the one he corrected; nothing where none is.
+    fn beside(&self, correction: &Correction) -> Vec<String> {
+        let is = |account: &Account| match correction.of.over() {
+            Existed::Account(of) if *of == account.told.whose => PART_CORRECTED.to_string(),
+            _ => PART_UNSEEN_CORRECTION.to_string(),
+        };
+        match self {
+            Standing::NotRecorded => Vec::new(),
+            Standing::CannotTell(each) => {
+                let each = each.iter().flat_map(|account| {
+                    let lines = account.lines(PART_UNORDERED).into_iter();
+                    lines.chain([is(account)])
+                });
+                [PART_BENEATH_UNTOLD.to_string()]
+                    .into_iter()
+                    .chain(each)
+                    .collect()
+            }
+            Standing::Stands(stands) => {
+                [stands.called(PART_BENEATH), vec![is(&stands.account)]].concat()
+            }
+        }
+    }
 }
 
 impl Stands {
     /// The account, who wrote and reviewed it, and who confirmed and disputed it since, line by line.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = self.account.lines(PART_STANDS);
+        self.called(PART_STANDS)
+    }
+
+    /// The same, called `called`.
+    fn called(&self, called: &str) -> Vec<String> {
+        let mut lines = self.account.lines(called);
         match &self.sight {
             Sight::Clear => {}
             Sight::Without(unseen) => {
@@ -1119,10 +1389,6 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::eventstore::META_REPLAY_KEY;
     use crate::ledger::{META_COMPENSATED, STATUS_INTEGRATE_LANDED};
-    use crate::prompt_surface::{
-        PART_ACCEPTED, PART_BENEATH, PART_BENEATH_UNTOLD, PART_BY_THE_OWNER, PART_CORRECTED,
-        PART_CORRECTED_AGAIN, PART_REVIEW_OWNER, PART_UNSEEN_CORRECTION,
-    };
     use crate::run::{RunStarted, STREAM};
     use crate::spawn::META_SPAWN;
     use crate::test_support::{

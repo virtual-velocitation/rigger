@@ -178,7 +178,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
 /// then a decision whose `account` is malformed, blank, or not its piece's writer's or its run's
-/// check-in's, or whose answers about files or accounts of parts of the project cannot be read
+/// check-in's, or, of a correction, the owner's, or whose answers about files or accounts of parts of the
+/// project cannot be read, and a decision an agent made that would end a correction of his
 /// ([`rigger_domain::run::accounts::refuse_emit`]),
 /// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
 /// ([`rigger_domain::run::landing::refuse_emit`]),
@@ -247,7 +248,7 @@ pub fn check_emit(
     rigger_domain::obligations::refuse_emit(event, run)?;
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
-    // An account is a run's spawn's, so what it says is of the run read.
+    // An account is a run's spawn's, so what it says is of the run read; a correction answers nothing here.
     let (answers, told) = (
         run::accounts::answers_of(event),
         run::accounts::parts_of(event),

@@ -9,8 +9,10 @@
 //! file is for too). By the same rule it answers what is recorded with an account of a part as it is emitted
 //! ([`recorded`]) and what the writer of a piece and its reviewers are given ([`PartAccounts::known`]), both
 //! by the groups and the concepts of that writer's own tree, what its work added and deleted included
-//! ([`Tree`]), since the graph's are of the commit it was last brought to. Git is the caller's to ask
-//! ([`MainLine`]), and the graph the caller's to open.
+//! ([`Tree`]), since the graph's are of the commit it was last brought to. The owner's correction of a part is
+//! that part's by the same rule on members, and what he does to it, or to a file's, is made here as the command
+//! records it ([`owner_says`], spec 249). Git is the caller's to ask ([`MainLine`]), and the graph the
+//! caller's to open.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -18,11 +20,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
 
+use serde_json::Value;
+
 use super::count::FileLine;
 use super::{
-    is_a_main_line, lines_of, Accounts, After, MainLine, OnLine, Place, Renames, Run, Said,
+    after, ask_after, corrections, Accounts, After, FileAccount, MainLine, OnLine, OnRecord, Place,
+    Renames, Run, Said,
 };
-use super::{Standing, Touched, Writer};
+use super::{is_a_main_line, Standing, Touched, Writer};
 use crate::code_facts::Half;
 use crate::code_view::{Cluster, CodeView, Group, Groupings, Head};
 use crate::contextgraph::query::{entity_id, file_named, referenced_id, sans_anchor, split_id};
@@ -30,11 +35,14 @@ use crate::eventstore::{Error, Event, EventStore};
 use crate::groupings::ProductionGroupings;
 use crate::prompt_surface::{
     fill, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_IN_SEVERAL, ACCOUNT_REFUSED_PART,
-    ACCOUNT_REFUSED_TWICE, PART_BEFORE, PART_BEFORE_UNREAD, PART_CALLED, PART_EARLIER, PART_FILES,
-    PART_FILES_UNTOLD, PART_MEMBERS, PART_NAMED, PART_PENDING, PART_REPLACED, PART_STANDS,
-    PART_SYSTEM, PART_UNORDERED, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
+    ACCOUNT_REFUSED_TWICE, PART_BEFORE, PART_BEFORE_UNREAD, PART_CALLED, PART_EARLIER,
+    PART_EARLIER_CORRECTION, PART_FILES, PART_FILES_UNTOLD, PART_MEMBERS, PART_NAMED, PART_PENDING,
+    PART_STANDS, PART_SYSTEM, PART_UNORDERED, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
 };
-use crate::run::accounts::{parts_of, refused_at, Existed, HandedBack, PartAnswer, PartKind};
+use crate::run::accounts::{
+    accepting, correcting, parts_of, refused_at, Answer, Corrected, Existed, HandedBack,
+    PartAnswer, PartKind, Says,
+};
 use crate::run::live::said_run;
 use crate::run::{current_run_base_tip, read_decisions};
 
@@ -341,17 +349,22 @@ fn are_mostly(some: usize, all: usize) -> bool {
     some * 5 >= all * 4
 }
 
-/// What came onto the main line `base` after its commit `commit`, as far as `since` tells.
-fn after<'s>(since: &'s [After], base: &str, commit: &str) -> Option<&'s [Touched]> {
-    let mut of_it = since.iter().filter(|after| after.base == base);
-    of_it.find_map(|after| after.since(commit))
-}
-
-/// What every run on the log that told what a part of the project is for says of such parts.
+/// What every run on the log that told what a part of the project is for says of such parts, and the owner.
 pub struct PartAccounts<'l> {
     accounts: Accounts<'l>,
-    /// What came onto the main lines since those runs began.
+    /// What came onto the main lines since those runs began and he recorded his corrections.
     since: Vec<After>,
+}
+
+/// What is on record of one part.
+struct OfPart<'a> {
+    told: FileAccount,
+    /// What the pieces that told of it say, each with how that fits it.
+    own: Vec<(Said<'a>, Option<Share>)>,
+    /// How the owner's correction that stands fits it.
+    fits: Option<Share>,
+    /// Those of parts that were, as each is listed, the newest told first.
+    before: Vec<String>,
 }
 
 /// What one piece tells of one part, `nth` of those it told of, the first being 1.
@@ -442,6 +455,81 @@ pub fn show(
     })
 }
 
+/// What the owner does to what a file or a part of the project is for (spec 249).
+#[derive(Clone, Copy)]
+pub enum Act<'a> {
+    /// He says what it is for, with the main line `base` at `commit`, where that is known.
+    Corrects {
+        words: &'a str,
+        base: &'a str,
+        commit: Option<&'a str>,
+    },
+    /// He accepts the account beside his correction.
+    Accepts,
+}
+
+/// WHAT THE DECISION `id` HOLDS by which the owner does `act` to `asked`, with what rigger records of it: the
+/// account that stood on the main line, the members a group or a concept has in `graph`, by one of which that
+/// is known, and his correction that this ends, if one stands. None where he accepts and none does, and for an
+/// account by its address, which is no part.
+pub fn owner_says(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    graph: Option<&Parts>,
+    asked: &Asked,
+    act: Act,
+    id: &str,
+) -> Result<Option<Value>, Error> {
+    let told = match asked {
+        Asked::File(path) => Accounts::read(store, stream, line, &[path])?.map(|of| of.of(path)),
+        Asked::Part(part) => {
+            let accounts = PartAccounts::read(store, stream, line)?;
+            accounts.map(|of| of.on_record(graph, *part).told)
+        }
+        Asked::At(_) => return Ok(None),
+    };
+    let FileAccount {
+        correction,
+        standing,
+        ..
+    } = told.unwrap_or_default();
+    let (words, at) = match act {
+        Act::Accepts => return Ok(correction.map(|correction| accepting(id, &correction))),
+        Act::Corrects {
+            words,
+            base,
+            commit,
+        } => (words.to_string(), (base, commit)),
+    };
+    let (says, over) = (Says::Account(words), standing.existed());
+    let of = match asked {
+        Asked::Part(Part { of, cluster }) => {
+            let members = cluster.map(|cluster| cluster.members.clone());
+            // A file several concepts cite is no name of one.
+            let is_its_alone = |id: &&String| {
+                graph.is_some_and(|graph| graph.with(*of, &[id.as_str()]).len() == 1)
+            };
+            let all = members.iter().flatten();
+            let member = all.clone().find(is_its_alone).or(all.clone().next());
+            Corrected::Part(PartAnswer {
+                of: *of,
+                member: member.cloned().unwrap_or_default(),
+                says,
+                over,
+                members,
+            })
+        }
+        Asked::File(path) | Asked::At(path) => Corrected::File(Answer {
+            path: path.to_string(),
+            says,
+            over,
+        }),
+    };
+    let before = correction.as_ref().map(|correction| &*correction.id);
+    Ok(Some(correcting(id, &of, at, before)))
+}
+
 /// The members a part had for the writer of an account of it, and which account of it existed
 /// ([`super::super::accounts::say_of_parts`]).
 pub type Recorded = (Option<Vec<String>>, Existed);
@@ -493,8 +581,8 @@ pub fn recorded(
 }
 
 impl<'l> PartAccounts<'l> {
-    /// What the runs on `stream` of `store` tell of parts of the project, `line` answering what git shows;
-    /// `None` where no decision tells of any, by which alone that is read.
+    /// What the runs on `stream` of `store` tell of parts of the project, and the owner, `line` answering what
+    /// git shows; `None` where no decision tells of any, by which alone that is read.
     pub fn read(
         store: &dyn EventStore,
         stream: &str,
@@ -503,21 +591,27 @@ impl<'l> PartAccounts<'l> {
         let decisions = read_decisions(store, stream)?;
         let tell = decisions.iter().filter(|event| !parts_of(event).is_empty());
         let runs: BTreeSet<&str> = tell.filter_map(|event| said_run(event).flatten()).collect();
-        if runs.is_empty() {
-            return Ok(None);
-        }
+        let mut corrections = corrections(&decisions);
+        corrections.retain(|one| matches!(one.correction.of, Corrected::Part(_)));
         let tells = |_: &Event, id: &str| runs.contains(id);
-        let Some(accounts) = Accounts::of_runs(store, stream, line, &decisions, tells)? else {
+        let accounts = match runs.is_empty() {
+            true => None,
+            false => Accounts::of_runs(store, stream, line, &decisions, tells)?,
+        };
+        let accounts = Accounts::with_corrections(accounts, line, corrections);
+        let Some(accounts) = accounts else {
             return Ok(None);
         };
         let mut since: Vec<After> = Vec::new();
-        for run in accounts.runs.iter().filter(|run| is_a_main_line(&run.base)) {
-            let Some(commit) = current_run_base_tip(&run.records) else {
-                continue;
-            };
-            // What came after an earlier run began, which is asked first, holds what came after a later one.
-            if after(&since, &run.base, &commit).is_none() {
-                since.extend(After::of(line, &run.base, &commit));
+        // What came after an earlier run began, which is asked first, holds what came after a later one.
+        for run in &accounts.runs {
+            if let Some(commit) = current_run_base_tip(&run.records) {
+                ask_after(&mut since, line, &run.base, &commit);
+            }
+        }
+        for one in &accounts.corrections {
+            if let Some((base, commit)) = &one.correction.made_at {
+                ask_after(&mut since, line, base, commit);
             }
         }
         Ok(Some(PartAccounts { accounts, since }))
@@ -585,11 +679,38 @@ impl<'l> PartAccounts<'l> {
         Some(lines)
     }
 
-    /// WHAT `part` OF `graph` IS FOR, line by line: the account that stands of those that are its own, as
-    /// [`Accounts::of`] has it of a file's, with how many of the members it was written for are there, and
-    /// how many of the files in it changed since; those pending and replaced; and, where none is on the main
-    /// line, those of the parts that were, the newest told first.
+    /// WHAT `part` OF `graph` IS FOR, line by line: the owner's correction of it that stands, if any, with how
+    /// that fits it; the account that stands, or would without that, of those that are its own, as
+    /// [`Accounts::of`] has it of a file's, with how many of the members it was written for are there, and how
+    /// many of the files in it changed since; those pending and replaced; and, where it has neither, those of
+    /// the parts that were, the newest told first.
     fn of(&self, graph: Option<&Parts>, part: Part) -> Vec<String> {
+        let OfPart {
+            told,
+            own,
+            fits,
+            before,
+        } = self.on_record(graph, part);
+        let mut lines = told.by_the_owner();
+        lines.extend(fits.map(Share::line));
+        lines.extend(told.stood());
+        if let Standing::Stands(stands) = &told.standing {
+            let whose = &stands.account.told.whose;
+            for (said, share) in own.iter().filter(|(said, _)| said.whose() == *whose) {
+                lines.extend(share.map(Share::line));
+                lines.push(self.changed(graph, part, said));
+            }
+        }
+        lines.extend(told.others());
+        if told.standing == Standing::NotRecorded && told.correction.is_none() {
+            lines.extend(before);
+        }
+        lines
+    }
+
+    /// What is on record of `part` of `graph`: what is its own ([`Self::fit`]), by the rules of what is of a
+    /// file, and what was of parts that it holds members of.
+    fn on_record(&self, graph: Option<&Parts>, part: Part) -> OfPart<'_> {
         let (mut own, mut shares, mut before) = (Vec::new(), Vec::new(), Vec::new());
         for entry in self.entries(part.of) {
             let at = entry.said.handed_back.at;
@@ -603,23 +724,32 @@ impl<'l> PartAccounts<'l> {
                 Fit::Apart => {}
             }
         }
-        let told = self.accounts.told_of(&own);
-        let mut lines = told.standing.lines();
-        if let Standing::Stands(stands) = &told.standing {
-            let whose = &stands.account.told.whose;
-            let each = own.iter().zip(shares);
-            for (said, share) in each.filter(|(said, _)| said.whose() == *whose) {
-                lines.extend(share.map(Share::line));
-                lines.push(self.changed(graph, part, said));
+        let (mut corrected, mut fits) = (Vec::new(), None);
+        for one in &self.accounts.corrections {
+            let Corrected::Part(told) = &one.correction.of else {
+                continue;
+            };
+            match self.fit_of_correction(graph, part, one, told) {
+                Fit::Own(share) => {
+                    corrected.push(one);
+                    // The last is the one that stands, if any does.
+                    fits = share;
+                }
+                Fit::Before(share) => {
+                    let (called, id) = (PART_EARLIER_CORRECTION, &one.correction.id);
+                    before.push((one.correction.at, listed(called, told, share, id)));
+                }
+                Fit::Unread | Fit::Apart => {}
             }
         }
-        lines.extend(lines_of(PART_PENDING, &told.pending));
-        lines.extend(lines_of(PART_REPLACED, &told.replaced));
-        if told.standing == Standing::NotRecorded {
-            before.sort_by_key(|(at, _)| Reverse(*at));
-            lines.extend(before.into_iter().map(|(_, line)| line));
+        before.sort_by_key(|(at, _)| Reverse(*at));
+        let told = self.accounts.told_of(&own).corrected_by(&corrected);
+        OfPart {
+            fits: fits.filter(|_| told.correction.is_some()),
+            told,
+            own: own.into_iter().zip(shares).collect(),
+            before: before.into_iter().map(|(_, line)| line).collect(),
         }
-        lines
     }
 
     /// WHAT IS GIVEN TO `writer`, whose files are `paths`, and to its reviewers: of the system, and of each
@@ -792,8 +922,8 @@ impl<'l> PartAccounts<'l> {
         }
     }
 
-    /// What the account `entry` is to `part` of `graph`: each of its members counts by the likeliest name
-    /// that is in a part of that kind ([`Self::names`]), for `writer` where one reads.
+    /// What the account `entry` is to `part` of `graph`, its members by the names [`Self::names`] has for them,
+    /// for `writer` where one reads.
     fn fit(
         &self,
         graph: Option<&Parts>,
@@ -805,9 +935,42 @@ impl<'l> PartAccounts<'l> {
             return Fit::Own(None);
         };
         let names_of = self.names(graph, entry, writer);
-        let Some(members) = &entry.told.members else {
-            let names = names_of(&entry.told.member);
-            let found = names.iter().rev().map(|name| graph.with(part.of, &[name]));
+        Self::fitted(graph, cluster, entry.told, names_of)
+    }
+
+    /// What the correction `one`, which says `told`, is to `part` of `graph`, its members by the names the main
+    /// line gave their files since it was recorded, or, where git cannot tell, by those recorded.
+    fn fit_of_correction(
+        &self,
+        graph: Option<&Parts>,
+        part: Part,
+        one: &OnRecord,
+        told: &PartAnswer,
+    ) -> Fit {
+        if told.of != part.of {
+            return Fit::Apart;
+        }
+        let Some((graph, cluster)) = graph.zip(part.cluster) else {
+            return Fit::Own(None);
+        };
+        let made_at = one.correction.made_at.as_ref();
+        let since = made_at.and_then(|(base, commit)| after(&self.since, base, commit));
+        let steps = since.unwrap_or_default().iter();
+        let steps: Vec<Step> = steps.map(|step| renamed_by(step).collect()).collect();
+        Self::fitted(graph, cluster, told, |id| names_by(id, &steps))
+    }
+
+    /// What an account, or a correction, that says `told` is to `cluster` of `graph`: each of its members counts
+    /// by the likeliest of `names_of` it that is in a part of that kind, the last being that.
+    fn fitted<'s>(
+        graph: &Parts,
+        cluster: &Cluster,
+        told: &'s PartAnswer,
+        names_of: impl Fn(&'s str) -> Vec<Cow<'s, str>>,
+    ) -> Fit {
+        let Some(members) = &told.members else {
+            let names = names_of(&told.member);
+            let found = names.iter().rev().map(|name| graph.with(told.of, &[name]));
             let found = { found }.find(|found| !found.is_empty());
             let mut found = found.into_iter().flatten();
             let is_there = |of: Part| of.cluster.is_some_and(|of| of.id == cluster.id);
@@ -822,7 +985,7 @@ impl<'l> PartAccounts<'l> {
             let holder = names
                 .iter()
                 .rev()
-                .find_map(|name| graph.holder(part.of, name));
+                .find_map(|name| graph.holder(told.of, name));
             match holder {
                 Some((id, of)) if of.id == cluster.id => drop(here.insert(id)),
                 Some((id, _)) => drop(apart.insert(id)),
@@ -876,15 +1039,26 @@ impl Entry<'_> {
         };
         let (run, unit) = (&self.said.run.id, &self.said.handed_back.unit);
         let address = format!("{ADDRESS}{run}/{unit}/{}", self.nth);
-        let part = self.told.named();
-        let slots = [("account", called), ("part", &part), ("address", &address)];
-        let Some(Share { written, here, .. }) = share else {
+        let Some(share) = share else {
+            let part = self.told.named();
+            let slots = [("account", called), ("part", &part), ("address", &address)];
             return fill(PART_BEFORE_UNREAD, &slots);
         };
-        let (written, here) = (written.to_string(), here.to_string());
-        let counts = [("written", &*written), ("here", &*here)];
-        fill(PART_BEFORE, &[&slots[..], &counts].concat())
+        listed(called, self.told, share, &address)
     }
+}
+
+/// How what says `told` is listed for a part that has `share` of its members and is not the one it was written
+/// of: called `called`, and read by `address`.
+fn listed(called: &str, told: &PartAnswer, share: Share, address: &str) -> String {
+    let slots = [
+        ("account", called),
+        ("part", &*told.named()),
+        ("here", &share.here.to_string()),
+        ("written", &share.written.to_string()),
+        ("address", address),
+    ];
+    fill(PART_BEFORE, &slots)
 }
 
 #[cfg(test)]
@@ -897,9 +1071,9 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
         PART_ACCEPTED, PART_BENEATH, PART_CALLED, PART_CANNOT_TELL, PART_CORRECTED_AGAIN,
-        PART_EARLIER_CORRECTION, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_OWNER,
-        PART_REVIEW_TO_COME, PART_UNSEEN, PART_UNSEEN_CORRECTION, PART_WHOLE, PART_WITH,
-        PART_WRITTEN,
+        PART_EARLIER_CORRECTION, PART_NOT_RECORDED, PART_REPLACED, PART_REVIEW_ENDED,
+        PART_REVIEW_OWNER, PART_REVIEW_TO_COME, PART_UNSEEN, PART_UNSEEN_CORRECTION, PART_WHOLE,
+        PART_WITH, PART_WRITTEN,
     };
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};

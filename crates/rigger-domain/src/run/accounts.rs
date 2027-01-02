@@ -5,9 +5,12 @@
 //! planned, delivered and changed; no event type is added. Beside that an account of either kind may say
 //! of each file its change left changed what the file is for, or whether the account that exists of it
 //! still holds ([`Answer`], spec 221), and what a group of the code, a concept or the system is for
-//! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. This module
+//! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. The owner alone says what one of
+//! these is for with no change beside it, by a correction ([`Correction`], spec 249), which is no account of a
+//! piece or a run and answers for none. This module
 //! declares the record's shape, the emit guard's step that refuses a malformed one or another's
-//! ([`refuse_emit`]), and the one read of each fact for a run: the account a hand-back carries
+//! ([`refuse_emit`]), what the decisions of a correction and of its acceptance hold ([`correcting`],
+//! [`accepting`]), and the one read of each fact for a run: the account a hand-back carries
 //! ([`account_of`], [`closing_of`]), a piece's newest ([`of_piece`]), every piece's ([`pieces`]), the
 //! run's plan with them ([`plan`]), its closing account with who checked it ([`closing`]), and whether
 //! the run is from before this work ([`is_from_before`]), which reads "not recorded" for good. Beside
@@ -33,12 +36,14 @@ use crate::ledger::{
     RunState, Status, Unit, CAUSE_REJECT, STATUS_REVIEW_TIER, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
-    debug_escaped, fill, ACCOUNT_REFUSED_CLOSER, ACCOUNT_REFUSED_CLOSING_SHAPE,
-    ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_FILE, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_PART,
+    debug_escaped, fill, ACCOUNT_REFUSED_ACCEPTING, ACCOUNT_REFUSED_CLOSER,
+    ACCOUNT_REFUSED_CLOSING_SHAPE, ACCOUNT_REFUSED_CORRECTION, ACCOUNT_REFUSED_EMPTY,
+    ACCOUNT_REFUSED_FILE, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_OWNERS, ACCOUNT_REFUSED_PART,
     ACCOUNT_REFUSED_PARTS, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_TWICE, ACCOUNT_REFUSED_WRITER,
-    PART_SYSTEM, PART_WITH,
+    CORRECTION_ACCEPTED, CORRECTION_SUMMARY, PART_SYSTEM, PART_WITH,
 };
-use crate::questions::{carried, last_left, payload, said_of, stamp};
+use crate::questions::{carried, is_the_operators, last_left, payload, said, said_of, stamp};
+use crate::reply::unbroken;
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
@@ -64,6 +69,10 @@ pub fn settlers(reviewed: &Value) -> Option<&str> {
 
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
+
+/// The key a `DecisionMade` names the one it ends under, and what an `account` that is a correction is `of`.
+const SUPERSEDES_KEY: &str = "supersedes";
+const A_CORRECTION: &str = "correction";
 
 /// The keys of an account that hold its answers about files and its accounts of parts of the project, and
 /// that of one entry of either which says which account existed for its writer.
@@ -145,6 +154,50 @@ impl PartAnswer {
         match self.of {
             PartKind::System => PART_SYSTEM.to_string(),
             of => fill(PART_WITH, &[("of", of.word()), ("member", &self.member)]),
+        }
+    }
+}
+
+/// What the owner says one file or one part of the project is for, in place of the account it has (spec 249).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Correction {
+    /// The id of its record.
+    pub id: String,
+    pub of: Corrected,
+    pub at: SystemTime,
+    /// The main line a run started then would have recorded, and the commit that was at; none where either is
+    /// not recorded, as of one made by hand.
+    pub made_at: Option<(String, String)>,
+}
+
+/// What a correction is of, and says of it in an account. Which account existed is the one that stood on the
+/// main line, the one he corrected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Corrected {
+    File(Answer),
+    Part(PartAnswer),
+}
+
+impl Corrected {
+    /// What it is for, in the owner's words.
+    pub fn words(&self) -> &str {
+        let (Corrected::File(Answer { says, .. }) | Corrected::Part(PartAnswer { says, .. })) =
+            self;
+        says.told().1
+    }
+
+    /// Which account of it stood as he corrected it.
+    pub fn over(&self) -> &Existed {
+        let (Corrected::File(Answer { over, .. }) | Corrected::Part(PartAnswer { over, .. })) =
+            self;
+        over
+    }
+
+    /// How it is called, whatever number a group or a concept has by now.
+    fn named(&self) -> String {
+        match self {
+            Corrected::File(file) => file.path.clone(),
+            Corrected::Part(part) => part.named(),
         }
     }
 }
@@ -242,10 +295,11 @@ struct OfPart {
     account: String,
 }
 
-/// An account of either kind.
+/// What an `account` is read as.
 enum Account {
     Piece(PieceAccount),
     Run(RunAccount),
+    Correction(Correction),
 }
 
 /// What an `account` says it is of. Its other keys are admitted and ignored, as those of each kind's
@@ -260,6 +314,7 @@ struct Kind {
 enum Of {
     Piece,
     Run,
+    Correction,
 }
 
 /// The keys of a piece's `account`.
@@ -278,10 +333,17 @@ struct OfRun {
     changed: String,
 }
 
+/// The keys of a correction's `account` that say where the main line was.
+#[derive(Deserialize)]
+struct OfCorrection {
+    base: Option<String>,
+    commit: Option<String>,
+}
+
 /// The one read of `event` as an account: `None` for one that carries no `account`, or a `null`
 /// one, and the emit guard's refusal for one that is malformed, that leaves words it owes blank or
-/// that no session writing a change recorded, a piece's its own piece's. Whose check-in recorded a
-/// closing account is the run's to say ([`Closers::take`]).
+/// that no session writing a change recorded, a piece's its own piece's; or, of a correction, that an
+/// agent recorded. Whose check-in recorded a closing account is the run's to say ([`Closers::take`]).
 fn read(event: &Event) -> Result<Option<Account>, String> {
     let Some(payload) = payload(event) else {
         return Ok(None);
@@ -344,6 +406,41 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 parts: parts(),
             })))
         }
+        Of::Correction if !is_the_operators(event) => {
+            Err(fill(ACCOUNT_REFUSED_OWNERS, &[("id", &id)]))
+        }
+        Of::Correction => {
+            let refused = |why: String| refused(ACCOUNT_REFUSED_CORRECTION, &why);
+            if summary.trim().is_empty() {
+                return Err(refused("its summary is empty".to_string()));
+            }
+            let OfCorrection { base, commit } = keys(account).map_err(refused)?;
+            Ok(Some(Account::Correction(Correction {
+                id: graph_node_id(event).ok_or_else(|| refused("it has no id".to_string()))?,
+                of: corrected(account).map_err(refused)?,
+                at: event.recorded_at,
+                made_at: base.zip(commit),
+            })))
+        }
+    }
+}
+
+/// The one file or part `account`, a correction's, is of, with what it says of that; or what it lacks.
+fn corrected(account: &Value) -> Result<Corrected, String> {
+    let of = match (&answers(account)?[..], &part_answers(account)?[..]) {
+        ([file], []) => Corrected::File(file.clone()),
+        ([], [part]) => Corrected::Part(part.clone()),
+        _ => return Err("it has not exactly one entry".to_string()),
+    };
+    match &of {
+        Corrected::File(Answer { says, .. }) if !matches!(says, Says::Account(_)) => {
+            Err("its entry of `files` says no `account`".to_string())
+        }
+        // By these alone is a part known that has another number.
+        Corrected::Part(part) if part.of != PartKind::System && part.members.is_none() => {
+            Err("its entry of `parts` does not say what `members` that has".to_string())
+        }
+        _ => Ok(of),
     }
 }
 
@@ -480,14 +577,70 @@ pub fn parts_of(event: &Event) -> Vec<PartAnswer> {
     read_of(event, part_answers).unwrap_or_default()
 }
 
-/// What `read` makes of the `account` `event` carries, nothing where it carries none, or why it cannot be
-/// read.
+/// What `read` makes of the `account` `event` carries, nothing where it carries none or a correction, which
+/// answers for no piece or run, or why it cannot be read.
 fn read_of<T>(
     event: &Event,
     read: impl Fn(&Value) -> Result<Vec<T>, String>,
 ) -> Result<Vec<T>, String> {
     let payload = payload(event).unwrap_or_default();
-    carried(&payload, ACCOUNT_KEY).map_or(Ok(Vec::new()), read)
+    let account = carried(&payload, ACCOUNT_KEY).filter(|account| account["of"] != A_CORRECTION);
+    account.map_or(Ok(Vec::new()), read)
+}
+
+/// The correction `event` is, if any.
+pub(super) fn correction_of(event: &Event) -> Option<Correction> {
+    match read(event) {
+        Ok(Some(Account::Correction(correction))) => Some(correction),
+        _ => None,
+    }
+}
+
+/// The id of the decision that `event`, one of the owner's, ends, if any.
+pub(super) fn ended_by_the_owner(event: &Event) -> Option<String> {
+    let payload = payload(event).filter(|_| is_the_operators(event))?;
+    said(&payload, SUPERSEDES_KEY)
+}
+
+/// WHAT THE DECISION `id` HOLDS by which the owner corrects what `of` is for, recorded with the main line `base`
+/// at `commit`, none where that could not be told, over `before`, the id of his correction that stood, if any.
+pub fn correcting(
+    id: &str,
+    of: &Corrected,
+    (base, commit): (&str, Option<&str>),
+    before: Option<&str>,
+) -> Value {
+    let (key, mut entry) = match of {
+        Corrected::File(file) => (FILES_KEY, json!({"path": file.path})),
+        Corrected::Part(part) => {
+            let mut entry = json!({"of": part.of.word()});
+            if let Some(members) = &part.members {
+                entry["member"] = json!(part.member);
+                entry[MEMBERS_KEY] = json!(members);
+            }
+            (PARTS_KEY, entry)
+        }
+    };
+    entry[ACCOUNT_KEY] = json!(of.words());
+    entry[OVER_KEY] = json!(of.over());
+    let mut account = json!({"of": A_CORRECTION, key: [entry], "base": base});
+    if let Some(commit) = commit {
+        account["commit"] = json!(commit);
+    }
+    let slots = [("part", &*of.named()), ("words", &unbroken(of.words()))];
+    let mut data =
+        json!({"id": id, "summary": fill(CORRECTION_SUMMARY, &slots), ACCOUNT_KEY: account});
+    if let Some(before) = before {
+        data[SUPERSEDES_KEY] = json!(before);
+    }
+    data
+}
+
+/// WHAT THE DECISION `id` HOLDS by which the owner accepts the account beside `correction`, which that ends.
+pub fn accepting(id: &str, correction: &Correction) -> Value {
+    let slots = [("part", &*correction.of.named()), ("id", &correction.id)];
+    let summary = fill(CORRECTION_ACCEPTED, &slots);
+    json!({"id": id, "summary": summary, SUPERSEDES_KEY: correction.id})
 }
 
 /// Record with each answer about a file that `event` carries which account of that file existed for its
@@ -619,8 +772,10 @@ pub fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
 /// leaves words it owes blank or that the writer of its piece did not record ([`read`]), a closing
 /// account of another run than the one the read `run` holds or by another than its check-in's writer,
 /// and an account of either kind whose answers about files ([`answers`]) or whose accounts of parts
-/// ([`part_answers`]) cannot be read.
+/// ([`part_answers`]) cannot be read; a correction that is malformed or that an agent made; and a decision an
+/// agent made that would end one `run` holds.
 pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
+    refuse_ending(event, run.unwrap_or_default())?;
     let Some(account) = read(event)? else {
         return Ok(());
     };
@@ -633,6 +788,21 @@ pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
     read_of(event, answers).map_err(|why| refusal(event, ACCOUNT_REFUSED_FILES, &why))?;
     let parts = read_of(event, part_answers).map(drop);
     parts.map_err(|why| refuse_parts(event, &why))
+}
+
+/// The emit guard's refusal of `event`, a decision an agent made that names a correction among `decisions` in
+/// `supersedes`.
+fn refuse_ending(event: &Event, decisions: &[Event]) -> Result<(), String> {
+    let Some(ended) = payload(event).and_then(|payload| said(&payload, SUPERSEDES_KEY)) else {
+        return Ok(());
+    };
+    let is_it = |other: &Event| correction_of(other).is_some_and(|other| other.id == ended);
+    if is_the_operators(event) || !decisions.iter().any(is_it) {
+        return Ok(());
+    }
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    let slots = [("id", &*id), ("correction", &debug_escaped(&ended))];
+    Err(fill(ACCOUNT_REFUSED_ACCEPTING, &slots))
 }
 
 /// The emit guard's refusal of `event`, an account one of whose accounts of parts cannot be taken, for
@@ -655,9 +825,9 @@ fn told(event: &Event) -> Option<PieceAccount> {
     }
 }
 
-/// Whether `event` is an account, which rules nothing.
+/// Whether `event` is an account of a piece or a run, which rules nothing, as a correction does.
 pub fn is_an_account(event: &Event) -> bool {
-    matches!(read(event), Ok(Some(_)))
+    matches!(read(event), Ok(Some(Account::Piece(_) | Account::Run(_))))
 }
 
 /// An account as `events` hold it: the session that told it, and the place of its record.
@@ -1098,9 +1268,6 @@ mod tests {
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_UNIT_INTEGRATED};
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
-    };
-    use crate::prompt_surface::{
-        ACCOUNT_REFUSED_ACCEPTING, ACCOUNT_REFUSED_CORRECTION, ACCOUNT_REFUSED_OWNERS,
     };
     use crate::run::workflow::RecordedStage;
     use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
