@@ -4256,6 +4256,10 @@ mod tests {
             here: vec![FILE, "new"],
             ..line()
         };
+        let made_both = || LineSeen {
+            in_tree: vec![("", vec![]), ("u", vec![("new", FILE)]), ("", vec![])],
+            ..took_both()
+        };
         let ahead = || LineSeen {
             met: vec![("ahead", "m1")],
             ..line()
@@ -4312,6 +4316,22 @@ mod tests {
                 "m1",
                 both(),
                 took_both(),
+                FILE,
+                Some("2"),
+            ),
+            (
+                "its run gave it that name, wrote the other and landed both",
+                "m1",
+                both(),
+                made_both(),
+                "new",
+                Some("1"),
+            ),
+            (
+                "the other its run wrote",
+                "m1",
+                both(),
+                made_both(),
                 FILE,
                 Some("2"),
             ),

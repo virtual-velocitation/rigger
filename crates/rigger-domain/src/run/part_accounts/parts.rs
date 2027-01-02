@@ -3146,6 +3146,21 @@ mod tests {
             Given<'c>,
         );
         let (system, group) = (his("two", None), his("one", Some([4, 4, 0])));
+        let both_files: &[&str] = &["src/n.rs", "src/n.rs::f", "src/a.rs", "src/a.rs::new"];
+        let of_both = his("one", Some([4, 4, 0]));
+        // A piece gave the file its new name, and a later one wrote another by the old.
+        let made_both = || {
+            let renamed = ("src/a.rs".to_string(), "src/n.rs".to_string());
+            let by = |by: &str, files| Renames {
+                by: Some(by.to_string()),
+                files,
+            };
+            Some(vec![
+                by("v", vec![]),
+                by("u", vec![renamed]),
+                by("", vec![]),
+            ])
+        };
         let (grew, left) = (his("one", Some([4, 4, 1])), his("one", Some([5, 4, 0])));
         let alone = |id: &str, members: &[&str]| vec![corrects(id, "group", members, "")];
         let cases: Vec<Case> = vec![
@@ -3238,6 +3253,19 @@ mod tests {
                 writer_since("m1"),
                 "src/a.rs",
                 [None, Some(&group)],
+            ),
+            (
+                "of both, which its own run made so too",
+                vec![corrects("one", "group", both_files, "m3")],
+                came(vec!["src/a.rs", "src/n.rs"]),
+                both_files,
+                None,
+                Writer {
+                    renamed: made_both(),
+                    ..writer_since("m1")
+                },
+                "src/a.rs",
+                [None, Some(&of_both)],
             ),
             (
                 "by the name he named, which the file had as its run began",
