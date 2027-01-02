@@ -52,7 +52,8 @@ fn over_the_plan(drive: &str) -> String {
           kids.forEach(function(kid){{ same(kid.namespaceURI, svg.namespaceURI, "an element of the drawing"); }});
           const boxes = kids.filter(function(kid){{ return kid.tagName === "foreignObject"; }});
           const arrows = kids.filter(function(kid){{ return kid.tagName === "path"; }});
-          same(kids, arrows.concat(boxes), "the arrows stand under the boxes");
+          const inOrder = arrows.concat(boxes).map(function(kid){{ return kids.indexOf(kid); }});
+          same(inOrder, kids.map(function(kid, n){{ return n; }}), "the arrows stand under the boxes");
           const side = function(x, y, along){{ const found = boxes.filter(function(box){{
               return number(box, "x") + along === x && number(box, "y") + HIGH / 2 === y; }});
             same(found.length, 1, "one box at " + x + "," + y); return found[0].textContent; }};
