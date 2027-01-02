@@ -264,7 +264,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 # reader and inspect what the public `Projector` API deliberately does not expose: the
 # names in `sqlite_master` and the `EXPLAIN QUERY PLAN` a query resolves to. Pinned to the
 # SAME spec as the persistence crate's own so Cargo unifies to one build (no second copy).
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # Serializes tests that share a process-global resource (the current working directory,
 # a fixed dashboard port) so `cargo test`'s default thread-per-test parallelism cannot
 # interleave them. In-process `#[serial(<key>)]` is sufficient - no cross-binary

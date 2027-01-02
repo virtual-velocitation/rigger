@@ -10505,7 +10505,10 @@ mod tests {
                 "SELECT id FROM nodes WHERE project = 'test' AND {} = 'new'",
                 node_leaf_sql()
             );
-            assert_plan_uses(&query_plan(&p, &pinned, []), "USING INDEX idx_nodes_leaf");
+            assert_plan_uses(
+                &query_plan(&p, &pinned, []),
+                "USING COVERING INDEX idx_nodes_leaf",
+            );
         }
     }
 
