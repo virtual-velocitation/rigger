@@ -3022,19 +3022,20 @@ mod tests {
         // (the case, what was recorded, git, the members the graph has, those the writer's tree has where it is
         // another, the writer, its file, what it is given of the system and of the group)
         type Given<'g> = [Option<&'g Vec<String>>; 2];
+        type Case<'c> = (
+            &'c str,
+            Vec<Event>,
+            LineSeen,
+            &'c [&'c str],
+            Option<&'c [&'c str]>,
+            Writer,
+            &'c str,
+            Given<'c>,
+        );
         let (system, group) = (his("two", None), his("one", Some([4, 4, 0])));
         let (grew, left) = (his("one", Some([4, 4, 1])), his("one", Some([5, 4, 0])));
         let alone = |id: &str, members: &[&str]| vec![corrects(id, "group", members, "")];
-        let cases: Vec<(
-            &str,
-            Vec<Event>,
-            LineSeen,
-            &[&str],
-            Option<&[&str]>,
-            Writer,
-            &str,
-            Given,
-        )> = vec![
+        let cases: Vec<Case> = vec![
             (
                 "another run's",
                 run([both(), group_over()].concat()),

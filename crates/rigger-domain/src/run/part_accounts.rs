@@ -3473,7 +3473,8 @@ mod tests {
         type Told<'t> = (Option<&'t str>, &'t str, Sight, &'t [(&'t str, &'t str)]);
         // (the case, what was recorded since the account of `q/x` landed, git, what exists for a writer of the run
         // `r` and for one of another, what is told)
-        let cases: Vec<(&str, Vec<Event>, LineSeen, [Existed; 2], Told)> = vec![
+        type Case<'t> = (&'t str, Vec<Event>, LineSeen, [Existed; 2], Told<'t>);
+        let cases: Vec<Case> = vec![
             (
                 "none over it",
                 c("1"),
