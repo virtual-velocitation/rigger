@@ -4,7 +4,8 @@
 //! binary's dash is asked for them, and the served page's own script is run under node over its answers, as
 //! `console_room_periphery` runs it for a spec's: for the order a meeting is told in, the attempts and the
 //! runs told apart, what an open room shows of what is recorded meanwhile and of an earlier moment, what moves
-//! a run up the list, and what an address opens.
+//! a run up the list, what an address opens, and what is told once another record stands in the place of the
+//! one read.
 
 use crate::common;
 use crate::console_page::{
@@ -12,8 +13,8 @@ use crate::console_page::{
 };
 
 use common::cli::{
-    clone_at, init_event_log, read_run_events, run_payloads, say_with, seed_on_the_run, seed_turn,
-    temp_project, this_host, SeatTurn, ORCHESTRATOR,
+    clone_at, copy_record, init_event_log, read_run_events, run_payloads, say_with,
+    seed_on_the_run, seed_turn, temp_project, this_host, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{ev_value, stamped, NOTHING, OF_B, REJECT_FEATURE, REMARK};
 use common::piece_meeting::{
@@ -27,7 +28,7 @@ use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{
-    attempt_of, spawn_role, turn_of, SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED,
+    attempt_of, spawn_role, spawn_turn_id, turn_of, SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED,
     TYPE_SPAWN_RESULT,
 };
 use serde_json::{json, Value};
@@ -636,6 +637,10 @@ fn an_address_names_a_pieces_meeting_and_a_message_of_it() {
         "run=r-1",
         "run=r-1&piece=solo",
         "run=r-1&piece=solo&attempt=x",
+        "run=r-1&piece=solo&attempt=-1",
+        "piece=solo&attempt=0",
+        "attempt=0",
+        "spec=specs/9-solo.md&run=r-1&piece=solo&attempt=0",
     ] {
         let refused = http_probe(&served, &format!("{ROOM}?{partial}")).unwrap();
         assert!(refused.starts_with("HTTP/1.1 400 "), "{partial}: {refused}");
@@ -678,6 +683,86 @@ fn an_address_names_a_pieces_meeting_and_a_message_of_it() {
         &drive,
         "an address names a piece's meeting",
     );
+}
+
+/// A PIECE IS ASKED FOR BY ITS NAME, whatever that holds: the list's link to its meeting is an address that
+/// names it, and the page opened there asks with the very request the dash answers that meeting to.
+#[test]
+fn a_pieces_meeting_is_addressed_by_its_name_whatever_that_holds() {
+    const ODD: &str = "50% of a+b & c? #2~x";
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let (odd, solo) = (
+        spawn_turn_id(ODD, "lens:arch", 3, 1),
+        turn("lens:arch", 0, 1),
+    );
+    record(root, ours, [asks(&odd), says(&odd, REMARK)]);
+    record(root, ours, [asks(&solo), says(&solo, NOTHING)]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = format!("{ROOM}?run=r-1&piece=50%25%20of%20a%2Bb%20%26%20c%3F%20%232~x&attempt=3");
+    let room = json_at(&served, &asked);
+    let run = json!(["r-1", [ODD, 3, "open"], ["solo", 0, "open"]]);
+    assert_eq!(listed(&room), [run]);
+    let meeting = &room["meeting"];
+    assert_eq!(
+        [&meeting["piece"], &meeting["attempt"]],
+        [&json!(ODD), &json!(3)]
+    );
+    assert_eq!(told(root, &room), [said("lens:arch", "remark", REMARK)]);
+
+    let newest = json_at(&served, ROOM);
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {newest}); await settle(); askedRoom.length = 0;
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        links(list("roomList")[0])[0].click(); await settle();
+        same(askedRoom.map(function(asked){{ return asked.url; }}), ["{asked}"], "what the page asks");
+        askedRoom[0](true, {room}); await settle();
+        same(saidBy(["roomName", "roomSaid"]), ["{ODD}", null], "and what it shows");
+        "##
+    ));
+    let claim = "a piece's meeting is asked for by its name";
+    drive_page("#/room", "UTC", true, &drive, claim);
+}
+
+/// ANOTHER RECORD AT THE SAME PLACE, put there while nobody asks: a dash that has told of a run's meeting answers,
+/// once an earlier copy of the record is put back, and once that goes on with other words at the very place of
+/// those it had read, what a dash started there just now does.
+#[test]
+fn a_runs_record_replaced_while_nobody_asks_is_told_as_a_fresh_dash_tells_it() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let id = turn("lens:arch", 0, 1);
+    record(root, ours, [asks(&id)]);
+    let earlier = temp_project();
+    init_event_log(earlier.path());
+    copy_record(root, earlier.path());
+    record(root, ours, [says(&id, REMARK)]);
+    let heard = [said("lens:arch", "remark", REMARK)];
+    let anew = [said("lens:arch", "nothing", NOTHING)];
+
+    // (the case, what is recorded on the earlier copy, what the meeting then holds)
+    let cases = [
+        ("the copy alone", None, vec![asked("lens:arch")]),
+        ("gone on from", Some(says(&id, NOTHING)), anew.to_vec()),
+    ];
+    let read = temp_project();
+    init_event_log(read.path());
+    copy_record(root, read.path());
+    for (case, goes_on, holds) in cases {
+        copy_record(read.path(), root);
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        assert_eq!(told(root, &json_at(&served, ROOM)), heard, "{case}: first");
+        copy_record(earlier.path(), root);
+        record(root, ours, goes_on);
+        let room = json_at(&served, ROOM);
+        assert_eq!(told(root, &room), holds, "{case}");
+        assert_eq!(room, room_of(root, None), "{case}: a fresh dash");
+    }
 }
 
 /// HOW A MEETING STANDS reads otherwise for each way it can, over answers of the dash's shape: over the meeting
