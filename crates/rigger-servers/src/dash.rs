@@ -15382,10 +15382,10 @@ mod metadata_card_c2 {
         assert_eq!(card.degree, 0);
     }
 
-    /// Spec 86 criterion 2 (PROOF LANDS ON THE CARD): a code entity the fold recorded evidence for
+    /// Spec 86 criterion 2 (PROOF LANDS ON THE CARD): a code entity with recorded evidence
     /// carries `proven_by`/`proof_evidence` straight off its `proven_by`/`proof_evidence` attrs
-    /// (decimal-string and JSON-array-shaped-string respectively - see
-    /// `contextgraph::sqlite::record_proof`'s own doc for why those are strings, never a bare
+    /// (decimal-string and JSON-array-shaped-string respectively, as
+    /// `rigger_domain::code_graph::prove` writes them: a node's attrs hold strings, never a bare
     /// number/array).
     #[test]
     fn card_of_a_proven_code_entity_carries_proven_by_and_proof_evidence() {

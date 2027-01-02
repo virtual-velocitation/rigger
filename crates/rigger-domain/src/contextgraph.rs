@@ -1678,7 +1678,6 @@ pub fn around(p: &dyn ContextGraph, seed: &[String], depth: i64) -> Result<Aroun
 /// pass (`grounder::symbols`) constructs and serializes it, and the fold
 /// deserializes it - so the field names can never drift between emitter and folder.
 #[derive(Serialize, Deserialize)]
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 pub struct CodeEntityExtracted {
     /// The definition's file, as a normalized relative path (the file container node id).
     pub file: String,
@@ -1728,7 +1727,6 @@ pub struct CodeEntityExtracted {
     pub partial: bool,
 }
 
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // read only by contextgraph::sqlite's fold, gated out under core-only
 impl CodeEntityExtracted {
     /// The definition's id path in its file (spec 119, IDS FOLLOW THE LANGUAGE'S PATH): `path`
     /// when it is present and non-empty, else `name`.
@@ -1937,10 +1935,9 @@ pub fn declares_a_module(rel: &str, target_kind: Option<&str>) -> bool {
 }
 
 /// The `EdgeInferred` payload (spec 29a): one reference the extraction pass emits. Shares the
-/// same one-contract discipline as [`CodeEntityExtracted`]: emitted by the extraction pass,
-/// folded by its own arm.
+/// same one-contract discipline as [`CodeEntityExtracted`]: its shape
+/// judged by the graph crate's payload check (`check_fold_payload`), and folded to nothing.
 #[derive(Serialize, Deserialize)]
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 pub struct EdgeInferred {
     /// The referencing file, as a normalized relative path (the edge's `from` node id).
     pub file: String,
@@ -1987,10 +1984,10 @@ pub struct EdgeInferred {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub line: u32,
     /// Spec 86 criterion 2: marks this event as TEST-ORIGIN EVIDENCE rather than a structural fact -
-    /// written only by the evidence pass, never by the ordinary structural pass. The fold reads it FIRST in the `TYPE_EDGE_INFERRED` arm and,
-    /// when set, never creates a `file` node or a `REFERENCES`/`CALLS` edge (criterion 1's "never a
-    /// node and never an edge on the canvas" promise extends to evidence too) - it instead folds the
-    /// reference onto the referenced entity's `proven_by` count / evidence list. Serde-defaulted and
+    /// written only by the evidence pass, never by the ordinary structural pass. The record fold folds
+    /// the event to nothing, as it does every `EdgeInferred`, so it makes no node and no edge; an
+    /// entity's `proven_by` count and evidence list come from the code view
+    /// ([`crate::code_graph`]). Serde-defaulted and
     /// omitted when `false`, so an ordinary reference's wire form is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_test: bool,
@@ -2003,9 +2000,8 @@ pub struct EdgeInferred {
     /// imported leaf, member read or write, variant named outside a call or trait or type an
     /// implementation header names ([`REF_KIND_TYPE`], [`REF_KIND_CONST`], [`REF_KIND_USE`],
     /// [`REF_KIND_FIELD`], [`REF_KIND_VARIANT`] or [`REF_KIND_IMPL`]), or a module row
-    /// ([`REF_KIND_MODULE`]); absent for a call, which folds as before the field existed. The
-    /// event arm runs a tagged event's structural head alone (the `fresh` supersede and the file
-    /// node) and folds nothing else from it.
+    /// ([`REF_KIND_MODULE`]); absent for a call. The record fold folds the
+    /// event to nothing, tagged or not.
     /// Serde-defaulted and omitted when absent, so a call's wire form is byte-identical to
     /// before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2015,7 +2011,6 @@ pub struct EdgeInferred {
 /// Serde `skip_serializing_if` predicate: an `EdgeInferred::line` of `0` is never a real 1-based
 /// source line, so an ordinary (non-evidence) reference - which leaves `line` at its default -
 /// serializes byte-identically to before this field existed.
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
@@ -2031,7 +2026,6 @@ fn is_zero_u32(n: &u32) -> bool {
 /// kind is `kind` (one of the seven `KIND_*` the two passes produce, below); a payload carrying any
 /// other kind string folds nothing.
 #[derive(Serialize, Deserialize)]
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 pub struct DocConceptExtracted {
     /// The node kind: [`KIND_DESIGN_DOC`], [`KIND_ARCH_DECISION`], [`KIND_HANDBOOK_RULE`], or
     /// [`KIND_RATIONALE`] from the design-intent pass; [`KIND_STAGE`], [`KIND_GATE`], or
@@ -2062,7 +2056,6 @@ pub struct DocConceptExtracted {
 /// nine relations the two passes produce, below); a payload carrying any other relation folds
 /// nothing (defensive).
 #[derive(Serialize, Deserialize)]
-#[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 pub struct DocLinkExtracted {
     /// The link's source node id (the node the edge emanates from): a doc's relative path (a
     /// `design-doc` / `arch-decision` / `handbook-rule` whole-doc node), a `<file>#L<line>`
@@ -2146,14 +2139,6 @@ pub fn asserted_fact(
     }
 }
 
-/// Periphery layer (spec 37 criterion 2): the round-trip + back-compat CONTRACT of the
-/// [`EdgeInferred`] wire form now that it carries `caller`. This is the emit->log->fold seam,
-/// not the emit pass itself: a recorded log holds the serialized event, and the always-compiled fold in
-/// [`sqlite`] reads it straight back with `serde_json::from_slice::<EdgeInferred>` (see the
-/// `TYPE_EDGE_INFERRED` arm). These tests pin the serialized form the two sides share, so they
-/// are NOT feature-gated and run in BOTH lanes exactly like the fold they guard. They guard what
-/// the emit unit test is structurally blind to: the deserialize direction, the byte-identical
-/// omission of `caller` when it is `None`, and a pre-37 log's tolerance.
 #[cfg(test)]
 mod parent_path_rule {
     use super::CodeEntityExtracted;
@@ -2421,15 +2406,21 @@ mod edge_term_wire {
     }
 }
 
+/// Periphery layer (spec 37 criterion 2): the round-trip + back-compat CONTRACT of the
+/// [`EdgeInferred`] wire form now that it carries `caller`. A recorded log holds the serialized
+/// event, and what reads it back is the graph crate's payload check (`check_fold_payload`), which
+/// deserializes this type; the record fold folds the event to nothing. These tests pin the
+/// serialized form, are NOT feature-gated and run in BOTH lanes: the deserialize direction, the
+/// byte-identical omission of `caller` when it is `None`, and a pre-37 log's tolerance.
 #[cfg(test)]
 mod caller_wire_contract {
     use super::EdgeInferred;
 
-    /// The full wire round-trip: an attributed reference serializes its `caller` and the fold's
-    /// exact read path (`from_slice::<EdgeInferred>`) recovers it. This is the emit->fold contract
+    /// The full wire round-trip: an attributed reference serializes its `caller` and
+    /// `from_slice::<EdgeInferred>` recovers it. This is the emit->read contract
     /// the implementer's raw-JSON emit test does not close - that test never deserializes back into
-    /// an `EdgeInferred`, so nothing else proves the caller survives the deserialize direction the
-    /// fold depends on.
+    /// an `EdgeInferred`, so nothing else proves the caller survives the deserialize
+    /// direction.
     #[test]
     fn a_caller_carrying_reference_event_round_trips_through_the_fold_deserialize_path() {
         let edge = EdgeInferred {
@@ -2479,10 +2470,9 @@ mod caller_wire_contract {
         );
     }
 
-    /// The fold reads historical logs with `from_slice::<EdgeInferred>`. A pre-37 event has NO
-    /// `caller` key; it must still deserialize (serde tolerates the absent optional field) and fold
-    /// as caller-less, so replaying an old log never errors on the new field. Guards the
-    /// back-compat the fold at `sqlite.rs`'s `TYPE_EDGE_INFERRED` arm silently relies on.
+    /// A pre-37 event has NO `caller` key; it must still deserialize (serde tolerates the absent
+    /// optional field) as caller-less, so an old log's event is never refused for lacking the new
+    /// field. Guards the back-compat the payload check (`check_fold_payload`) relies on.
     #[test]
     fn a_pre37_reference_event_without_a_caller_key_still_deserializes_folding_caller_less() {
         let pre37 = br#"{"file":"src/combat.rs","name":"G","lang":"rust"}"#;
