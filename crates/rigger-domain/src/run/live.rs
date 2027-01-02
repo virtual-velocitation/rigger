@@ -326,6 +326,7 @@ pub(super) fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> boo
 }
 
 /// One run on record ([`runs_on_record`]).
+#[cfg(any(feature = "store", not(feature = "core")))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OnRecord {
     pub(crate) started: RunStarted,
@@ -337,6 +338,7 @@ pub(crate) struct OnRecord {
     pub(crate) is_gone: bool,
 }
 
+#[cfg(any(feature = "store", not(feature = "core")))]
 impl OnRecord {
     /// Whether it stood once what was recorded at `at` was, as [`standing_starts`] has it: no start had ended it by
     /// then, and its clone is there today.
@@ -347,6 +349,7 @@ impl OnRecord {
 
 /// EVERY RUN ON RECORD, by its starts among `events`, in the order of its first, a clone `gone` asked by its path
 /// and host. A start that does not decode ends a run as any does and begins none here.
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub(crate) fn runs_on_record(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<OnRecord> {
     let mut runs: Vec<OnRecord> = Vec::new();
     for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
@@ -1357,6 +1360,7 @@ mod tests {
     /// EVERY RUN ON RECORD, and where it was followed (spec 239): by the next start of its own clone, or, where it
     /// names none, by any, one that does not decode among them; not by its own second start, nor by another
     /// clone's. It stood at each place before that one and not there, and at none where its clone is gone today.
+    #[cfg(any(feature = "store", not(feature = "core")))]
     #[test]
     fn every_run_is_on_record_with_where_it_was_followed() {
         let events = vec![
