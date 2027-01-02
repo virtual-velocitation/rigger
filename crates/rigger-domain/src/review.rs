@@ -2876,7 +2876,7 @@ pub fn last_spoken_in(specs: &[MeetingShown], runs: &[RunShown]) -> Option<MetOn
 
 /// The meeting a room is open at (spec 239): the one on `on` whole, `None` where there is none or it could not be
 /// read, and why what is shown of it, if anything, may not be all of it: what keeps the archive of its run from
-/// being read, or that the record lost it ([`NO_LONGER_HELD`]).
+/// being read, or that the record lost a request of it ([`NO_LONGER_HELD`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
     pub on: MetOn,
@@ -2884,7 +2884,8 @@ pub struct Opened {
     pub unread: Option<String>,
 }
 
-/// Why a meeting that is listed cannot be shown where neither the log nor an archive holds its requests.
+/// Why a meeting a seat was heard in cannot be shown, or not all of it, where neither the log nor an archive holds the
+/// request of that.
 pub const NO_LONGER_HELD: &str =
     "neither the log nor an archive beside it holds who was asked in it";
 
@@ -2963,18 +2964,21 @@ const WHOLE_TYPES: &[&str] = &{
     ]
 };
 
-/// How long a run read whole is held since a meeting of it was last shown. A window that shows one asks every few
-/// seconds, and one in the background every minute or so.
+/// How long a run read whole is held since a meeting of it was last told whole. A window that shows one asks every
+/// few seconds, and one in the background every minute or so.
 const HELD_FOR: Duration = Duration::from_secs(600);
 
-/// How long one is held whose archive could not be read, whoever asks for it: somebody may mend that.
+/// How long after it was read one is held of which a meeting asked for is not there, or not all of it, whoever asks:
+/// somebody may mend the archive, or put it back.
 const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// A run of which not all is kept ([`PieceMeetings::all_kept`]), read whole as a meeting of it was opened: its
-/// records of [`WHOLE_TYPES`], and why some may be missing.
+/// records of [`WHOLE_TYPES`], and why some may be missing. What was recorded since is in [`PieceMeetings::whole`].
 struct HeldRun {
     records: Vec<Event>,
     unread: Option<String>,
+    /// When it was read.
+    read: Instant,
     /// The last moment it is held at.
     until: Instant,
 }
@@ -2991,7 +2995,7 @@ pub struct PieceMeetings {
     /// Of each run, what it is listed by ([`LISTED_TYPES`]), the results as [`may_be_of_a_piece`] has them.
     listed: Kept,
     /// What else may be of a meeting ([`WHOLE_TYPES`]), from the revision `from` on: of the runs that stand, and
-    /// of others what was recorded beside them, which nothing is told by.
+    /// of others what was recorded beside them, which none is listed by.
     whole: Kept,
     /// The first start of the first run that has stood, `None` while none has.
     from: Option<Revision>,
@@ -3002,8 +3006,8 @@ pub struct PieceMeetings {
     /// How many of `listed`, of `whole` and of the decisions heard `shown` was read from.
     read: [usize; 3],
     shown: Vec<RunShown>,
-    /// The runs read whole, by their ids and where each was followed: one driven on since is followed elsewhere.
-    opened: BTreeMap<(String, Option<Position>), HeldRun>,
+    /// The runs read whole, by their ids, each while `whole` is read on past where it was read.
+    opened: BTreeMap<String, HeldRun>,
 }
 
 impl Default for PieceMeetings {
@@ -3055,6 +3059,8 @@ impl PieceMeetings {
             self.from = Some(first);
             // Nothing of it is read yet, whatever the head last found.
             self.head = None;
+            // And what it held of the runs read whole may have left the log.
+            self.opened.clear();
         }
         if head != self.head && self.from.is_some() {
             self.whole.read_on(project)?;
@@ -3064,6 +3070,14 @@ impl PieceMeetings {
         let (listed, whole) = (self.listed.events().len(), self.whole.events().len());
         let read = [listed, whole, heard.len()];
         if runs != self.runs || read != self.read {
+            // What a run asked and a reset moved between two readings is not in `whole` either: where an answer to
+            // that was recorded since, the run is read again.
+            let since = &self.listed.events()[self.read[0]..];
+            self.opened.retain(|id, held| {
+                let known = since.iter().chain(self.whole.events());
+                let known = known.filter(|event| said_run(event) == Some(Some(id)));
+                unrequested(known.chain(&held.records)).is_empty()
+            });
             (self.runs, self.read) = (runs, read);
             self.whole_runs = self.all_kept();
             self.shown = self.at(heard, Position::MAX);
@@ -3107,26 +3121,25 @@ impl PieceMeetings {
     }
 
     /// The ids of the runs that stand, but those a result of which has no request kept where a reset may have moved
-    /// that, as it did if the run's clone was gone then and is there again: one moves no record from past the newest
-    /// start, so of a run no start has come after each such result only stands ahead of its request.
+    /// that, as it did if the run's clone was gone then and is there again: of a run no start has come after each
+    /// such result only stands ahead of its request.
     fn all_kept(&self) -> BTreeSet<String> {
-        fn ids<'a>(kept: &'a Kept, type_: &'static str) -> impl Iterator<Item = (&'a str, String)> {
-            let of_it = move |event: &&Event| event.type_ == type_;
-            let id = |e: &'a Event| Some((said_run(e).flatten()?, record_id_of(&e.data)?));
-            kept.events().iter().filter(of_it).filter_map(id)
-        }
-        let asked: BTreeSet<_> = ids(&self.whole, TYPE_SPAWN_REQUESTED).collect();
-        let unasked = ids(&self.listed, TYPE_SPAWN_RESULT).filter(|one| !asked.contains(one));
-        let lacking: BTreeSet<&str> = unasked.map(|(run, _)| run).collect();
-        let mut latest = self.listed.events().iter().rev();
-        let newest = latest.find(|event| event.type_ == TYPE_RUN_STARTED);
+        let lacking = unrequested(self.listed.events().iter().chain(self.whole.events()));
+        let lacking: BTreeSet<&str> = lacking.iter().map(|(run, _)| *run).collect();
         let is_kept = |run: &&OnRecord| {
-            let began_last = newest.is_some_and(|last| last.position == run.start.position);
-            let is_all = began_last || !lacking.contains(&*run.started.run);
+            let is_all = self.began_last(run) || !lacking.contains(&*run.started.run);
             is_all && run.stood_at(Position::MAX)
         };
         let all_kept = self.runs.iter().filter(is_kept);
         all_kept.map(|run| run.started.run.clone()).collect()
+    }
+
+    /// Whether no start stands after the first of `run`: a reset moves no record from past the newest start, so it
+    /// has moved none of that run.
+    fn began_last(&self, run: &OnRecord) -> bool {
+        let mut latest = self.listed.events().iter().rev();
+        let newest = latest.find(|event| event.type_ == TYPE_RUN_STARTED);
+        newest.is_some_and(|newest| newest.position == run.start.position)
     }
 
     /// What is kept of each run by its id, with what was `heard` in its meetings, and what was heard outside any,
@@ -3158,10 +3171,11 @@ impl PieceMeetings {
     }
 
     /// OPEN THE MEETING ON `on`, a piece's, as it stood at the place `at`, where one is given, of the runs last read,
-    /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]) `read` is handed the
-    /// id and answers all its records, with why some may be missing; it is asked as a meeting of the run is opened,
-    /// and at no later asking while that is held: [`HELD_FOR`] from the last, by `now`, whichever other run is
-    /// opened meanwhile.
+    /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]), or that a reset may
+    /// have moved the meeting of as nothing kept speaks of it, `read` is handed the id and answers all its records,
+    /// with why some may be missing. It is asked as a meeting of the run is opened, and at no later asking while that
+    /// is held: [`HELD_FOR`] from the last, by `now`, whichever other run is opened meanwhile, but only
+    /// [`TRIED_AGAIN_AFTER`] from the read where the meeting asked for is not told whole.
     pub fn open<E>(
         &mut self,
         on: &MetOn,
@@ -3176,65 +3190,91 @@ impl PieceMeetings {
             meeting: None,
             unread: None,
         };
-        let is_it =
-            |run: &&OnRecord| matches!(on, MetOn::Piece { run: id, .. } if *id == run.started.run);
-        let Some(run) = self.runs.iter().find(is_it) else {
+        let MetOn::Piece {
+            run: id,
+            piece,
+            attempt,
+        } = on
+        else {
+            return Ok(opened);
+        };
+        let Some(run) = self.runs.iter().find(|run| run.started.run == *id) else {
             return Ok(opened);
         };
         let here = |runs: &[RunShown]| {
             let mut met = runs.iter().flat_map(|run| &run.meetings);
             met.find(|one| one.on == *on).cloned()
         };
-        if self.whole_runs.contains(&run.started.run) {
+        let is_known = || self.began_last(run) || here(&self.shown).is_some();
+        if self.whole_runs.contains(id) && is_known() {
             opened.meeting = match at {
                 None => here(&self.shown),
                 Some(at) => here(&self.at(heard, at)),
             };
             return Ok(opened);
         }
-        let id = &run.started.run;
-        let key = (id.clone(), run.followed);
-        if let Some(held) = self.opened.get_mut(&key) {
-            if held.unread.is_none() {
-                held.until = now + HELD_FOR;
-            }
-        } else {
+        if !self.opened.contains_key(id) {
             let (mut records, unread) = read(id)?;
             records.retain(|e| WHOLE_TYPES.contains(&&*e.type_) && may_be_of_a_piece(e));
-            let held_for = unread.as_ref().map_or(HELD_FOR, |_| TRIED_AGAIN_AFTER);
-            let until = now + held_for;
             let held = HeldRun {
                 records,
                 unread,
-                until,
+                read: now,
+                until: now + HELD_FOR,
             };
-            self.opened.insert(key.clone(), held);
+            self.opened.insert(id.clone(), held);
         }
-        let held = &self.opened[&key];
+        let held = &self.opened[id];
+
+        let (mut own, mut outside) = self.by_run(heard, Position::MAX);
+        let kept = own.remove(&**id).unwrap_or_default();
+        let since = self.whole.events().iter();
+        let since = since.filter(|event| said_run(event) == Some(Some(id)));
+        // By where each stands, since one may be kept and have been read.
+        let all = kept.into_iter().chain(&held.records).chain(since);
+        let mut all: BTreeMap<Position, &Event> =
+            all.map(|event| (event.position, event)).collect();
+        let is_turn = |id: &str| attempt_met_on(id) == Some((&**piece, *attempt));
+        let mut requests = all
+            .values()
+            .filter(|event| event.type_ == TYPE_SPAWN_REQUESTED);
+        let is_there = requests.any(|e| record_id_of(&e.data).is_some_and(|id| is_turn(&id)));
+        let lacking = unrequested(all.values().copied());
+        let is_lost = lacking.iter().any(|(_, id)| is_turn(id));
+        let lost = || is_lost.then(|| NO_LONGER_HELD.to_string());
+        opened.unread = held.unread.clone().or_else(lost);
 
         let at = at.unwrap_or(Position::MAX);
-        let (mut own, outside) = self.by_run(heard, at);
-        let kept = own.remove(&**id).unwrap_or_default();
-        let whole = held.records.iter().filter(|event| event.position <= at);
-        // By where each stands: of a run that stands what was read whole holds again what is kept.
-        let all = kept.iter().copied().chain(whole);
-        let all: BTreeMap<Position, &Event> = all.map(|event| (event.position, event)).collect();
-        let shown = |own, is_whole| {
-            let record = RunRecord {
-                run,
-                own,
-                is_whole,
-                outside: &outside,
-                at,
-            };
-            here(record.shown().as_slice())
+        all.retain(|stands, _| *stands <= at);
+        outside.retain(|event| event.position <= at);
+        let record = RunRecord {
+            run,
+            own: all.into_values().collect(),
+            is_whole: true,
+            outside: &outside,
+            at,
         };
-        opened.meeting = shown(all.into_values().collect(), true);
-        let is_lost = || opened.meeting.is_none() && shown(kept, false).is_some();
-        let unread = held.unread.clone();
-        opened.unread = unread.or_else(|| is_lost().then(|| NO_LONGER_HELD.to_string()));
+        opened.meeting = here(record.shown().as_slice());
+        if let Some(held) = self.opened.get_mut(id) {
+            held.until = match is_there && opened.unread.is_none() {
+                true => now + HELD_FOR,
+                false => held.until.min(held.read + TRIED_AGAIN_AFTER),
+            };
+        }
         Ok(opened)
     }
+}
+
+/// The results among `events` whose request is not there, each by the run it is of and the id of its spawn.
+fn unrequested<'a>(events: impl Iterator<Item = &'a Event> + Clone) -> BTreeSet<(&'a str, String)> {
+    let ids = |type_: &'static str| {
+        let of_it = events.clone().filter(move |event| event.type_ == type_);
+        of_it.filter_map(|event| Some((said_run(event).flatten()?, record_id_of(&event.data)?)))
+    };
+    let asked: BTreeSet<_> = ids(TYPE_SPAWN_REQUESTED).collect();
+    ids(TYPE_SPAWN_RESULT)
+        .filter(|one| !asked.contains(one))
+        .collect()
 }
 
 /// One upheld review finding a workflow's check-in stage fixes, once its gates have run on the merged
