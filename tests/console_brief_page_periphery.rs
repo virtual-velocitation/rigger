@@ -12,9 +12,9 @@
 //! copy shows (`console_saved_copy_periphery`, `console_saved_understanding_periphery`).
 
 use crate::console_brief_periphery::{
-    account, answered, began, closing, deciding, done, escalated, held, landed, our_start, plan,
-    planned, replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM,
-    LIST_WORDS, OURS, RUN, SHORT,
+    account, answered, began, began_for, closing, deciding, done, escalated, held, landed,
+    landed_at, our_start, plan, planned, replaced, sent_back, start, swept, whole_brief_of, worked,
+    Records, BRIEF, FROM, LIST_WORDS, OURS, RUN, SHORT,
 };
 use crate::console_page::{
     dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
@@ -40,7 +40,8 @@ fn opened() -> String {
 /// `drive` with what these tests read of the page: `briefs`, the requests for a run's brief; `answer`,
 /// which answers the last of them; `at`, the time `n` seconds past [`FROM`] in the reader's own zone;
 /// `drawn`, each block of the brief as its name and its rows, a row being its kind and the facts it holds,
-/// each what stands in an element of its own among the words, the line at hand with a `>` after them, and
+/// each what stands in an element of its own among the words, or the kind of a part of the line that has
+/// one, the line at hand with a `>` after them, and
 /// a line of no kind its words; `draws`, which fails unless the brief is just `blocks`; and `says`, which
 /// fails unless nothing stands in its place but the one sentence that holds `words`, or nothing at all
 /// where that is null.
@@ -51,7 +52,8 @@ fn over_a_brief(drive: &str) -> String {
         const answer = async function(ok, body, status){{ briefs().pop()(ok, body, status); await settle(); }};
         const at = function(n){{ return new Date(({FROM} + n) * 1000).toLocaleString(undefined,
           {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
-        const facts = function(e){{ return /^(mono|said)$/.test(e.className) ? [e.textContent] : e.kids.flatMap(facts); }};
+        const facts = function(e){{ return /^(mono|said)$/.test(e.className) ? [e.textContent] : e.kids.flatMap(function(kid){{
+          const kind = kid.getAttribute("data-kind"); return kind ? [kind] : facts(kid); }}); }};
         const rowsOf = function(e){{
           const kind = e.getAttribute("data-state") || e.getAttribute("data-kind");
           if (kind) return [[kind].concat(facts(e), e.getAttribute("aria-current") === "step" ? [">"] : [])];
@@ -67,6 +69,10 @@ fn over_a_brief(drive: &str) -> String {
     )
 }
 
+/// The driver's `told`: the rows of the block of the closing account and of the block of the pieces'.
+const TOLD: &str = r#"const told = function(){ return drawn().filter(function(block){
+  return block[0] === "closing" || block[0] === "accounts"; }).flatMap(function(block){ return block.slice(1); }); };"#;
+
 /// The brief [`worked`] makes.
 fn of_worked() -> Value {
     whole_brief_of(worked(), "", Archive::Read)
@@ -76,10 +82,10 @@ fn of_worked() -> Value {
 /// rejected and then failed on a check, WHEN its address is opened in two zones, THEN its brief stands
 /// under what the run is headed by and above its account, in this order: its spec's name and the moment of
 /// its newest record; its id, how long it took, the agents it asked for and its pieces landed of planned;
-/// where each piece stands and how many agents are at work, over its closing account, who checked it, and
-/// each piece's account with what it left undone; what landed; every reject with its reasons; the
-/// decisions, each with who recorded it, its words whole and what replaced it; what happens next; and what
-/// the page is made from. Words of the record that hold markup show as text.
+/// where each piece stands and how many agents are at work, over its closing account and who checked it;
+/// what landed, each in one line; every reject with its reasons; the decisions, each with who recorded it,
+/// its words whole and what replaced it; what happens next; each piece's account with what it left undone;
+/// and what the page is made from. Words of the record that hold markup show as text.
 #[test]
 fn an_opened_run_shows_its_brief_above_its_account() {
     let mut marked = of_worked();
@@ -95,15 +101,16 @@ fn an_opened_run_shows_its_brief_above_its_account() {
               ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["landed", "3", "3"]],
               ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "integrated", "3"], ["piece", "c", "integrated", "3"],
                 ["at-work", "0"]],
-              ["accounts", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."],
-                ["account", "a", "a is drawn."], ["account", "c", "c is drawn.", "the legend"], ["account", "b", "b is drawn."]],
-              ["landed", ["landed", "a", "the alpha view is drawn", at(50), "c-a", "0"],
-                ["landed", "c", "the gamma view is drawn", at(60), "c-c", "1"], ["landed", "b", "the beta view is drawn", at(61), "c-b", "2"]],
+              ["closing", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."]],
+              ["landed", ["landed", "a", "a is drawn.", at(50), "c-a", "0"],
+                ["landed", "c", "c is drawn.", at(60), "c-c", "1", "left-undone"], ["landed", "b", "b is drawn.", at(61), "c-b", "2"]],
               ["failed", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "the count is off"],
                 ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"], ["gate:fmt", "c", "2", "fmt"]],
               ["decisions", ["decision", "d-list", "implementer", {words}, "d-table"],
                 ["decision", "d-table", "operator", "<b>A table</b>, not a list."]],
               ["next", ["done"]],
+              ["accounts", ["account", "a", "a is drawn."], ["account", "c", "c is drawn.", "the legend"],
+                ["account", "b", "b is drawn."]],
               ["footer"],
             ], "the brief");
             const order = ["openHeading", "runBrief", "lists", "openAccount"].map(function(id){{ return __ALL.indexOf(el(id)); }});
@@ -115,6 +122,54 @@ fn an_opened_run_shows_its_brief_above_its_account() {
         let claim = format!("an opened run shows its brief as {tz} reads it");
         drive_page(&opened(), tz, true, &drive, &claim);
     }
+}
+
+/// A PIECE NOT LANDED KEEPS ITS ACCOUNT: given a run with a piece that landed and one that has not, each
+/// with an account, WHEN its brief is drawn, THEN the account of each stands whole after what happens next,
+/// with what it left undone, and the landed one alone has a line among what landed.
+#[test]
+fn a_piece_not_landed_keeps_its_account() {
+    let records = planned(vec![
+        (40, account("a", "")),
+        (41, account("b", "the legend")),
+        (42, landed("a")),
+    ]);
+    let brief = whole_brief_of(records, "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().slice(-3).map(function(block){{ return block[0]; }}), ["next", "accounts", "footer"], "after what happens next");
+        same(drawn().find(function(block){{ return block[0] === "accounts"; }}),
+          ["accounts", ["account", "a", "a is drawn."], ["account", "b", "b is drawn.", "the legend"]], "each whole");
+        same(drawn().find(function(block){{ return block[0] === "landed"; }}),
+          ["landed", ["landed", "a", "a is drawn.", at(42), "0"]], "what landed");"#
+    ));
+    let claim = "a piece not landed keeps its account";
+    drive_page(&opened(), "UTC", true, &drive, claim);
+}
+
+/// WHAT WAS ASKED IS TOLD APART FROM WHAT WAS DONE: given landed pieces with an account, with a criterion
+/// and no account, and with neither, WHEN the brief is drawn, THEN the line of the second holds the first
+/// sentence of its criterion and is of another kind than an account's line, and that of the third holds its
+/// other facts alone.
+#[test]
+fn a_landed_piece_with_no_account_is_told_by_what_was_asked() {
+    let records = planned(vec![
+        (40, began_for("b", "The beta view is drawn. As drawn.")),
+        (41, account("a", "")),
+        (42, landed("a")),
+        (43, landed_at("b", "0123456789")),
+        (44, landed("c")),
+    ]);
+    let brief = whole_brief_of(records, "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().find(function(block){{ return block[0] === "landed"; }}), ["landed",
+          ["landed", "a", "a is drawn.", at(42), "0"],
+          ["landed-asked", "b", "The beta view is drawn.", at(43), "0123456", "0"],
+          ["landed", "c", at(44), "0"]], "what landed");"#
+    ));
+    let claim = "a landed piece with no account";
+    drive_page(&opened(), "UTC", true, &drive, claim);
 }
 
 /// EACH FIGURE IS ITS OWN: given a run with one of its three pieces landed, which asked for three agents of
@@ -175,7 +230,7 @@ const A_NOT_STARTED: [&[&str]; 3] = [
 /// state that holds ahead of it, or where each unit is.
 #[test]
 fn what_happens_next_stands_where_nothing_else_does() {
-    let not_yet = json!(["accounts", ["not-yet"]]);
+    let not_yet = json!(["closing", ["not-yet"]]);
     let to_come = [
         json!(["ready-to-build", "a", ">"]),
         json!(["ready-to-build", "b"]),
@@ -233,7 +288,7 @@ fn what_happens_next_stands_where_nothing_else_does() {
             over,
             json!([
                 summary(&[&["a", "escalated (awaiting a human)", "1"]], "0"),
-                json!(["accounts", ["not-written"]]),
+                json!(["closing", ["not-written"]]),
                 next(&[json!(["a: escalated (awaiting a human)"])]),
             ]),
         ),
@@ -295,7 +350,7 @@ fn each_form_of_an_account_and_of_a_failure_is_told() {
         "state": "one-piece", "account": {"unit": "a", "summary": "s", "not_done": ""},
         "checked": {"by": "judge"},
     });
-    // (the closing account, the pieces' accounts, the block that tells them)
+    // (the closing account, the pieces' accounts, the rows of the two blocks that tell them)
     let rows = [
         (
             json!({"state": "not-recorded"}),
@@ -336,14 +391,14 @@ fn each_form_of_an_account_and_of_a_failure_is_told() {
             let brief = accounts(closing, pieces);
             format!(
                 r#"await answer(true, {brief});
-                same(drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(1), {block}, "told");
-                words.add(texts(el("runBrief").kids.find(function(block){{ return block.getAttribute("data-part") === "accounts"; }}).kids[0]).join(""));
+                same(told(), {block}, "told");
+                words.add(texts(el("runBrief").kids.find(function(block){{ return block.getAttribute("data-part") === "closing"; }}).kids[0]).join(""));
                 push("DecisionMade"); await settle();"#
             )
         })
         .collect();
     let drive = over_a_brief(&format!(
-        r#"const words = new Set(); await settle(); {}
+        r#"const words = new Set(); {TOLD} await settle(); {}
         same(words.size, 8, "each place has words of its own");"#,
         steps.join("\n")
     ));
@@ -389,7 +444,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
         .insert(1, json!(["unread", "2"]));
     let blocks = json!([
         stands,
-        ["accounts", ["not-yet"], ["unread", "1"]],
+        ["closing", ["not-yet"]],
         unread("landed"),
         unread("failed"),
         [
@@ -404,6 +459,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
             ["waits", "c", "a", "b"],
             ["once-every-piece-lands", "checkin", "0", "3"]
         ],
+        unread("accounts"),
     ]);
     let brief = whole_brief_of(garbled, "", Archive::Read);
     assert_draws(&brief, &blocks, "a record of each part does not decode");
@@ -451,7 +507,8 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
               ["summary", ["at-work", "0"]]], "no figure");
             same(el("runBrief").kids[1].textContent.includes({said}), true, "what stands of the archive");
             same(drawn().map(function(block){{ return [block[0], block.length]; }}).slice(4),
-              [["accounts", 5], ["landed", 4], ["failed", 6], ["decisions", 3], ["next", 2], ["footer", 1]], "the rest stands");"#,
+              [["closing", 2], ["landed", 4], ["failed", 6], ["decisions", 3], ["next", 2], ["accounts", 4], ["footer", 1]],
+              "the rest stands");"#,
             said = json!(said),
         ));
         drive_page(&opened(), "UTC", true, &drive, "no figure is told as fact");
@@ -485,16 +542,16 @@ fn the_current_runs_brief_stands_above_the_two_lists() {
         says(null, "before the page has read which run it is"); same(urls(), [], "none is asked for");
         await settle(); same(urls(), ["id={RUN}"], "asked for by its whole id");
         await answer(true, BRIEF);
-        same([blocks(), el("lists").hidden, el("open").hidden, el("openTop").hidden], [9, false, true, true], "above the lists");
+        same([blocks(), el("lists").hidden, el("open").hidden, el("openTop").hidden], [10, false, true, true], "above the lists");
 
-        push("UnitStarted"); await settle(); same([urls().length, blocks()], [2, 9], "it stands while it is asked for again");
+        push("UnitStarted"); await settle(); same([urls().length, blocks()], [2, 10], "it stands while it is asked for again");
         source.on.event({{ data: JSON.stringify({{ type: "RunStarted", position: 7, data: {{ run: "r/2" }} }}) }}); await settle();
         says(null, "nothing of the first run stands once another started");
         await answer(true, BRIEF); says(null, "nor its late answer"); same(urls().pop(), "id=r%2F2", "the new run is asked for");
-        await answer(true, BRIEF); same(blocks(), 9, "and drawn");
+        await answer(true, BRIEF); same(blocks(), 10, "and drawn");
 
         location.hash = "#/brief/r9"; await settle(); says(null, "another run is opened");
-        same(urls().pop(), "id=r9", "and asked for"); await answer(true, BRIEF); same(blocks(), 9, "and drawn");
+        same(urls().pop(), "id=r9", "and asked for"); await answer(true, BRIEF); same(blocks(), 10, "and drawn");
         el("openBack").click(); await settle(); says(null, "back at the lists"); same(urls().pop(), "id=r%2F2", "the current run again");
         "##,
         brief = of_worked(),
@@ -536,7 +593,7 @@ fn the_brief_is_asked_for_again_as_any_record_arrives() {
     let [before, after] = [before, after].map(|records| whole_brief_of(records, "", Archive::Read));
     let drive = over_a_brief(&format!(
         r##"
-        const told = function(){{ return drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(1); }};
+        {TOLD}
         await settle(); await answer(true, {before}); await answer(true, {before});
         same(told(), [["not-yet"], ["account", "b", "b is drawn."]], "one account");
         push("DecisionMade"); await settle(); await answer(true, {after});
@@ -568,11 +625,11 @@ fn the_brief_follows_the_run_read_again_once_the_stream_was_refused() {
     let drive = over_a_brief(&format!(
         r#"
         const refuse = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
-        SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, {brief}); same(drawn().length, 9, "the first run's");
+        SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, {brief}); same(drawn().length, 10, "the first run's");
 
         SNAPSHOT.run_id = "r/2"; await refuse();
         same(briefs().pop().url, "{BRIEF}?id=r%2F2", "the run read again is asked for");
-        says(null, "nothing of the first run stands"); await answer(true, {brief}); same(drawn().length, 9, "and drawn");
+        says(null, "nothing of the first run stands"); await answer(true, {brief}); same(drawn().length, 10, "and drawn");
 
         SNAPSHOT.run_id = ""; const n = briefs().length; await refuse();
         says("o run recorded", "no run is recorded any more"); same(briefs().length, n, "none is asked for");
@@ -613,7 +670,8 @@ fn the_briefing_draws_the_built_dashs_brief_of_the_current_run() {
             state.path(),
             &format!(
                 r#"await settle(); same(briefs().pop().url, {address:?}, "the run is asked for whole");
-                const told = function(){{ return drawn().find(function(block){{ return block[0] === "accounts"; }}).slice(2); }};
+                const told = function(){{ return drawn().filter(function(block){{ return block[0] === "accounts"; }})
+                  .flatMap(function(block){{ return block.slice(1); }}); }};
                 await answer(true, {before});
                 same(drawn()[1][1], ["run", {short:?}], "its id"); same(drawn()[0][1][1], "9-views", "its name");
                 same(told(), [], "no account yet"); const n = briefs().length;
@@ -636,7 +694,7 @@ fn frame(matters: &[Matter]) -> Value {
 
 /// THE CURRENT RUN'S BRIEF SAYS HOW TO HAND THE WORK OVER: given the clone's current run, WHEN the dash
 /// answers a handoff of it and no "ready to merge" matter is streamed, THEN a Release block stands after
-/// what happens next with the lines `rigger status` prints of it, drawn as they are, and the headline says
+/// what happens next, ahead of the pieces' accounts, with the lines `rigger status` prints of it, drawn as they are, and the headline says
 /// the run is ready; WHEN the matter is streamed, THEN its commands and its caution stand in their place,
 /// though the dash answers no handoff; WHEN neither holds, or another run is open, THEN no such block
 /// stands and the headline says no such thing, and of another run the state is not asked for. Both are
@@ -676,7 +734,7 @@ fn the_current_runs_brief_says_how_to_hand_the_work_over() {
         const handedOver = function(){{ const blocks = drawn(), at = blocks.findIndex(function(b){{ return b[0] === "release"; }});
           return [blocks[0][1][0], at < 0 ? null : blocks[at].slice(1), at < 0 ? null : [blocks[at - 1][0], blocks[at + 1][0]]]; }};
         const NEITHER = ["headline", null, null];
-        const is = function(lines, what){{ same(handedOver(), ["ready", lines, ["next", "footer"]], what); }};
+        const is = function(lines, what){{ same(handedOver(), ["ready", lines, ["next", "accounts"]], what); }};
         const state = async function(ok, body, status){{ askedState.pop()(ok, body, status); await settle(); }};
         const tell = async function(data){{ source.on.matters({{ data: data }}); await settle(); }};
         await settle(); same(askedState.length, 1, "asked with the brief"); await answer(true, BRIEF);
@@ -692,7 +750,7 @@ fn the_current_runs_brief_says_how_to_hand_the_work_over() {
         push("UnitStarted"); await settle(); same([askedState.length, briefs().length], [1, 2], "asked again with the brief");
         await state(true, STATE); await answer(true, BRIEF); is({released}, "drawn again");
         push("UnitStarted"); await settle(); await state(false, "the log is <b>no</b> log"); await answer(true, BRIEF);
-        same(handedOver(), ["headline", [["release-unread", "the log is <b>no</b> log"]], ["next", "footer"]], "not read");
+        same(handedOver(), ["headline", [["release-unread", "the log is <b>no</b> log"]], ["next", "accounts"]], "not read");
 
         await tell({merge}); await state(true, STATE);
         location.hash = "#/brief/r9"; await settle(); await answer(true, BRIEF);
@@ -707,7 +765,7 @@ fn the_current_runs_brief_says_how_to_hand_the_work_over() {
         await state(true, {{}}); await answer(true, BRIEF);
         same(handedOver(), NEITHER, "the run before's matter hands nothing of the new run over");
         "##,
-        brief = whole_brief_of(done(), "", Archive::Read),
+        brief = of_worked(),
         released = json!(released),
         merging = json!(merging),
         failed = frame(&[failed_gate]),

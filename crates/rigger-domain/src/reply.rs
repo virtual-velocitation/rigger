@@ -108,8 +108,45 @@ impl Budget {
 
 #[cfg(test)]
 mod tests {
-    use super::within_budget;
+    use super::{first_sentence, within_budget};
     use std::cell::Cell;
+
+    #[test]
+    fn the_first_sentence_of_a_text_ends_at_its_first_mark_a_space_follows() {
+        // (the case, the text, its first sentence)
+        let rows = [
+            ("empty", "", ""),
+            ("blank", " \n\t ", ""),
+            ("one sentence", "It draws the list.", "It draws the list."),
+            ("several", " It draws.  It sorts. It counts. ", "It draws."),
+            ("a full stop", "One. Two? Three!", "One."),
+            ("a question mark", "One? Two! Three.", "One?"),
+            ("an exclamation mark", "One! Two. Three?", "One!"),
+            (
+                "a mark inside a word",
+                "Edit brief.rs first. Then stop.",
+                "Edit brief.rs first.",
+            ),
+            (
+                "no mark a space follows",
+                "brief.rs and v1.2",
+                "brief.rs and v1.2",
+            ),
+            (
+                "a line break after a mark",
+                "It draws.\nIt sorts.",
+                "It draws.",
+            ),
+            (
+                "a line break and no mark",
+                "It draws\nthe list",
+                "It draws the list",
+            ),
+        ];
+        for (case, text, sentence) in rows {
+            assert_eq!(first_sentence(text), sentence, "{case}");
+        }
+    }
 
     /// One row: the entry sizes, the count cap, the byte cap, the indices kept and how many
     /// entries the walk produced.

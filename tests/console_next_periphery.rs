@@ -305,12 +305,13 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let (first, last) = (second(&events[0]), second(&events[events.len() - 1]));
     let release: RunReleased = (events[after(&events, "RunReleased") - 1].decode()).unwrap();
     let id = events[0].decode::<RunStarted>().unwrap().run;
-    let landed = |unit: &str, criterion: &str, rejects: u32| {
+    let landed = |unit: &str, rejects: u32| {
         let landing = &events[after(&events, &format!("UnitIntegrated {unit}")) - 1];
         let at = landing.valid_from.duration_since(UNIX_EPOCH).unwrap();
+        let commit = landing.decode::<Value>().unwrap()["commit"].clone();
         json!({
-            "unit": unit, "criterion": criterion, "at": at.as_secs(), "rejects": rejects,
-            "commit": landing.decode::<Value>().unwrap()["commit"],
+            "unit": unit, "account": SAME_AS_BEFORE, "asked": "", "at": at.as_secs(),
+            "rejects": rejects, "left_undone": false, "commit": &commit.as_str().unwrap()[..7],
         })
     };
     // Its judge required nothing by name, so the reason is the judge's own words.
@@ -346,7 +347,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         "closing": {"state": "written", "account": closing, "checked": "nobody"},
         "accounts": {"entries": [account("u-alpha"), account("u-beta")], "unread": 0},
         "landed": {
-            "entries": [landed("u-alpha", criteria[0], 1), landed("u-beta", criteria[1], 0)],
+            "entries": [landed("u-alpha", 1), landed("u-beta", 0)],
             "unread": 0,
         },
         "failed": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},

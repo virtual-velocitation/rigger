@@ -798,13 +798,13 @@ fn the_brief_calls_no_run_done_whose_plan_cannot_be_read() {
 }
 
 /// The start of `unit`, for the criterion `serves`.
-fn began_for(unit: &str, serves: &str) -> Event {
+pub fn began_for(unit: &str, serves: &str) -> Event {
     let began = json!({"id": unit, "unit": unit, "spec_criterion": serves});
     ev_value(TYPE_UNIT_STARTED, began)
 }
 
 /// The landing of `unit` at `commit`.
-fn landed_at(unit: &str, commit: &str) -> Event {
+pub fn landed_at(unit: &str, commit: &str) -> Event {
     ev_value(TYPE_UNIT_INTEGRATED, json!({"id": unit, "commit": commit}))
 }
 
@@ -842,7 +842,12 @@ fn by(event: Event, spawn: &str) -> Event {
 
 /// The account of the piece `unit` its writer recorded at its first attempt.
 pub fn account(unit: &str, not_done: &str) -> Event {
-    let told = piece_account(unit, &format!("{unit} is drawn."), not_done);
+    accounting(unit, &format!("{unit} is drawn."), not_done)
+}
+
+/// [`account`] in the words `summary`.
+fn accounting(unit: &str, summary: &str, not_done: &str) -> Event {
+    let told = piece_account(unit, summary, not_done);
     by(decision(told), &format!("{unit}/implementer#0"))
 }
 
@@ -871,9 +876,29 @@ fn told_closing(checked: Value) -> Value {
     json!({"state": "written", "account": account, "checked": checked})
 }
 
-/// A piece of no criterion on record that landed `at` seconds past [`FROM`], at no commit on record.
+/// A piece of no account and no criterion on record that landed `at` seconds past [`FROM`], at no commit on
+/// record.
 fn bare_landing(unit: &str, at: u64, rejects: u32) -> Value {
-    json!({"unit": unit, "criterion": "", "commit": "", "at": FROM + at, "rejects": rejects})
+    json!({
+        "unit": unit, "account": "", "asked": "", "commit": "", "at": FROM + at,
+        "rejects": rejects, "left_undone": false,
+    })
+}
+
+/// `landing` but for what `but` says of it.
+fn landing_with(mut landing: Value, but: Value) -> Value {
+    for (key, value) in but.as_object().unwrap() {
+        assert!(landing.get(key).is_some(), "{key} is a part of a landing");
+        landing[key] = value.clone();
+    }
+    landing
+}
+
+/// [`bare_landing`] of a piece with [`account`], which says that something was not done or does not.
+fn accounted_landing(unit: &str, at: u64, rejects: u32, left_undone: bool) -> Value {
+    let account = format!("{unit} is drawn.");
+    let but = json!({"account": account, "left_undone": left_undone});
+    landing_with(bare_landing(unit, at, rejects), but)
 }
 
 fn attempt_failed(unit: &str, attempt: u32, cause: &str, reasons: &[&str]) -> Value {
@@ -987,18 +1012,16 @@ pub fn worked() -> Records {
 /// WHAT CAME OF A RUN: given a run whose plan was rejected once, with a piece that landed at once, one
 /// rejected twice and one rejected and then failed on a check, both landed since, when its brief is asked
 /// for, then the dash answers its closing account and who checked it; each piece's account, with what it
-/// left undone; each piece that landed, in the order they did, with its criterion, its commit, when, and
-/// how many rejects came before; every failed attempt in its order, the plan's among them, with the reason
+/// left undone; each piece that landed, in the order they did, with the first sentence of its account, its
+/// commit, when, how many rejects came before and whether something was not done; every failed attempt in its order, the plan's among them, with the reason
 /// its cause gives, so the check's holds nothing of the review whose changes were still owed; and each
 /// decision with who recorded it, its words whole and what replaced it. A run that is no clone's current
 /// one, or whose archive cannot be read, had the same come of it.
 #[test]
 fn the_brief_says_what_came_of_a_run() {
-    let landing = |unit: &str, view: &str, at: u64, rejects: u32| {
-        json!({
-            "unit": unit, "criterion": format!("the {view} view is drawn"),
-            "commit": format!("c-{unit}"), "at": FROM + at, "rejects": rejects,
-        })
+    let landing = |unit: &str, at: u64, rejects: u32, left_undone: bool| {
+        let commit = json!({"commit": format!("c-{unit}")});
+        landing_with(accounted_landing(unit, at, rejects, left_undone), commit)
     };
     let came = json!({
         "closing": told_closing(json!({"by": "adjudicator"})),
@@ -1006,7 +1029,7 @@ fn the_brief_says_what_came_of_a_run() {
             told_account("a", ""), told_account("c", "the legend"), told_account("b", ""),
         ])),
         "landed": all(json!([
-            landing("a", "alpha", 50, 0), landing("c", "gamma", 60, 1), landing("b", "beta", 61, 2),
+            landing("a", 50, 0, false), landing("c", 60, 1, true), landing("b", 61, 2, false),
         ])),
         "failed": all(json!([
             attempt_failed("critique", 1, "reject", &["no piece draws the list"]),
@@ -1113,7 +1136,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "accounts": one_unread(json!([told_account("a", "")])),
-                "landed": one_unread(json!([bare_landing("a", 46, 1)])),
+                "landed": one_unread(json!([accounted_landing("a", 46, 1, false)])),
                 "failed": one_unread(json!([attempt_failed("a", 1, "reject", &[])])),
                 "decisions": one_unread(json!([decided("d", None, None)])),
             }),
@@ -1183,7 +1206,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
                     "checked": {"by": "adjudicator"},
                 },
                 "accounts": all(json!([told_account("a", "the legend")])),
-                "landed": all(json!([bare_landing("a", 43, 0)])),
+                "landed": all(json!([accounted_landing("a", 43, 0, true)])),
             }),
         ),
         (
@@ -1212,7 +1235,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "landed": all(json!([
-                    {"unit": "a", "criterion": "", "commit": "c-old", "at": FROM + 40, "rejects": 0},
+                    landing_with(bare_landing("a", 40, 0), json!({"commit": "c-old"})),
                     bare_landing("b", 41, 0),
                 ])),
             }),
@@ -1335,6 +1358,7 @@ fn the_brief_says_of_a_closing_account_what_the_records_left_can_tell() {
     let not_told = || json!({"state": "cannot-tell"});
     let none: Value = json!([]);
     let a_at = |at: u64| json!([bare_landing("a", at, 0)]);
+    let accounted_a = || json!([accounted_landing("a", 50, 0, false)]);
     // (the case, the run's records, its closing account by all of them and by those left, what landed)
     let rows: Vec<(&str, Records, Value, Value, Value)> = vec![
         (
@@ -1375,14 +1399,14 @@ fn the_brief_says_of_a_closing_account_what_the_records_left_can_tell() {
                 "checked": {"by": "adjudicator"},
             }),
             not_told(),
-            a_at(50),
+            accounted_a(),
         ),
         (
             "of two pieces and no closing stage, one of them never started",
             of_one_stage(&["a", "b"]),
             json!({"state": "not-yet"}),
             not_told(),
-            a_at(50),
+            accounted_a(),
         ),
         (
             "its closing account approved",
@@ -1412,6 +1436,108 @@ fn the_brief_says_of_a_closing_account_what_the_records_left_can_tell() {
             assert_eq!(came["closing"], closing, "{case}, {archive:?}");
             assert_eq!(came["landed"], all(pieces.clone()), "{case}, {archive:?}");
         }
+    }
+}
+
+/// WHAT A LANDED PIECE'S LINE HOLDS: given a landed piece, when the run's brief is asked for, then the dash
+/// answers the first sentence of its newest account, or, where it has none, that of its criterion as what
+/// was asked, or neither; the first 7 characters of its commit; and whether its account says that something
+/// was not done. A run from before accounts has no account to tell a landing by.
+#[test]
+fn a_landed_piece_is_told_in_the_first_sentence_of_its_account() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let criterion = "The alpha view is drawn! As the mock has it.";
+    let mut from_before = our_start();
+    from_before.meta.remove(META_ACCOUNTS);
+    let of_a = |but: Value| landing_with(bare_landing("a", 50, 0), but);
+    // (the case, the run's records, what landed)
+    let rows: Vec<(&str, Records, Value)> = vec![
+        (
+            "several sentences over several lines, at a commit of 40 characters",
+            planned(vec![
+                (40, began_for("a", criterion)),
+                (
+                    41,
+                    accounting(
+                        "a",
+                        "It draws\nthe list.  A reader\nlooks there. Then stops.",
+                        "",
+                    ),
+                ),
+                (50, landed_at("a", commit)),
+            ]),
+            json!([of_a(
+                json!({"account": "It draws the list.", "commit": "0123456"})
+            )]),
+        ),
+        (
+            "its account told twice, at a commit of 8 characters",
+            planned(vec![
+                (
+                    41,
+                    accounting("a", "The first telling. More.", "the legend"),
+                ),
+                (42, accounting("a", "The second telling. More.", "")),
+                (50, landed_at("a", "abcdefgh")),
+            ]),
+            json!([of_a(
+                json!({"account": "The second telling.", "commit": "abcdefg"})
+            )]),
+        ),
+        (
+            "an account with no closing mark, at a commit of 7 characters",
+            planned(vec![
+                (41, accounting("a", "the list is drawn first", "")),
+                (50, landed_at("a", "abcdefg")),
+            ]),
+            json!([of_a(
+                json!({"account": "the list is drawn first", "commit": "abcdefg"})
+            )]),
+        ),
+        (
+            "a criterion and no account",
+            planned(vec![(40, began_for("a", criterion)), (50, landed("a"))]),
+            json!([of_a(json!({"asked": "The alpha view is drawn!"}))]),
+        ),
+        (
+            "neither",
+            planned(vec![(50, landed("a"))]),
+            json!([of_a(json!({}))]),
+        ),
+        (
+            "something left undone beside nothing, and blank words for it",
+            planned(vec![
+                (41, account("a", "the legend")),
+                (42, account("b", "")),
+                (43, account("c", " \n")),
+                (50, landed("a")),
+                (51, landed("b")),
+                (52, landed("c")),
+            ]),
+            json!([
+                accounted_landing("a", 50, 0, true),
+                accounted_landing("b", 51, 0, false),
+                accounted_landing("c", 52, 0, false),
+            ]),
+        ),
+        (
+            "a run from before accounts",
+            [
+                vec![(0, from_before)],
+                planned(vec![
+                    (40, began_for("a", criterion)),
+                    (41, account("a", "the legend")),
+                    (50, landed("a")),
+                ])[1..]
+                    .to_vec(),
+            ]
+            .concat(),
+            json!([of_a(json!({"asked": "The alpha view is drawn!"}))]),
+        ),
+    ];
+    for (case, records, landed) in rows {
+        let came = came_of(records, "", Archive::Read);
+        assert_eq!(came["landed"], all(landed), "{case}");
     }
 }
 
