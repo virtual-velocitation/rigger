@@ -198,8 +198,7 @@ fn a_pieces_whole_meeting_is_told_in_order_and_drawn_as_a_specs_is() {
         r##"
         const ROOM = {room}, entries = ROOM.meeting.entries;
         askedRoom[1](true, ROOM); await settle();
-        const when = function(entry){{ return new Date(entry.when * 1000)
-          .toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const when = function(entry){{ return timeSaid(entry.when); }};
         same(drawn().map(function(texts){{ return [texts[0]].concat(texts.slice(2)); }}), entries.map(function(entry){{
           return [entry.by, when(entry)].concat(entry.words || entry.why || []); }}), "who, when and in what words");
         const is = entries.map(function(entry){{ return entry.says || entry.kind; }});
@@ -2171,6 +2170,7 @@ fn each_way_a_meeting_stands_reads_otherwise() {
         const lines = pieces(list("roomList")[0]).map(texts);
         same(lines.map(function(line){{ return line[1]; }}), Array.from(read), "and in the list");
         same(new Set(lines.map(function(line){{ return line[2]; }})).size, {ways}, "each with when it began");
+        same(lines[0][2].endsWith(", 00:00:00 UTC"), true, "to the second, on a 24-hour clock that says its zone: " + lines[0][2]);
         "##,
         rooms = json!(rooms),
         ways = ways.len(),

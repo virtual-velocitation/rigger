@@ -343,8 +343,7 @@ fn the_card_says_each_form_of_the_answer() {
           CORE.view = function(given){{ asked = [given.name, given.position]; return answer; }};
           slide(5);
           same(asked, ["figures", 5], what + ": what the core is asked");
-          const clock = new Date(1700000000000).toLocaleTimeString(undefined, {{ timeStyle: "short" }});
-          same(saidBy(["runLatest"]), [holds === null ? "Latest decision d-<b> \u00b7 " + clock : null],
+          same(saidBy(["runLatest"]), [holds === null ? "Latest decision d-<b> \u00b7 22:13" : null],
             what + ": the line under the rows");
           if (holds === null) {{ shows(want, what); continue; }}
           const note = says(what);
@@ -367,6 +366,26 @@ fn the_card_says_each_form_of_the_answer() {
         &drive,
         "the card says each form of the answer",
     );
+}
+
+/// A TIME IS TOLD ON THE 24-HOUR CLOCK in a locale that tells it by 12 hours: the latest decision's clock as
+/// hours and minutes alone, in the evening as at midnight, and under the pointer its date and time with the
+/// short name of the reader's zone.
+#[test]
+fn the_latest_decision_is_timed_on_a_24_hour_clock_with_its_zone_under_the_pointer() {
+    let drive = r#"
+        await settle();
+        for (const [at, clock] of [["2027-01-03T00:46:07Z", "18:46"], ["2027-01-02T06:00:00Z", "00:00"]]) {
+          CORE.view = function(){ return { run: "started", spec: "specs/1-a.md", name: "", base: "main", spawns: 0,
+            at_work: [], findings: 0, decisions: 1, latest: { id: "d-1", at: Date.parse(at) / 1000 },
+            tokens: { sum: 0, reported: 0, results: 0 } }; };
+          slide(5);
+          same([saidBy(["runLatest"])[0], document.getElementById("runLatest").title],
+            ["Latest decision d-1 \u00b7 " + clock, "Jan 2, 2027, " + clock + " CST"], at);
+        }
+        "#;
+    let claim = "the latest decision's time";
+    drive_page("", "America/Chicago", true, drive, claim);
 }
 
 /// A CONSOLE WHOSE RUN FAILED TO LOAD says on the card why it has no rows.
@@ -440,11 +459,8 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
 
     let drive = format!(
         r#"{CARD}
-        const inZone = function(secs, form, style){{
-          return new Date(secs * 1000)[form](undefined, Object.assign({{ timeZone: process.env.TZ }}, style)); }};
         const latest = function(id, secs, when){{
-          const clock = inZone(secs, "toLocaleTimeString", {{ timeStyle: "short" }});
-          const date = inZone(secs, "toLocaleString", {{ dateStyle: "medium", timeStyle: "short" }});
+          const date = timeSaid(secs), clock = date.match(/\d\d:\d\d/)[0];
           same([saidBy(["runLatest"])[0], document.getElementById("runLatest").title],
             ["Latest decision " + id + " \u00b7 " + clock, date], when); }};
         const noLine = function(when){{ same(saidBy(["runLatest"]), [null], when); }};

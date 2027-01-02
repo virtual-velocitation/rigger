@@ -325,8 +325,7 @@ fn over_a_run(drive: &str) -> String {
     let two = answer_of(r#"{"run":"r2","criteria":["x","y"]}"#, Archive::Read, false);
     format!(
         r#"
-        const when = "Started " + new Date({STARTED} * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }});
+        const when = "Started " + timeSaid({STARTED});
         const ONE = {one}, ONE_SAYS = ["specs/<b>1</b>.md", when, "1 of 2 landed"];
         const TWO = {two}, TWO_SAYS = ["spec not recorded", "x", "y", when, "1 of 2 landed"];
         const headings = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{RUN}"; }}); }};

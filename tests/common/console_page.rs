@@ -370,7 +370,8 @@ EventSource.CLOSED = 2;
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, `until`, which waits through turns of the event loop for what `holds` to say so,
 /// `settle`, which lets all that is under way be done, a saved copy's opening, which ends in a view
-/// that shows, included, `same`, which fails the harness naming what differed, and `chip`, the state, text
+/// that shows, included, `timeSaid`, how the page writes the time `seconds` after the epoch in the zone it
+/// is opened in, `same`, which fails the harness naming what differed, and `chip`, the state, text
 /// and words of the strip's chip of a name, which fails unless the chip says one thing under the pointer and
 /// to assistive technology and shows one state for each thing it says.
 const DRIVER_HELPERS: &str = r##"
@@ -381,6 +382,8 @@ const rows = function(list){ return el(list || "runs").kids.map(function(tr){ re
 const note = function(id){ return el(id).hidden ? null : el(id).textContent; };
 const same = function(got, want, what){ const g = JSON.stringify(got), w = JSON.stringify(want);
   if (g !== w) throw new Error(what + "\n got " + g + "\nwant " + w); };
+const timeSaid = function(seconds){ return new Date(seconds * 1000).toLocaleString(undefined, { timeZone: process.env.TZ,
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short" }); };
 const until = async function(holds){ const wait = process.mainModule.require("timers").setTimeout;
   for (let i = 0; i < 10000 && !holds(); i++) await new Promise(function(done){ wait(done, 1); }); };
 const settle = async function(){ await until(function(){ return !COPY || shownViews().length > 0; });

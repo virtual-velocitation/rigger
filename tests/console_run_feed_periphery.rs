@@ -440,8 +440,7 @@ fn an_open_run_shows_its_feed_line_by_line() {
     );
     let drive = over_a_feed(&format!(
         r#"
-        const when = new Date({WHEN} * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }});
+        const when = timeSaid({WHEN});
         await settle();
         same([asks(), ns()], [["r1"], null], "asked for by the run's id, and nothing shown yet");
         await answer(true, {});
