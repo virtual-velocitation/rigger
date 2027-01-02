@@ -2,7 +2,7 @@
 //! interface (the structural `symbols` index, grep and nop), the one scoped project walk they
 //! share, the extraction of a file's bytes into the facts the code store holds, and the combined
 //! lookup. They know the filesystem, tree-sitter and the domain; the root `rigger` crate
-//! re-exports them under their historical `rigger::grounder` and `rigger::ingest` paths.
+//! re-exports them under their historical `rigger::grounder` path.
 
 /// Extraction to facts: a file's path and bytes read into the facts the code store holds, over the
 /// symbol, design and workflow extractors and the extractors a project's workflow declares.
@@ -10,10 +10,6 @@
 pub mod facts;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod grounder;
-/// The folding store: an event store whose every append also folds the appended events into the
-/// records half of the graph.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub mod ingest;
 /// The combined lookup: one call answering a list of terms from the code graph, a live text scan
 /// of the caller's working tree and the tree's ranked prose, in one bounded reply.
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -25,13 +21,11 @@ use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::eventstore;
-#[cfg(any(feature = "store", not(feature = "core")))]
 mod contextgraph {
     pub use rigger_domain::contextgraph::*;
 }
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_domain::test_cases;
+use rigger_domain::{eventstore, test_cases};
 
 /// The shared fixtures name the crate as `rigger::...`, which `extern crate self as rigger` makes
 /// resolve to this crate.

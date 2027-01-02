@@ -2069,7 +2069,7 @@ def nest(k: typing.Optional[typing.List[Box]]):
             assert!(covered, "the golden fixtures set {part}");
         }
         assert_eq!(
-            generation_rows(&extracted, |keyed| crate::grounder::symbols::content_hash(
+            generation_rows(&extracted, |keyed| rigger_domain::hash::content_hash(
                 &serde_json::to_string(keyed).unwrap()
             )),
             pinned_rows(&PINNED),

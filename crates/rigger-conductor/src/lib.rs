@@ -45,13 +45,11 @@ use rigger_agent_host::driver;
 use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
-    blocker, canary, config, failure, instructions, ledger, metrics, playbooks, retention, run,
-    safety,
+    blocker, canary, config, failure, ingest, instructions, ledger, metrics, playbooks, retention,
+    run, safety,
 };
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_grounder::{grounder, ingest};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_os::spawn_files;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -84,6 +82,13 @@ mod gate {
     /// The runner the tests run a gate's own command through.
     #[cfg(test)]
     pub use rigger_gates::gate::*;
+}
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod grounder {
+    pub use rigger_domain::grounder::*;
+    /// The grounders the tests ground a run through.
+    #[cfg(test)]
+    pub use rigger_grounder::grounder::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {

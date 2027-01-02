@@ -31,19 +31,6 @@ use crate::grounder::{relative_path, walk_guarded};
 use std::ops::ControlFlow;
 use std::path::Path;
 
-/// A line-ending-normalized content hash: `"a\r\nb\r\n"` and `"a\nb\n"` hash identically, so the
-/// SAME source keys the SAME entry whether it was checked out with CRLF (Windows) or LF (Unix).
-/// Uses a fixed-seed FNV-1a - deliberately chosen over `DefaultHasher` (whose seed the stdlib does
-/// NOT guarantee stable across builds) - so the value is a stable content key across processes,
-/// builds, and machines.
-pub fn content_hash(src: &str) -> String {
-    let normalized = src.replace("\r\n", "\n");
-    format!(
-        "{:016x}",
-        rigger_domain::hash::fnv1a_64(normalized.as_bytes())
-    )
-}
-
 /// Build the whole-project index over `root`: walk the tree with the SHARED scoped walk
 /// (`walk_guarded`, the same walk grep and the ingests use, so they never diverge on
 /// which files count), and for each file whose extension the registry resolves, read it and
@@ -103,27 +90,6 @@ pub fn index_one_file(root: &str, rel: &str, idx: &mut SymbolIndex, override_lan
         None => {}
         Some(Some((_, Ok(fs)))) => idx.insert_file(rel.to_string(), fs),
         Some(None | Some((_, Err(_)))) => idx.remove_file(rel),
-    }
-}
-
-#[cfg(test)]
-mod content_hash_tests {
-    use super::content_hash;
-
-    #[test]
-    fn content_hash_is_line_ending_normalized() {
-        assert_eq!(content_hash("a\r\nb\r\n"), content_hash("a\nb\n"));
-    }
-
-    #[test]
-    fn content_hash_is_a_stable_fixed_seed_value() {
-        // FNV-1a's offset basis is the hash of the empty string: pinning it catches a seed or
-        // algorithm change, which would move every key derived from it across builds.
-        assert_eq!(content_hash(""), "cbf29ce484222325");
-        assert_ne!(content_hash("a"), content_hash("b"));
-        // Known answers over bytes, so the prime and the CRLF normalization are pinned too.
-        assert_eq!(content_hash("fn main() {}\n"), "355463d2db8c9b7f");
-        assert_eq!(content_hash("a\r\nb\r\n"), "78ed6781f136a14e");
     }
 }
 
