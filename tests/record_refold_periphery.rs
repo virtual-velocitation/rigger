@@ -8,7 +8,9 @@
 
 use std::time::SystemTime;
 
-use rigger::contextgraph::sqlite::{causes_once_seeded, stream_past, Projector};
+use rigger::contextgraph::sqlite::catch_up::causes_once_seeded;
+use rigger::contextgraph::sqlite::rebuild::stream_past;
+use rigger::contextgraph::sqlite::Projector;
 use rigger::eventstore::Event;
 
 use crate::common;

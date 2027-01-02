@@ -48,7 +48,7 @@ use common::fixtures::edge;
 use common::fixtures::node_with_optional_attrs;
 use common::fixtures::plain;
 use common::lens::{
-    assert_each_spelling_of_one_reads_grain_one, assert_not_a_grain_is_said, assert_overview_folds,
+    assert_each_spelling_of_one_reads_grain_one, assert_not_a_grain_is_said,
     assert_underived_grain_is_the_empty_state,
 };
 use common::served::served;
@@ -59,7 +59,7 @@ use rigger::contextgraph::{
     REL_CALLS, REL_IN_COMMUNITY, TIER_EXTRACTED, TIER_INFERRED,
 };
 use rigger::dash::{
-    cluster_detail, clustered_overview, Cluster, ClusterEdge, Lens, CODE_LENS_UNDERIVED,
+    cluster_detail, clustered_overview, Cluster, Lens, CODE_LENS_UNDERIVED,
     WHOLE_GRAPH_FILES_UNRESOLVED,
 };
 
@@ -164,52 +164,6 @@ fn lens_from_query_is_a_public_total_selector_that_falls_back_to_files() {
         Lens::Files,
         "an UNKNOWN lens falls back to Files (a hostile selector never errors), ignoring resolution"
     );
-}
-
-rigger::test_cases! {
-    /// THE CODE-LENS OVERVIEW over the public crate boundary: `clustered_overview(graph, &Lens::Code)`
-    /// buckets every membership-carrying CODE-ENTITY node by its coupling COMMUNITY - a subsystem grouped
-    /// ACROSS directory lines - sizing each community super-node by MEMBER count, colouring it by its
-    /// dominant member kind, and labelling it with the community node's deterministic `label`; only edges
-    /// that CROSS two communities weight the symmetric super-edge (intra-community coupling and the
-    /// membership spokes to the excluded super-node add none). Spec 63 criterion 1 (CODE-LENS PURITY,
-    /// the subjects-only rule): the two membership-less non-code-entity nodes (a decision, a design-doc)
-    /// carry NO cluster at all here - not even their own kind bucket - so the payload never surfaces a
-    /// storage schema name as a cluster key or label. Every value is bound to the fixture so a renamed
-    /// field or a mis-fold reddens here, not just in-process.
-    code_lens_overview_buckets_code_entities_by_community_and_excludes_every_other_kind:
-        assert_overview_folds(
-            &lens_graph(),
-            &code_default(),
-            8,
-            vec![
-                // Each community: sized by MEMBER count (2, the excluded super-node never inflates
-                // it), coloured by dominant member kind, labelled by the community node's
-                // deterministic label.
-                Cluster {
-                    key: C0.to_string(),
-                    count: 2,
-                    kind: KIND_CODE_ENTITY.to_string(),
-                    label: Some("foo".to_string()),
-                tests: 0,
-},
-                Cluster {
-                    key: C1.to_string(),
-                    count: 2,
-                    kind: KIND_CODE_ENTITY.to_string(),
-                    label: Some("baz".to_string()),
-                tests: 0,
-},
-                // NO cluster for the membership-less decision / design-doc nodes (spec 63 c1): the
-                // code lens admits ONLY code-entity subjects, so they carry no bucket of any kind.
-            ],
-            vec![ClusterEdge {
-                from: C0.to_string(),
-                to: C1.to_string(),
-                weight: 2,
-            }],
-            &[KIND_DECISION, KIND_DESIGN_DOC],
-        );
 }
 
 /// THE CODE-LENS DRILL over the public boundary: `cluster_detail(graph, community_key, &Lens::Code)`

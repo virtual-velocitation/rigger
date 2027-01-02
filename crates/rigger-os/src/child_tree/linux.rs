@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// The keeper's name, its argv[0]: this executable started under it serves a keeper
+/// The keeper's name, its `argv[0]`: this executable started under it serves a keeper
 /// ([`serve_if_asked`]).
 const NAME: &str = "rigger-keeper";
 
@@ -53,7 +53,7 @@ const SLACK: Duration = Duration::from_secs(1);
 /// Set by a TERM to the keeper.
 static TERMED: AtomicBool = AtomicBool::new(false);
 
-/// Serves a keeper and exits with its code when this process was started as one, its argv[0]
+/// Serves a keeper and exits with its code when this process was started as one, its `argv[0]`
 /// [`NAME`]; returns at once otherwise, having read nothing but its arguments.
 pub(super) fn serve_if_asked() {
     let mut args = std::env::args_os();
@@ -64,7 +64,7 @@ pub(super) fn serve_if_asked() {
     std::process::exit(serve(&rest));
 }
 
-/// The keeper's run over its arguments after argv[0], answering its exit code: what they ask
+/// The keeper's run over its arguments after `argv[0]`, answering its exit code: what they ask
 /// ([`asked`]) is served when its descriptors are open, and refused with the usage otherwise.
 fn serve(args: &[OsString]) -> i32 {
     match asked(args) {
@@ -88,7 +88,7 @@ fn serve(args: &[OsString]) -> i32 {
     }
 }
 
-/// What a keeper's arguments after argv[0] ask of it ([`asked`]).
+/// What a keeper's arguments after `argv[0]` ask of it ([`asked`]).
 #[derive(Debug, PartialEq, Eq)]
 enum Asked<'a> {
     /// A probe whose status descriptor is this ([`probe`]).
@@ -106,7 +106,7 @@ enum Asked<'a> {
     Usage,
 }
 
-/// What `args`, a keeper's arguments after argv[0], ask: [`PROBE`] and a status descriptor a
+/// What `args`, a keeper's arguments after `argv[0]`, ask: [`PROBE`] and a status descriptor a
 /// probe; a status descriptor, a control descriptor, a program and its arguments a keep, handed the
 /// file that [`LEFT_RUNNING`] and the file lead them with; and anything else the usage, arguments
 /// led by [`LEFT_RUNNING`] with too few after it included.
@@ -761,7 +761,7 @@ impl Hold for Kept {
             if let Some(status) = self.status {
                 return Ok(status);
             }
-            let line = self.records.recv().map_err(|_| lost_status())?;
+            let line = self.records.recv().map_err(|_closed| lost_status())?;
             self.take(line);
         }
     }
@@ -1248,7 +1248,8 @@ mod tests {
     fn fill(status: &mut File, room: usize) -> io::Result<usize> {
         // SAFETY: one `fcntl` query on the descriptor `status` holds open, passing no memory.
         let capacity = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        let filled = usize::try_from(capacity).map_err(|_| io::Error::last_os_error())? - room;
+        let filled =
+            usize::try_from(capacity).map_err(|_negative| io::Error::last_os_error())? - room;
         status.write_all(&vec![0; filled])?;
         Ok(filled)
     }

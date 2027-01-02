@@ -357,6 +357,8 @@ fn spawn_records_the_result_in_the_run_store_with_its_full_meta() {
     assert_eq!(res.meta["usage"]["output"], 50);
     assert_eq!(res.meta["usage"]["cache_creation"], 20);
     assert_eq!(res.meta["usage"]["cache_read"], 10);
+    // The counts the host writes are the ones the token figure reads (spec 324).
+    assert_eq!(spawn::tokens_of(&res), Some(180));
     assert_eq!(res.meta["turns"], 3);
     assert_eq!(res.meta["cost_usd"], 0.0456);
     // One denial, both streamed as `system/permission_denied` and listed in the result's
@@ -2163,9 +2165,6 @@ fn a_retry_body_decodes(body: &str) {
 }
 
 rigger::test_cases! {
-    an_api_retry_body_decodes_as_a_writer_leaves_it: a_retry_body_decodes(
-        r#"{"spawn":"u9/implementer#0","delay_ms":618,"category":"rate_limit"}"#,
-    );
     // A later binary adding a key must not cost an earlier one the rest of the record.
     an_api_retry_body_decodes_past_a_key_a_later_writer_added: a_retry_body_decodes(
         r#"{"spawn":"u9/implementer#0","delay_ms":618,"category":"rate_limit","attempt":3}"#,

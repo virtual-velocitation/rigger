@@ -17,8 +17,8 @@
 //!    graph opener the audit names: a new site fails the suite until it is listed, and a listed
 //!    site that vanished fails it until it is deleted. An appender that holds the stream by
 //!    reference is reached through its graph open instead: the MCP server's emit
-//!    (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
-//!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
+//!    (`append_emit` in `crates/rigger-servers/src/mcpserver.rs`), handed `conductor::STREAM` by
+//!    `cmd_mcp`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
 //!    whose code names `scratch_root_of` (a call, a value or a `use`), which only its home in
@@ -34,16 +34,13 @@
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
 //!    file under `src/` or `crates/` names the one gate the core once knew, or its tool.
 //!
-//! Rules 1 and 2 each carry an allowlist of today's offenders that may only shrink: an entry that no
-//! longer matches an offender fails the suite until it is deleted, so the list is the follow-up
-//! work queue and never outlives the work. The appender audit's two lists, the spawn audit's list,
-//! the scratch-root audit's two lists and the run-branch naming audit's list are no offender
-//! queue: each is the whole set of its family's sites, compared both ways.
+//! No rule has a list of exceptions. The appender audit's two lists, the spawn audit's list, the
+//! scratch-root audit's two lists and the run-branch naming audit's list are each the whole set of
+//! its family's sites, compared both ways.
 
 mod common;
 use common::repo::{
-    collect_rs_files, files_under, production_part, production_sources, repo_root,
-    rs_sources_under, table_lines,
+    files_under, production_part, production_sources, repo_root, rs_sources_under, table_lines,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,17 +266,8 @@ fn every_workspace_crate_has_its_dependents_held() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 1b: domain items still outside the domain crate
+// The conductor's layout: each leaf region is its own child module
 // ---------------------------------------------------------------------------------------------
-
-/// Domain-responsibility items still in the root crate, `(file, item, lesson)`: each one's code,
-/// or a type it cannot be separated from, reaches for an adapter (the clock, a process, the
-/// filesystem, an adapter's type), so it waits for an interface. The lesson records the interface plus the
-/// adapter move that lets it join `rigger-domain`.
-const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[];
-
-/// The domain crate's sources.
-const DOMAIN_SRC: &str = "crates/rigger-domain/src";
 
 /// Whether `text` declares an item named `item`.
 fn declares(text: &str, item: &str) -> bool {
@@ -293,144 +281,6 @@ fn declares_as(text: &str, kinds: &str, item: &str) -> bool {
         .unwrap()
         .is_match(text)
 }
-
-/// Every [`DEFERRED_DOMAIN_ITEMS`]-shaped entry under `root` that no longer describes a deferred
-/// item: its file or item is gone, or the item now lives in one of the `homes` crate sources it
-/// waits to join.
-fn stale_deferred_items(
-    root: &Path,
-    homes: &[&str],
-    entries: &[(&str, &str, &str)],
-) -> Vec<String> {
-    let home_text: Vec<(&str, String)> = homes
-        .iter()
-        .flat_map(|home| {
-            let mut files = Vec::new();
-            collect_rs_files(&root.join(home), &mut files);
-            files
-                .into_iter()
-                .map(move |p| (*home, fs::read_to_string(p).unwrap_or_default()))
-        })
-        .collect();
-    entries
-        .iter()
-        .filter_map(|&(file, item, lesson)| {
-            let text = fs::read_to_string(root.join(file)).unwrap_or_default();
-            if !declares(&text, item) {
-                Some(format!(
-                    "({file:?}, {item:?}, {lesson:?}): `{item}` is no longer declared in {file}; \
-                     delete the entry"
-                ))
-            } else if let Some((home, _)) = home_text.iter().find(|(_, t)| declares(t, item)) {
-                Some(format!(
-                    "({file:?}, {item:?}, {lesson:?}): `{item}` is now declared in {home}; \
-                     finish the move and delete the entry"
-                ))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-// ---------------------------------------------------------------------------------------------
-// Rule 1c: inward-dependency violations inside the domain crate
-// ---------------------------------------------------------------------------------------------
-
-/// Items placed in `rigger-domain` by their responsibility that still reach for something the
-/// domain must not know, `(file, item, what it reaches for, lesson)`. The lesson records the interface
-/// that removes the reach; the entry goes when the item stops declaring it at that location.
-const DOMAIN_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
-
-/// Every [`DOMAIN_VIOLATIONS`]-shaped entry under `root` whose item is no longer declared in its
-/// file, or whose file is outside the `homes` crate sources the list covers.
-fn stale_violations(
-    root: &Path,
-    homes: &[&str],
-    entries: &[(&str, &str, &str, &str)],
-) -> Vec<String> {
-    entries
-        .iter()
-        .filter_map(|&(file, item, reach, lesson)| {
-            let text = fs::read_to_string(root.join(file)).unwrap_or_default();
-            if !homes.iter().any(|home| file.starts_with(home)) {
-                Some(format!(
-                    "({file:?}, {item:?}, {reach:?}, {lesson:?}): {file} is not in {}",
-                    homes.join(", ")
-                ))
-            } else if !declares(&text, item) {
-                Some(format!(
-                    "({file:?}, {item:?}, {reach:?}, {lesson:?}): `{item}` is no longer declared \
-                     in {file}; delete the entry"
-                ))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-#[test]
-fn every_split_allowlist_entry_is_still_live() {
-    let root = repo_root();
-    let mut stale = stale_deferred_items(&root, &[DOMAIN_SRC], DEFERRED_DOMAIN_ITEMS);
-    stale.extend(stale_violations(&root, &[DOMAIN_SRC], DOMAIN_VIOLATIONS));
-    stale.extend(stale_deferred_items(
-        &root,
-        ADAPTER_SRCS,
-        DEFERRED_ADAPTER_ITEMS,
-    ));
-    stale.extend(stale_violations(&root, ADAPTER_SRCS, ADAPTER_VIOLATIONS));
-    assert!(stale.is_empty(), "{}", stale.join("\n"));
-}
-
-#[test]
-fn a_domain_allowlist_entry_that_moved_or_vanished_is_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write_file(
-        root,
-        "src/ledger.rs",
-        "pub struct RunState;\npub fn fold() {}\n",
-    );
-    write_file(
-        root,
-        "crates/rigger-domain/src/ledger.rs",
-        "pub fn fold() {}\nimpl RunState {\n    fn mint() {}\n}\n",
-    );
-    let deferred = [
-        ("src/ledger.rs", "RunState", "l1"),
-        ("src/ledger.rs", "fold", "l2"),
-        ("src/ledger.rs", "Gone", "l3"),
-    ];
-    let stale = stale_deferred_items(root, &[DOMAIN_SRC], &deferred);
-    assert_eq!(stale.len(), 2, "{stale:#?}");
-    assert!(stale[0].contains("`fold` is now declared in crates/rigger-domain/src"));
-    assert!(stale[1].contains("`Gone` is no longer declared in src/ledger.rs"));
-    let violations = [
-        (
-            "crates/rigger-domain/src/ledger.rs",
-            "mint",
-            "the clock",
-            "l4",
-        ),
-        (
-            "crates/rigger-domain/src/ledger.rs",
-            "gone",
-            "the clock",
-            "l5",
-        ),
-        ("src/ledger.rs", "fold", "the clock", "l6"),
-    ];
-    let stale = stale_violations(root, &[DOMAIN_SRC], &violations);
-    assert_eq!(stale.len(), 2, "{stale:#?}");
-    assert!(stale[0].contains("`gone` is no longer declared"));
-    assert!(stale[1].contains("is not in crates/rigger-domain/src"));
-}
-
-// ---------------------------------------------------------------------------------------------
-// The conductor's layout: each leaf region is its own child module
-// ---------------------------------------------------------------------------------------------
 
 /// The conductor's source, whose leaf regions [`LEAF_REGIONS`] lists.
 const CONDUCTOR_RS: &str = "crates/rigger-conductor/src/conductor.rs";
@@ -787,35 +637,6 @@ fn a_leaf_region_outside_its_own_module_is_reported() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 1d: adapter items still outside their adapter crate, or reaching outward inside it
-// ---------------------------------------------------------------------------------------------
-
-/// The adapter crates' sources.
-const ADAPTER_SRCS: &[&str] = &[
-    "crates/rigger-persistence/src",
-    "crates/rigger-graph/src",
-    "crates/rigger-os/src",
-    "crates/rigger-worktree/src",
-    "crates/rigger-gates/src",
-    "crates/rigger-agent-host/src",
-    "crates/rigger-grounder/src",
-    "crates/rigger-config/src",
-];
-
-/// Items the workspace plan assigns to an adapter crate that still live in the root crate,
-/// `(file, item, lesson)`: each one's code names a type from a crate that does not exist yet (the
-/// conductor, a driver, the grounder), so it cannot compile in the adapter crate. The lesson
-/// records what it reaches for and the extraction that lets it move; the entry goes when the item
-/// leaves the file or lands in an adapter crate.
-const DEFERRED_ADAPTER_ITEMS: &[(&str, &str, &str)] = &[];
-
-/// Items placed in an adapter crate by their responsibility that still reach outward for
-/// something an adapter must not know (the conductor, a driver, the dash, the CLI),
-/// `(file, item, what it reaches for, lesson)`. The lesson records the move that removes the
-/// reach; the entry goes when the item stops declaring it at that location.
-const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
-
-// ---------------------------------------------------------------------------------------------
 // Rule 2: adapters are wired only in the composition root
 // ---------------------------------------------------------------------------------------------
 
@@ -858,14 +679,6 @@ const ADAPTERS: &[Adapter] = &[
         home: &["crates/rigger-os/"],
     },
 ];
-
-/// Production adapter construction outside the composition root, `file:item` (`item` is the
-/// enclosing function, or `<top level>`) with the adapter family it reaches for. Each entry
-/// carries the LessonLearned that records the interface-plus-adapter move that deletes it.
-const CONSTRUCTOR_ALLOWLIST: &[(&str, &str)] = &[];
-
-/// The pinned size of [`CONSTRUCTOR_ALLOWLIST`]: it may only fall.
-const CONSTRUCTOR_ALLOWLIST_PIN: usize = 0;
 
 /// The name of the function declared on `line` (the identifier after `fn `).
 fn fn_name(line: &str) -> String {
@@ -974,37 +787,16 @@ fn misplaced_constructors(root: &Path) -> Vec<(String, &'static str)> {
 
 #[test]
 fn adapters_are_constructed_only_in_the_composition_root() {
-    let allowed: Vec<&str> = CONSTRUCTOR_ALLOWLIST
+    let found: Vec<String> = misplaced_constructors(&repo_root())
         .iter()
-        .map(|(site, _)| *site)
-        .collect();
-    let found = misplaced_constructors(&repo_root());
-    let new: Vec<String> = found
-        .iter()
-        .filter(|(site, _)| !allowed.contains(&site.as_str()))
         .map(|(site, family)| format!("{site} constructs the {family} adapter"))
         .collect();
     assert!(
-        new.is_empty(),
+        found.is_empty(),
         "production code constructs an adapter outside the composition root ({}); take the \
          interface as a parameter and construct the adapter in the root:\n{}",
         COMPOSITION_ROOT.join(", "),
-        new.join("\n")
-    );
-    let stale: Vec<&str> = allowed
-        .iter()
-        .copied()
-        .filter(|site| !found.iter().any(|(s, _)| s == site))
-        .collect();
-    assert!(
-        stale.is_empty(),
-        "CONSTRUCTOR_ALLOWLIST entries that no longer construct an adapter - delete them and \
-         lower CONSTRUCTOR_ALLOWLIST_PIN: {stale:?}"
-    );
-    assert_eq!(
-        CONSTRUCTOR_ALLOWLIST.len(),
-        CONSTRUCTOR_ALLOWLIST_PIN,
-        "CONSTRUCTOR_ALLOWLIST only shrinks: a new offender is fixed with an interface, never listed"
+        found.join("\n")
     );
 }
 
@@ -1078,8 +870,8 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// read to its matching `)`, holds `STREAM` right after a [`STREAM_MODULES`] segment
 /// (`run::STREAM`, `conductor::STREAM`) or a bare `STREAM` in a file that imports it from one of
 /// them. An appender that holds the stream by reference is no entry: the MCP server's emit
-/// (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
-/// `src/cli/dashboard.rs:852`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
+/// (`append_emit` in `crates/rigger-servers/src/mcpserver.rs`), handed `conductor::STREAM` by
+/// `cmd_mcp`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
@@ -1931,17 +1723,21 @@ fn each_run_branch_naming_is_reported_by_file_and_item() {
 /// names it (`clippy::module_inception`, `unused_lifetimes`).
 fn principle_lints(root: &Path) -> Vec<String> {
     let manifest = common::fixtures::read_text(&manifest_at(root));
-    [("clippy", "clippy::"), ("rust", "")]
-        .iter()
-        .flat_map(|(tool, prefix)| {
-            table_lines(&manifest, &format!("workspace.lints.{tool}"))
-                .iter()
-                .filter(|line| !line.trim_start().starts_with('#'))
-                .filter_map(|line| line.split_once('='))
-                .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    [
+        ("clippy", "clippy::"),
+        ("rust", ""),
+        ("rustdoc", "rustdoc::"),
+    ]
+    .iter()
+    .flat_map(|(tool, prefix)| {
+        table_lines(&manifest, &format!("workspace.lints.{tool}"))
+            .iter()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter_map(|line| line.split_once('='))
+            .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
+            .collect::<Vec<_>>()
+    })
+    .collect()
 }
 
 /// Every `allow`/`expect`/`warn` attribute of one of `lints` over every `.rs` file under `root`'s

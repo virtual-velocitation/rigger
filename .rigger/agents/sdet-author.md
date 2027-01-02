@@ -84,7 +84,7 @@ never rests on your judgment alone.
 ## Hand-over checks in this project
 
 This project's anchors for the built-in hand-over rules. The implement stage's gates
-(`.rigger/workflow.yml`) are fmt, clippy, dependencies, build, test, style, no-os-kill,
+(`.rigger/workflow.yml`) are fmt, clippy, doc, dependencies, build, test, style, no-os-kill,
 no-new-event-type, boundary and red-before-green; `test` runs the tests of what your change
 touched, and the whole suites and the core lane run weekly in CI. The workflow's gates run that full battery on
 your committed result and are the authority: you do not run the whole suite, the core lane, the
@@ -95,6 +95,9 @@ these and nothing else:
 - `sh .rigger/gates/fmt.sh`, the fmt gate itself, which checks every tracked Rust file by its
   crate's edition;
 - `cargo clippy --workspace --all-targets -- -D warnings`;
+- `cargo doc --locked --workspace --no-deps --document-private-items`, which fails on a doc
+  link that names nothing, and `cargo rustdoc --locked -p rigger --bin rigger` when you changed
+  the binary's own files under `src/`;
 - the tests you added or changed, on the default lane: `cargo test --test all <module>::` for
   a module of the consolidated `all` executable, `cargo test --test <file>` for a suite
   `Cargo.toml` lists as its own `[[test]]` executable, `cargo test -p <crate> --lib` for a

@@ -8,7 +8,8 @@
 //! stdout/stderr/exit code on a real spec file), driving the real binary so the observable
 //! surface an operator sees is pinned exactly, on fixtures. NOT owned: the pure lint heuristics
 //! themselves (ownership/disposition/hygiene detection, Notes/fence/inline-code exclusion),
-//! which carry their own unit tests beside their implementation in `src/spec.rs`.
+//! which carry their own unit tests beside their implementation in
+//! `crates/rigger-domain/src/spec.rs`.
 //!
 //! Spec 112, criterion 3 (VALIDATE NAMES THE PREFLIGHT TELLS) adds the three preflight tells
 //! at the same seam: `rigger validate <spec>` warns with the criterion number on a twin
@@ -157,7 +158,8 @@ rigger::test_cases! {
     /// the real, compiled binary's stderr. The two dirty-fixture tests above only ever place a
     /// defect INSIDE a checkbox, so this is the only test proving the `None` branch of the
     /// `LintAdvisory` `Display` contract - and the criterion-less disposition/hygiene wiring -
-    /// end to end through `cmd_validate`, not merely inside `src/spec.rs`'s own unit tests.
+    /// end to end through `cmd_validate`, not merely inside `crates/rigger-domain/src/spec.rs`'s
+    /// own unit tests.
     validate_spec_attributes_a_prose_level_defect_to_no_criterion: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Design\n\n\
@@ -225,8 +227,8 @@ rigger::test_cases! {
     /// CONTINUATION line - this repo's own standard Done-when convention, the exact shape that
     /// drove `adj-u66c3-reject-genuine-defects` (all 6/6 criteria of specs/66 itself were
     /// wrongly F1-flagged) - must satisfy the ownership check through the real binary, not only
-    /// inside `src/spec.rs`'s own unit tests. Criterion 1's OWNS sentence sits on its checkbox's
-    /// SECOND physical line; it must draw no F1 ownership advisory.
+    /// inside `crates/rigger-domain/src/spec.rs`'s own unit tests. Criterion 1's OWNS sentence sits
+    /// on its checkbox's SECOND physical line; it must draw no F1 ownership advisory.
     validate_spec_finds_an_owns_sentence_on_a_wrapped_continuation_line: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Done when\n\n\
@@ -611,7 +613,7 @@ rigger::test_cases! {
     /// remedy (`ownership_check_does_not_let_a_dropped_word_boundary_weld_own_and_er_into_owner`)
     /// pins this only at the private-helper unit layer; reproduced here through the real binary
     /// so a regression in the joining space is caught at the observable boundary too, not only
-    /// inside `src/spec.rs mod tests`.
+    /// inside `crates/rigger-domain/src/spec.rs mod tests`.
     validate_spec_does_not_weld_own_and_er_into_owner_across_a_wrapped_continuation_line: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Done when\n\n\
@@ -641,7 +643,7 @@ rigger::test_cases! {
     /// against the REAL committed governing spec file (the adversary's own required
     /// reproduction, `./target/debug/rigger validate specs/68-ship-the-operating-discipline.md`)
     /// so a regression in the decided-disposition exemption is caught at the observable
-    /// boundary, not only inside `src/spec.rs`'s own unit tests.
+    /// boundary, not only inside `crates/rigger-domain/src/spec.rs`'s own unit tests.
     validate_does_not_flag_specs_68_own_satisfied_either_or_disposition_clause: validate_and_summarize(
         Spec::Committed("68-ship-the-operating-discipline.md"),
         &[
@@ -695,7 +697,7 @@ rigger::test_cases! {
     /// clause-bounded non-pairing), but `is_decided_disposition`'s negation guard - a
     /// standalone "unsatisfied" immediately before "either" is a DIFFERENT word from
     /// "satisfied" and must NOT be exempted - has no committed-corpus occurrence, so it was
-    /// proven only inside `src/spec.rs`'s own unit tests
+    /// proven only inside `crates/rigger-domain/src/spec.rs`'s own unit tests
     /// (`disposition_check_does_not_exempt_unsatisfied_either_or`), never through the compiled
     /// binary. Closes that gap with a synthetic fixture, matching this suite's established
     /// precedent of driving the real binary against text that mirrors a corpus-absent branch
@@ -864,9 +866,9 @@ rigger::test_cases! {
     /// its exemption partway through and the smell phrase inside it (here, "could instead")
     /// false-fired F4. The fix joins the paragraph's raw lines first and masks once over the
     /// whole joined string, so the open-quote state carries across the line boundary. Drives
-    /// the real binary (the implementer's own regression test in `src/spec.rs` only proves the
-    /// library function directly - the adjudicator's remedy asked for this proof "alongside the
-    /// existing spec_lint.rs boundary-gap tests").
+    /// the real binary (the implementer's own regression test in `crates/rigger-domain/src/spec.rs`
+    /// only proves the library function directly - the adjudicator's remedy asked for this proof
+    /// "alongside the existing spec_lint.rs boundary-gap tests").
     validate_ignores_a_double_quoted_span_that_crosses_a_hard_wrapped_line: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Design\n\n\
@@ -908,11 +910,11 @@ rigger::test_cases! {
 
     /// The EVEN-count (balanced) recall arm at the CLI seam (specs/66 Design,
     /// `d66-mask-one-span-per-kind`): the periphery twin of `disposition_check_still_fires_
-    /// outside_a_balanced_quote_pair` (`src/spec.rs`) - an sdet-author gap closed this round.
-    /// The two fail-closed tests below this one both cite "the balanced-pair test above" as
-    /// proof that recall survives wherever the invariant permits it, but no such test existed
-    /// anywhere in this file (confirmed: neither this commit nor the archived, previously
-    /// rebuilt tip `archive/u66c3-escalation-remedy-c533796` ever carried a CLI-level
+    /// outside_a_balanced_quote_pair` (`crates/rigger-domain/src/spec.rs`) - an sdet-author gap
+    /// closed this round. The two fail-closed tests below this one both cite "the balanced-pair
+    /// test above" as proof that recall survives wherever the invariant permits it, but no such
+    /// test existed anywhere in this file (confirmed: neither this commit nor the archived,
+    /// previously rebuilt tip `archive/u66c3-escalation-remedy-c533796` ever carried a CLI-level
     /// balanced-pair-recall test, despite the unit-level test existing since round 14) - a
     /// dangling reference, not a covered boundary. With an EVEN double-quote count the mask
     /// covers first-through-last mark only, so a genuine, unquoted F4 smell OUTSIDE the pair
@@ -1059,7 +1061,7 @@ rigger::test_cases! {
     /// `sdet-u66c3-r12-closing-quote-digit-adjacency-false-positive`,
     /// `adv-u66c3-r12-confirmed-closing-quote-digit-adjacency-live-repro`): the mirror defect
     /// the round-12 opener-only fix left open on the CLOSER side. `is_candidate` (renamed
-    /// `is_opener_candidate` this round, `src/spec.rs`) gated BOTH ends of the forward search
+    /// `is_opener_candidate` this round) gated BOTH ends of the forward search
     /// with the same digit-adjacency check, so a genuinely quoted span whose own closing `"`
     /// happened to sit immediately after a digit could never close - the opener was left
     /// unmatched-to-end and, per this unit's closed-span-only masking design, left completely
@@ -1112,18 +1114,18 @@ rigger::test_cases! {
     );
 
     /// Mutation-efficacy gap (round-13 accounting, `mutants.out/outcomes.json`): a mutant
-    /// replacing the `i > 0` bounds guard in `is_opener_candidate` (`src/spec.rs`) with
+    /// replacing the `i > 0` bounds guard in that round's `is_opener_candidate` with
     /// `i >= 0` survived the suite untouched by every test above - `i >= 0` is vacuously true
     /// for a `usize`, so the mutant only diverges from the real guard when `i == 0` AND the
-    /// character there is a `"`, a case no prior fixture in this file (or `src/spec.rs`'s own
-    /// `mod tests`, before this round) exercised: every quote in every existing fixture is
-    /// preceded by at least one other character. Drives the real compiled binary with a
-    /// paragraph whose very first character is a genuine opening `"` - proving `validate`
-    /// treats it as a valid opener rather than panicking on an out-of-bounds look-back one
-    /// character before the paragraph starts. Same fixture shape as the colocated unit test
-    /// `disposition_check_a_quote_at_the_very_start_of_a_paragraph_is_a_valid_opener`
-    /// (`src/spec.rs`), which independently proves the RED/GREEN pair against the mutant
-    /// itself (temporarily applied, reverted).
+    /// character there is a `"`, a case no prior fixture in this file (or
+    /// `crates/rigger-domain/src/spec.rs`'s own `mod tests`, before this round) exercised: every
+    /// quote in every existing fixture is preceded by at least one other character. Drives the real
+    /// compiled binary with a paragraph whose very first character is a genuine opening `"` -
+    /// proving `validate` treats it as a valid opener rather than panicking on an out-of-bounds
+    /// look-back one character before the paragraph starts. Same fixture shape as the colocated
+    /// unit test `disposition_check_a_quote_at_the_very_start_of_a_paragraph_is_a_valid_opener`
+    /// (`crates/rigger-domain/src/spec.rs`), which independently proves the RED/GREEN pair against
+    /// the mutant itself (temporarily applied, reverted).
     validate_a_quote_at_the_very_start_of_a_paragraph_is_a_valid_opener: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Design\n\n\
@@ -1142,9 +1144,9 @@ rigger::test_cases! {
     );
 
     /// Round-13 REGRESSION (`sdet-u66c3-r13-embedded-digit-mark-premature-close`), the mirror
-    /// cost of this same round's own closer-matches-on-delimiter-alone fix (the diff directly
-    /// above this test in `src/spec.rs`). Round-12 excluded a digit-adjacent `"` from
-    /// candidacy on BOTH ends, so the forward closer search SKIPPED PAST a spurious
+    /// cost of this same round's own closer-matches-on-delimiter-alone fix (in
+    /// `strip_inline_code`, `crates/rigger-domain/src/spec.rs`). Round-12 excluded a digit-adjacent
+    /// `"` from candidacy on BOTH ends, so the forward closer search SKIPPED PAST a spurious
     /// digit-adjacent mark and kept looking for the next candidate - which incidentally made
     /// an embedded units mark inside a still-open real span transparent to the scan (verified
     /// by re-running this exact fixture's spec text against the round-12 binary, `03ac0a8`:
@@ -1155,8 +1157,8 @@ rigger::test_cases! {
     /// closes the span too early, leaving everything after it (up to the true closing quote)
     /// unmasked. The genuinely double-quoted "could instead" phrase in this fixture sits in
     /// that unmasked tail and false-fires F4 - the SAME documented-intent violation ("quoted
-    /// or named text can never false-positive", `src/spec.rs` doc comment above
-    /// `disposition_advisories`) this unit has been REJECTed for at rounds 4, 5, 6, 9, 10, 11
+    /// or named text can never false-positive", `crates/rigger-domain/src/spec.rs` doc comment
+    /// above `disposition_advisories`) this unit has been REJECTed for at rounds 4, 5, 6, 9, 10, 11
     /// and 12 - an eighth instance, this time reintroduced by the very fix that closed the
     /// seventh. Per this unit's own author charter, a boundary bug drives remediation of the
     /// CODE, never a weakened test: this assertion states the CORRECT behavior. Round-14 fixes
@@ -1164,7 +1166,7 @@ rigger::test_cases! {
     /// paragraph, not the nearest non-digit-adjacent one - the adjudicator proved the tempting
     /// "prefer nearest non-digit-adjacent" remedy unsound on a further shape (`adj-u66c3-r13-
     /// standing-remedy-direction-unsound`) - see `strip_inline_code`'s doc comment in
-    /// `src/spec.rs` and `impl-u66c3-r14-mask-to-last-occurrence`.
+    /// `crates/rigger-domain/src/spec.rs` and `impl-u66c3-r14-mask-to-last-occurrence`.
     validate_an_embedded_digit_adjacent_mark_does_not_prematurely_close_a_real_quoted_span: validate_and_summarize(
         Spec::Fixture(
             "# Widget\n\n## Design\n\n\
@@ -1209,8 +1211,8 @@ rigger::test_cases! {
     ///   (`adv-u66c3-r13-standing-remedy-direction-unsound`'s own counter-example probe,
     ///   reproduced verbatim here). Mask-to-last-occurrence deliberately FUSES this bullet's
     ///   two spans into one (an accepted over-masking recall loss, never a false positive -
-    ///   see `strip_inline_code`'s doc comment in `src/spec.rs`), so `"worth considering"`
-    ///   ends up masked too, alongside the text between the two spans.
+    ///   see `strip_inline_code`'s doc comment in `crates/rigger-domain/src/spec.rs`), so `"worth
+    ///   considering"` ends up masked too, alongside the text between the two spans.
     ///
     /// None of the four bullets' genuinely-quoted disposition-smell phrases may fire F4; a
     /// single assertion over the whole `validate` run proves all four survive together, not

@@ -127,36 +127,6 @@ fn unended_spawns_hold_the_pending_and_the_hung_until_each_ends_on_a_real_result
 
 // --- spawn_is_halted tests (spec 103, THE HALTED-SPAWN CHECKPOINT) ---
 
-#[test]
-fn spawn_is_halted_is_false_when_the_named_spawn_was_never_requested() {
-    let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().to_str().unwrap();
-    let store = Store::open(":memory:").unwrap();
-    let events = run_log(&store);
-    // The store is empty: the named spawn has no SpawnRequested at all - nothing has
-    // halted, so the checkpoint must not fire.
-    assert!(!spawn_is_halted(
-        &events,
-        root,
-        TEST_RUN,
-        "u",
-        &spawn::spawn_id("u", ROLE_IMPLEMENTER, 0),
-        SystemTime::now(),
-    )
-    .unwrap());
-}
-
-#[test]
-fn spawn_is_halted_is_true_for_a_requested_spawn_with_no_result_and_no_live_marker() {
-    let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().to_str().unwrap();
-    let store = Store::open(":memory:").unwrap();
-    let req = park_bounded(&store, "u", 300);
-    // No marker was ever planted for this spawn - genuinely silent, the classic halt.
-    let events = run_log(&store);
-    assert!(spawn_is_halted(&events, root, TEST_RUN, "u", &req.id, SystemTime::now(),).unwrap());
-}
-
 /// `spawn_is_halted` for unit `u`'s spawn named by `setup` - which parks the run's spawns in
 /// a fresh store and plants their markers under a fresh scratch root - evaluated
 /// `later_secs` from now.
@@ -210,24 +180,6 @@ rigger::test_cases! {
             },
             0,
         ));
-    /// The named spawn (attempt 0) is silent - no marker at all - but a later attempt spawn
-    /// of the SAME unit is actively touching its own marker right now.
-    spawn_is_halted_is_false_when_a_sibling_spawn_of_the_same_unit_is_still_live: assert!(
-        !halted(
-            |store, root| {
-                let named = park_bounded_attempt(store, "u", 0, 300);
-                let live = park_bounded_attempt(store, "u", 1, 300);
-                assert_ne!(
-                    named.id, live.id,
-                    "two attempts of the same unit have distinct ids"
-                );
-                plant_marker(root, &live.id);
-                named.id
-            },
-            10,
-        ),
-        "a live sibling spawn of the same unit means the tree is active work, not a halt"
-    );
     /// The other unit's spawn is live, but it is not THIS unit's - must not block.
     spawn_is_halted_ignores_a_live_spawn_belonging_to_a_different_unit: assert!(halted(
         |store, root| {

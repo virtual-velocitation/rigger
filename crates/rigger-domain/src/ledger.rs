@@ -741,7 +741,7 @@ pub const REVIEW_BRANCHES: &str = "rigger/review/";
 /// component that starts or ends with either). Empty input - a no-spec workflow run, or a
 /// legacy `RunStarted` that predates this field - yields an empty stem.
 ///
-/// `pub(crate)` (spec 88 round 3): [`crate::conductor::prior_criterion_unit`] reuses this
+/// The conductor's `prior_criterion_unit` (spec 88 round 3) reuses this
 /// SAME stemming authority to derive the spec identity it scopes cross-run adoption matching
 /// to (`adv-u88c2-r2-criterion-id-unscoped-crosses-specs`) - one canonical spec-path-to-
 /// identity derivation, never a second parallel normalization that could drift from
@@ -763,6 +763,15 @@ pub fn spec_stem(spec_path: &str) -> String {
         }
     }
     out.trim_matches(|c: char| c == '-' || c == '.').to_string()
+}
+
+/// The number of the spec at `spec_path`: the digits its stem ([`spec_stem`]) begins with, where a `-`
+/// follows them or they are all of it.
+pub fn spec_number(spec_path: &str) -> Option<String> {
+    let stem = spec_stem(spec_path);
+    let first = stem.split('-').next()?;
+    let is_number = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| first.to_string())
 }
 
 /// The item branch of the spec whose stem ([`spec_stem`]) is `stem`: `rigger/item/<stem>`
@@ -2374,6 +2383,21 @@ mod tests {
             spec_stem("specs/ leading and trailing .md"),
             "leading-and-trailing"
         );
+    }
+
+    #[test]
+    fn spec_number_is_the_digits_a_spec_file_name_begins_with() {
+        let rows = [
+            ("specs/325-x.md", Some("325")),
+            ("83-a-b", Some("83")),
+            ("specs/83.md", Some("83")),
+            ("notes", None),
+            ("3d-model", None),
+            ("", None),
+        ];
+        for (path, number) in rows {
+            assert_eq!(spec_number(path).as_deref(), number, "{path}");
+        }
     }
 
     #[test]

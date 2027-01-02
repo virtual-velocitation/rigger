@@ -63,8 +63,8 @@ fn answered(served: &str, target: &str) -> (String, String) {
 
 /// GIVEN a project of three runs, WHEN its dash is asked for each by its id before `rigger reset
 /// --runs`, after it, with the archive it wrote gone, and with that file no database, THEN each
-/// answer is that run's own row of the list of runs, with the state of the archive and whether the
-/// run is the latest; and no read makes an archive.
+/// answer is that run's own row of the list of runs, with whether the run is the latest and, beside an
+/// earlier one, the state of the archive; and no read makes an archive.
 #[test]
 fn the_built_dash_answers_one_run_by_its_id_as_the_list_reads_it() {
     let project = temp_project();
@@ -90,6 +90,8 @@ fn the_built_dash_answers_one_run_by_its_id_as_the_list_reads_it() {
             let answer = json_at(&served, &format!("{RUN}?id={}", IDS[at]));
             let row = list["runs"][at].clone();
             let count = row["count"].clone();
+            let read = json!({"state": "read"});
+            let state_of = if at == 0 { &read } else { &state_of };
             let run = json!({"latest": at == 0, "archive": state_of, "runs": [row]});
             assert_eq!(answer, run, "{when}: {}", IDS[at]);
             count
@@ -323,8 +325,7 @@ fn over_a_run(drive: &str) -> String {
     let two = answer_of(r#"{"run":"r2","criteria":["x","y"]}"#, Archive::Read, false);
     format!(
         r#"
-        const when = "Started " + new Date({STARTED} * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }});
+        const when = "Started " + timeSaid({STARTED});
         const ONE = {one}, ONE_SAYS = ["specs/<b>1</b>.md", when, "1 of 2 landed"];
         const TWO = {two}, TWO_SAYS = ["spec not recorded", "x", "y", when, "1 of 2 landed"];
         const headings = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{RUN}"; }}); }};
@@ -477,10 +478,10 @@ fn an_address_that_names_no_run_or_one_that_cannot_be_read_says_so() {
     drive_page("#/brief/<i>x</i>", "UTC", true, &drive, claim);
 }
 
-/// WHAT STANDS OF THE ARCHIVE is said beside an earlier run, where its plan is kept, and never
-/// beside the latest, whose records the log holds.
+/// WHAT STANDS OF THE ARCHIVE is said beside a run that may have its plan there, its clone's latest
+/// or not.
 #[test]
-fn an_earlier_run_says_what_stands_of_the_archive_and_the_latest_does_not() {
+fn a_run_says_what_stands_of_an_archive_that_may_hold_more_of_it() {
     let unreadable = || Archive::Unreadable {
         reason: "why <b>not</b>".to_string(),
     };
@@ -495,8 +496,8 @@ fn an_earlier_run_says_what_stands_of_the_archive_and_the_latest_does_not() {
         (Archive::Absent, false, json!([gone])),
         (unreadable(), false, json!([broken])),
         (Archive::Read, true, json!([])),
-        (Archive::Absent, true, json!([])),
-        (unreadable(), true, json!([])),
+        (Archive::Absent, true, json!([gone])),
+        (unreadable(), true, json!([broken])),
     ];
     for (archive, latest, said) in cases {
         let claim = format!("latest {latest}, archive {archive:?}");
@@ -509,20 +510,23 @@ fn an_earlier_run_says_what_stands_of_the_archive_and_the_latest_does_not() {
 }
 
 /// THE HEADING'S COUNT of a run with no plan in the log says that an archive which could not be read
-/// may hold it for an earlier run alone; what stands of the archive is answered either way.
+/// may hold it, and so does what is answered of the archive.
 #[test]
-fn only_an_earlier_runs_count_waits_on_an_archive_that_cannot_be_read() {
-    let archive = Archive::Unreadable {
+fn a_count_waits_on_an_archive_that_cannot_be_read() {
+    let unreadable = Archive::Unreadable {
         reason: "why".to_string(),
     };
-    for (latest, kind) in [(false, "plan-unreadable"), (true, "plan-not-recorded")] {
-        let mut run = a_run(SPEC, archive.clone(), latest);
+    for (archive, kind) in [
+        (unreadable, "plan-unreadable"),
+        (Archive::Read, "plan-not-recorded"),
+    ] {
+        let mut run = a_run(SPEC, archive.clone(), true);
         run.events.truncate(1);
         let answer = json!(OpenedRunView::of(&run));
         assert_eq!(
             (&answer["runs"][0]["count"], &answer["archive"]),
             (&json!({"kind": kind, "landed": 0}), &json!(archive)),
-            "latest: {latest}"
+            "{kind}"
         );
     }
 }

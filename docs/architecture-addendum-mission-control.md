@@ -67,8 +67,8 @@ lacks, stand between that record and the four questions a person asks while a ru
   | * Rigger Mission Control   [project v]   run 0f85a1f5 . spec 90 - hermetic ...  [Theme] [^K] |
   +---------------------------------------------------------------------------------------+
   | Fleet  Theater  Agents  Conference room  Messages  Knowledge  Plan  Briefing              |
-  |                                              o heartbeats 2 live   o frontier step#12      |
-  |                                                    budget 1,284k tok  o no churn o dash o store|
+  |                         o heartbeats 2 of 2   o frontier 5m ago   o churn 0 awaiting audit |
+  |                                                        o dash   o store   budget 1284k tok |
   +---------------------------------------------------------------------+-----------------+
   |                                                                     | NEXT            |
   |                              the view                               |  1 Adjudicator  |
@@ -95,7 +95,7 @@ what needs me" on every view.
 |------------|-----------------------------------------------------------|------------------------------------------------|
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
-| Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
+| Agents     | What is this agent doing, and what has it done?           | every spawn of the run; one spawn's request, last report, findings, decisions, result |
 | Conference room | Who said what, and when, in the meeting on a spec or on a run's piece, and how does it stand? | every such meeting on record, turns, decisions, questions, a piece's changes, checks and rulings, orchestrators' messages about it |
 | Messages   | What do agents and orchestrators say to each other?       | every message on record, and what closed each ask |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
@@ -183,17 +183,17 @@ same numbers.
 
 **When.** Three moments, all the same code: while a spawn is live, the dash singleton's
 transcript tailer follows the growing session file (polling its length every two seconds)
-and appends turns as they land, so the Agents view shows the agent working turn by turn; at
+and appends turns as they land; at
 `rigger result <id>` the worker's own recording call ingests whatever the file holds and
 writes the usage totals; at every `rigger step`, any spawn with a result and an incomplete
 transcript is ingested to the end (a courier that died mid-session still leaves a complete
 record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once.
 
-**What it closes.** The Agents transcript is the real one. The Theater card's "what" is the
+**What it closes.** The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
 test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
-burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
-total; the Fleet's "tokens today" sums instances. The transcript is also the evidence a
+burn per unit is the cumulative usage of its spawns over time; the budget chip sums what
+the run's ended agents reported (6.8); the Fleet's "tokens today" sums instances. The transcript is also the evidence a
 review finding can link to (a finding's `about` naming a spawn turn opens it).
 
 ### 4. The core runs in the browser as WebAssembly
@@ -225,7 +225,8 @@ algorithm; if a number is on screen, the core produced it.
    +---------------------------- the served page ------------------------------+
    |  JavaScript (thin)                     |  console core (.wasm, Rust)        |
    |  - shell, tabs, dock, scrubber DOM     |  fold_reset(events)  fold_push(e)  |
-   |  - EventSource /api/console/stream     |  fold_at(N) -> ConsoleState json   |
+   |  - EventSource /api/console/stream     |  launch_push(l)                    |
+   |                                        |  fold_at(N) -> ConsoleState json   |
    |  - canvas: draws the returned list     |  view(name, params) -> json        |
    |  - input -> core calls -> re-render    |  graph_load(payload)               |
    |  - theme, fonts, palette, toasts       |  graph_query(kind, params)         |
@@ -251,9 +252,10 @@ the pure subset for any target. The main crate's `build.rs` compiles the member 
 `wasm32-unknown-unknown` in release mode into `OUT_DIR` (a nested cargo invocation with its
 own target directory, so it never contends for the outer build's lock), and the binary embeds
 the result with `include_bytes!`; the page loads it from `/console/core.wasm`. The nested
-build reruns only when a core module changes. The target is an operator install
-(`rustup target add wasm32-unknown-unknown`, named by the build error when it is missing) and
-a workflow-level install in CI - never something a unit installs.
+build reruns only when something the core compiles changes: the files its own dep-info names,
+the manifests of their crates and of the workspace, and `Cargo.lock`. The target is an
+operator install (`rustup target add wasm32-unknown-unknown`, named by the build error when it
+is missing) and a workflow-level install in CI - never something a unit installs.
 
 **Budget.** The module stays under 3 MB uncompressed; instantiation under 200 ms on the
 operator's machine; a fold of 10,000 console events under 16 ms (one frame), so a scrub is
@@ -270,7 +272,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
                                                newest run of the clone the dash was started
                                                from, the questions, answers and claims of other
-                                               runs, progress lines, per-spawn usage
+                                               runs, progress lines, of each launch of an
+                                               agent of the run its spawn, its number, whether
+                                               it closed and when, per-spawn usage
                                                totals and turn counts, liveness ages,
                                                definition (stages, gates, liveness bound),
                                                head position, action token }
@@ -279,19 +283,38 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                the run's inputs: `event` per new console
                                                event of the run and per new question, answer
                                                or claim of another run, `progress` per new
-                                               progress line, `turn` per new
+                                               progress line, `launch` per launch of an agent
+                                               that opens or closes, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `matters`, what has
                                                stopped or finished in the run, on connect and
                                                when it changes, asked for every 5 s and never of
                                                another project, `attention` when an
-                                               entry first appears, `heartbeat` every 15 s
-   GET /api/console/agents              --->  each agent at work now in the current run: what
+                                               entry first appears, `heartbeat` every 15 s,
+                                               `period`, how often that is, as the stream
+                                               opens, and `read`, whether the run was read and
+                                               why not, on connect and when it changes
+   GET /api/console/agents              --->  every agent asked for in the current run, by piece,
+                                               newest first: its role, its state (at work, stopped
+                                               for silence, failed, done, or with no result), when
+                                               it was requested and, of one at work, what
                                                `rigger status --json` prints of it, its sign of life
-                                               aged outside the run's holds, with its role, and the
-                                               moment that is of, asked for every few seconds while
-                                               the Agents view is shown
+                                               aged outside the run's holds; which one is the newest
+                                               at work, or else the newest; and the moment that is
+                                               of, asked for every few seconds while the Agents view
+                                               is shown
+   GET /api/console/agent?id=           --->  one agent of the current run, or a 404 when no
+                                               request of the run has the id: its piece, its role,
+                                               its criterion, its task and its instructions whole,
+                                               when it was requested, its state, whether a launch of
+                                               it continued a session, whether it is a later turn
+                                               whose records are on the agent its session was
+                                               launched as, each finding and decision it recorded,
+                                               in order, a finding with every location it names,
+                                               and, of one not at work, its result, how long it
+                                               ran, its tokens and its turns; of one at work, what
+                                               the list above holds of it
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -319,7 +342,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                run itself is, and asked for of the clone's current run
                                                while the Briefing shows its lists: its spec's name, the moment of its
                                                newest record, how long it took less its holds, how
-                                               many agents it asked for, its pieces landed of
+                                               many agents it asked for, the tokens their
+                                               results report, its pieces landed of
                                                planned, where each piece stands, or each step of a
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
@@ -520,15 +544,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent, its list
-of the agents at work now, which is the fold `rigger status` prints, the parts words name, which is
-the lookup `rigger graph --lookup` prints, what it answers about one part of the code, which it reads
-from the graph near that part, and the code as groups, which is the fold `/api/graph`
-answers its overview from. Its job is
+it answers about one run opened by its id, which span records the page is never sent, its list of
+the run's agents, which takes those at work from the fold `rigger status` prints, one agent's page,
+which tells an agent's state and what it last reported as that list does, the parts words
+name, which is the lookup `rigger graph --lookup` prints, what it answers about one part of the
+code, which it reads from the graph near that part, and the code as groups, which is the fold
+`/api/graph` answers its overview from. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
-carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
-it is opened and follows the live ones through the stream. The existing `/api/state` and
+carries only per-spawn usage totals and turn counts. The Agents view reads the record and shows no
+turn of a session (6.2). The existing `/api/state` and
 `/api/graph` routes stay for the transition and for external readers; of `/api/state` the console
 reads the hand-over's lines alone, for the Briefing.
 
@@ -546,8 +571,8 @@ status` does, and whose each matter is. A matter that is the reader's stands aft
 any other in a list under it, and until a first frame was read the page says that it cannot tell yet.
 While the stream is down it also says since when the page has not been
 updated, and when the snapshot cannot be read or the run cannot be folded it says why, never that
-nothing needs anyone. A read that fails under an open stream is tried again without a word: the list
-stands as it was until one succeeds.
+nothing needs anyone. A read that fails under an open stream is tried again and told with its reason,
+which the strip's `store` dot shows: the list stands as it was until one succeeds.
 
 ### 6. The views
 
@@ -598,29 +623,30 @@ no run it says so.
 
 #### 6.2 Agents
 
-Left: every spawn of the run grouped by unit, newest first, the working ones marked. Right:
-the selected agent's transcript, the session itself, in order:
+Left: every agent asked for in the clone's current run, grouped by piece under the piece's name and
+its criterion, newest first. A row holds the agent's role with its attempt and its state: at work, stopped
+for silence, failed, done, or with no result. A row of one at work says how long ago it last
+reported and what it said it was doing. Each row leads to its agent's address, and the view opens on
+the newest agent at work, or else the newest, where the address names none. With no agent asked for
+it says so.
 
-1. **Prompt** - the spawn's task text and persona name from `SpawnRequested` (the full prompt
-   behind a disclosure, the same text `rigger prompt <id>` prints).
-2. **Turns** - each transcript turn: the agent's text as paragraphs; a tool call as the mock's
-   tool chip (`rigger graph --around crates/rigger-worktree/src/worktree.rs`, `cargo test --test all cli::`); a tool result
-   as a terminal block (a test run's lines with pass and fail coloured, a command's output
-   verbatim, a truncated block carrying its omitted byte count); an edit as a diff block (the
-   old text as removed lines, the new text as added lines, under the file's header); a
-   progress line reported at that moment as a highlighted turn.
-3. **Gate evidence** - each `GateVerdict` of the unit during this spawn, as a terminal block
-   in sequence with the turns.
-4. **The diff** - the unit's worktree diff at the spawn's last recorded `worktree_sha`
-   (`UnitStatus` meta), fetched from `/api/code?diff=`, resolved through the lineage ref when
-   the sha has left every live branch.
-5. **Findings, stances and rulings this agent recorded** - `ReviewFinding` and `DecisionMade`
-   whose `meta.spawn` is this id, placed at their times.
-6. **Result** - the `SpawnResult` output with the spawn's usage totals, or a live "working"
-   turn that grows as the tailer records new turns.
+Right: the selected agent's page, from the record alone, in order:
 
-The header carries the spawn id, the persona, done or working with the age since the last
-turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view at the head.
+1. **Header** - its role with its id beside it, its state with how long it ran or how long ago it last reported,
+   and its tokens where its result reports them.
+2. **What it was asked** - when, the piece's criterion, its task open and its instructions behind a
+   disclosure, both whole and each scrolling by itself. Where a launch continued a session, it says that what was sent then is not
+   on record.
+3. **What it last reported** - while it is at work, with its sign of life.
+4. **What it found and decided** - each `ReviewFinding` and each decision whose `meta.spawn` is this
+   id, in record order, a finding with every location it names. A later turn of a kept-open session
+   with none says they are on the agent its session was launched as.
+5. **Result** - once it is not at work: its output or its error, or why the host stopped it for
+   silence, with its tokens and its turns.
+
+Where the record holds nothing for a part, the page says that nothing was recorded. It shows nothing
+of an agent's session: no turn, tool call or terminal block. The view is the present whatever moment
+the slider shows, and says so.
 
 #### 6.3 Conference room
 
@@ -675,7 +701,7 @@ The transcript holds, in the order they were recorded, each turn with its seat, 
 and each request, decision, question and answer the seats are given, with who recorded it or that this is not
 recorded. A question that is open says whose it is to answer, the owner's with since when or the
 orchestrator's, by all that was recorded by the moment shown, also after the meeting ended; a settled one is
-nobody's. One handed over to the owner is told where that was recorded, with the reason. An answer of the
+nobody's, and tells its answer where that was given outside the meeting. One handed over to the owner is told where that was recorded, with the reason. An answer of the
 owner's is told as his, whether an orchestrator passed on a line he typed or it was recorded under his name.
 Between them stand
 where the text changed and where the meeting ended. A turn made on an earlier text, or asked for before an end
@@ -687,7 +713,8 @@ While a meeting is open, a seat whose last request has no result reads as asked 
 A piece's meeting holds its turns in the same way, a reviewer's and the builder's answer, and two kinds of message
 more. A change of the builder's stands where its checks began: its commit, and each gate that ran on it with its
 verdict, a red one with what the gate said. The lines it changed are not on record there. The decider reads as
-asked until it has ruled, and its ruling, approved or sent back, is among the decisions. What a seat decided or
+asked until it has ruled, and its ruling, approved or sent back, is among the decisions, in
+its words without the line its verdict is read from. What a seat decided or
 asked in a turn leads to that turn, and its line among the decisions leads there too. The account its builder
 gives is drawn and is no decision.
 
@@ -810,8 +837,11 @@ no run is recorded or why the run could not be read. In order it holds:
 - a headline: the name of the spec the run started from and the moment of its newest record, in the
   reader's own zone, and, where the Release block below holds a hand-over, that the run is ready to hand
   over;
-- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
-  and how many of its pieces landed of those it planned;
+- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for,
+  the tokens they spent and how many of its pieces landed of those it planned. The tokens are the sum of
+  what the latest result of each agent reports. Where some of those results report none, the line says
+  the sum is at least that, and from how many of the agents that ended; where none does, that no tokens
+  were recorded;
 - a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
   makes it, and how many agents are at work by the record. Under it stands the closing account, with who
   checked or refused it, or that none was told, written or can be told of;
@@ -837,12 +867,13 @@ no run is recorded or why the run could not be read. In order it holds:
 - a footer that says the page is made from the run's records.
 
 A block with nothing to show is left out, but What happens next always stands. The brief is asked for by
-itself and again as any record arrives. Where it cannot be read it says why in its place, and a part some
+itself and again as any record arrives, that of the clone's current run as an agent's launch opens or
+closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
-run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
-could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
-many pieces landed of those planned nor how long it took; the records the rest is told from are never
-moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
+run's workflow or its plan is not on record. Beside an earlier run, or one a reset moved records of
+while its clone was gone, whose episode archive is missing or could not be read it says so and tells
+neither where a piece stood, how many agents were asked for, how many pieces landed of those planned nor
+how long it took; the records the rest is told from are never moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
 Release block.
 
 The tab lists the project's runs, latest first: what each set out to do (the spec it started
@@ -868,8 +899,8 @@ lists, with a link back to them: what it set out to do, when it started and its 
 of the list reads them. It follows the record as the lists do and says, as they do, that the time
 scrubber does not move it. Any number of runs are live on one record, and an open run is told from
 the records it appended, wherever they stand among another's. Beside a run its clone has started
-another after it says when the episode archive, where that
-run's checks, holds and plan are kept, is missing or could not be read. An address that names no
+another after, or a reset moved records of while its clone was gone, it says when the episode archive,
+where that run's checks, holds and plan are kept, is missing or could not be read. An address that names no
 run of the project says so there, as does a run that could not be read, with why.
 
 Under the brief stands the run's short account, from the facts it recorded: what was asked (the
@@ -914,21 +945,59 @@ rules on it, or an agent is at work on it; it goes back to build; its merge is n
 build; it waits for units that have not landed; the closing stage runs once every piece lands) and then
 one for the gates at the run's end, failed or still to pass. Above them it says when the run is done,
 held and by whom, or stopped on a defect of its spec; with no line and no such state it says where each
-unit that has not landed is. **Needs you** is the attention list: every `AttentionEntry` the
+unit that has not landed is. An agent stopped for silence and launched again is at work while that launch
+is open, which the run's own records do not say: at the newest of them every launch the page was sent
+counts, and at an earlier one those recorded by then. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
 listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it
 is about, with the pieces of the run that wait on it or that none does, plus release-ready and stale heartbeats; each item carries the
 exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
-"Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value
-block (spec, base, steps, agents, decisions, findings, the latest decision).
+"Nothing needs a human right now. Walk away - you will be tapped." **Run** is the Run card, the
+rail's last section.
 
-The **health strip** shows five signals as coloured dots: heartbeats (working spawns, amber
-when any is past the run's liveness bound), frontier (the current step number, amber when the
-last `StepTaken` is older than the bound), churn (amber when any open unit has three or more
-rejects), dash (the stream connection), store (the server's last successful read), plus the
-budget chip (the run's recorded tokens).
+The **Run card** says which run it is and how big it is, at the moment the slider is at. Its rows,
+in this order: `spec`, the spec's number where its file name begins with one, else its short name,
+with its whole path under the pointer; `base`, the one on the run's start record, never the server's
+own; `agents asked for` and `agents at work`, the Briefing's two figures, none at work in a done
+run; `decisions`, how many the run took, whoever made them, by the Briefing's rule for what is a
+decision, which leaves out messages, receipts and accounts; and `findings`. Under the rows, `Latest
+decision <id>` and its time on the 24-hour clock name the newest of them, where there is one, with its
+date, that time and the short name of the reader's zone under the pointer.
+
+The **health strip**, at the right end of the tab row, shows five signals as coloured dots and a
+pill, in this order:
+
+- `heartbeats <N> of <M>`: M the agents at work, N those of them that no "No sign of life" matter
+  names. Red exactly while such a matter stands, else grey with no number while the run is held,
+  else green. Green says only that no agent at work is reported without a sign of life.
+- `frontier <age> ago`: the time since the newest record that says the run moved, by the same list of
+  signs the matters go by. Amber exactly while a "Nothing moving" matter stands, else grey with no
+  count on a done run, which nothing moves, else green.
+- `churn <N> awaiting audit`: the pieces that await a finding audit. Amber at one or more.
+- `dash`: grey before the stream first opens. Amber if that opening fails, until the page is loaded
+  again. Once a stream has opened, green while the page is being updated and amber once it has
+  stopped: the stream is not open, or no frame has come by the time a second heartbeat is due, by the
+  period the server tells.
+- `store`: red with the reason while the latest word of any read of the record is that it failed
+  (`/liveness`, the stream's read of the run or the page's opening read); else grey before the
+  stream first opens, while the page is not being updated, or, with the reason, where `/liveness`
+  could not be asked; else green.
+- `budget <tokens> tok`: the tokens the run's ended agents reported, as the sum, as "at least" the sum with
+  how many of the ended agents reported, or as no tokens recorded. It has no state, and says under
+  the pointer that no cap is set.
+
+Every chip says its state and what its word means under the pointer and to assistive technology.
+The card, churn, the pill and the frontier's age are read at the slider's position. At an earlier
+one the frontier's age is that of the position's record, in grey, and heartbeats is grey and says
+it is not recorded for a past moment; `dash` and `store` tell the present at every position. Grey
+means not known or not told for the moment shown, and the chip says which: heartbeats and the frontier
+are grey also before the matters arrive; while the page has stopped updating or `store` is red,
+heartbeats is grey and the frontier's age stands still. With no run, or before the run started, the card says so in place
+of its rows and the chips of the run are grey with no number. Card and strip print figures the core
+answers; the page works out only the frontier's age and which agents at work a matter names. A saved
+copy shows neither the rail nor the strip.
 
 The **statusline** is one line: unit focus, review round, units landed of the units the run
 owes (its recorded DAG's units and every unit it started), health word, step age, live or
@@ -1095,8 +1164,8 @@ new dependencies, read-only over existing projections. For the console it become
 ### 10. Constraints walk
 
 - **Empty store, no run** - every view shows its empty sentence ("no run recorded; start one
-  with `rigger run <spec>`"), the scrubber is disabled, the health strip shows store and dash
-  only.
+  with `rigger run <spec>`"), the scrubber is disabled, the chips of the run in the health
+  strip are grey and say so, beside `dash` and `store`.
 - **A spawn whose session file is not found** - the ingester records that the source found no
   session for the id and where it looked; the transcript shows the prompt, progress lines,
   gates and result, with that record as its first turn, and the needs-you list carries the

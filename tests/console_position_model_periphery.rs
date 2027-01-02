@@ -71,22 +71,22 @@ rigger::test_cases! {
 }
 
 /// The page hands `fold_reset` the snapshot's records of questions from before the run beside its
-/// feed (spec 202), at both of its folds of a snapshot, the boot and the re-fetch, so a piece a
-/// claim holds for a question asked before the run reads as waiting on the page.
+/// feed (spec 202), and the run's launch records (spec 324), at both of its folds of a snapshot, the boot
+/// and the re-fetch, so a piece a claim holds for a question asked before the run reads as waiting on the
+/// page, and an agent launched again as at work.
 #[test]
-fn the_served_console_page_folds_each_snapshot_after_its_records_of_questions_from_before_the_run()
-{
+fn the_served_console_page_folds_each_snapshot_beside_its_earlier_questions_and_its_launches() {
     let drive = r#"
         const folded = [];
         CORE.fold_reset = function(given){ folded.push(given); return { dock: [] }; };
-        SNAPSHOT.asked_before = [{ position: 0 }];
+        SNAPSHOT.asked_before = [{ position: 0 }]; SNAPSHOT.launches = [{ position: 2 }];
         await settle();
-        const both = { events: [{ position: 1 }, { position: 5 }], asked_before: [{ position: 0 }] };
+        const both = { events: [{ position: 1 }, { position: 5 }], asked_before: [{ position: 0 }], launches: [{ position: 2 }] };
         same(folded, [both], "the boot");
         source.readyState = EventSource.CLOSED; source.onerror(); await settle();
         same(folded, [both, both], "the re-fetch");
     "#;
-    let claim = "each fold of a snapshot is after its records of questions from before the run";
+    let claim = "each fold of a snapshot is beside its earlier questions and its launches";
     drive_page("", "UTC", true, drive, claim);
 }
 
@@ -113,6 +113,23 @@ fn the_served_console_page_recovers_from_a_closed_stream_by_refetching_the_snaps
             "missing {needle:?} in the served console page: {body}"
         );
     }
+}
+
+/// THE KNOB OF THE SLIDER stands where the slider is, at the end of what is filled behind it, and is not
+/// there while the page holds no moment to be at.
+#[test]
+fn the_knob_stands_at_the_moment_the_slider_is_at() {
+    let drive = r#"
+        const knob = function(){ const k = document.getElementById("knob");
+          return [k.hidden, k.style.left === document.getElementById("fill").style.width && k.style.left]; };
+        await settle(); cursor("LIVE . event 5/5", "premise: live"); same(knob(), [false, "100%"], "live");
+        slide(1); same(knob(), [false, "20%"], "stepped back");
+    "#;
+    let claim = "the knob stands at the moment the slider is at";
+    drive_page("", "UTC", true, drive, claim);
+    let drive =
+        r#"await settle(); same(document.getElementById("knob").hidden, true, "with no moment");"#;
+    drive_page("", "UTC", false, drive, "there is no knob with no moment");
 }
 
 /// The driver's `shows`, which fails unless the page says `said` of the address (of its view, of its

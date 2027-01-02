@@ -2,7 +2,7 @@
 //! criterion 4) - the pure reconstruction of unit statuses, current-blocker lines, the needs-you
 //! dock and the statusline from a recorded event stream - and the code map, shared by
 //! `rigger status` and the Mission Control console page. Always compiled (`core`), but for a run's
-//! brief ([`console::brief`]), which the dash alone makes: no `rusqlite`,
+//! brief ([`console::brief`]) and its agents ([`console::agents`]), which the dash alone makes: no `rusqlite`,
 //! `tokio`, `std::fs`, `std::process`, `std::net` or clock read. The root `rigger` crate
 //! re-exports it under its historical `rigger::console` path, and `rigger-console-wasm` compiles it to
 //! WebAssembly.
@@ -14,9 +14,11 @@ pub mod console;
 use rigger_domain::retention;
 #[cfg(test)]
 use rigger_domain::test_cases;
-use rigger_domain::{blocker, contextgraph, cycle, eventstore, ledger, progress, questions, run};
+use rigger_domain::{
+    blocker, contextgraph, cycle, eventstore, ledger, metrics, progress, questions, run,
+};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{config, messages, metrics, obligations, reply, telling};
+use rigger_domain::{config, messages, obligations, reply, telling};
 mod spawn {
     /// The minimal request the tests build, defined once with the shared fixtures.
     #[cfg(test)]

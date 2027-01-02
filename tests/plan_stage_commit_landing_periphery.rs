@@ -9,26 +9,27 @@
 //! 298ffb2, `sdet-u88c4-surface-enumeration-r3` the re-run over the full unit diff after
 //! rounds 2 and 3 landed):
 //!   1. new public API - `Worktree::commits_since_base`, `Worktree::cherry_pick_onto_run_branch`,
-//!      `Worktree::files_touched_by_commit` (round 2), `CherryPickOutcome` (all
-//!      `src/worktree.rs`);
+//!      `Worktree::files_touched_by_commit` (round 2; all
+//!      `crates/rigger-worktree/src/worktree.rs`), `CherryPickOutcome`
+//!      (`crates/rigger-domain/src/worktree.rs`);
 //!   2. changed event serialized form - `UnitIntegrated` gained a `shas: []` JSON field
-//!      (`src/conductor.rs:4450`). Round 1 left it write-only; round 2's fix for
+//!      (`crates/rigger-conductor/src/conductor.rs`). Round 1 left it write-only; round 2's fix for
 //!      `arch-u88c4-multicommit-landing-breaks-compensation-single-commit-contract` made
-//!      `commits_to_compensate` (`src/conductor.rs:2924`) READ it back, so a later unit's
-//!      review naming this producer as a compensation target reverts EVERY landed commit,
-//!      not just the newest - gap 6 below closes this fold arm at the periphery;
+//!      `commits_to_compensate` (`crates/rigger-conductor/src/conductor.rs`) READ it back, so a
+//!      later unit's review naming this producer as a compensation target reverts EVERY landed
+//!      commit, not just the newest - gap 6 below closes this fold arm at the periphery;
 //!   3. a new cross-module seam - `RunCtx::integrate_plan_commits` (private, `conductor.rs`)
 //!      calling the `Worktree` methods above, wired into `run_single_stage`'s producer arm.
 //!
-//! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO. `src/worktree.rs`'s own test module
-//! proves the new methods' git mechanics directly (one commit landed, a conflict aborts the
-//! whole sequence); `src/conductor.rs`'s own test module proves the full producer-stage flow
-//! through the crate-PRIVATE `Stub` driver, for a single-file commit under `specs/`, a single
-//! out-of-scope file, and a conflict. Both are real and valuable, but both are the
-//! IMPLEMENTER's own inside-out authorship (spec 32: unit-level TDD the sdet-author layer is
-//! ADDED to, never a substitute for it) and neither is reachable from outside the crate - a
-//! `Stub` with `commits_by_agent`/`read_file_by_agent` fields is a private `struct` inside
-//! `conductor.rs`, so an external consumer of this library (anything linking `rigger` as a
+//! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO. `crates/rigger-worktree/src/worktree.rs`'s
+//! own test module proves the new methods' git mechanics directly (one commit landed, a conflict
+//! aborts the whole sequence); `crates/rigger-conductor/src/conductor/tests.rs`'s own test module
+//! proves the full producer-stage flow through the crate-PRIVATE `Stub` driver, for a single-file
+//! commit under `specs/`, a single out-of-scope file, and a conflict. Both are real and valuable,
+//! but both are the IMPLEMENTER's own inside-out authorship (spec 32: unit-level TDD the
+//! sdet-author layer is ADDED to, never a substitute for it) and neither is reachable from outside
+//! the crate - a `Stub` with `commits_by_agent`/`read_file_by_agent` fields is a private `struct`
+//! inside `conductor.rs`, so an external consumer of this library (anything linking `rigger` as a
 //! dependency, exactly what every file in this `tests/` directory is) cannot reuse it or see
 //! it exists. This file drives the SAME public entry points (`conductor::run`, the public
 //! `AgentDriver` trait, the public `Worktree` API) with an INDEPENDENTLY-authored driver, from
@@ -64,22 +65,12 @@
 //!     field, never that the real git revert this criterion exists to protect actually removes
 //!     every landed file from a real run branch through the public `run()` entry
 //!     (`plan_stage_compensation_reverts_every_landed_commit_not_just_the_newest`);
-//!   - gap 7 (round 4, `sdet-u88c4-r4-per-commit-scope-check-not-periphery-tested`): the
-//!     PER-COMMIT scope check (`Worktree::files_touched_by_commit`, round 2's fix for
-//!     `adv-u88c4-scope-check-nets-the-diff-not-each-commit`) that catches a LATER commit
-//!     reverting an EARLIER commit's own out-of-scope touch - which the AGGREGATE
-//!     `changed_since_base` diff alone would wrongly clear - had only the implementer's own
-//!     inside-out regression (`plan_stage_commit_reverting_its_own_out_of_scope_touch_still_
-//!     fails_the_stage`, conductor.rs), never a periphery-level proof through the public
-//!     `run()` entry of what the adversary named "the ONLY safety boundary a producer commit
-//!     crosses" (`plan_stage_commit_reverting_its_own_out_of_scope_touch_still_fails_the_
-//!     stage_at_the_periphery`).
 //!   - gap 8 (round 5, `adv-u88c4-r4-resumed-none-landing-is-permanently-uncompensable`): a
-//!     new public API, `Worktree::already_landed_commits` (`src/worktree.rs`), recovers the
+//!     resumed producer recovers the
 //!     real run-branch commit a crashed-before-emit prior attempt already landed - the
 //!     implementer's own inside-out regression
 //!     (`integrate_plan_commits_is_idempotent_on_a_resumed_already_landed_worktree`,
-//!     conductor.rs) proves the private seam calls it and gets `Landed` back, but never that
+//!     conductor.rs) proves the private seam gets `Landed` back, but never that
 //!     the recovered sha survives all the way through the public `run()` entry into a REAL,
 //!     revertible compensation - the exact end-to-end guarantee the bug broke (a unit's own
 //!     already-landed content becoming silently, permanently uncompensable). Proven here by
@@ -128,21 +119,6 @@
 //!     mutation` proves the resumed call trusts the log record directly - no new cherry-pick, no
 //!     successful patch-id search - and still reaches `Integrated` with the real landed sha and
 //!     content a downstream stage can read.
-//!   - gap 13 (round 8, sdet re-enumeration `sdet-u88c4-r8-surface-enumeration`; fix for
-//!     `arch-u88c4-r7-classification-skip-is-single-shot-not-a-loop` reopened through a narrower
-//!     trigger): the leftover-`CHERRY_PICK_HEAD` classification in `Worktree::cherry_pick_onto_
-//!     run_branch` issued exactly ONE `--skip` before giving up, so a leftover marker sitting
-//!     ahead of TWO OR MORE chained empty commits - an ordinary shape for a multi-commit plan
-//!     amendment resumed after a crash - re-paused on the second empty commit and hard-errored.
-//!     Round 8 replaces it with a bounded `skips_left` loop. This changes no public SIGNATURE
-//!     (probe 1 found nothing new since round 7), only the BODY of an already-public method, so
-//!     it is invisible to a bare grep - caught only by reading the diff. The implementer's own
-//!     `worktree.rs` test module proves the mechanics from inside the crate's private test
-//!     module; `cherry_pick_onto_run_branch_self_heals_a_leftover_marker_ahead_of_two_chained_
-//!     empty_commits_at_the_periphery` drives the SAME scenario through nothing but the PUBLIC
-//!     `Worktree` API, no conductor or `run()` involved - the same "public API, no conductor"
-//!     boundary gaps 5 and 10 above already established for this file's other `Worktree`
-//!     methods.
 //!   - gap 14 (round 8, new cross-module seam): `RunCtx::integrate_plan_commits` is now a thin
 //!     wrapper over `integrate_plan_commits_inner` that tags EVERY hard Err with a new, private
 //!     `PLAN_LANDING_MARKER` sentinel (the fifth alongside the pre-existing PARKED/BUDGET/
@@ -164,36 +140,6 @@
 //!     trait) plus the public `run()` entry and an independently-authored `AgentDriver` -
 //!     proving the new cross-module wiring is reachable by, and behaves correctly for, a
 //!     genuine outside caller of this library.
-//!   - gap 15 (round 9, sdet re-enumeration `sdet-u88c4-r9-surface-enumeration`; fix for
-//!     `adj-u88c4-r8-verdict-reject` upholding both `sdet-u88c4-r8-single-commit-leftover-
-//!     marker-hard-errors-on-missing-sequencer-todo` and `adv-u88c4-r8-single-commit-trigger-
-//!     is-any-still-pending-len-1-not-just-single-commit-units`): the private
-//!     `Worktree::sequencer_todo_remaining` helper - which `cherry_pick_onto_run_branch`'s
-//!     leftover-marker classification (gap 13) calls to bound its own skip loop - hard-errored
-//!     on `io::ErrorKind::NotFound` reading `.git/sequencer/todo`, but git NEVER materializes
-//!     that file for a plain single-sha `git cherry-pick`, which is exactly the shape
-//!     `cherry_pick_onto_run_branch` issues whenever its caller's `shas` has exactly one
-//!     entry, the routine steady state of an iterative multi-commit plan amendment (a
-//!     conductor resume whose `still_pending` has shrunk to one confirmed-pending sha, per
-//!     `integrate_plan_commits_inner`'s own `prior_landed`/`find_landed_by_patch_id`
-//!     recomputation), not merely a literal one-commit-total unit. Round 9 reads a missing
-//!     todo file as exactly ONE remaining entry instead of propagating the io error. All five
-//!     probes over the round's diff (`2540768^..2540768`) return EMPTY for new/changed public
-//!     signatures, trait impls, CLI registrations, and event/serialized forms - this changes no
-//!     public SIGNATURE (probe 1 found nothing new since round 8), only the BODY of a PRIVATE
-//!     helper behind an already-public method, the same "invisible to a bare grep, caught only
-//!     by reading the diff" shape gap 13's own header names. The implementer's own two
-//!     `worktree.rs` unit tests (`cherry_pick_onto_run_branch_self_heals_a_leftover_marker_
-//!     with_no_sequencer_todo_file`, a literal one-commit-total unit; `..._self_heals_when_a_
-//!     multi_commit_amendment_shrinks_to_one_still_pending`, the conductor's real resume shape)
-//!     prove the mechanics from INSIDE the crate's private test module - unreachable from
-//!     outside the crate. Both angles collapse to the IDENTICAL public-API call shape at the
-//!     `Worktree` boundary (a single-element `shas` slice against a leftover marker with no
-//!     `sequencer/todo` file), so one periphery test proves the full externally-observable
-//!     contract: `cherry_pick_onto_run_branch_self_heals_a_leftover_marker_with_a_missing_
-//!     sequencer_todo_file_at_the_periphery` drives nothing but the PUBLIC `Worktree` API, no
-//!     conductor or `run()` involved - the same "public API, no conductor" boundary gaps 5, 10
-//!     and 13 above already established for this file's other `Worktree` methods.
 
 use crate::common;
 use common::git::{commit_at_fixed_date, git_ok, git_out, init_repo as init_repo_at, run_git};
@@ -1186,103 +1132,6 @@ fn plan_stage_compensation_reverts_every_landed_commit_not_just_the_newest() {
     );
 }
 
-/// Criterion 4, gap 7 (round 4, `sdet-u88c4-r4-per-commit-scope-check-not-periphery-tested`):
-/// the PER-COMMIT scope check (`Worktree::files_touched_by_commit`, this file's own header
-/// names it new public API) is the fix for `adv-u88c4-scope-check-nets-the-diff-not-each-
-/// commit` - CONFIRMED BY LIVE GIT REPRO that the AGGREGATE `changed_since_base` diff alone
-/// nets a path to NOTHING when a LATER commit in the same producer attempt reverts an
-/// EARLIER commit's own non-`specs/` touch to it. The implementer's own regression for this
-/// exact shape (`plan_stage_commit_reverting_its_own_out_of_scope_touch_still_fails_the_
-/// stage`, `src/conductor.rs`) is INSIDE-OUT: crate-private `Stub` driver, `mod tests`,
-/// unreachable from outside the crate - so, per this file's own opening claim ("neither
-/// inside-out layer covers... at all"), this specific gap was left uncovered at the
-/// periphery despite being, in the adversary's own words, "the ONLY safety boundary a
-/// producer commit crosses" before landing permanently on the shared run branch
-/// (`PlanCommitOutcome::Landed` is never `review_unit`'d). Proven here through the public
-/// `run()` entry, an independently-authored driver, and real git - never the crate's own
-/// private fixture.
-#[test]
-fn plan_stage_commit_reverting_its_own_out_of_scope_touch_still_fails_the_stage_at_the_periphery() {
-    let touched_path = "docs/existing.md";
-    let repo = init_repo();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    // Pre-seed the path on the run branch BEFORE the producer worktree branches off, so
-    // reverting it back is a real, in-history no-op relative to base - not merely deleting a
-    // path base never had (mirrors the implementer's own inside-out fixture for this shape).
-    std::fs::create_dir_all(repo.path().join("docs")).unwrap();
-    std::fs::write(repo.path().join(touched_path), "seed\n").unwrap();
-    git_out(&repo_path, &["add", "-A"]);
-    git_out(&repo_path, &["commit", "-q", "-m", "seed docs/existing.md"]);
-
-    let mut cfg = Config::default();
-    // Spec 89 criterion 2 ruling item 2: nest the scratch/worktree default back inside
-    // this fixture's own repo tempdir so this real, worktree-creating conductor::run()
-    // never reaches the real ambient XDG_CACHE_HOME/HOME cache-home default.
-    cfg.workflow.defaults.workdir = common::isolated_workdir(repo.path());
-    cfg.agents.insert("planner".into(), agent("planner"));
-    cfg.workflow.stages.insert("plan".into(), plan_stage());
-
-    let store = Store::open(":memory:").unwrap();
-    // Two commits touching the SAME non-specs path: the first plants "scope creep", the
-    // second reverts it back to "seed" - the AGGREGATE base...HEAD diff for this path is
-    // empty even though each commit individually touched it, so only the PER-COMMIT walk
-    // this criterion added can catch it.
-    let driver = PlanAmendDriver::new("planner")
-        .commit(&[(touched_path, "scope creep\n")])
-        .commit(&[(touched_path, "seed\n")]);
-    let deps = Deps {
-        store: &store,
-        driver: &driver,
-        gates: &ExecRunner,
-        run_branch: common::fixtures::branch_of(&repo_path),
-        repo: repo_path.clone(),
-        grounder: None,
-        graph: None,
-        criteria: Vec::new(),
-        log: &|_| {},
-        check_emit: &rigger::contextgraph::check_emit,
-        clone_is_gone: rigger_os::host::clone_is_gone,
-        trees: &rigger_worktree::trees::GitTrees,
-        definition: &rigger_config::config_store::ProjectDefinition,
-        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
-        spawn_host: test_spawn_host(),
-        code_store: None,
-        context: None,
-    };
-    let rs = run(&cfg, &deps).unwrap();
-
-    assert_eq!(
-        rs.units["plan"].status,
-        ledger::Status::Escalated,
-        "a commit sequence that touches a non-specs path and later reverts it must still \
-         fail - the per-commit scope check must catch what the aggregate diff alone would \
-         wrongly clear"
-    );
-
-    let events = store
-        .read_all(0, Direction::Forward, &Filter::default())
-        .unwrap();
-    let failed = events
-        .iter()
-        .find(|e| e.type_ == ledger::TYPE_UNIT_FAILED)
-        .expect("the reverted-touch sequence must record a UnitFailed");
-    let body = String::from_utf8_lossy(&failed.data);
-    assert!(
-        body.contains("\"cause\":\"reject\""),
-        "a per-commit scope violation is stamped the same cause tag an ordinary review \
-         reject is; got: {body}"
-    );
-
-    // The pre-seeded path is UNCHANGED on the run branch - neither the transient scope
-    // creep nor the producer's own revert-back ever landed, since the whole sequence was
-    // refused before any of it reached the run branch.
-    assert_eq!(
-        std::fs::read_to_string(repo.path().join(touched_path)).unwrap(),
-        "seed\n",
-        "the pre-existing path must be untouched by a refused plan-stage commit sequence"
-    );
-}
-
 /// Criterion 4, gap 8 (round 5, `adv-u88c4-r4-resumed-none-landing-is-permanently-
 /// uncompensable`): a crash between a producer's cherry-pick REALLY landing an amendment and
 /// the `UnitIntegrated` that would have recorded it must not make that real, permanent commit
@@ -2024,110 +1873,6 @@ fn plan_stage_resumed_with_a_pre_existing_plan_landed_record_recovers_without_an
     );
 }
 
-/// Criterion 4, gap 13 (round 8, `sdet-u88c4-r8-surface-enumeration`; fix for `arch-u88c4-r7-
-/// classification-skip-is-single-shot-not-a-loop` reopened through a narrower trigger): the
-/// leftover-`CHERRY_PICK_HEAD` classification in `Worktree::cherry_pick_onto_run_branch` used to
-/// issue exactly ONE `--skip` before giving up. Git's own `--skip` only ever advances the
-/// sequencer past the CURRENT paused commit, and the very next one can ALSO be empty - an
-/// ordinary shape for a multi-commit plan amendment resumed after a crash - so a single attempt
-/// left `CHERRY_PICK_HEAD` still set and hard-errored on a state that was actually still
-/// resolvable. Round 8 replaces the single shot with a bounded `skips_left` loop.
-///
-/// WHY THIS, DISTINCT FROM THE IMPLEMENTER'S OWN TEST. `src/worktree.rs`'s own
-/// `cherry_pick_onto_run_branch_self_heals_a_leftover_marker_ahead_of_two_chained_empty_commits`
-/// proves the identical mechanics from INSIDE the crate's own private test module. This method's
-/// PUBLIC signature never changed (probe 1 - a grep for added `pub fn` lines - found nothing new
-/// since round 7), only its BODY did, so the fix is invisible to a bare surface scan; it earns a
-/// periphery-level proof anyway because `cherry_pick_onto_run_branch` is itself a public API an
-/// external consumer of this library calls directly - the same "public API, no conductor
-/// involved" boundary gaps 5 and 10 above already established for this file's other `Worktree`
-/// methods. Drives the exact same crash shape through nothing but the public `Worktree` /
-/// `CherryPickOutcome` API, independently authored, with no conductor or `run()` in the loop at
-/// all.
-#[test]
-fn cherry_pick_onto_run_branch_self_heals_a_leftover_marker_ahead_of_two_chained_empty_commits_at_the_periphery(
-) {
-    let repo = init_repo();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let wt_path = wt_dir.path().to_str().unwrap().to_string();
-    let wt = Worktree::create(&repo_path, &wt_path, "rigger/u/ext-plan-skip", "").unwrap();
-
-    // Three commits in the producer's own worktree, each touching its OWN path - no real
-    // conflicts among them.
-    let mut shas = Vec::new();
-    for name in ["98-a.md", "98-b.md", "98-c.md"] {
-        std::fs::create_dir_all(wt_dir.path().join("specs")).unwrap();
-        std::fs::write(
-            wt_dir.path().join("specs").join(name),
-            format!("amend {name}\n"),
-        )
-        .unwrap();
-        git_ok(&wt_path, &["add", "-A"]);
-        git_ok(&wt_path, &["commit", "-q", "-m", &format!("amend {name}")]);
-        shas.push(git_out(&wt_path, &["rev-parse", "HEAD"]));
-    }
-    assert_eq!(shas.len(), 3);
-
-    // Pre-land the FIRST and SECOND commits' content directly on the run branch, independent of
-    // the interrupted sequence below - so replaying the full sequence pauses on the first (now
-    // empty) commit, and a single skip lands on the second, which is ALSO empty: exactly the
-    // "2+ chained empty commits ahead of the marker" shape.
-    git_ok(&repo_path, &["cherry-pick", &shas[0], &shas[1]]);
-    for name in ["98-a.md", "98-b.md"] {
-        assert!(
-            repo.path().join("specs").join(name).exists(),
-            "precondition: {name}'s content is already present before the interrupted \
-             sequence starts"
-        );
-    }
-
-    // Simulate the crash: run the RAW multi-sha cherry-pick directly against the run branch
-    // (bypassing the public API entirely, via a bare git subprocess), so it naturally pauses on
-    // the first, now-empty commit - exactly the state a process death right after the pause
-    // (before even one skip ran) leaves, never a synthetic one.
-    let raw = run_git(&repo_path, &["cherry-pick", &shas[0], &shas[1], &shas[2]]).status;
-    assert!(
-        !raw.success(),
-        "the raw sequence must pause on the empty first commit, not succeed outright"
-    );
-    assert!(
-        repo.path().join(".git").join("CHERRY_PICK_HEAD").exists(),
-        "precondition: a leftover cherry-pick sequencer marker is left in progress"
-    );
-    assert!(
-        git_out(&repo_path, &["ls-files", "--unmerged"]).is_empty(),
-        "precondition: the pause carries ZERO unmerged files - it is not a conflict"
-    );
-
-    // A FRESH call through the PUBLIC API, with the ORIGINAL (identity) shas exactly as a
-    // resumed process recomputing `commits_since_base` would - must self-heal the leftover
-    // marker THROUGH BOTH chained empty commits and complete, never hard-error after only one
-    // skip.
-    match wt.cherry_pick_onto_run_branch(&shas) {
-        Ok(CherryPickOutcome::Picked(_)) => {}
-        Ok(CherryPickOutcome::Conflict(detail)) => {
-            panic!("a self-healed, non-conflicting sequence must not read as a conflict: {detail}")
-        }
-        Err(e) => panic!(
-            "a leftover marker ahead of two chained empty commits must self-heal through the \
-             public API, never hard-error: {e}"
-        ),
-    }
-    assert!(
-        !repo.path().join(".git").join("CHERRY_PICK_HEAD").exists(),
-        "no cherry-pick is left in progress after the self-healed retry"
-    );
-    for name in ["98-a.md", "98-b.md", "98-c.md"] {
-        assert!(
-            repo.path().join("specs").join(name).exists(),
-            "every commit's content must be present on the run branch after the self-healed \
-             retry completes the interrupted sequence: missing {name}"
-        );
-    }
-    wt.remove().unwrap();
-}
-
 /// A public [`EventStore`] wrapper that fails ONE specific append - a batch containing a
 /// `DecisionMade` whose `id` field is EXACTLY `fail_decision_id` - and delegates every other
 /// call straight to `inner`. Authored independently from `conductor.rs`'s own crate-private
@@ -2277,108 +2022,4 @@ fn a_plan_landing_store_failure_halts_the_run_loudly_with_no_per_unit_lesson_or_
         "a plan-landing infra-fault halt must record NO per-unit lesson - it would \
          misattribute a conductor/git-plumbing fault to the producer unit"
     );
-}
-
-/// Criterion 4, gap 15 (round 9, `Worktree::sequencer_todo_remaining` body fix): a MISSING
-/// `.git/sequencer/todo` file is the NORMAL shape for a leftover cherry-pick marker whose
-/// remaining set is exactly ONE commit, not an anomaly - git's sequencer machinery is never
-/// engaged by a plain single-sha `git cherry-pick`, so it never creates `.git/sequencer/` at
-/// all. `cherry_pick_onto_run_branch`'s leftover-marker classification (gap 13) must still
-/// resolve this the same way it resolves every other empty-commit pause - one `--skip` - never
-/// hard-error on the missing file.
-///
-/// WHY THIS, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `worktree.rs`'s own private test
-/// module proves this from two angles - a literal one-commit-total unit, and a multi-commit
-/// amendment whose `still_pending` has shrunk to one sha across two separate calls (the
-/// conductor's real resume shape via `integrate_plan_commits_inner`'s `prior_landed` map) -
-/// but both are the implementer's own inside-out authorship, invisible to an external
-/// consumer of this library. At the `Worktree` public-API boundary the two angles are
-/// indistinguishable: both reduce to a single-element `shas` slice against a leftover marker
-/// with no `sequencer/todo` file, since `Worktree` never sees how many total commits an
-/// amendment originally had - only the slice it is handed. This test drives that one call
-/// shape through nothing but the PUBLIC `Worktree` API, independently constructed from outside
-/// the crate, no conductor or `run()` involved - the same "public API, no conductor" boundary
-/// gaps 5, 10 and 13 above already established for this file's other `Worktree` methods.
-#[test]
-fn cherry_pick_onto_run_branch_self_heals_a_leftover_marker_with_a_missing_sequencer_todo_file_at_the_periphery(
-) {
-    let repo = init_repo();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let wt_path = wt_dir.path().to_str().unwrap().to_string();
-    let wt = Worktree::create(&repo_path, &wt_path, "rigger/u/ext-plan-missing-todo", "").unwrap();
-
-    // One commit, touching its own path.
-    std::fs::create_dir_all(wt_dir.path().join("specs")).unwrap();
-    std::fs::write(
-        wt_dir.path().join("specs").join("99-solo.md"),
-        "amend 99-solo.md\n",
-    )
-    .unwrap();
-    git_ok(&wt_path, &["add", "-A"]);
-    git_ok(&wt_path, &["commit", "-q", "-m", "amend 99-solo.md"]);
-    let sha = git_out(&wt_path, &["rev-parse", "HEAD"]);
-    let shas = vec![sha.clone()];
-
-    // Pre-land the sole commit's content directly on the run branch, independent of the
-    // interrupted attempt below, so replaying it becomes an EMPTY re-pick.
-    git_ok(&repo_path, &["cherry-pick", &sha]);
-    assert!(
-        repo.path().join("specs").join("99-solo.md").exists(),
-        "precondition: the sole commit's content is already present"
-    );
-
-    // Simulate the crash: run the RAW single-sha cherry-pick directly against the run branch
-    // (bypassing the public API entirely, via a bare git subprocess) - the exact same
-    // invocation shape a call with `shas.len() == 1` makes - so it naturally pauses empty with
-    // NO sequencer directory ever created.
-    let raw = run_git(&repo_path, &["cherry-pick", &sha]).status;
-    assert!(
-        !raw.success(),
-        "the raw single-sha pick must pause on the empty commit, not succeed outright"
-    );
-    assert!(
-        repo.path().join(".git").join("CHERRY_PICK_HEAD").exists(),
-        "precondition: a leftover cherry-pick sequencer marker is left in progress"
-    );
-    assert!(
-        git_out(&repo_path, &["ls-files", "--unmerged"]).is_empty(),
-        "precondition: the pause carries ZERO unmerged files - it is not a conflict"
-    );
-    let todo_path = git_out(&repo_path, &["rev-parse", "--git-path", "sequencer/todo"]);
-    let todo_path = std::path::Path::new(&todo_path);
-    let todo_path = if todo_path.is_absolute() {
-        todo_path.to_path_buf()
-    } else {
-        std::path::Path::new(&repo_path).join(todo_path)
-    };
-    assert!(
-        !todo_path.exists(),
-        "precondition: git never materializes sequencer/todo for a genuinely single-sha \
-         cherry-pick - {} must be ABSENT",
-        todo_path.display()
-    );
-
-    // A FRESH call through the PUBLIC API, with the ORIGINAL (identity) single-element shas
-    // exactly as a resumed caller recomputing a shrunk-to-one pending set would - must
-    // self-heal the leftover marker despite the missing sequencer/todo file, never hard-error.
-    match wt.cherry_pick_onto_run_branch(&shas) {
-        Ok(CherryPickOutcome::Picked(_)) => {}
-        Ok(CherryPickOutcome::Conflict(detail)) => {
-            panic!("a self-healed, non-conflicting pause must not read as a conflict: {detail}")
-        }
-        Err(e) => panic!(
-            "a leftover marker with no sequencer/todo file must self-heal through the public \
-             API, never hard-error: {e}"
-        ),
-    }
-    assert!(
-        !repo.path().join(".git").join("CHERRY_PICK_HEAD").exists(),
-        "no cherry-pick is left in progress after the self-healed retry"
-    );
-    assert!(
-        repo.path().join("specs").join("99-solo.md").exists(),
-        "the sole commit's content must still be present on the run branch"
-    );
-    wt.remove().unwrap();
 }

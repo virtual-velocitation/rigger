@@ -4,32 +4,32 @@
 //! (`sdet-u92-checkin-gap12-merge-into-worktree-commit-untested`) triggered: that fix switched
 //! THREE of rigger's own machine-bookkeeping commit sites to bypass a repository's git hooks
 //! (`--no-verify`), all under one escalation ruling, `d-checkin-rigger-own-commits-bypass-hooks`
-//! (`src/worktree.rs`, `Worktree::commit`'s and `Worktree::commit_checkpoint`'s own doc
-//! comments name all three by role).
+//! (`crates/rigger-worktree/src/worktree.rs`, `Worktree::commit`'s and
+//! `Worktree::commit_checkpoint`'s own doc comments name all three by role).
 //!
 //! WHAT THE OTHER TWO SITES ALREADY HAVE. `a_pre_gate_attempt_commit_bypasses_an_installed_
 //! refusing_hook` (the sibling periphery file above) drives a real, refusing-hook-equipped
 //! `conductor::run()` for a single, conflict-free unit end to end. `Worktree::merge_into_
-//! worktree`'s OWN code (`src/worktree.rs:852`) always finalizes its `git merge --no-commit
-//! --no-ff` with a separate commit regardless of whether a conflict ever arose (`--no-commit`
-//! leaves `MERGE_HEAD` set even on a clean merge), so that single-unit run already drives BOTH
-//! of `merge_into_worktree`'s own hook-bypass sites - its pre-merge `commit_checkpoint` call
-//! AND its merge-conclusion `git commit --no-edit --no-verify` - for real, through the real
+//! worktree`'s OWN code (`crates/rigger-worktree/src/worktree.rs`) always finalizes its `git merge
+//! --no-commit --no-ff` with a separate commit regardless of whether a conflict ever arose
+//! (`--no-commit` leaves `MERGE_HEAD` set even on a clean merge), so that single-unit run already
+//! drives BOTH of `merge_into_worktree`'s own hook-bypass sites - its pre-merge `commit_checkpoint`
+//! call AND its merge-conclusion `git commit --no-edit --no-verify` - for real, through the real
 //! hook, on every unit that test lands. Confirmed by reading `merge_into_worktree` directly:
 //! there is no conflict-only branch guarding the finalize commit.
 //!
 //! WHAT THAT LEAVES UNTESTED - THIS FILE'S OWN GAP. `Worktree::revert_on_base`
-//! (`src/worktree.rs:341`) is a separate, free-standing `pub fn`: it does NOT go through
-//! `commit`/`commit_checkpoint`/`commit_with` at all, so neither the implementer's own
+//! (`crates/rigger-worktree/src/worktree.rs`) is a separate, free-standing `pub fn`: it does NOT go
+//! through `commit`/`commit_checkpoint`/`commit_with` at all, so neither the implementer's own
 //! white-box `commit_checkpoint_commits_through_a_refusing_hook_while_commit_is_refused` test
 //! nor the sibling periphery file above exercises its `--no-verify` flag even indirectly - a
 //! future refactor could drop just this one inline flag and nothing anywhere would catch it.
 //! Nothing in the diff's own three `revert_on_base_*` white-box tests
-//! (`src/worktree.rs`'s `mod tests`, untouched by commit `7f65c40`) installs a hook either.
-//! This drives the conductor's REAL compensation path (spec 12, unit 4:
+//! (`crates/rigger-worktree/src/worktree.rs`'s `mod tests`, untouched by commit `7f65c40`) installs
+//! a hook either. This drives the conductor's REAL compensation path (spec 12, unit 4:
 //! `RunCtx::drain_compensations` -> `Worktree::revert_on_base`) end to end through a real,
 //! always-refusing `pre-commit` hook installed in the run's own repository - the seeded
-//! two-unit contradiction shape `src/conductor.rs`'s own
+//! two-unit contradiction shape `crates/rigger-conductor/src/conductor/tests.rs`'s own
 //! `a_contradiction_compensates_reverts_and_re_enters_the_integrated_unit` establishes (unit-b's
 //! adjudicator proves already-integrated unit-a wrong), reproduced here black-box because the
 //! SDET periphery layer never edits the implementer's own `mod tests`.

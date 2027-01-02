@@ -76,7 +76,9 @@ impl Lookup for TreeLookup {
         let prose_half = self
             .prose
             .lock()
-            .map_err(|_| "the prose index is poisoned by an earlier failed lookup".to_string())
+            .map_err(|_poisoned| {
+                "the prose index is poisoned by an earlier failed lookup".to_string()
+            })
             .and_then(|mut index| index.rank(&self.root, &terms, records));
         Ok(budget::reply(&terms, graph_half, text_half, prose_half))
     }

@@ -10,10 +10,10 @@
 //! Like the other projections it is a pure replay: [`project`] mirrors
 //! [`crate::ledger::project`], applies each event in order, and ignores unknown or
 //! malformed events so the same shared log can feed all three read-models. It
-//! single-sources the event-type *vocabulary* (it imports [`ledger::TYPE_*`] and
-//! [`contextgraph::TYPE_GATE_VERDICT`] rather than re-declaring them); the wire
+//! single-sources the event-type *vocabulary* (it imports the `TYPE_*` constants of [`crate::ledger`] and
+//! [`crate::contextgraph::TYPE_GATE_VERDICT`] rather than re-declaring them); the wire
 //! *payload* structs in those modules are private, so the few fields this fold
-//! needs are decoded locally with [`field_str`] / [`gate_verdict`].
+//! needs are decoded locally with [`field_str`] / [`GateVerdictView`].
 //!
 //! # Review approve/reject classification
 //!
@@ -106,7 +106,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, SystemTime};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contextgraph::query::referenced_id;
@@ -122,7 +122,7 @@ use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, latest_results_lenient, review_step_of, spawn_role, turn_of, unit_of,
+    attempt_of, latest_results_lenient, review_step_of, spawn_role, tokens_of, turn_of, unit_of,
     verdict_approves, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_ADJUDICATOR,
     TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
@@ -154,7 +154,7 @@ pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 /// UnitStarted and the green/verified/reviewed statuses - so every spawn's events name the
 /// model that was asked for, not only the request event. Stamped as metadata (never a new
 /// event type, per spec 05's Global constraints); folds and projections ignore it, exactly
-/// like [`contextgraph::META_ACTOR`].
+/// like [`contextgraph::META_ACTOR`](crate::contextgraph::META_ACTOR).
 pub const META_MODEL_ALIAS: &str = "model_alias";
 
 /// The metadata key carrying the RESOLVED model id a spawn's session started on (spec 05
@@ -170,7 +170,7 @@ pub const META_MODEL_RESOLVED: &str = "model_resolved";
 /// The metadata key carrying the WORKTREE HEAD sha the review tiers judged (spec 11,
 /// unit 1). Stamped on the review-boundary events - the `verified` status, the
 /// review-reject `UnitFailed`, and the `reviewed` status - mirroring the commit sha
-/// [`ledger::TYPE_UNIT_INTEGRATED`] already carries, so the metrics fold can tell a
+/// [`ledger::TYPE_UNIT_INTEGRATED`](crate::ledger::TYPE_UNIT_INTEGRATED) already carries, so the metrics fold can tell a
 /// genuine reject-then-approve-on-NEW-code from a flip-flop (two verdicts on the SAME
 /// sha = reviewer noise). Like [`META_MODEL_ALIAS`] it is audit metadata on events that
 /// already exist - no new event type (spec 11's Global constraints) - so folds and
@@ -178,7 +178,7 @@ pub const META_MODEL_RESOLVED: &str = "model_resolved";
 pub const META_WORKTREE_SHA: &str = "worktree_sha";
 
 /// The `UnitStatus.status` token a REVIEW-REJECTED speculation candidate carries (spec 13,
-/// unit 3). Like `STATUS_SPECULATION_CANCELLED` it is deliberately NOT a [`ledger::Status`]
+/// unit 3). Like `STATUS_SPECULATION_CANCELLED` it is deliberately NOT a [`ledger::Status`](crate::ledger::Status)
 /// variant, so the LEDGER fold leaves the shared unit's real status untouched - driven by the
 /// WINNER's lifecycle, or the group's escalation. A rejected candidate must never fold the
 /// unit out of `Fresh`, which would mis-route a resume of the still-racing group onto the
@@ -425,6 +425,19 @@ pub struct Metrics {
     /// Reported here as its own count, so neither a stalled spawn, a cross-run collision, nor a
     /// suspect zero-or-negative reading can masquerade as a real duration measurement.
     pub unpaired_spawns: u64,
+    /// What the spawns' results report of the tokens they spent.
+    pub tokens: RunTokens,
+}
+
+/// The token figures of the latest result of each spawn of each run (spec 324).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RunTokens {
+    /// The sum of the figures ([`tokens_of`]) those results give.
+    pub sum: u64,
+    /// How many of them give one.
+    pub reported: u64,
+    /// How many of them there are.
+    pub results: u64,
 }
 
 impl Metrics {
@@ -1174,8 +1187,13 @@ pub fn project(events: &[Event]) -> Metrics {
             }
         }
         for (id, e) in latest_results_lenient(events) {
-            let words = || SpawnResult::from_event(e).is_ok_and(|said| said.words().is_ok());
-            if turn_of(&id).is_some() && words() {
+            let said = SpawnResult::from_event(e).ok();
+            metrics.tokens.results += 1;
+            if let Some(figure) = said.as_ref().and_then(tokens_of) {
+                metrics.tokens.reported += 1;
+                metrics.tokens.sum = metrics.tokens.sum.saturating_add(figure);
+            }
+            if turn_of(&id).is_some() && said.is_some_and(|said| said.words().is_ok()) {
                 metrics.meetings.turns += 1;
             }
             spawn_result_at.insert((run.clone(), id), e.recorded_at);
@@ -1446,7 +1464,7 @@ pub struct CanaryMetrics {
     pub corpus_hash: String,
     /// Every review tier's ACTUALLY-resolved model id this run (`lens`, `adversary`,
     /// [`crate::spawn::ROLE_ADJUDICATOR`]), sourced from
-    /// [`crate::conductor::AgentResult::resolved_model`] - never a configured alias, never
+    /// [`crate::agent::AgentResult::resolved_model`] - never a configured alias, never
     /// fabricated. Seeded empty ("unmeasured") for every known tier so the header always
     /// names all three; a tier the header event did not report stays empty rather than
     /// omitted.
@@ -1705,6 +1723,7 @@ mod tests {
     use crate::test_support::at;
     use crate::test_support::ev;
     use crate::test_support::positioned;
+    use crate::test_support::reported_result;
     use crate::test_support::stamped;
 
     fn started(id: &str, agent: &str) -> Event {
@@ -2055,6 +2074,7 @@ mod tests {
             // fold is empty too - the new fields never disturb the existing ones.
             spawn_timing: BTreeMap::new(),
             unpaired_spawns: 0,
+            tokens: RunTokens::default(),
         };
 
         let m = project(&events);
@@ -2986,6 +3006,45 @@ mod tests {
         assert_eq!(m.unpaired_spawns, 0);
     }
 
+    /// A RUN'S TOKENS (spec 324): the latest result of each spawn of each run is counted once, the
+    /// figures summed, with how many results gave one and how many there are.
+    #[test]
+    fn a_runs_tokens_sum_the_latest_result_of_each_spawn() {
+        let silent = |id: &str| SpawnResult::ok(id, "done").to_event().unwrap();
+        let events = vec![
+            spawn_requested("a/implementer#0", 0),
+            reported_result("a/implementer#0", [1, 2, 3, 4]),
+            spawn_requested("b/implementer#0", 1),
+            reported_result("b/implementer#0", [100, 200, 300, 400]),
+            spawn_requested("c/implementer#0", 2),
+            silent("c/implementer#0"),
+            spawn_requested("d/implementer#0", 3),
+            spawn_requested("e/implementer#0", 4),
+            reported_result("e/implementer#0", [5000, 0, 0, 0]),
+            reported_result("e/implementer#0", [10, 20, 30, 40]),
+        ];
+        let of_one_run = RunTokens {
+            sum: 1110,
+            reported: 3,
+            results: 4,
+        };
+        assert_eq!(project(&events).tokens, of_one_run);
+
+        let two_runs: Vec<Event> = (events.iter().map(|e| of("run-a", "/work/a", e.clone())))
+            .chain([of(
+                "run-b",
+                "/work/b",
+                reported_result("a/implementer#0", [1, 0, 0, 0]),
+            )])
+            .collect();
+        let of_both = RunTokens {
+            sum: 1111,
+            reported: 4,
+            results: 5,
+        };
+        assert_eq!(project(&two_runs).tokens, of_both);
+    }
+
     /// `event` as `run` of the clone at `clone` appended it.
     fn of(run: &str, clone: &str, event: Event) -> Event {
         stamped(event, [run, clone, "host", "engine"])
@@ -3796,7 +3855,7 @@ mod tests {
             TYPE_UNIT_STATUS,
             &format!(
                 r#"{{"id":"{id}","status":"canary","defect_class":"{class}","planted":{planted},"expected_reject":{expected_reject},"expected_tier":"","caught_by":[{caught}],"verdict_approved":{},"verdict_correct":{verdict_correct},"stable":{stable}}}"#,
-                // `verdict_correct = approved != expected_reject` (src/canary.rs) inverted:
+                // `verdict_correct = approved != expected_reject` (`canary_store`) inverted:
                 // `approved = verdict_correct != expected_reject`. NOT simply
                 // `!expected_reject` - that would silently claim every "wrong verdict" case
                 // approved, which is only true when expected_reject was true (a missed

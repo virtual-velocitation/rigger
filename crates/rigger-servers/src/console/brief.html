@@ -106,7 +106,7 @@ view("brief", function (page) {
 
   // A RUN'S BRIEF (spec 323): of the open run, under what it is headed by, and with none open of the
   // clone's current one, above the two lists, where the page says why there is none. Any record of the
-  // run can change it. `briefed` is the answer drawn, null while none stands.
+  // run can change it, and any launch of the current one's agents. `briefed` is the answer drawn, null while none stands.
   var runBrief = document.getElementById("runBrief");
   var briefed = null;
   function clearBrief() {
@@ -401,9 +401,8 @@ view("brief", function (page) {
   }
 
   // What stands of the archive beside something read of the open run, of which `answer` says the
-  // archive's state and whether it is its clone's latest run, whose records are all in the log.
+  // archive's state as far as it may hold more of that run.
   function openArchiveText(answer) {
-    if (answer.latest) return "";
     return archiveText(answer.archive, "checks, holds and plans", "this shows what the log holds.");
   }
 
@@ -514,8 +513,9 @@ view("brief", function (page) {
   }
 
   // Each block of a run's brief in order, one with nothing to show left out. Where the archive may hold
-  // more of the run, no place of a piece, no count and no length of time is told. What came of the run
-  // is told all the same, since no archive takes the records that say it.
+  // more of the run, no place of a piece, no count of agents asked for or of pieces landed and no length
+  // of time is told. What came of the run, and the tokens its agents spent, are told all the same, since
+  // no archive takes the records that say them.
   function drawBrief(answer) {
     var lacks = openArchiveText(answer);
     var release = releaseLines();
@@ -582,6 +582,7 @@ view("brief", function (page) {
         ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
       );
     }
+    figures.push(page.tokensSaid(answer.tokens, "tokens"));
     if (!mayLack && answer.tally) {
       var tally = answer.tally;
       figures.push(["landed", [page.fact(tally.landed), " of ", page.fact(tally.planned), " pieces landed"]]);
@@ -701,12 +702,16 @@ view("brief", function (page) {
   // A landed piece in one line: what its account says it changed, else what was asked of it, and, where
   // its account says so, that something was not done. The words of that stand whole in its account below.
   function landedLine(landed) {
+    // The line goes on after the sentence, so its full stop is left out.
+    function open(sentence) {
+      return said(sentence.replace(/\.$/, ""));
+    }
     return lineOf(
       "li",
       landed.asked ? "landed-asked" : "landed",
       [page.fact(landed.unit)].concat(
-        landed.account ? [" - ", said(landed.account)] : [],
-        landed.asked ? [" - asked: ", said(landed.asked)] : [],
+        landed.account ? [" - ", open(landed.account)] : [],
+        landed.asked ? [" - asked: ", open(landed.asked)] : [],
         ", landed at ",
         said(whenText(landed.at)),
         landed.commit ? [", commit ", page.fact(landed.commit)] : ", with no commit on record",
@@ -848,7 +853,7 @@ view("brief", function (page) {
   // not said to be missing where an archive that could not be read may hold it.
   function drawStory(answer) {
     var beside = [openArchiveText(answer)];
-    if (!answer.plan_recorded && (answer.latest || answer.archive.state !== "unreadable")) {
+    if (!answer.plan_recorded && answer.archive.state !== "unreadable") {
       beside.push("The run's plan is not recorded.");
     }
     if (answer.unread) {
@@ -1068,6 +1073,10 @@ view("brief", function (page) {
     page.onSelected(act);
   });
   page.onRecorded(null, askBrief);
+  // The brief of no other run is given a launch.
+  page.onLaunched(function () {
+    if (isCurrentRun()) askBriefOf();
+  });
   // A matter that goes, as once the work is merged, leaves the state's lines to be read again.
   page.onMatters(function () {
     askHandOver();

@@ -5,9 +5,9 @@
 //! - If the log already holds the RESULT for this spawn's deterministic id, return it
 //!   immediately (replay) - so a pass re-running the conductor over recorded history
 //!   reconstructs the same state without re-running the agent.
-//! - If not, PARK the call: persist the spawn request as a [`TYPE_SPAWN_REQUESTED`]
+//! - If not, PARK the call: persist the spawn request as a [`TYPE_SPAWN_REQUESTED`](rigger_domain::spawn::TYPE_SPAWN_REQUESTED)
 //!   event and signal the parked frontier. The conductor unwinds the unit CLEANLY (no
-//!   `UnitFailed`, no remediation - see [`parked_spawn`]/[`is_parked`]), so when every
+//!   `UnitFailed`, no remediation - see [`parked_spawn`]/[`is_parked`](rigger_domain::agent::is_parked)), so when every
 //!   in-flight spawn in the wave is parked the run loop finds no newly-ready unit and
 //!   returns: the pass's state is entirely in the log, so the process simply ends.
 //!
@@ -542,12 +542,12 @@ mod tests {
         let id = "plan-critique/adjudicator#1";
 
         // Run 1 recorded a REJECT for the spec-independent adjudicator id.
-        crate::run_store::ensure_started(&store, &["spec-10-crit".into()]).unwrap();
+        rigger_persistence::run_store::ensure_started(&store, &["spec-10-crit".into()]).unwrap();
         spawn_store::record_result(&store, &spawn::SpawnResult::ok(id, "reject")).unwrap();
 
         // A FRESH run begins over the SAME store (distinct criteria => a new RunStarted
         // boundary, so the prior REJECT falls before the current run's slice).
-        crate::run_store::ensure_started(&store, &["spec-12-crit".into()]).unwrap();
+        rigger_persistence::run_store::ensure_started(&store, &["spec-12-crit".into()]).unwrap();
 
         // The same-id adjudicator spawn in the new run PARKS (runs its new reviewer), it
         // does NOT replay run 1's stale "reject".

@@ -21,10 +21,12 @@
 //!     edge. If that attribution ever creeps back, the whole-run and the focused test both redden.
 
 use crate::common::fixtures::RecordsRead;
+use crate::common::fixtures::{
+    KIND_UNIT, REL_ASSIGNED_TO, REL_BLOCKS, REL_DECIDED, REL_GATED_BY, REL_TOUCHES,
+};
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{
-    KIND_AGENT, KIND_DECISION, KIND_FINDING, KIND_GATE, KIND_UNIT, REL_ABOUT, REL_ASSIGNED_TO,
-    REL_BLOCKS, REL_DECIDED, REL_GATED_BY, REL_GOVERNS, REL_RAISED, REL_TOUCHES,
+    KIND_AGENT, KIND_DECISION, KIND_FINDING, KIND_GATE, REL_ABOUT, REL_GOVERNS, REL_RAISED,
     TYPE_DECISION_MADE, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING,
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };

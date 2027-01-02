@@ -57,7 +57,7 @@ impl VerdictKey {
     pub fn generate() -> Result<VerdictKey, Error> {
         let mut bytes = [0u8; 32];
         rand::SecureRandom::fill(&rand::SystemRandom::new(), &mut bytes)
-            .map_err(|_| Error("verdict key: the OS random source failed".into()))?;
+            .map_err(|_unspecified| Error("verdict key: the OS random source failed".into()))?;
         let key = VerdictKey(hmac::Key::new(hmac::HMAC_SHA256, &bytes));
         bytes.fill(0);
         Ok(key)

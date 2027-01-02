@@ -103,7 +103,7 @@ impl<'a> Cursor<'a> {
 /// `n` as the fixed-width field type `T` that stores it, or an error naming `what` when it does
 /// not fit: a writer never wraps a count, length or offset into a smaller one.
 pub fn narrow<T: TryFrom<usize>>(n: usize, what: &str) -> Result<T, String> {
-    T::try_from(n).map_err(|_| {
+    T::try_from(n).map_err(|_too_large| {
         format!(
             "{what} {n} does not fit its {}-byte field",
             std::mem::size_of::<T>()
@@ -362,15 +362,6 @@ impl WriteLock {
     }
 }
 
-/// Runs `write` holding the exclusive lock at `lock_path`, waiting for it if it is held.
-pub fn with_write_lock<T, F>(lock_path: &Path, write: F) -> Result<T, String>
-where
-    F: FnOnce() -> Result<T, String>,
-{
-    let _lock = WriteLock::acquire(lock_path)?;
-    write()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,7 +501,6 @@ mod tests {
         assert!(WriteLock::try_acquire(&path).expect("open").is_none());
         drop(held);
         assert!(WriteLock::try_acquire(&path).expect("open").is_some());
-        assert_eq!(with_write_lock(&path, || Ok::<_, String>(5)), Ok(5));
     }
 
     /// A child process forked while the lock is held keeps a duplicate of its descriptor until it

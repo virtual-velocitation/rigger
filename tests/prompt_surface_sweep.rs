@@ -4,7 +4,7 @@
 //! The sweep reads every `.rs` file under `crates/` and `src/` the shared production-boundary
 //! reader keeps, each through its cut, and sweeps the files named `prompt_surface.rs`. A literal
 //! (escaped, raw or byte, line continuations joined) qualifies by shape alone, and it is
-//! registered when the text of a group `rigger::prompt_surface::all_groups()` returns contains
+//! registered when the text of a group [`all_groups`] returns contains
 //! it. A literal outside a `prompt_surface` module is not checked.
 //!
 //! The suite also holds THE CHECK OF THE COMMITTED DOCUMENTS (spec 233): each document `rigger
@@ -13,16 +13,13 @@
 //! a document.
 
 use crate::common::cli::{rendered_outputs, run_rigger_ok, temp_project};
-use crate::common::fixtures::{production_files, read_text};
+use crate::common::fixtures::{all_groups, production_files, read_text};
 use crate::common::repo::{repo_root, rs_files_under};
 use crate::source_audit::{is_comment_line, tokenize, RawKind};
 
 /// The texts of the groups the registry holds.
 fn group_texts() -> Vec<&'static str> {
-    rigger::prompt_surface::all_groups()
-        .iter()
-        .map(|group| group.text)
-        .collect()
+    all_groups().iter().map(|group| group.text).collect()
 }
 
 /// The production text of every `.rs` file under the repository's `crates/` and `src/`.
@@ -195,7 +192,7 @@ fn a_file_is_prompt_bearing_by_a_token_on_a_code_line() {
     let rows: &[(&str, bool)] = &[
         ("use crate::spawn::SpawnOpts;", true),
         ("fn host(h: &dyn SpawnHost) {}", true),
-        ("use rigger::prompt_surface::all_groups;", true),
+        ("use rigger::prompt_surface::prompt_groups;", true),
         ("let x = 1; // SpawnOpts", true),
         ("// SpawnOpts", false),
         ("    // SpawnHost", false),

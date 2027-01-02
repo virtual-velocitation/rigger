@@ -4,7 +4,7 @@
 //! page answers of the same log by the records that dash sends and the core it serves, and the brief of
 //! that run. And what the console's rail draws of that answer: the served page's own script is run under
 //! node, over the stand-in browser of `console_page`, for a run the built dash sends, folded by the core
-//! it serves, and for each form of the answer.
+//! it serves, as an agent of it is launched again, and for each form of the answer.
 //!
 //! NOT OWNED HERE: the table of every place a unit can stand, over records made by hand
 //! (`rigger-console`'s `next.rs` tests), and when the page asks for the workflow
@@ -15,15 +15,15 @@ use crate::console_brief_periphery::verdict;
 use crate::console_page::{drive_page, drive_this_page, over_the_served_core, with_a_script_in};
 
 use common::cli::{
-    dash_over, emit_unit_proposed, handed_over, json_at, read_run_events, rigger_file,
-    run_on_arms_beside, run_rigger_ok, seed_on_the_run, start_run, temp_store_project,
-    write_spec_project, ISOLATED_WORKER,
+    backdate_store_file_by, dash_over, emit_unit_proposed, handed_over, json_at, read_run_events,
+    record_launch, rigger_file, run_on_arms_beside, run_rigger_ok, seed_on_the_run, start_run,
+    temp_store_project, write_spec_project, ISOLATED_WORKER,
 };
 use common::fixtures::{
     closing_account, commit_definitions, ended_unmerged, ev_value, of_unit, requested_spawn,
-    temp_git_project_with_commit, unit_status, SAME_AS_BEFORE,
+    stopped_for_silence, temp_git_project_with_commit, unit_status, SAME_AS_BEFORE,
 };
-use common::served::served_console_body;
+use common::served::{next_frame, open_stream_with_progress_since, served_console_body};
 use rigger::console::next::{next, Entry, Next, State, Tally};
 use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
@@ -33,6 +33,7 @@ use rigger::ledger::{
     short_run_id, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_FAILED,
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
 };
+use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
 use rigger::run::{RunReleased, RunStarted};
@@ -280,13 +281,13 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let events = read_run_events(root);
     // What is next as the rail is told it, which the run's brief is held to.
     let answered = |read: &[Event]| {
-        let next = json!(next(read, 3, declared.clone()).expect("the log folds"));
+        let next = json!(next(read, &[], 3, declared.clone()).expect("the log folds"));
         let run = OpenedRun {
             events: read.to_vec(),
             archive: Archive::Read,
             latest: true,
         };
-        let brief = json!(BriefView::of(&run, 3).expect("the run folds"));
+        let brief = json!(BriefView::of(&run, &[], 3).expect("the run folds"));
         let entries = next["entries"].as_array().unwrap().iter();
         let busy =
             entries.filter(|entry| entry["kind"] == "at-work" || entry["kind"] == "judge-rules");
@@ -342,7 +343,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     closing["summary"] = json!(SAME_AS_BEFORE);
     let brief = json!({
         "latest": true,
-        "archive": {"state": "absent"},
+        "archive": {"state": "read"},
         "plan": "recorded",
         "no_clones_current": false,
         "run": short_run_id(&id),
@@ -352,6 +353,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         // The plan, its re-plan and the critique's two rulings; a builder and a judge for each of the
         // three attempts at a piece; and the closing stage's builder.
         "spawns": 4 + 3 * 2 + 1,
+        // Every one ended, no session's result naming a token count, which the host writes as zeros.
+        "tokens": {"sum": 0, "reported": 4 + 3 * 2 + 1, "results": 4 + 3 * 2 + 1},
         "tally": {"landed": 2, "planned": 2},
         "workflow_recorded": true,
         "planning": [],
@@ -559,6 +562,196 @@ fn the_rail_lists_what_is_next_at_the_moment_the_slider_shows() {
         over_the_served_core(state.path(), &drive)
     );
     drive_page("", "UTC", true, &drive, "the rail lists what is next");
+}
+
+/// AN AGENT LAUNCHED AGAIN IS ON THE RAIL WHILE THAT LAUNCH IS OPEN (spec 324): given a run held, its agent
+/// stopped for silence, and released, and the console open on it, WHEN a later driver launches that agent
+/// again, which writes no record of the run, THEN the launch the built dash streams puts the agent among
+/// what is next, and the one that closes it takes it out, each asking the brief of the clone's current run
+/// again, once however often it is sent, and that of no other run, and moving the slider nowhere; the
+/// newest record stepped to holds the agent as the live page does, the fault stepped back to holds nobody,
+/// and a page opened while the agent works holds the same at each. A record that comes while the newest is
+/// stepped to makes that one an earlier moment, and the rail says at once who was at work by then. Once records of the run came while it
+/// worked and after, the earlier of them stepped back to holds the agent, though its launch has closed. An
+/// open launch of the run before, of an agent of the same id, puts nobody there. Nothing the page was sent
+/// names the folder the agent was launched in or the project's.
+#[test]
+fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
+    let agent = "u-a/implementer#0";
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+    start_run(root, "r0", "");
+    start_run(root, "r1", "specs/x.md");
+    let plan = json!({
+        "units": ["plan", "plan-critique", "u-a", "checkin"],
+        "planning": ["plan", "plan-critique"],
+    });
+    let silent = stopped_for_silence(agent).into_iter();
+    for event in [
+        ev_value(TYPE_DAG_RECORDED, plan),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan"),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan-critique"),
+        of_unit(TYPE_UNIT_STARTED, "u-a"),
+    ]
+    .into_iter()
+    .chain(silent.map(|(_, event)| event))
+    {
+        seed_on_the_run(root, event);
+    }
+    let folder = "/home/mia/work/tree";
+    let opens = |launch| SpawnLaunched {
+        spawn: agent.to_string(),
+        launch,
+        dir: folder.to_string(),
+        ..Default::default()
+    };
+    let closes = |launch, ended| SpawnLaunched::closed(agent, launch, "", ended, "");
+    record_launch(root, "r1", &opens(0));
+    record_launch(root, "r1", &closes(0, ENDED_STOPPED));
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(7200));
+    }
+    record_launch(root, "r0", &opens(0));
+
+    let state = tempfile::tempdir().unwrap();
+    let (dash, served) = dash_over(root, state.path());
+    let snapshot = || json_at(&served, "/api/console/snapshot");
+    let workflow = json_at(&served, "/api/console/workflow");
+    let before = snapshot();
+    let [head, progress_head] = ["head", "progress_head"].map(|key| before[key].as_u64().unwrap());
+    let mut stream = open_stream_with_progress_since(served.parse().unwrap(), head, progress_head);
+    let mut streamed = |launch: &SpawnLaunched| {
+        record_launch(root, "r1", launch);
+        next_frame(&mut stream, "launch").data
+    };
+    let opening = streamed(&opens(1));
+    let at_work = snapshot();
+    let closing = streamed(&closes(1, ENDED_COMPLETED));
+    for sent in [
+        &before.to_string(),
+        &opening,
+        &at_work.to_string(),
+        &closing,
+    ] {
+        for named in [folder, root.to_str().unwrap()] {
+            assert!(!sent.contains(named), "{named}: {sent}");
+        }
+    }
+
+    let close: (&str, &[&str]) = ("once-every-piece-lands", &["checkin", "0", "1"]);
+    let works: (&str, &[&str]) = ("at-work", &["implementer", "u-a", "1"]);
+    let over_a_run = |snapshot: &Value, drive: &str| {
+        let drive = format!(
+            r#"{RAIL}
+            await answerWorkflow({workflow});
+            const NOBODY = {nobody}, WORKS = {at_work}, AT_THE_FAULT = {at_the_fault};
+            const HEAD = {head}, FAULT = SNAPSHOT.events.find(function(e){{ return e.type === "SpawnResult"; }}).position;
+            {drive}"#,
+            nobody = rail(json!([]), &[close], None),
+            at_work = rail(json!([]), &[works, close], Some(0)),
+            at_the_fault = rail(json!([["held", ""]]), &[close], None),
+        );
+        let drive = over_the_served_core(state.path(), &drive);
+        format!("Object.assign(SNAPSHOT, {snapshot});\n{drive}")
+    };
+    let as_it_comes = over_a_run(
+        &before,
+        &format!(
+            r##"
+            const OPENING = {opening}, CLOSING = {closing};
+            const LIVE = "LIVE . event " + HEAD + "/" + HEAD;
+            const launched = function(launch){{ source.on.launch({{ data: JSON.stringify(launch) }}); }};
+            const briefs = function(run){{ return fetched.filter(function(url){{ return url === "/api/console/run/brief?id=" + run; }}).length; }};
+            const answerBriefs = async function(){{ askedRun.splice(0).forEach(function(ask){{ ask(false, "down"); }}); await settle(); }};
+            same(drawn(), NOBODY, "released, and not launched again");
+            slide(FAULT); same(drawn(), AT_THE_FAULT, "at the fault");
+            key("End"); tab("brief"); await settle(); await answerBriefs();
+            let asked = briefs("r1");
+
+            launched(OPENING); same(drawn(), WORKS, "the launch arrives alone");
+            cursor(LIVE, "the slider stays");
+            same(briefs("r1"), ++asked, "the brief is asked again"); await answerBriefs();
+            launched(OPENING); same([drawn(), briefs("r1")], [WORKS, asked], "the launch sent again");
+            slide(FAULT); same(drawn(), AT_THE_FAULT, "stepped back to the fault");
+            location.hash = "#/brief?at=" + HEAD; await settle(); cursor("event " + HEAD + "/" + HEAD + " . replay", "stepped to the newest");
+            same(drawn(), WORKS, "at the newest record, stepped to"); await answerBriefs(); asked = briefs("r1");
+
+            launched(CLOSING); same(drawn(), NOBODY, "the launch closes");
+            same(briefs("r1"), ++asked, "and the brief is asked again"); await answerBriefs();
+
+            location.hash = "#/brief/r0"; await settle(); await answerBriefs();
+            asked = [briefs("r0"), briefs("r1")];
+            launched(Object.assign({{}}, OPENING, {{ launch: 2, position: CLOSING.position + 1 }}));
+            same([drawn(), briefs("r0"), briefs("r1")], [WORKS].concat(asked), "another run's brief is open");
+
+            const recorded = function(position, later){{ source.on.event({{ data: JSON.stringify({{ type: "DecisionMade", run: "r1",
+              position: position, recorded_at: OPENING.recorded_at + later, data: {{ id: "d-" + position, summary: "said" }} }}) }}); }};
+            const stepTo = async function(position){{ location.hash = "#/brief?at=" + position; await settle(); }};
+            await stepTo(HEAD); same(drawn(), WORKS, "stepped to the newest again");
+            recorded(HEAD + 1, 0); same(drawn(), NOBODY, "a record comes, and the one shown was made before the launch");
+            await stepTo(HEAD + 1); same(drawn(), WORKS, "stepped to that record");
+            launched(Object.assign({{}}, CLOSING, {{ launch: 2, position: CLOSING.position + 2, recorded_at: OPENING.recorded_at + 60 }}));
+            same(drawn(), NOBODY, "the launch closes while it is the newest");
+            recorded(HEAD + 2, 120); same(drawn(), WORKS, "a record comes, and the one shown was made while the agent worked");
+            same(document.getElementById("range").value, String(HEAD + 1), "the slider stays there");
+            "##
+        ),
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &as_it_comes,
+        "the rail follows the launches as they come",
+    );
+    let opened_since = over_a_run(
+        &at_work,
+        r#"
+        same(drawn(), WORKS, "live");
+        slide(FAULT); same(drawn(), AT_THE_FAULT, "stepped back to the fault");
+        "#,
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &opened_since,
+        "the rail holds an agent at work as the page opens",
+    );
+
+    let decided = |id: &str| {
+        let decision = json!({"id": id, "summary": "said"});
+        seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, decision));
+    };
+    // A dash keeps each record as it first read it, so none is up while the stores are aged.
+    drop(dash);
+    record_launch(root, "r1", &opens(2));
+    decided("while-it-works");
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(3600));
+    }
+    record_launch(root, "r1", &closes(2, ENDED_COMPLETED));
+    decided("once-it-ended");
+    let (_dash, served) = dash_over(root, state.path());
+    let stepped_back = over_a_run(
+        &json_at(&served, "/api/console/snapshot"),
+        r#"
+        const at = function(type){ return SNAPSHOT.events.filter(function(e){ return e.type === type; }).map(function(e){ return e.position; }); };
+        const [WHILE, SINCE] = at("DecisionMade"), [RELEASED] = at("RunReleased");
+        same(drawn(), NOBODY, "live, its launch closed");
+        slide(WHILE); same(drawn(), WORKS, "at a record made while it worked");
+        slide(RELEASED); same(drawn(), NOBODY, "at the release, before it was launched again");
+        slide(SINCE); same(drawn(), NOBODY, "at the newest record");
+        "#,
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &stepped_back,
+        "an earlier moment holds who was at work by then",
+    );
 }
 
 /// EACH FORM OF THE ANSWER reads as itself on the rail: a state of the run with no line, two states at

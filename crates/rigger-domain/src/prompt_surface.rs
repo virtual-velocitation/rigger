@@ -4,7 +4,7 @@
 //! agent). A renderer formats from those consts, through [`fill`] wherever a const carries a
 //! `{slot}`, so no prompt literal stays in a renderer. Each crate lists its texts as [`Group`]s
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
-//! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
+//! surface's groups concatenate to its render; the tests collect every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the

@@ -22,7 +22,6 @@ rigger-domain = { path = "../rigger-domain", default-features = false }
 # The process-spawn interface, the reaper every removal goes through, the cache home and a spawn's
 # file names (a same-ring edge).
 rigger-os = { path = "../rigger-os", default-features = false }
-thiserror = "2"
 # The private copy of a worktree's index the git tree source reads, in the OS temp directory.
 tempfile = "3"
 

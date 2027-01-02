@@ -3,15 +3,15 @@
 //! with the run branch merged INTO its worktree instead of being reset off it, and a conflict
 //! confined to a registered `regenerate:` path resolves itself with no spawn.
 //!
-//! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here). `src/worktree.rs`'s
-//! own `mod tests` proves `Worktree::integrate`'s merge-direction flip directly:
-//! `conflicting_paths`/`merge_in_progress` read real worktree state, a conflict leaves markers
-//! in place with the unit branch untouched, and a crash-resumed re-entry is idempotent.
-//! `src/conductor.rs`'s own `mod tests` drives `run()` end to end with a fake `AgentDriver`
-//! for three shapes: a plain re-park that resolves and both units land with no attempt
-//! charged, a conflict CONFINED ENTIRELY to a registered regenerable path resolving with no
-//! spawn at all, and the `CONFLICT_RESOLVE_BOUND`-exhausted fallback charging a real attempt
-//! with cause `"integrate-conflict"`. None of that is re-derived here.
+//! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here).
+//! `crates/rigger-worktree/src/worktree.rs`'s own `mod tests` proves `Worktree::integrate`'s
+//! merge-direction flip directly: `conflicting_paths`/`merge_in_progress` read real worktree state,
+//! a conflict leaves markers in place with the unit branch untouched, and a crash-resumed re-entry
+//! is idempotent. `crates/rigger-conductor/src/conductor/tests.rs`'s own `mod tests` drives `run()`
+//! end to end with a fake `AgentDriver` for three shapes: a plain re-park that resolves and both
+//! units land with no attempt charged, a conflict CONFINED ENTIRELY to a registered regenerable
+//! path resolving with no spawn at all, and the `CONFLICT_RESOLVE_BOUND`-exhausted fallback
+//! charging a real attempt with cause `"integrate-conflict"`. None of that is re-derived here.
 //!
 //! WHAT THIS FILE OWNS - four gaps those inside-out layers are structurally blind to, found
 //! by re-reading the diff against `git merge-base HEAD rigger-run` rather than by inspection
@@ -110,7 +110,7 @@
 //! (e) (`d-u88c1r2-worktree-merge-result-checked`, sdet-u88c1-worktree-merge-result-discarded)
 //! makes `Worktree::integrate` surface a genuine `Err` for a non-content merge failure (a stray
 //! untracked file `git merge --no-commit --no-ff` refuses to clobber) instead of silently
-//! falling through - but its own proof (`src/worktree.rs`'s
+//! falling through - but its own proof (`crates/rigger-worktree/src/worktree.rs`'s
 //! `integrate_reports_a_non_content_merge_failure_instead_of_silently_landing_a_stale_branch`)
 //! calls `Worktree::integrate` directly, never through the conductor. `integrate_and_emit`
 //! (conductor.rs:7740) reads that `Err` through a bare `?` - a cross-module seam (Worktree ->
@@ -149,10 +149,10 @@
 //! integrate door (`ResumePhase::Reviewed`) without ever re-spawning the implementer.
 //!
 //! GAP 9 (round 4, `op-u88c1-round-4-definition-of-done`): the record -> mutate -> record TABLE
-//! `src/conductor.rs::integrate_and_emit`'s own module doc now ships (four rows: conflict
-//! detection, placeholder staging, regeneration, landing) needs a fixture at EVERY one of its
-//! eight adjacent-pair boundaries (before-record|mutation, mutation|after-record, for each of
-//! the four rows), each resuming to the same final log and run branch. Two of the eight are
+//! `crates/rigger-conductor/src/conductor.rs::integrate_and_emit`'s own module doc now ships (four
+//! rows: conflict detection, placeholder staging, regeneration, landing) needs a fixture at EVERY
+//! one of its eight adjacent-pair boundaries (before-record|mutation, mutation|after-record, for
+//! each of the four rows), each resuming to the same final log and run branch. Two of the eight are
 //! already this file's own GAP 6 (row 3's before-record|mutation boundary, mixed episode) and
 //! GAP 8 (row 2's before-record|mutation boundary) - not re-driven here. The remaining six:
 //!
@@ -248,28 +248,29 @@
 //!
 //! GAP 11 (spec 92, checkin-stage re-enumeration over the full spec diff, base 8548817):
 //! `Worktree::land` changed its return type from `Result<(), Error>` to
-//! `Result<LandOutcome, Error>` (`Landed` / `TipMoved`), and `src/conductor.rs` gained a whole
-//! new retry loop around it - `STATUS_INTEGRATE_TIP_MOVED` ("integrate-tip-moved"), a durable
-//! row per retried pass, and a bounded `TIP_MOVED_PASS_BOUND` - so a run branch that moves out
-//! from under a unit BETWEEN its worktree merge and its land call (the doc comment names "an
-//! operator commit, a sibling's landing") is recorded and retried instead of hard-failing the
-//! whole integration, the exact failure mode a 2026-09-15 incident this same spec fixed named
-//! directly in `land`'s own doc comment. `src/worktree.rs`'s own test module proves `land`
-//! itself detects a moved tip (a same-file, same-process branch move via `run_git`, white-box);
-//! it never drives the CONDUCTOR'S retry loop this fix actually added, and nothing anywhere
-//! else does either - zero hits for `TIP_MOVED_PASS_BOUND`, `STATUS_INTEGRATE_TIP_MOVED`, or
-//! `integrate-tip-moved` outside their own declarations. This drives it for real: an
-//! `EventStore` decorator commits an unrelated file directly onto the repo's checkout - the
-//! SAME directory `Worktree::land`'s `git merge --ff-only` runs against - at the exact seam
-//! between the merge and the land (the durable landing-intent record `record_landing_intent`
-//! writes right before `Worktree::land` runs), so the very first landing pass hits a REAL
-//! `--ff-only` refusal, never a simulated one. Proves: the retried pass is durably recorded
-//! (`integrate-tip-moved`), the run still reaches `Integrated` with no attempt charged, BOTH
-//! the unit's own work and the out-of-band mover's content land on the run branch (the
-//! documented recovery folds the mover in, never discards it), and the repo ends up clean -
-//! `land`'s own "the repo is untouched" half of its contract, checked at the whole-run level.
-//! `a_landing_after_a_hold_took_one_back_has_the_whole_bound_of_passes`: that bound counts one
-//! landing's passes, never those of a landing a hold on its merge's gates took back.
+//! `Result<LandOutcome, Error>` (`Landed` / `TipMoved`), and
+//! `crates/rigger-conductor/src/conductor.rs` gained a whole new retry loop around it -
+//! `STATUS_INTEGRATE_TIP_MOVED` ("integrate-tip-moved"), a durable row per retried pass, and a
+//! bounded `TIP_MOVED_PASS_BOUND` - so a run branch that moves out from under a unit BETWEEN its
+//! worktree merge and its land call (the doc comment names "an operator commit, a sibling's
+//! landing") is recorded and retried instead of hard-failing the whole integration, the exact
+//! failure mode a 2026-09-15 incident this same spec fixed named directly in `land`'s own doc
+//! comment. `crates/rigger-worktree/src/worktree.rs`'s own test module proves `land` itself detects
+//! a moved tip (a same-file, same-process branch move via `run_git`, white-box); it never drives
+//! the CONDUCTOR'S retry loop this fix actually added, and nothing anywhere else does either - zero
+//! hits for `TIP_MOVED_PASS_BOUND`, `STATUS_INTEGRATE_TIP_MOVED`, or `integrate-tip-moved` outside
+//! their own declarations. This drives it for real: an `EventStore` decorator commits an unrelated
+//! file directly onto the repo's checkout - the SAME directory `Worktree::land`'s `git merge
+//! --ff-only` runs against - at the exact seam between the merge and the land (the durable
+//! landing-intent record `record_landing_intent` writes right before `Worktree::land` runs), so the
+//! very first landing pass hits a REAL `--ff-only` refusal, never a simulated one. Proves: the
+//! retried pass is durably recorded (`integrate-tip-moved`), the run still reaches `Integrated`
+//! with no attempt charged, BOTH the unit's own work and the out-of-band mover's content land on
+//! the run branch (the documented recovery folds the mover in, never discards it), and the repo
+//! ends up clean - `land`'s own "the repo is untouched" half of its contract, checked at the
+//! whole-run level. `a_landing_after_a_hold_took_one_back_has_the_whole_bound_of_passes`: that
+//! bound counts one landing's passes, never those of a landing a hold on its merge's gates took
+//! back.
 //!
 //! GAP 12, `unit_integrated_records_the_landed_sha_on_every_merge_loop_path`. A mixed conflict
 //! whose resolver commits the regenerated artifact itself leaves the conductor's owed
@@ -1857,13 +1858,13 @@ fn a_non_content_merge_failure_surfaces_as_a_run_error_leaving_branches_intact()
 // ============================================================================================
 
 /// A single unit whose `implementer#` (non-retry) spawn fakes "a sibling already landed" by
-/// mutating the BARE repo directly - the same technique `src/conductor.rs`'s own round-3 unit
-/// test uses - then leaves its OWN worktree with a genuine, PERMANENT modify/delete conflict on
-/// the regenerable path (`theirs` deletes it, `ours` modifies it) so `Worktree::accept_incoming`
-/// can never succeed. Idempotent by construction: the run-branch mutation only fires once (it
-/// checks the file is still there first), so if this driver were ever invoked a second time -
-/// which a correct resume must NOT do, see `PanicOnAnyImplementerSpawnDriver` below - it would
-/// still not corrupt the fixture.
+/// mutating the BARE repo directly - the same technique
+/// `crates/rigger-conductor/src/conductor/tests.rs`'s own round-3 unit test uses - then leaves its
+/// OWN worktree with a genuine, PERMANENT modify/delete conflict on the regenerable path (`theirs`
+/// deletes it, `ours` modifies it) so `Worktree::accept_incoming` can never succeed. Idempotent by
+/// construction: the run-branch mutation only fires once (it checks the file is still there first),
+/// so if this driver were ever invoked a second time - which a correct resume must NOT do, see
+/// `PanicOnAnyImplementerSpawnDriver` below - it would still not corrupt the fixture.
 struct PermanentModifyDeleteConflictDriver {
     repo: String,
 }
@@ -3173,9 +3174,10 @@ fn a_crash_right_after_landing_succeeds_with_owed_regeneration_completes_row_3_o
 }
 
 // ============================================================================================
-// GAP 11 (spec 92, `src/worktree.rs`'s `LandOutcome`/`Worktree::land` + `src/conductor.rs`'s
-// new `STATUS_INTEGRATE_TIP_MOVED`/`TIP_MOVED_PASS_BOUND` retry loop). See the file header for
-// the full boundary-to-fixture mapping.
+// GAP 11 (spec 92, `crates/rigger-worktree/src/worktree.rs`'s `LandOutcome`/`Worktree::land` +
+// `crates/rigger-conductor/src/conductor.rs`'s new
+// `STATUS_INTEGRATE_TIP_MOVED`/`TIP_MOVED_PASS_BOUND` retry loop). See the file header for the full
+// boundary-to-fixture mapping.
 // ============================================================================================
 
 /// An `EventStore` decorator: forwards every call to `inner` unchanged except `append`, which -

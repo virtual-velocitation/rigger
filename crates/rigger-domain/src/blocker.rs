@@ -4,7 +4,7 @@
 //! `ps` and journals.
 //!
 //! This is the SINGLE authority both operator surfaces render: `rigger status`
-//! (`cmd_status` in the binary) and the dashboard ([`crate::dash`]) each call
+//! (`cmd_status` in the binary) and the dashboard (`rigger_servers::dash`) each call
 //! [`from_state`] and print the SAME [`Blocker::full_line`], so the two surfaces
 //! cannot drift. It reads only existing run state (the [`ledger`] projection) - no new event
 //! type, no control flow.

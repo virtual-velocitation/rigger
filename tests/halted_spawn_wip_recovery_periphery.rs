@@ -1,7 +1,8 @@
 //! Periphery for spec 89, criterion 1 (A HALT NEVER DISCARDS A TREE), with spec 103's
-//! HALTED-SPAWN CHECKPOINT: the seam `RunCtx::run_single_stage` (`src/conductor.rs`) opens onto
-//! `Worktree::commit` (`src/worktree.rs`). A halted spawn (one the log shows was requested, that
-//! carries no result, with no other spawn of its unit live) leaves its edit uncommitted in the
+//! HALTED-SPAWN CHECKPOINT: the seam `RunCtx::run_single_stage`
+//! (`crates/rigger-conductor/src/conductor.rs`) opens onto `Worktree::commit`
+//! (`crates/rigger-worktree/src/worktree.rs`). A halted spawn (one the log shows was requested,
+//! that carries no result, with no other spawn of its unit live) leaves its edit uncommitted in the
 //! unit's deterministic worktree; the next `rigger run` that adopts the worktree captures it as a
 //! `wip(<unit>): tree of halted spawn <id>` commit, and the relaunched implementer's task names
 //! that commit and says "finish and report; do not start over".
@@ -21,8 +22,9 @@
 //! - conflict-marker lookalike text in a file the unit never touched never blocks a
 //!   checkpoint commit.
 //!
-//! NOT OWNED HERE: `Worktree::commit`'s conflict-marker refusal itself (`src/worktree.rs`'s own
-//! `mod tests`), and the `regenerate_conflicted_paths` integration-merge finalize path end to end
+//! NOT OWNED HERE: `Worktree::commit`'s conflict-marker refusal itself
+//! (`crates/rigger-worktree/src/worktree.rs`'s own `mod tests`), and the
+//! `regenerate_conflicted_paths` integration-merge finalize path end to end
 //! (`tests/integrate_conflict_merge_periphery.rs`).
 
 use crate::common;

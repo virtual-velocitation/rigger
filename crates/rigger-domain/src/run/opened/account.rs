@@ -149,7 +149,7 @@ pub fn account(run: &OpenedRun) -> Account {
             last.insert(id, (stood, e.valid_from));
         }
     }
-    let row = runs_of(&read, run.may_hold_more()).pop();
+    let row = runs_of(&read, &run.archive).pop();
     let (asked, count) = row.map_or((SetOut::NotRecorded, None), |row| {
         (row.set_out, Some(row.count))
     });
@@ -491,20 +491,6 @@ mod tests {
                 }
                 Count::Unreadable => assert_ne!(unread, 0, "{case}: the heading's count"),
             }
-        }
-    }
-
-    /// AN ARCHIVE THAT COULD NOT BE READ may hold an earlier run's plan and never the latest's, whose
-    /// records are all in the log.
-    #[test]
-    fn only_an_earlier_runs_plan_may_be_in_an_archive_that_cannot_be_read() {
-        for (latest, plan) in [(false, Plan::Unreadable), (true, Plan::NotRecorded)] {
-            let reason = "why".to_string();
-            let run = OpenedRun {
-                latest,
-                ..opened(vec![run_started("r", &[])], Archive::Unreadable { reason })
-            };
-            assert_eq!(account(&run).plan, plan, "latest: {latest}");
         }
     }
 

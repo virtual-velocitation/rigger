@@ -405,7 +405,7 @@ fn over_a_record(drive: &str) -> String {
           run: {{ kind: "outside" }}, mark: null, reviewer: null, by: "implementer", steps: [], others: [], replaces: null, places: [] }}, given); }};
         const answer = async function(ok, body){{ askedRecord[askedRecord.length - 1](ok, body); await settle(); }};
         const drawn = async function(records){{ await answer(true, {{ id: ids()[ids().length - 1], records: records }}); }};
-        const when = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const when = timeSaid;
         const T = when(1000000000);
         const GIVEN = "which agents were given this: not recorded";
         const ABOUT = "whether this is about the system or a note of its run: not recorded";

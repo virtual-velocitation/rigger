@@ -1159,8 +1159,6 @@ It splits by role:
   seed, the stamp and the radius's graph tier all come from one tree. `head()` compares the head
   with the reader's own worktree, `head_in(W)` with another worktree of the project (a unit's),
   and the `Head` names the worktree it describes.
-  `open_unowed(fold, read, filter)` refuses with REBUILD_OWED first when the record fold owes
-  its rebuild.
 
 ### 7.3 How today's readers move
 
@@ -1337,8 +1335,7 @@ DocLinkExtracted):
 
 This machinery goes with them:
 
-- the generation ledger reader (`LoggedGenerations`);
-- the ledger's batch helpers (`entry_of_batch`, `batch_is_current`);
+- the generation ledger reader and its batch helpers;
 - the index-lag advisory: `rigger validate` prints the stamp line and the count of files the
   operator checkout differs by instead;
 - the `excluded` flag on ledger entries;
@@ -1536,7 +1533,7 @@ rigger's own segment log (109), a resolved graph held in memory and loaded from 
   - the section table;
   - the atomic publish (temp, fsync, rename, `sync_dir`; unsynced for a file every read
     validates);
-  - the lock (`with_write_lock`, on std `File::lock`).
+  - the lock (`WriteLock::acquire`, on std `File::lock`).
 
   109 and 110 add their modules (`segments`, `graph`) to the same crate.
 - **Publish convention.** The pointer convention (a small file naming an immutable snapshot,
@@ -1596,7 +1593,7 @@ The code store lands first for three reasons:
 
 | OS facility | Interface | Unix | Windows | macOS |
 |---|---|---|---|---|
-| exclusive lock | `with_write_lock` (std `File::lock` / `File::try_lock`) | `flock` | `LockFileEx` | `flock` |
+| exclusive lock | `WriteLock::acquire` (std `File::lock` / `File::try_lock`) | `flock` | `LockFileEx` | `flock` |
 | atomic replace | `rename` (std) | `rename(2)` | `MoveFileExW` replace-existing (std) | `rename(2)` |
 | make a rename durable | `sync_dir(dir)`; a filesystem that cannot sync a directory (InvalidInput, Unsupported) leaves the rename standing and is not an error, as in SQLite | open the directory + `fsync` | no-op: a directory handle cannot be flushed portably; a lost rename leaves the pointer at the old, still-true stamp (section 12) | open the directory + `fsync` |
 | delete a file another process has open | reaper | unlink | std opens with share-delete, so the delete succeeds; a mapped file's delete fails and is retried at the next advance | unlink |

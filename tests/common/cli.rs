@@ -3199,7 +3199,7 @@ pub fn exists(db: &Path, sql: &str, param: impl rusqlite::ToSql) -> bool {
 }
 
 /// What a rebuild that reports nothing hands its progress callback.
-pub fn no_progress(_: rigger::contextgraph::sqlite::RebuildProgress) {}
+pub fn no_progress(_: rigger::contextgraph::sqlite::rebuild::RebuildProgress) {}
 
 /// The graph projection of `root`'s own `.rigger/graph.db`, under its run-stream identity, folding
 /// the log the binary's open of it folds there ([`local_log_identity`]).
@@ -3560,9 +3560,10 @@ pub fn unresolved_scratch_root_refusal_line(root: &Path) -> String {
 }
 
 /// The [`refusal_line`] a command refused at `graph.db.lock` ends its stderr with, whoever holds
-/// the lock: the graph error [`rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS`].
+/// the lock: the graph error [`rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS`].
 pub fn rebuild_in_progress_line() -> String {
-    let refused = super::fixtures::graph_error(rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS);
+    let refused =
+        super::fixtures::graph_error(rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS);
     refusal_line(&refused)
 }
 
@@ -3588,7 +3589,7 @@ pub fn unfinished_rebuild_refusal() -> String {
 
 /// The rebuild lock of the `graph.db` of `root`, held as a `rigger setup` or a `rigger reset`
 /// holds `graph.db.lock`, until it is dropped.
-pub fn hold_the_rebuild(root: &Path) -> rigger::contextgraph::sqlite::RebuildLock {
+pub fn hold_the_rebuild(root: &Path) -> rigger::contextgraph::sqlite::rebuild::RebuildLock {
     Projector::lock_rebuild(rigger_file(root, "graph.db").to_str().unwrap()).unwrap()
 }
 
@@ -4100,9 +4101,10 @@ pub fn edit_worker_prompt(tree: &Path, new_body: &str) {
 
 /// The escalating twin of [`REVIEWLESS_GIT_UNIT_WORKFLOW`]: the same shape, but its one gate
 /// always fails and `defaults.max_retries: 1` means `safety::remediate(1, 1)` escalates on the
-/// FIRST failed attempt (`bounded_then_escalates` in `src/safety.rs` pins that arithmetic), so a
-/// single implementer attempt whose gate goes red - never a crash, which is infrastructure and
-/// charges no attempt - is enough to drive the unit terminal without ever integrating.
+/// FIRST failed attempt (`bounded_then_escalates` in `crates/rigger-domain/src/safety.rs` pins that
+/// arithmetic), so a single implementer attempt whose gate goes red - never a crash, which is
+/// infrastructure and charges no attempt - is enough to drive the unit terminal without ever
+/// integrating.
 pub const REVIEWLESS_GIT_ESCALATING_UNIT_WORKFLOW: WorkflowFixture = WorkflowFixture {
     worker: ISOLATED_WORKER,
     body: r#"defaults:
@@ -4404,6 +4406,43 @@ pub fn fake_claude_env<'a>(path_env: &'a str, scratch: &'a Path) -> [(&'a str, &
         ("PATH", path_env),
         ("RIGGER_TMPDIR", scratch.to_str().unwrap()),
     ]
+}
+
+/// A committed git project whose workflow is one unit, `a`, that a worker builds and a judge rules on.
+pub fn judged_project() -> tempfile::TempDir {
+    let project = super::fixtures::temp_git_project_with_commit();
+    let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nRule on it.\n";
+    let workflow = r#"defaults:
+  grounder: nop
+  max_retries: 3
+stages:
+  a:
+    agent: worker
+    on_pass: merge
+    review: { adjudicator: judge }
+"#;
+    let agents = [("worker", ISOLATED_WORKER), ("judge", judge)];
+    write_scaffold(project.path(), &agents, workflow);
+    super::fixtures::commit_definitions(project.path());
+    project
+}
+
+/// The shell that ends the `Rule on it.` arm of a [`judged_project`]: the judge approves after three turns,
+/// its result reporting each of its four token counts, 4321 in all, as Claude Code names them.
+pub fn judge_reports() -> String {
+    let init = serde_json::json!({
+        "type": "system", "subtype": "init", "session_id": "judged",
+        "mcp_servers": [{"name": "rigger", "status": "connected"}],
+    });
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "num_turns": 3,
+        "session_id": "judged", "result": r#"{"verdict":"approve"}"#,
+        "usage": {
+            "input_tokens": 1, "output_tokens": 20,
+            "cache_creation_input_tokens": 300, "cache_read_input_tokens": 4000,
+        },
+    });
+    format!("    printf '%s\\n' '{init}' '{result}' >&3\n    exec true ;;\n")
 }
 
 /// How many 25 ms polls [`run_on_arms_beside`] gives a run: two minutes.

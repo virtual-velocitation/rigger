@@ -54,6 +54,11 @@ pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<HandOver> {
     Some(HandOver::PullRequest)
 }
 
+/// A provider of the run-scoped inputs for a route that reads none of them.
+pub fn inputs_unread(_: Option<&str>) -> Result<DashInputs, String> {
+    panic!("the served route reads no run-scoped store input")
+}
+
 /// A whole-graph provider no request but one for a view of the graph may consult.
 pub fn graph_unread(_: Option<&str>, _: rigger::code_view::Tests, _: f64) -> GraphRead {
     panic!("the served route opens no whole-graph projection")
@@ -221,6 +226,28 @@ pub fn get_raw_reading_run(
     )
 }
 
+/// [`get_raw_reading_run`] against a dash whose provider of the run-scoped inputs answers too, with
+/// `inputs`.
+pub fn get_raw_reading_run_beside(
+    target: &str,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+    inputs: impl Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+) -> Vec<u8> {
+    let addr = serving(
+        inputs,
+        graph_unread,
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory_unread,
+        places_unread,
+    );
+    raw_answer(addr, target)
+}
+
 /// [`get_raw`] against a dash whose workflow provider alone answers, with `workflow`.
 pub fn get_raw_reading_workflow(
     target: &str,
@@ -329,6 +356,7 @@ fn get_raw_reading(
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     let addr = serving(
+        inputs_unread,
         graph_unread,
         runs,
         owed,
@@ -347,6 +375,7 @@ pub fn serving_run(
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
     serving(
+        inputs_unread,
         graph_unread,
         runs_unread,
         owed_unread,
@@ -370,6 +399,7 @@ pub fn serving_understanding(
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
     serving(
+        inputs_unread,
         graph,
         runs,
         owed,
@@ -382,9 +412,10 @@ pub fn serving_understanding(
     )
 }
 
-/// The address of a dash served on an ephemeral loopback port over the whole-graph provider `graph`
-/// and the providers [`get_raw_reading`] names, every other one panicking.
+/// The address of a dash served on an ephemeral loopback port over the provider of the run-scoped inputs
+/// `provider`, the whole-graph provider `graph` and the providers [`get_raw_reading`] names, every other one panicking.
 fn serving(
+    provider: impl Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     graph: impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> GraphRead + Send + Sync + 'static,
     runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
@@ -395,9 +426,6 @@ fn serving(
     memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
-    let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-        panic!("the served route reads no run-scoped store input")
-    };
     let state_graph_provider = |_instance: Option<&str>, _events: &[Event]| -> GraphRead {
         panic!("the served route draws no run-seeded graph")
     };
@@ -802,9 +830,19 @@ pub struct Frame {
     pub data: String,
 }
 
+/// The names of the frames in which a stream tells of itself: how often it says that it is open, and
+/// how its read of the run went.
+const OF_THE_STREAM: [&str; 2] = ["period", "read"];
+
+/// The next SSE frame off `r` that tells of the run or says that the stream is open, whatever the
+/// stream tells of itself before it ([`OF_THE_STREAM`]), or `None` on EOF.
+pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
+    std::iter::from_fn(|| read_any_frame(r)).find(|f| !OF_THE_STREAM.contains(&&f.event[..]))
+}
+
 /// Read exactly one SSE frame (`event: <name>\nid: <id>\ndata: <json>\n\n`, the `id:` line
 /// optional) off `r`, or `None` on EOF.
-pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
+pub fn read_any_frame(r: &mut impl BufRead) -> Option<Frame> {
     let mut event = None;
     let mut id = None;
     let mut data = None;
@@ -834,8 +872,17 @@ pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
 
 /// The next record the dash sends on `stream`, as its frame carries it, whatever it says between.
 pub fn next_record(stream: &mut impl BufRead) -> Frame {
-    let mut frames = std::iter::from_fn(|| read_frame(stream));
-    (frames.find(|frame| frame.event == "event")).expect("the dash streams the record")
+    next_frame(stream, "event")
+}
+
+/// The next frame named `event` the dash sends on `stream`, whatever it says between, waited for no longer
+/// than half a minute.
+pub fn next_frame(stream: &mut impl BufRead, event: &str) -> Frame {
+    let waited = Instant::now() + Duration::from_secs(30);
+    let frames = std::iter::from_fn(|| read_any_frame(stream));
+    let mut frames = frames.take_while(|_| Instant::now() < waited);
+    let found = frames.find(|frame| frame.event == event);
+    found.unwrap_or_else(|| panic!("the dash streams a frame named {event}"))
 }
 
 /// Open a `GET /api/console/stream?since=<since>` connection and hand back a buffered reader

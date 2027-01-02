@@ -7,7 +7,8 @@ use rigger::eventstore::Event;
 /// `log` in batches of at most `batch` events, each one committed transaction. It insists the
 /// rebuild ran.
 pub fn rebuild_from_the_log(graph_db: &std::path::Path, log: &[Event], batch: usize) {
-    use rigger::contextgraph::sqlite::{stream_past, Projector, RebuildSink};
+    use rigger::contextgraph::sqlite::rebuild::{stream_past, RebuildSink};
+    use rigger::contextgraph::sqlite::Projector;
 
     let rebuilt = Projector::open(graph_db.to_str().unwrap(), "test")
         .unwrap()

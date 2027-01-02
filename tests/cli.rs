@@ -708,12 +708,12 @@ fn reset_runs_prunes_dead_runs_from_the_graph_keeping_lessons_active_run_and_reu
 }
 
 /// `rigger reset --runs` reclaims a SUPERSEDED edge retired before the retention boundary
-/// (spec 41 criterion 1) end-to-end through the COMPILED binary - the CLI seam the library-level
-/// periphery test (`tests/graph_superseded_prune.rs`) cannot reach. That test drives
-/// `Projector::prune` directly; this proves the composition root in `cmd_reset` wires the seam:
-/// it derives the retention boundary from the ACTIVE run's `RunStarted` (`superseded_edge_boundary`),
-/// hands it to the extended prune, and reports the reclaimed-edge count on the reset line - a count
-/// the pre-spec-41 message never carried and the existing node-prune test only ever sees as 0.
+/// (spec 41 criterion 1) end-to-end through the COMPILED binary - the CLI seam a test
+/// of `Projector::prune` alone cannot reach. It proves the composition root in `cmd_reset` wires
+/// it: it derives the retention boundary from the ACTIVE run's `RunStarted`
+/// (`superseded_edge_boundary`), hands it to the extended prune, and reports the reclaimed-edge
+/// count on the reset line - a count the pre-spec-41 message never carried and the existing
+/// node-prune test only ever sees as 0.
 ///
 /// The superseded edge is created by DECISION supersession, which spec 41 names as one of the three
 /// accumulation sources and which the reclamation SQL matches relationship-agnostically (any
@@ -6805,7 +6805,7 @@ fn a_run_driver_holds_the_machine_awake_while_it_drives_and_releases_it_as_it_ex
 /// How many of process `pid`'s open files are logind inhibitor descriptors, each a link under
 /// `/run/systemd/inhibit/`: a process holding a logind inhibitor holds one per inhibitor.
 fn inhibitor_links(pid: u32) -> usize {
-    rigger::holders::open_files(pid)
+    rigger::os_process::open_files(pid)
         .into_iter()
         .filter(|named| named.starts_with("/run/systemd/inhibit/"))
         .count()
@@ -16719,57 +16719,10 @@ const LIVENESS_WORKFLOW: WorkflowFixture = WorkflowFixture {
     body: "defaults:\n  grounder: nop\n  max_wall_clock: 60\nstages:\n  a:\n    agent: worker\n    on_pass: none\n",
 };
 
-/// The body of `run_cli` within `src/cli/run.rs` (its declaration up to the next top-level `fn`),
-/// so a source-order pin on the run's lifecycle stays pointed at that seam.
-fn run_cli_source(run_rs: &str) -> &str {
-    let at = run_rs
-        .find("\nfn run_cli(")
-        .map(|before| before + 1)
-        .expect("src/cli/run.rs must still define run_cli, the `rigger run` lifecycle");
-    let end = run_rs[at..]
-        .find("\nfn ")
-        .map(|off| at + off)
-        .expect("run_cli must be followed by another top-level fn");
-    &run_rs[at..end]
-}
-
-/// RUN-START SWEEPS, their order: `rigger run` takes the step lock, sweeps the terminal worktrees,
-/// settles `--fresh` and the definition pin, reclaims the orphaned scratch, and only then drives
-/// the conductor, the first code that adds a unit worktree. So no sweep runs outside the lock, a
-/// halted-on-drift run still sweeps its terminal worktrees, a superseded run's scratch reads as
-/// dead to the orphan sweep, and no removal races an add on the shared `.git/worktrees` area.
-/// A source-text pin: the conductor's adds are deep inside `conductor::run_serving`.
-#[test]
-fn run_start_sweeps_run_under_the_lock_and_complete_before_any_worktree_add() {
-    let src = repo_text("src/cli/run.rs");
-    let run_cli = run_cli_source(&src);
-    let anchors = [
-        "acquire_step_lock(",
-        "sweep_terminal_at_start(",
-        "fresh_run_if_requested(",
-        "reclaim_orphans_at_start(",
-        "conductor::run_serving(",
-    ];
-    let offsets: Vec<usize> = anchors
-        .iter()
-        .map(|anchor| {
-            assert_eq!(
-                run_cli.matches(anchor).count(),
-                1,
-                "run_cli must call {anchor} exactly once"
-            );
-            run_cli.find(anchor).unwrap()
-        })
-        .collect();
-    assert!(
-        offsets.windows(2).all(|pair| pair[0] < pair[1]),
-        "run_cli must call {anchors:?} in that order; found offsets {offsets:?}"
-    );
-}
-
 /// RUN-START SWEEPS, end to end: given a scratch root holding what a killed earlier run left - a
 /// worktree on a branch no unit of this run owns and a dead unit's build cache - `rigger run`
-/// reclaims both at start, deregistering the worktree from git too, and reports each sweep.
+/// reclaims both at start, deregistering the worktree from git too, and reports each sweep, the
+/// terminal worktrees' before the orphaned scratch's.
 #[cfg(unix)]
 #[test]
 fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
@@ -16808,10 +16761,14 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
         (false, false, false),
         "(leftover dir, leftover registered, dead cache)\nworktrees: {list}\nstderr: {err}"
     );
+    let [swept, reclaimed] = [
+        "rigger run: swept 1 terminal worktree(s)",
+        "rigger run: reclaimed 1 orphaned scratch entry",
+    ]
+    .map(|said| err.find(said));
     assert!(
-        err.contains("rigger run: swept 1 terminal worktree(s)")
-            && err.contains("rigger run: reclaimed 1 orphaned scratch entry"),
-        "both run-start sweeps report what they reclaimed; stderr: {err}"
+        swept.is_some() && swept < reclaimed,
+        "both run-start sweeps report what they reclaimed, in their order; stderr: {err}"
     );
 }
 
@@ -23741,7 +23698,8 @@ fn validate_warns_when_a_gating_roles_bound_resolves_to_zero() {
 /// multi-behavior checkbox and an indented sub-bullet-as-unit -
 /// each naming its rule and recommending "one observable behavior per criterion" - and
 /// emits NONE for a clean single-behavior spec. Driving the real binary proves the
-/// `cmd_validate` spec-arg wiring; the pure heuristics are unit-tested in `src/spec.rs`.
+/// `cmd_validate` spec-arg wiring; the pure heuristics are unit-tested in
+/// `crates/rigger-domain/src/spec.rs`.
 #[test]
 fn validate_spec_flags_shape_defects_as_named_advisories_and_is_silent_on_a_clean_spec() {
     let dir = temp_project();
@@ -30507,6 +30465,167 @@ fn status_json_appends_no_dashboard_entry_when_none_was_ever_recorded() {
     );
 }
 
+/// AN AGENT LAUNCHED AGAIN AFTER A SILENCE STOP IS AT WORK (spec 324): given a run held, its agent
+/// stopped for silence, and released two hours ago, when a later driver launches the agent again under
+/// its id, then `rigger status` lists it with its last report and its marker's age, `rigger dash` gives
+/// it the same age, and `rigger watch` hears its heartbeat in the quiet store; and once that launch
+/// closes, each reads the run as it did before the launch, with no agent at work.
+#[test]
+fn an_agent_launched_again_after_a_silence_stop_is_at_work_until_that_launch_closes() {
+    use common::cli::{
+        backdate_store_file_by, backdate_the_log_by, liveness_fault_body, one_unanswered_spawn,
+        plant_marker, record_launch, seed_owned, served_state, temp_rigger_project, SPAWN,
+    };
+    use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
+    use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
+    const RUN: &str = "r1";
+    const SILENT_FOR: u64 = 300;
+    let project = temp_rigger_project();
+    let root = project.path();
+    let opens = |launch| SpawnLaunched {
+        spawn: SPAWN.to_string(),
+        launch,
+        session_id: format!("s{launch}"),
+        ..Default::default()
+    };
+    let closes = |launch, ended| {
+        let close = SpawnLaunched::closed(SPAWN, launch, format!("s{launch}"), ended, "");
+        record_launch(root, RUN, &close);
+    };
+    seed_owned(root, &one_unanswered_spawn(RUN, Some(600)));
+    record_launch(root, RUN, &opens(0));
+    run_rigger_ok(root, &["progress", SPAWN, "ran the tests"]);
+    let held = serde_json::to_string(&RunHeld::default()).unwrap();
+    let released = serde_json::to_string(&RunReleased::default()).unwrap();
+    seed_owned(
+        root,
+        &[
+            (TYPE_RUN_HELD, held),
+            (rigger::spawn::TYPE_SPAWN_RESULT, liveness_fault_body(SPAWN)),
+            (TYPE_RUN_RELEASED, released),
+        ],
+    );
+    closes(0, ENDED_STOPPED);
+    let two_hours = Duration::from_secs(2 * 3600);
+    backdate_the_log_by(root, two_hours);
+    backdate_store_file_by(root, "progress.db", two_hours);
+    let scratch = common::default_scratch_root(root);
+    let marker = rigger::liveness::marker_path(scratch.to_str().unwrap(), RUN, SPAWN).unwrap();
+    plant_marker(&marker, SILENT_FOR);
+
+    // Each number in `text`, with every other character between them.
+    let split_ages = |text: &str| {
+        let words = text.split_inclusive(' ').map(|word| {
+            let digits = word.trim_start_matches('(');
+            let digits = digits.split('s').next().unwrap();
+            match digits.parse::<u64>() {
+                Ok(age) => (word.replacen(digits, "N", 1), Some(age)),
+                Err(_) => (word.to_string(), None),
+            }
+        });
+        let (words, ages): (Vec<String>, Vec<Option<u64>>) = words.unzip();
+        (words.concat(), ages.into_iter().flatten().collect())
+    };
+    // What `rigger status` prints of each agent at work, its ages apart; the ages the dash gives; and
+    // how many lines of `rigger watch` say that no heartbeat is heard.
+    let reads = || {
+        let status = run_rigger_ok(root, &["status"]);
+        let lines: Vec<&str> = status.lines().collect();
+        let agents: Vec<(String, (String, Vec<u64>))> = (lines.windows(2))
+            .filter(|pair| pair[1].starts_with("      doing: "))
+            .map(|pair| (pair[0].to_string(), split_ages(pair[1])))
+            .collect();
+        let state = served_state(root);
+        let activity = state["activity"].as_array().unwrap().iter();
+        let dash: Vec<Option<u64>> = activity
+            .map(|agent| agent["liveness_age_s"].as_u64())
+            .collect();
+        let watched = run_rigger_ok(root, &["watch", "--once"]);
+        let unheard = watched.lines();
+        let unheard = unheard.filter(|line| line.starts_with("heartbeat staleness"));
+        (agents, dash, unheard.count())
+    };
+    let nobody = (vec![], vec![], 1);
+    assert_eq!(reads(), nobody, "before the agent is launched again");
+
+    record_launch(root, RUN, &opens(1));
+    let (agents, dash, unheard) = reads();
+    let [(agent, (doing, ages))] = &agents[..] else {
+        panic!("status lists the one agent: {agents:?}");
+    };
+    assert_eq!(agent, &format!("  {SPAWN} [implement]"));
+    assert_eq!(
+        doing,
+        "      doing: ran the tests (Ns ago) | heartbeat Ns ago outside holds | last store event: \
+         UnitStarted (Ns ago)"
+    );
+    // Only this test's own wall-clock time sits above each age.
+    let near = |age: u64, want: u64| (want..want + 120).contains(&age);
+    assert!(
+        matches!(ages[..], [report, heartbeat, event]
+            if near(report, 7200) && near(heartbeat, SILENT_FOR) && near(event, 7200)),
+        "{ages:?}"
+    );
+    assert!(
+        matches!(dash[..], [Some(age)] if near(age, SILENT_FOR)),
+        "{dash:?}"
+    );
+    assert_eq!(unheard, 0, "the agent's heartbeat is heard");
+
+    closes(1, ENDED_COMPLETED);
+    assert_eq!(reads(), nobody, "once that launch closed");
+}
+
+/// A DRIVER'S OWN LAUNCH PUTS A SILENT AGENT BACK AT WORK (spec 324): given a run interrupted while its
+/// builder is at work, whose host recorded that builder as silent and never closed its launch, then
+/// `rigger status` lists nobody; and when `rigger run` goes on and launches the builder again under its
+/// id, then the status that builder itself asks for lists it, its marker touched, and nobody is listed
+/// once the run ends.
+#[cfg(unix)]
+#[test]
+fn a_silent_agent_the_next_driver_launches_again_is_listed_while_it_works() {
+    use common::cli::{
+        a_run_interrupted_at_its_waiting_launch, backdate_store_file_by, liveness_fault_body,
+        seed_run_events, status_agents, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT,
+    };
+    const BUILDER: &str = "solo/implementer#0";
+    let project = reviewed_solo_project(2, "true");
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let waits = solo_arms(&format!(
+        "    {BUILDER}) {FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT} ;;\n"
+    ));
+    a_run_interrupted_at_its_waiting_launch(root, scratch.path(), &waits);
+    let fault = liveness_fault_body(BUILDER);
+    seed_run_events(root, &[(rigger::spawn::TYPE_SPAWN_RESULT, &fault)]);
+    // The next launch is recorded in a later second than the fault.
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(3600));
+    }
+    let nobody = Vec::<serde_json::Value>::new();
+    assert_eq!(status_agents(root), nobody, "before the run goes on");
+
+    let asks = format!(
+        "    {BUILDER}) \"$RIGGER_TEST_BIN\" status --json > \"$here/listed\"; {} ;;\n    \
+         solo/lens:lens#0) echo reviewed ;;\n{}",
+        writes_work(),
+        shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+    );
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&asks));
+    assert!(ok, "the run ends well; stderr:\n{err}\nstdout:\n{out}");
+    let listed = std::fs::read_to_string(fake.path().join("bin/listed")).unwrap();
+    let listed: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap();
+    let agents = listed.iter().filter(|entry| entry.get("id").is_some());
+    let agents: Vec<_> = agents
+        .map(|agent| (agent["id"].as_str(), agent["liveness_age_s"].as_u64()))
+        .collect();
+    assert!(
+        matches!(agents[..], [(Some(BUILDER), Some(..120))]),
+        "{listed:?}"
+    );
+    assert_eq!(status_agents(root), nobody, "once the run ended");
+}
+
 /// Spec 69, criterion 4's third clause, the case every `--json` test above left untried: a
 /// POPULATED in-flight-agent array with the dashboard entry appended alongside it - the shape a
 /// consumer that looks an agent up by id reads. Every prior `--json` test in this file seeds NO
@@ -32966,11 +33085,11 @@ rigger::test_cases! {
     /// before the round-5 fix, every LATER `rigger watch --once` in that same project reported a
     /// permanent false "dash liveness" anomaly, even after a run finished successfully with no
     /// dash-launching process left to be dead. `watch::detect`'s own unit test
-    /// (`a_done_run_never_reports_a_dead_dash_either`, src/watch.rs) proves the pure function
-    /// gates Signal 3 on `!run.done()`, mirroring Signal 2's existing gate two lines above it -
-    /// but that test builds `WatchInputs` directly in-process and never proves `watch_poll`
-    /// (the real I/O seam: `require_store_dir`, the marker file read, the dash probe) and
-    /// `cmd_watch`'s dedup/print loop actually wire a real DONE run's events through to that
+    /// (`a_done_run_never_reports_a_dead_dash_either`, crates/rigger-domain/src/watch.rs) proves
+    /// the pure function gates Signal 3 on `!run.done()`, mirroring Signal 2's existing gate two
+    /// lines above it - but that test builds `WatchInputs` directly in-process and never proves
+    /// `watch_poll` (the real I/O seam: `require_store_dir`, the marker file read, the dash probe)
+    /// and `cmd_watch`'s dedup/print loop actually wire a real DONE run's events through to that
     /// gate. This drives the identical marker-present dead-dash shape
     /// `watch_once_output_matches_what_restore_the_dash_promises_about_a_dead_marker` above
     /// pins for an UNFINISHED run, but through a DONE run's real store, and proves the compiled
@@ -33010,22 +33129,22 @@ rigger::test_cases! {
     /// after.
     ///
     /// `watch::detect`'s own unit test
-    /// (`a_dead_dash_url_with_no_marker_is_reported_without_inventing_a_pid`, src/watch.rs)
-    /// pins this at the pure-function level by constructing `WatchInputs` directly in-process,
-    /// but that is structurally blind to `watch_poll`'s real wiring (src/main.rs): the
-    /// `run_events.first().map(|e| e.recorded_at)` read and the `mtime_of` filesystem read that
-    /// feed `run_started_at`/`dash_breadcrumb_written_at`. An inverted comparison there (`<`
-    /// flipped to `<=`/`>`, or `mtime_of` reading the wrong file) would silently swallow every
-    /// LIVE run's own genuinely dead dash - the single most common real anomaly this signal
-    /// exists to catch - while every other test in this file kept passing, since none of them
-    /// pin the "both known, breadcrumb newer" direction against the real binary. This closes
-    /// that gap: seeds a fresh, not-done run's `RunStarted`, waits past the sleep margin the
-    /// sibling tests use, THEN writes the dead marker (so its mtime unambiguously postdates
-    /// `run_started_at`), and proves `rigger watch --once` still reports it. Since round 8, this
-    /// exercises the fallback path specifically (`dash_attempted_this_run` is `false` here - this
-    /// test never calls the real dash-ensure code path that would set it - so the report comes
-    /// entirely from the pre-existing `dash_breadcrumb_written_at`/`run_started_at` comparison,
-    /// unchanged by the round-8 fix).
+    /// (`a_dead_dash_url_with_no_marker_is_reported_without_inventing_a_pid`,
+    /// crates/rigger-domain/src/watch.rs) pins this at the pure-function level by constructing
+    /// `WatchInputs` directly in-process, but that is structurally blind to `watch_poll`'s real
+    /// wiring (src/cli/mod.rs): the `run_events.first().map(|e| e.recorded_at)` read and the
+    /// `mtime_of` filesystem read that feed `run_started_at`/`dash_breadcrumb_written_at`. An
+    /// inverted comparison there (`<` flipped to `<=`/`>`, or `mtime_of` reading the wrong file)
+    /// would silently swallow every LIVE run's own genuinely dead dash - the single most common
+    /// real anomaly this signal exists to catch - while every other test in this file kept passing,
+    /// since none of them pin the "both known, breadcrumb newer" direction against the real binary.
+    /// This closes that gap: seeds a fresh, not-done run's `RunStarted`, waits past the sleep
+    /// margin the sibling tests use, THEN writes the dead marker (so its mtime unambiguously
+    /// postdates `run_started_at`), and proves `rigger watch --once` still reports it. Since round
+    /// 8, this exercises the fallback path specifically (`dash_attempted_this_run` is `false` here,
+    /// since this test never calls the real dash-ensure code path that would set it), so the report
+    /// comes entirely from the pre-existing `dash_breadcrumb_written_at`/`run_started_at`
+    /// comparison, unchanged by the round-8 fix).
     watch_once_reports_this_runs_own_dead_marker_when_written_after_its_run_started:
         assert_watch_once_reports_the_dead_marker(R1_IN_FLIGHT, &[], None);
     /// Round-8 fix, `watch_poll`'s own wiring (src/main.rs) for `dash_attempted_this_run`: the
@@ -33051,8 +33170,8 @@ rigger::test_cases! {
         assert_watch_once_reports_the_dead_marker(&[], R1_IN_FLIGHT, Some("r1"));
     /// SDET periphery gap, round-8 accounting (sdet-u69c1-r8-mutation-accounting-correction):
     /// EMPIRICALLY VERIFIED, not theoretical - the round-8 mutation-accounting decision
-    /// (`u69c1r8-mutation-accounting`) claims `src/main.rs:6347` col 64 (`replace && with ||` in
-    /// the `dash_attempted_this_run` expression, `!attempted_run.is_empty() && attempted_run ==
+    /// (`u69c1r8-mutation-accounting`) claims the `replace && with ||` mutant of
+    /// the `dash_attempted_this_run` expression (`!attempted_run.is_empty() && attempted_run ==
     /// run_id`) is CAUGHT. It is not: hand-applying exactly that mutation, rebuilding the release
     /// binary, and rerunning the full dash-liveness suite leaves every existing test green,
     /// including its own sibling `watch_once_reports_a_dead_marker_predating_run_started_when_
@@ -36396,9 +36515,9 @@ fn spawn_is_halted_public_contract_holds_at_the_crate_boundary() {
 
 /// Spec 62, criterion 5 round 2 - the PUBLIC contract of [`rigger::registry::read_all`] at the
 /// CRATE BOUNDARY, mirroring `any_marker_fresh_public_contract_holds_at_the_crate_boundary` above
-/// for this round's new pub fn. `src/registry.rs`'s own module tests prove it white-box (inside
-/// the module: a stale entry survives and is never deleted, every root comes back regardless of
-/// freshness, an absent directory is an empty registry not an error);
+/// for this round's new pub fn. `crates/rigger-persistence/src/registry.rs`'s own module tests
+/// prove it white-box (inside the module: a stale entry survives and is never deleted, every root
+/// comes back regardless of freshness, an absent directory is an empty registry not an error);
 /// `a_reap_on_idle_singleton_survives_a_second_registered_projects_fresh_agent_liveness_marker`
 /// proves it end to end through the real watcher inside the built binary. Neither calls the
 /// function directly from OUTSIDE the module the way an external caller does - this test does,

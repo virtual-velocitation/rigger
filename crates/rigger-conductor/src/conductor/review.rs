@@ -29,7 +29,7 @@ use super::{
 use crate::room::{self, speaking, Asked, Meeting, Session};
 use crate::spawn_store;
 
-/// The fault [`run_reviewer`](RunCtx::run_reviewer) says through [`Deps::log`] when the
+/// The fault [`run_reviewer`](RunCtx::run_reviewer) says through [`Deps::log`](super::Deps::log) when the
 /// GATING spawn `id` (`agent`'s `tier` in `stage`) exits with no verdict line and its review is
 /// re-driven: what happened, that the unit is charged nothing, and the output's tail.
 pub(super) fn no_verdict_line(
@@ -740,7 +740,7 @@ impl RunCtx<'_> {
     /// change leaves changed ([`Self::answers_block`], spec 221) and what there is of the parts of the
     /// project that every file the change touches in the unit's tree `wt` is in or, deleted, was
     /// ([`Self::parts_block`]), as git has it of the commit the round judges by `events`
-    /// ([`Worktree::changed_by`]), whether an answer names it or not.
+    /// ([`UnitTree::changed_by`]), whether an answer names it or not.
     fn account_told(
         &self,
         st: &Stage,
@@ -896,7 +896,7 @@ impl RunCtx<'_> {
     /// recorded base ([`Self::run_base_env`]) when it is an ancestor of `head`, so the check-in
     /// reviews the whole run. Empty only when there is no worktree or no `head`; a `head` with
     /// no fork point, or a read that fails, renders the packet's header over the round's base,
-    /// else the run's recorded base, else the empty tree ([`worktree::empty_tree`]), so the
+    /// else the run's recorded base, else the empty tree ([`History::nothing`](rigger_domain::worktree::History::nothing)), so the
     /// read it names shows every line of `head` and never reads a range with no base.
     pub(super) fn review_packet(
         &self,
@@ -1570,8 +1570,8 @@ impl RunCtx<'_> {
     }
 
     /// A REVIEW ROUND LEAVES THE TREE IT REVIEWED (spec 103, criterion 6): reviewers never
-    /// write the unit worktree - the [`REVIEWER_DISCIPLINE`] every lens, the adversary and the
-    /// adjudicator carry (through [`review_protocol`] and [`Self::run_adjudicator`]) forbids it,
+    /// write the unit worktree - the [`REVIEWER_DISCIPLINE`](crate::prompt_surface::REVIEWER_DISCIPLINE) every lens, the adversary and the
+    /// adjudicator carry (through [`review_protocol`](super::review_protocol) and [`Self::run_adjudicator`]) forbids it,
     /// and the working-discipline body's `## When you review` section, which reaches each of them
     /// through [`crate::instructions::compose`] unless a same-named operator file replaces or
     /// switches it off, has them reproduce a suspected failure in their
@@ -2008,7 +2008,7 @@ impl RunCtx<'_> {
     ///     from `any_parked`, spec 64 c1) - a park anywhere in the chunk answers yes, no
     ///     matter what else also happened in that chunk;
     ///   - "did anything here need to halt the run loudly" (the propagated `Result`,
-    ///     which `run_wave` routes through its halt arm over [`HALT_MARKERS`] or its
+    ///     which `run_wave` routes through its halt arm over [`HALT_MARKERS`](super::faults::HALT_MARKERS) or its
     ///     catch-all, per spec 19c) - a GENUINE terminal error anywhere in
     ///     the chunk must reach that dispatch, not be masked by a co-chunked park.
     ///
@@ -2199,9 +2199,9 @@ impl RunCtx<'_> {
     /// adjudicator's empty stdout is degenerate (its stdout is the verdict), while a
     /// lens/adversary is degenerate only when it emitted no ReviewFinding AND an empty
     /// stdout on the LIVE path (a replayed empty result is a valid graph-channel outcome).
-    /// The loop is bounded at [`REVIEWER_RESPAWN_BOUND`] respawns; if every spawn (its
+    /// The loop is bounded at [`REVIEWER_RESPAWN_BOUND`](rigger_domain::spawn::REVIEWER_RESPAWN_BOUND) respawns; if every spawn (its
     /// original plus the respawns) is degenerate, it returns the [`degenerate_reviewer`]
-    /// halt error - a [`DEGENERATE_MARKER`]-tagged error [`run_wave`](RunCtx::run_wave)
+    /// halt error - a [`DEGENERATE_MARKER`](super::DEGENERATE_MARKER)-tagged error [`run_wave`](RunCtx::run_wave)
     /// routes through its dedicated no-lesson arm and propagates out of `run`, so a dead
     /// reviewer HALTS the run loudly rather than escalating the unit. The respawn loop
     /// lives INSIDE one review attempt: it never touches the unit's remediation counter, so
@@ -2216,7 +2216,7 @@ impl RunCtx<'_> {
     /// lane reruns the review uncharged under its F3 infra retry in the next ordinal's window
     /// and halts on infrastructure past the taxonomy's infra limit.
     ///
-    /// A spawn whose record the emit guard refused ([`Deps::check_emit`]) is the reviewer's own
+    /// A spawn whose record the emit guard refused ([`Deps::check_emit`](super::Deps::check_emit)) is the reviewer's own
     /// defect, not infra: it re-runs once at the
     /// window's next id with the refusal after its prompt ([`RefusedRecord`]), so the reviewer
     /// reads why; a second refusal, or one at the window's last id, takes the stage error below,
@@ -2556,7 +2556,7 @@ impl RunCtx<'_> {
     /// ended, so this reads a failed hosted review as it reads a replayed one. The cli
     /// driver records no spawn result, so this is always `false` there and
     /// [`run_reviewer`](RunCtx::run_reviewer) returns a genuine in-process review failure marked
-    /// as a spawn crash ([`SPAWN_CRASH_MARKER`]).
+    /// as a spawn crash ([`SPAWN_CRASH_MARKER`](super::faults::SPAWN_CRASH_MARKER)).
     pub(super) fn review_spawn_errored(&self, id: &str) -> Result<bool, Error> {
         let events = self.read_current_run()?;
         Ok(spawn::result_of(&events, id)
@@ -2644,9 +2644,9 @@ impl RunCtx<'_> {
     /// reviewers of the meeting that calls it (spec 234), whose conversation ends its `packet` -
     /// stamped verbatim as this spawn's [`SpawnOpts::reviews`].
     /// Its prompt carries the [`adjudicator_contract`] - which findings its verdict line upholds
-    /// ([`UPHELD_PROTOCOL`]), how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) and,
+    /// ([`UPHELD_PROTOCOL`](crate::prompt_surface::UPHELD_PROTOCOL)), how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`](crate::prompt_surface::REQUIRED_PROTOCOL)) and,
     /// when it is `told` of a choice, how a reject states the next attempt's
-    /// ([`NEXT_PROTOCOL`]) - and, on a later review round, ends with that round's block, where a
+    /// ([`NEXT_PROTOCOL`](crate::prompt_surface::NEXT_PROTOCOL)) - and, on a later review round, ends with that round's block, where a
     /// reject naming no REQUIRED item is degenerate ([`ReviewerOutput::RoundVerdict`]).
     // Each argument is a distinct, already-documented review input (stage, agent id, dir,
     // attempt, the ensure-on-park worktree, the step's roster, the review round, its review

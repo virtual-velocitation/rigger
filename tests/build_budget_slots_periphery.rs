@@ -1,22 +1,23 @@
 //! Periphery (contract / API / integration) tests for spec 65 criterion 3: the
-//! machine-wide BUILD BUDGET - `src/budget.rs`'s flock-based slot semaphore and its
-//! ONE gating point, `gate::ExecRunner::run`.
+//! machine-wide BUILD BUDGET - `crates/rigger-os/src/budget.rs`'s flock-based slot semaphore and
+//! its ONE gating point, `gate::ExecRunner::run`.
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! `src/budget.rs`'s own unit tests exercise `BuildBudget::acquire`/`SlotGuard`
+//! `crates/rigger-os/src/budget.rs`'s own unit tests exercise `BuildBudget::acquire`/`SlotGuard`
 //! directly, in isolation, against a caller-supplied `slot_dir` - real flock
 //! semantics, but never through the actual call site the spec names ("gate the ONE
-//! compiler call site"). Every test in `src/gate.rs` that exercises
+//! compiler call site"). Every test in `crates/rigger-gates/src/gate.rs` that exercises
 //! `ExecRunner::run` passes `&BuildBudget::default()` (unlimited), so nothing
 //! anywhere proves `ExecRunner::run` actually calls `budget.acquire()` around its
 //! real subprocess, that the acquired slot really blocks a second real command, or
 //! that a completely different kind of call - an agent spawn - is untouched by an
-//! exhausted budget. Nor does anything prove the `src/conductor.rs` wiring: that a
-//! committed `build.max_concurrent` reaches `RunCtx::build_budget()` and constrains
-//! REAL concurrent gate builds inside a real `conductor::run` wave, nor that
-//! `build.max_concurrent` round-trips through the real on-disk `config::load` path
-//! (only a bare `yaml_serde::from_str` literal is unit-tested in `config.rs`).
+//! exhausted budget. Nor does anything prove the
+//! `crates/rigger-conductor/src/conductor/build_env.rs` wiring: that a committed
+//! `build.max_concurrent` reaches `RunCtx::build_budget()` and constrains REAL concurrent gate
+//! builds inside a real `conductor::run` wave, nor that `build.max_concurrent` round-trips through
+//! the real on-disk `config::load` path (only a bare `yaml_serde::from_str` literal is unit-tested
+//! in `config.rs`).
 //!
 //! This file closes those gaps, over the crate's PUBLIC surface only, using REAL
 //! production types and REAL subprocesses:

@@ -62,9 +62,9 @@ mod graph_fixtures;
 #[path = "../../../tests/common/fixtures/host.rs"]
 mod host_fixtures;
 // The reaper and the open-files reader the shared host fixtures name as `rigger::reap` and
-// `rigger::holders`.
+// `rigger::os_process`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_os::{holders, reap};
+use rigger_os::{os_process, reap};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/passed_over.rs"]

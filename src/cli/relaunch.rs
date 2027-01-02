@@ -49,11 +49,11 @@
 //! the flag, a record a relaunch cleared, and a project or store since removed.
 
 use super::{
-    append_line, conductor, env_conn, ledger, main_worktree_or_refuse, moved_from, on_the_run,
+    append_line, conductor, handed_stamp, ledger, main_worktree_or_refuse, moved_from, on_the_run,
     over_the_run_store_at, require_store_dir_in, resolve_run_base, running_executable, runscope,
-    runscope_store, stderr_line, step_lock, watch, EventStore, HeldLock, IfMoved, Path, PathBuf,
-    Position, Res, RunArgs, Site, StoreKind, StoreLocation, StoreSelection, AT_LOGIN_FLAG,
-    CONN_ENV, RELAUNCH_AT_LOGIN_FLAG, RIGGER_DIR,
+    runscope_store, stderr_line, step_lock, watch, EventStore, HeldLock, IfMoved, KeptStore, Path,
+    PathBuf, Position, Res, RunArgs, Site, Stamp, StoreKind, StoreLocation, StoreSelection,
+    AT_LOGIN_FLAG, CONN_ENV, RELAUNCH_AT_LOGIN_FLAG, RIGGER_DIR,
 };
 use rigger::interrupt::{empty_on_interrupt, InterruptTrigger};
 use rigger::login_start::{run_key, sweep, LoginStart};
@@ -101,8 +101,6 @@ const ROOTS_ENV: [&str; 7] = [
 struct Credential {
     /// The variable it is read from.
     var: &'static str,
-    /// Whether this process's environment sets it.
-    set: fn() -> bool,
     /// Whether a driver's own arguments give it, beside its environment.
     given: fn(&RunArgs) -> bool,
     /// How else than by its variable an operator passes it to a relaunch by hand, said after it.
@@ -117,34 +115,39 @@ struct Credential {
 const CREDENTIALS_ENV: [Credential; 2] = [
     Credential {
         var: rigger::claude_auth::RIGGER_AGENT_TOKEN_VAR,
-        set: rigger::claude_auth::agent_token_set,
         given: |_| false,
         or_else: "",
     },
     Credential {
         var: CONN_ENV,
-        set: || env_conn().is_some(),
         given: |parsed| parsed.conn.as_deref().is_some_and(|conn| !conn.is_empty()),
         or_else: ", or with `--conn` and the connection string added",
     },
 ];
 
-/// The variables of the [`CREDENTIALS_ENV`] this process has: those its environment sets, and,
-/// for a driver started with `parsed`, those its arguments give.
-fn credentials_had(parsed: Option<&RunArgs>) -> BTreeSet<String> {
+/// The environment of a process, each variable read through it: its own, but in a test.
+type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
+
+/// The variables of the [`CREDENTIALS_ENV`] a process with `env` has: those it sets, an empty one
+/// read as unset, and, for a driver started with `parsed`, those its arguments give.
+fn credentials_had(env: Env, parsed: Option<&RunArgs>) -> BTreeSet<String> {
     CREDENTIALS_ENV
         .iter()
         .filter(|credential| {
-            (credential.set)() || parsed.is_some_and(|parsed| (credential.given)(parsed))
+            env(credential.var).is_some_and(|value| !value.is_empty())
+                || parsed.is_some_and(|parsed| (credential.given)(parsed))
         })
         .map(|credential| credential.var.to_string())
         .collect()
 }
 
-/// Each of `vars` with its value in this process, `None` where it is unset.
-fn env_of<'a>(vars: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, Option<OsString>> {
+/// Each of `vars` with its value in `env`, `None` where it is unset.
+fn env_of<'a>(
+    env: Env,
+    vars: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, Option<OsString>> {
     vars.into_iter()
-        .map(|var| (var.to_string(), std::env::var_os(var)))
+        .map(|var| (var.to_string(), env(var)))
         .collect()
 }
 
@@ -379,12 +382,12 @@ impl KeptRecord {
         Ok(())
     }
 
-    /// Record this driver: started in `cwd` against the store at `dir` with `parsed`, driving
+    /// Record this driver: started in `cwd` against the store at `dir` with `parsed` and `env`, driving
     /// `run`. A driver a relaunch of the same run started carries when that relaunch was made; a
     /// driver started by hand removes what an earlier relaunched driver said, so `rigger status`
     /// and `rigger watch` stop saying a relaunched driver ended once that driver is gone. A
     /// record that cannot be written is said on stderr; the run drives on, unrelaunchable.
-    pub(super) fn keep(&self, parsed: &RunArgs, cwd: &Path, dir: &Path, run: &str) {
+    pub(super) fn keep(&self, parsed: &RunArgs, cwd: &Path, dir: &Path, run: &str, env: Env) {
         let started_by_hand = self
             .prior
             .as_ref()
@@ -398,11 +401,11 @@ impl KeptRecord {
         let record = DriverRecord {
             dir: dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()),
             cwd: cwd.to_path_buf(),
-            args: relaunch_args(parsed, run),
+            args: relaunch_args(parsed, run, env),
             bin: Some(standing_executable()),
             run: run.to_string(),
-            env: env_of(ROOTS_ENV),
-            credentials: credentials_had(Some(parsed)),
+            env: env_of(env, ROOTS_ENV),
+            credentials: credentials_had(env, Some(parsed)),
             relaunched_at: None,
             revived_at,
             cgroup: rigger_os::os_process::cgroup(std::process::id()),
@@ -436,16 +439,14 @@ impl Drop for KeptRecord {
 }
 
 /// The arguments that relaunch the run `parsed` started as `run`: `run`, the spec, an explicit
-/// base (the flag's or `RIGGER_BASE`'s), the event store a flag chose, the opt-in to a login
+/// base (the flag's or `RIGGER_BASE`'s in `env`), the event store a flag chose, the opt-in to a login
 /// entry, then `--adopt <run>`. `--fresh` and `--rebase-definition` are a start's own, and
 /// `--conn` may carry a credential, so none is recorded.
-fn relaunch_args(parsed: &RunArgs, run: &str) -> Vec<String> {
+fn relaunch_args(parsed: &RunArgs, run: &str, env: Env) -> Vec<String> {
     let mut args = vec!["run".to_string()];
     args.extend(parsed.spec.clone());
-    let (base, explicit) = resolve_run_base(
-        parsed.base.as_deref(),
-        std::env::var("RIGGER_BASE").ok().as_deref(),
-    );
+    let env_base = env("RIGGER_BASE").and_then(|base| base.into_string().ok());
+    let (base, explicit) = resolve_run_base(parsed.base.as_deref(), env_base.as_deref());
     if explicit {
         args.extend(["--base".to_string(), base]);
     }
@@ -640,23 +641,29 @@ fn say(checked: Checked) {
 pub(super) fn relaunch_if_released(site: &Site, loc: &StoreLocation, selection: &StoreSelection) {
     // Read before the relaunch takes the lock: a release that landed while it held the lock would
     // start nothing either, and nothing would bring the run back.
-    if !a_hold_may_stand(loc, selection) {
+    if !a_hold_may_stand(loc, selection, handed_stamp()) {
         let drove = match selection {
             StoreSelection::Server(conn) => Some(conn.as_str()),
             StoreSelection::Sqlite => None,
         };
-        let held = |_: &str| a_hold_may_stand(loc, selection);
+        let held = |_: &str| a_hold_may_stand(loc, selection, handed_stamp());
         say(check_with(site, true, &held, drove));
     }
 }
 
 /// Whether a manual hold stands on the current run in the store at `loc` under `selection`, or may: a
-/// store that cannot be read does not prove the run free of one, so nothing starts it.
-fn a_hold_may_stand(loc: &StoreLocation, selection: &StoreSelection) -> bool {
-    over_the_run_store_at(loc, selection, |store| {
-        Ok(runscope::read::read_manual_hold(store, conductor::STREAM)?.is_some())
-    })
-    .unwrap_or(true)
+/// store that cannot be read does not prove the run free of one, so nothing starts it. The run is the one
+/// of the clone `handed` names, or, with none, of the clone at `loc`.
+fn a_hold_may_stand(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    handed: Option<Stamp>,
+) -> bool {
+    KeptStore::default()
+        .over(loc, selection, handed, |store| {
+            Ok(runscope::read::read_manual_hold(store, conductor::STREAM)?.is_some())
+        })
+        .unwrap_or(true)
 }
 
 /// AN ANSWER IS TAKEN, however it was given (spec 241): what whoever gave the answer the `DecisionMade` payload
@@ -751,7 +758,7 @@ fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> S
 /// record to relaunch; else a start by hand, once a hold of another cause is released. Nothing does in
 /// a run that stopped on a defect in its spec: a start naming that spec begins a new run
 /// ([`runscope::adopted_run`]), once the run's branch and the main checkout hold the amended text
-/// alike ([`spec_difference`]).
+/// alike ([`spec_difference`](super::spec_difference)).
 pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
     if !holds_a_record(dir) || stopped_on_a_defect(run) {
         return what_sets_going_by_hand(run);
@@ -850,7 +857,7 @@ fn check_with(
             let (loc, selection) = require_store_dir_in(site, IfMoved::Leave).ok()?;
             moved_from(&loc, &selection)
         },
-        credentials: credentials_had(None),
+        env: &|var| std::env::var_os(var),
         drove,
     };
     launcher().map_or_else(Checked::Left, |launcher| {
@@ -876,7 +883,7 @@ fn manually_held(site: &Site, run: &str) -> bool {
 /// What one check reads beside the step lock: the time it runs at, whether it follows the
 /// operator's `rigger release` or an answer that brings the run back as one would, whether it was
 /// invoked from the project's main checkout, whether a manual hold stands on a run, whether the
-/// project's local record moved, and which credentials its own environment sets.
+/// project's local record moved, and its own environment.
 struct Check<'a> {
     now: u64,
     released: bool,
@@ -885,7 +892,7 @@ struct Check<'a> {
     /// Where the local record of the project moved, in the words every command says it in
     /// ([`moved_from`]); `None` for one that did not.
     moved: &'a dyn Fn() -> Option<String>,
-    credentials: BTreeSet<String>,
+    env: Env<'a>,
     /// The connection string of the server the driver to relaunch drove, given by that driver itself
     /// as it ends: its environment may lack or contradict what its flag gave.
     drove: Option<&'a str>,
@@ -976,7 +983,8 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Checked {
     }
     let drove = (check.drove).filter(|_| record.credentials.contains(CONN_ENV));
     let lacks = |var: &&String| !(drove.is_some() && *var == CONN_ENV);
-    if let Some(var) = (record.credentials.difference(&check.credentials)).find(lacks) {
+    let had = credentials_had(check.env, None);
+    if let Some(var) = record.credentials.difference(&had).find(lacks) {
         let or_else = CREDENTIALS_ENV
             .iter()
             .find(|credential| credential.var == var)
@@ -1016,6 +1024,7 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Checked {
     // by name each credential this invocation was just checked for; no record holds a value.
     let mut env = record.env.clone();
     env.extend(env_of(
+        check.env,
         CREDENTIALS_ENV.iter().map(|credential| credential.var),
     ));
     if let Some(conn) = drove {
@@ -1247,6 +1256,14 @@ mod tests {
         }
     }
 
+    /// The environment that sets `vars` and nothing else.
+    fn setting<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        |var| {
+            let set = vars.iter().find(|(name, _)| *name == var);
+            set.map(|(_, value)| value.into())
+        }
+    }
+
     /// A launcher that keeps the environment each launch is handed and starts nothing.
     #[derive(Default)]
     struct EnvKeeper(std::cell::RefCell<Vec<BTreeMap<String, Option<OsString>>>>);
@@ -1268,7 +1285,7 @@ mod tests {
     /// A relaunch hands its launcher the roots variables the dead driver recorded, each set or
     /// removed as the driver had it, and a record an older driver wrote, which recorded none,
     /// hands it none, so the relaunch keeps the checker's; beside them it hands each credential
-    /// as this process has it, which no record holds and no child inherits.
+    /// as the checker has it, which no record holds and no child inherits.
     #[test]
     fn a_relaunch_hands_the_launcher_the_roots_variables_the_driver_recorded() {
         let recorded: BTreeMap<String, Option<OsString>> = [
@@ -1311,22 +1328,24 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 moved: &|| None,
-                credentials: BTreeSet::new(),
+                env: &setting(&[(CONN_ENV, "a connection")]),
                 drove: None,
             };
             let keeper = EnvKeeper::default();
             revive(dir.path(), &check, &keeper);
             let mut handed = env;
-            handed.extend(
-                CREDENTIALS_ENV.iter().map(|credential| {
-                    (credential.var.to_string(), std::env::var_os(credential.var))
-                }),
-            );
+            handed.extend([
+                (CONN_ENV.to_string(), Some("a connection".into())),
+                (
+                    rigger::claude_auth::RIGGER_AGENT_TOKEN_VAR.to_string(),
+                    None,
+                ),
+            ]);
             assert_eq!(keeper.0.into_inner(), vec![handed], "{name}");
         }
     }
 
-    /// A kept record holds each of the roots variables as this process has it, set or not.
+    /// A kept record holds each of the roots variables as the driver has it, set or not.
     #[test]
     fn a_kept_record_holds_each_roots_variable_as_the_driver_has_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1336,11 +1355,16 @@ mod tests {
             ..RunArgs::default()
         };
         let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-        kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+        let set = [
+            (rigger::worktree::SCRATCH_ROOT_ENV, "/a/scratch"),
+            (rigger::subprocess::PATH_ENV, "/a/bin"),
+        ];
+        kept.keep(&parsed, dir.path(), dir.path(), "a-run", &setting(&set));
         let record: DriverRecord = serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
         let expected: BTreeMap<String, Option<OsString>> = ROOTS_ENV
             .iter()
-            .map(|var| ((*var).to_string(), std::env::var_os(var)))
+            .map(|var| (var.to_string(), None))
+            .chain(set.map(|(var, value)| (var.to_string(), Some(value.into()))))
             .collect();
         assert_eq!(record.env, expected);
     }
@@ -1350,7 +1374,13 @@ mod tests {
     fn a_kept_record_holds_the_cgroup_the_driver_runs_in() {
         let dir = tempfile::tempdir().unwrap();
         let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        kept.keep(
+            &RunArgs::default(),
+            dir.path(),
+            dir.path(),
+            "a-run",
+            &|_| None,
+        );
         let record: DriverRecord = serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
         assert_eq!(
             record.cgroup,
@@ -1468,7 +1498,13 @@ mod tests {
             std::fs::write(dir.path().join("step.lock"), text).unwrap();
             let lock = acquire_step_lock(dir.path()).unwrap();
             let kept = KeptRecord::holding(lock, |unit| gone.contains(&unit));
-            kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+            kept.keep(
+                &RunArgs::default(),
+                dir.path(),
+                dir.path(),
+                "a-run",
+                &|_| None,
+            );
             let record: DriverRecord =
                 serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
             assert_eq!(
@@ -1505,14 +1541,20 @@ mod tests {
             in_main_checkout: &|| true,
             manually_held: &|_| false,
             moved: &|| None,
-            credentials: BTreeSet::new(),
+            env: &|_| None,
             drove: None,
         };
         revive(dir.path(), &check, &EnvKeeper::default());
         let stamped = named(dir.path());
 
         let kept = KeptRecord::holding(acquire_step_lock(dir.path()).unwrap(), |_| false);
-        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        kept.keep(
+            &RunArgs::default(),
+            dir.path(),
+            dir.path(),
+            "a-run",
+            &|_| None,
+        );
         kept.leave_for_release();
         drop(kept);
 
@@ -1536,7 +1578,13 @@ mod tests {
             ..RunArgs::default()
         };
         let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-        kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+        kept.keep(
+            &parsed,
+            dir.path(),
+            dir.path(),
+            "a-run",
+            &setting(&[("PATH", "/the/tools")]),
+        );
         let text = kept.lock.contents().unwrap();
         drop(kept);
         std::fs::write(dir.path().join("step.lock"), &text).unwrap();
@@ -1546,7 +1594,7 @@ mod tests {
             in_main_checkout: &|| true,
             manually_held: &|_| false,
             moved: &|| None,
-            credentials: BTreeSet::new(),
+            env: &setting(&[("PATH", "/the/checkers")]),
             drove: None,
         };
         let keeper = EnvKeeper::default();
@@ -1557,7 +1605,7 @@ mod tests {
             .into_iter()
             .map(|env| env.get("PATH").cloned().flatten())
             .collect();
-        assert_eq!(handed, vec![std::env::var_os("PATH")], "record: {text}");
+        assert_eq!(handed, vec![Some("/the/tools".into())], "record: {text}");
     }
 
     /// A driver given the store connection by `--conn` has had the store connection as surely as
@@ -1580,22 +1628,19 @@ mod tests {
                 ..RunArgs::default()
             };
             let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-            kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+            kept.keep(&parsed, dir.path(), dir.path(), "a-run", &|_| None);
             let text = kept.lock.contents().unwrap();
             drop(kept);
             std::fs::write(dir.path().join("step.lock"), &text).unwrap();
             let record: DriverRecord = serde_json::from_str(&text).unwrap();
-            let mut expected = credentials_had(None);
-            if flagged {
-                expected.insert(CONN_ENV.to_string());
-            }
+            let expected = BTreeSet::from_iter(flagged.then(|| CONN_ENV.to_string()));
             let check = Check {
                 now: now_secs(),
                 released: false,
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 moved: &|| None,
-                credentials: BTreeSet::new(),
+                env: &|_| None,
                 drove: None,
             };
             let checked = revive(dir.path(), &check, &EnvKeeper::default());
@@ -1618,26 +1663,38 @@ mod tests {
     #[test]
     fn an_ending_driver_relaunches_itself_on_the_connection_it_drove() {
         let url = "kurrentdb://127.0.0.1:2113?tls=false";
-        let ambient = std::env::var_os(CONN_ENV);
-        // (the case, the connection its flag gave, the one it drove, the one its relaunch is handed)
+        let other = "kurrentdb://another";
+        // (the case, the connection its environment sets, the one its flag gave, the one it drove, the one
+        // its relaunch is handed)
         let rows = [
-            ("given by its flag", Some(url), Some(url), Some(url.into())),
+            ("given by its flag", None, Some(url), Some(url), Some(url)),
             (
-                "read from the project's file",
+                "given by its flag against its environment",
+                Some(other),
+                Some(url),
+                Some(url),
+                Some(url),
+            ),
+            ("read from the project's file", None, None, Some(url), None),
+            (
+                "given by its environment",
+                Some(url),
                 None,
                 Some(url),
-                ambient.clone().map(|_| url.into()),
+                Some(url),
             ),
-            ("the embedded store", None, None, ambient),
+            ("the embedded store", None, None, None, None),
         ];
-        for (case, flag, drove, handed) in rows {
+        for (case, set, flag, drove, handed) in rows {
+            let set: Vec<_> = set.into_iter().map(|conn| (CONN_ENV, conn)).collect();
+            let env = setting(&set);
             let dir = tempfile::tempdir().unwrap();
             let parsed = RunArgs {
                 conn: flag.map(str::to_string),
                 ..RunArgs::default()
             };
             let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-            kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+            kept.keep(&parsed, dir.path(), dir.path(), "a-run", &env);
             kept.leave_for_release();
             drop(kept);
             let check = Check {
@@ -1646,7 +1703,7 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 moved: &|| None,
-                credentials: credentials_had(None),
+                env: &env,
                 drove,
             };
             let keeper = EnvKeeper::default();
@@ -1654,7 +1711,7 @@ mod tests {
             let conns: Vec<Option<OsString>> = (keeper.0.into_inner().into_iter())
                 .map(|env| env.get(CONN_ENV).cloned().flatten())
                 .collect();
-            assert_eq!(conns, [handed], "{case}");
+            assert_eq!(conns, [handed.map(OsString::from)], "{case}");
         }
     }
 
@@ -1667,7 +1724,13 @@ mod tests {
         for (conn, launches) in [(None, 0), (Some(url), 1)] {
             let dir = tempfile::tempdir().unwrap();
             let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-            kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+            kept.keep(
+                &RunArgs::default(),
+                dir.path(),
+                dir.path(),
+                "a-run",
+                &|_| None,
+            );
             let text = kept.lock.contents().unwrap();
             drop(kept);
             let mut record: DriverRecord = serde_json::from_str(&text).unwrap();
@@ -1681,7 +1744,7 @@ mod tests {
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
                 moved: &|| Some("it moved".into()),
-                credentials: BTreeSet::new(),
+                env: &|_| None,
                 drove: conn,
             };
             let keeper = EnvKeeper::default();
@@ -1708,7 +1771,7 @@ mod tests {
         };
         let unwound = std::panic::catch_unwind(|| {
             let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-            kept.keep(&parsed, dir.path(), dir.path(), "a-run");
+            kept.keep(&parsed, dir.path(), dir.path(), "a-run", &|_| None);
             let kept_record = kept.lock.contents().unwrap();
             assert!(
                 kept_record.contains("a-run"),
@@ -1732,7 +1795,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("step.lock");
         let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        kept.keep(
+            &RunArgs::default(),
+            dir.path(),
+            dir.path(),
+            "a-run",
+            &|_| None,
+        );
         assert!(driver_at_work(dir.path()), "premise: it drives its run");
         kept.run_over();
         assert!(!driver_at_work(dir.path()));
@@ -1782,7 +1851,7 @@ mod tests {
                     .append(conductor::STREAM, ExpectedRevision::Any, &events)
                     .unwrap();
             }
-            let answer = a_hold_may_stand(&loc, &StoreSelection::Sqlite);
+            let answer = a_hold_may_stand(&loc, &StoreSelection::Sqlite, None);
             assert_eq!(answer, stands, "{case}");
         }
     }
@@ -1881,7 +1950,7 @@ mod tests {
                     *refused.borrow_mut() = Some(why);
                     return;
                 }
-                kept.keep(&parsed, &dir, &dir, "a-run");
+                kept.keep(&parsed, &dir, &dir, "a-run", &|_| None);
                 match ends {
                     Ends::Returns => {}
                     Ends::ReturnsPastItsRun => kept.run_over(),

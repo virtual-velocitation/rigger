@@ -93,7 +93,7 @@ pub struct Server<'a> {
     /// answers [`NO_GRAPH_WIRED`].
     context: Option<&'a dyn OpenGraph>,
     /// The read-only grounder interface `rigger_ground` answers through (spec 92, criterion 4's fix
-    /// round), wired via [`with_grounder`] (or a resolution failure recorded through its `Err`
+    /// round), wired via [`with_grounder`](Server::with_grounder) (or a resolution failure recorded through its `Err`
     /// arm) - the SAME interface `rigger ground` resolves, so one dispatch and read loop answers
     /// both tool surfaces rather than a second parallel MCP loop reaching for the concrete
     /// grounder across the crate boundary. Both `None` when no grounder is wired:
@@ -102,7 +102,7 @@ pub struct Server<'a> {
     /// Set instead of [`grounder`](Server::grounder) when the caller's own grounder resolution
     /// FAILED (e.g. a retired `defaults.grounder`, spec 57's
     /// never-silently-degrade grounder-selection contract) - via
-    /// [`with_grounder`]'s `Err` arm. Peers and graph keep answering (a grounder
+    /// [`with_grounder`](Server::with_grounder)'s `Err` arm. Peers and graph keep answering (a grounder
     /// misconfiguration is not a reason to refuse the whole server), but
     /// `rigger_ground` reports this reason as an honest tool-call error instead of silently
     /// returning empty results, exactly as the pre-fix lazy resolution did (a
@@ -397,7 +397,7 @@ impl<'a> Server<'a> {
 
     /// The ONE authority for which [`Surface`] this instance answers as - see
     /// [`spawn`](Server::spawn)'s and [`Surface`]'s doc comments for the ordering. Both
-    /// [`tool_list`] and [`call_tool`] read it, so the advertised list can never drift from
+    /// [`tool_list`](Server::tool_list) and [`call_tool`](Server::call_tool) read it, so the advertised list can never drift from
     /// what is actually dispatchable.
     fn surface(&self) -> Surface {
         if self.spawn.is_some() {
@@ -536,8 +536,8 @@ impl<'a> Server<'a> {
     }
 
     /// The id this server is bound to. Panics if called off the spawn-bound surface - every
-    /// caller ([`tool_emit_bound`], [`tool_progress`], [`tool_scratch`]) is reachable ONLY
-    /// through [`call_tool`]'s `Surface::SpawnBound` arms, which exist only when
+    /// caller ([`tool_emit_bound`](Server::tool_emit_bound), [`tool_progress`](Server::tool_progress), [`tool_scratch`](Server::tool_scratch)) is reachable ONLY
+    /// through [`call_tool`](Server::call_tool)'s `Surface::SpawnBound` arms, which exist only when
     /// [`with_spawn`](Server::with_spawn) set this field, so the invariant always holds by
     /// construction.
     fn bound_spawn(&self) -> &str {
@@ -547,7 +547,7 @@ impl<'a> Server<'a> {
         )
     }
 
-    /// The bound spawn's run, for the two spawn-bound tools ([`tool_progress`], [`tool_scratch`])
+    /// The bound spawn's run, for the two spawn-bound tools ([`tool_progress`](Server::tool_progress), [`tool_scratch`](Server::tool_scratch))
     /// that resolve a per-run record/path: the one its session was handed
     /// ([`with_run`](Server::with_run)), else the current run's id, resolved fresh from the run
     /// stream.

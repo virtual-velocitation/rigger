@@ -4,7 +4,7 @@
 //! adapter's requirement resolver) and the domain; the root `rigger` crate re-exports every module
 //! under its historical path.
 
-/// The readers of the `.rigger/` tree: see that module's own doc.
+// The readers of the `.rigger/` tree: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]

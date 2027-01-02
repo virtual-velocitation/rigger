@@ -2,7 +2,9 @@
 //! touches a file, so the domain's tests read it too.
 
 use rigger::eventstore::Event;
-use rigger::spawn::{spawn_id, SpawnEvent, SpawnRequest};
+use rigger::spawn::{spawn_id, SpawnEvent, SpawnRequest, SpawnResult, META_USAGE, USAGE_COUNTS};
+use rigger_domain::progress::{RunStamped, SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
+use rigger_domain::run::{RunHeld, RunReleased};
 
 /// A minimal request for the crate's unit tests: the deterministic id derived from `unit` +
 /// `role` + `attempt` (so it cannot drift from the labels), every optional field empty.
@@ -33,6 +35,53 @@ pub fn requested_spawn(id: &str) -> Event {
         ..SpawnRequest::default()
     };
     request.to_event().unwrap()
+}
+
+/// A successful result of `id` whose `usage` holds `counts`, in the order of [`USAGE_COUNTS`].
+pub fn reported_result(id: &str, counts: [u64; 4]) -> Event {
+    let usage: serde_json::Map<String, serde_json::Value> = (USAGE_COUNTS.iter())
+        .zip(counts)
+        .map(|(key, count)| (key.to_string(), count.into()))
+        .collect();
+    let meta = serde_json::json!({ META_USAGE: usage });
+    (SpawnResult::ok(id, "done").with_meta(meta))
+        .to_event()
+        .unwrap()
+}
+
+/// The records of a run in which the agent `id` was asked for, was stopped for silence while the run
+/// was held, and got no answer since the run was let go, each beside the second it is made at.
+pub fn stopped_for_silence(id: &str) -> Vec<(u64, Event)> {
+    let fault = SpawnResult::liveness_fault(id, "silent", "infra");
+    let released = RunReleased {
+        held_for_s: 20,
+        ..RunReleased::default()
+    };
+    vec![
+        (50, requested_spawn(id)),
+        (60, RunHeld::default().to_event().unwrap()),
+        (70, fault.to_event().unwrap()),
+        (80, released.to_event().unwrap()),
+    ]
+}
+
+/// The launch records beside [`stopped_for_silence`]: the launch that was stopped, opened and closed,
+/// then the one a later driver launched the agent `id` again by, opened and closed. The first two are
+/// those on record before that, and the first three those while it works.
+pub fn launched_again(id: &str) -> [(u64, Event); 4] {
+    let opens = |launch| SpawnLaunched {
+        spawn: id.to_string(),
+        launch,
+        ..SpawnLaunched::default()
+    };
+    let closes = |launch, ended| SpawnLaunched::closed(id, launch, "", ended, "");
+    [
+        (51, opens(0)),
+        (71, closes(0, ENDED_STOPPED)),
+        (90, opens(1)),
+        (95, closes(1, ENDED_COMPLETED)),
+    ]
+    .map(|(second, record)| (second, record.to_stamped_event("r").unwrap()))
 }
 
 /// An operator's helper copy as its `(file, text)` under `.claude/agents/`.

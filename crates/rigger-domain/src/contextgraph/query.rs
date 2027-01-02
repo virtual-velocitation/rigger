@@ -1642,7 +1642,7 @@ pub fn memory_rail(graph: &Graph, node: &str) -> MemoryRail {
 /// findings, and REALIZES concepts over EVERY seed in `seeds`, deduped by id, rather than a
 /// single node. [`memory_rail`] is the one-element case - matching [`neighborhood_of`]'s own
 /// multi-seed-core / single-seed-wrapper split, and reusing the SAME `effective_seeds` `dash.rs`'s
-/// `graph_json` already computes (spec 43's `repoint_seed`).
+/// `graph_json` already computes (spec 43's unit click).
 pub fn memory_rail_of(graph: &Graph, seeds: &[String]) -> MemoryRail {
     let mut decisions: BTreeMap<String, RationaleLeaf> = BTreeMap::new();
     let mut findings: BTreeMap<String, RationaleLeaf> = BTreeMap::new();

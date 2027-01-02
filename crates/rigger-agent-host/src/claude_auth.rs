@@ -38,12 +38,6 @@ fn agent_token() -> Option<std::ffi::OsString> {
     std::env::var_os(RIGGER_AGENT_TOKEN_VAR).filter(|v| !v.is_empty())
 }
 
-/// Whether this process gives spawned agents a login token ([`apply_agent_credential`]), the one
-/// fact about the credential a caller may keep: never its value.
-pub fn agent_token_set() -> bool {
-    agent_token().is_some()
-}
-
 /// The agent binary a [`SessionHost`] given none starts, from `PATH`.
 pub const DEFAULT_BIN: &str = "claude";
 

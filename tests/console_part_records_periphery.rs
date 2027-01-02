@@ -464,7 +464,7 @@ fn over_the_records(drive: &str) -> String {
         const again = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
         const NONE = "no record names this part", READING = "Reading the records of this part.";
         const HEAD = [["Kind"], ["Record"], ["Recorded"], ["Run"]];
-        const T = new Date(1e12).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }});
+        const T = timeSaid(1e9);
         const ONE = ["The records of this part", HEAD, [["decision"], ["d-1", "one"], [T], ["recorded outside a run"]]];
         {drive}"##
     )

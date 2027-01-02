@@ -282,7 +282,7 @@ fn item_left(item: &str, base_tip: &str, tree: &str) -> String {
 /// three-way check, not two. `rigger critique`
 /// (which writes a critique's transcript and liveness marker into it and removes them, spec 112)
 /// and `rigger run` (whose teardown reclaims it) call it; `command` names the invoking command in
-/// the refusal, as [`resolve_main_worktree_or_refuse`] takes it.
+/// the refusal, as [`resolve_main_worktree_or_refuse`](super::resolve_main_worktree_or_refuse) takes it.
 ///
 /// LEG ONE (`cwd` vs `repo`): `RIGGER_DIR` is opened cwd-relative (never walked up), while
 /// `repo` can walk PAST a `.git`-less `cwd` to an ENCLOSING repository - the two diverge
@@ -1569,7 +1569,7 @@ fn run_cli(
         &cwd,
         spec_root,
     );
-    step_record.keep(parsed, &cwd, &loc.dir, &run);
+    step_record.keep(parsed, &cwd, &loc.dir, &run, &|var| std::env::var_os(var));
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
     if let Some((root, ..)) = &item {
         reclaim_orphans_at_start(
@@ -1984,7 +1984,7 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// resume keeps its original stamp.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
-/// [`worktree::branch_tip`] right after its own `anchor_run_branch` call - BEFORE the conductor
+/// [`worktree::branch_tip`](rigger::worktree::branch_tip) right after its own `anchor_run_branch` call - BEFORE the conductor
 /// (or anything else) advances that branch - so this always names the tip AT run start, never a
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
@@ -2605,7 +2605,7 @@ pub(crate) fn cmd_result(args: &[String]) -> Res {
     })
 }
 
-/// Reclaim the per-spawn scratch dir [`spawn_scratch_path`] assigned spawn `spawn_id`,
+/// Reclaim the per-spawn scratch dir [`spawn_scratch_path`](rigger_os::spawn_files::spawn_scratch_path) assigned spawn `spawn_id`,
 /// resolving the scratch root and run id the SAME way the assignment (the replay driver's
 /// park) did so the reclaim targets the exact path the run created (spec 34, criterion 1).
 /// Only the reporting spawn's own agent scratch is reclaimed: the path is keyed by the FULL
@@ -2615,7 +2615,7 @@ pub(crate) fn cmd_result(args: &[String]) -> Res {
 /// `events.db`, so neither resolving a root nor removing a dir may surface an error that fails
 /// a recorded result, and an already-gone (or never-populated) path is a graceful no-op. A
 /// DEGENERATE id (`spawn_scratch_path` returning `None` -
-/// [`crate::liveness::marker_filename`]'s own doc comment) is likewise a no-op, never a
+/// [`marker_filename`](rigger_os::spawn_files::marker_filename)'s own doc comment) is likewise a no-op, never a
 /// fabricated path to reap: no fixed placeholder drawn from that function's own reachable
 /// alphabet can ever be proven disjoint from a real id's own mapped output (round-6 review
 /// reject), so skipping is the only fail-safe answer.
@@ -2641,11 +2641,11 @@ fn reclaim_spawn_scratch(loc: &StoreLocation, prior: &[Event], spawn_id: &str) {
 /// Fold a just-recorded [`spawn::SpawnResult`] into the run's context graph at its recorded
 /// `position`, so an adjudicator verdict that disposes a review's findings invalidates their
 /// graph edges (the `contextgraph` `TYPE_SPAWN_RESULT` fold arm), and answer what became of the
-/// fold. This is the result-channel counterpart of [`mcpserver::emit_event`]: rebuild the
+/// fold. This is the result-channel counterpart of [`mcpserver::emit_event`](rigger::mcpserver::emit_event): rebuild the
 /// appended event, stamp it with the position the append returned and the run stream
 /// ([`conductor::STREAM`]) the result was recorded on, and fold it through the one
 /// [`contextgraph::Fold::of`] into the graph [`StoreLocation::graph`] opens under the store
-/// `selection` the courier resolved, the same opener [`cmd_emit`] hands the emit core.
+/// `selection` the courier resolved, the same opener [`cmd_emit`](super::graph::cmd_emit) hands the emit core.
 ///
 /// The result is already on the log, so nothing here fails it: a graph that owes its rebuild,
 /// one whose write lock or catch-up held it past the appender's ceiling (spec 124), or a result

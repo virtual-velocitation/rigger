@@ -476,7 +476,7 @@ impl RunCtx<'_> {
     /// GO ON FROM THE WORK THE PIECE STILL HAD (spec 202): before the first turn of the builder of
     /// the attempt numbered `attempt`, which an answer gave stage `st`'s unit or a lane of its group,
     /// the tree git refused to commit as it began to wait ([`Stood::kept`]) comes back into its tree
-    /// `wt` ([`Worktree::bring_back`]) and is committed onto its branch. Returns git's refusal where git
+    /// `wt` ([`UnitTree::bring_back`]) and is committed onto its branch. Returns git's refusal where git
     /// refuses it still, the work left in the tree for that builder; empty when git took it, or
     /// nothing was kept.
     pub(super) fn bring_back_kept(
@@ -648,7 +648,7 @@ impl RunCtx<'_> {
     }
 
     /// Record the mark `status` of `unit` at `attempt`, once ([`mark_key`]), with what `said` adds to
-    /// it: the start of a run of checks, before its first gate ([`STATUS_CHECKS_START`],
+    /// it: the start of a run of checks, before its first gate ([`STATUS_CHECKS_START`](rigger_domain::ledger::STATUS_CHECKS_START),
     /// [`STATUS_DOOR_CHECKS_START`]), its landing's start and end ([`STATUS_LANDING_START`],
     /// [`STATUS_LANDING_OVER`]), that it ended unmerged ([`ledger::STATUS_ENDED_UNMERGED`]), that
     /// it goes on with an answer ([`ledger::STATUS_ANSWERED`]), or that a lane's meeting settled

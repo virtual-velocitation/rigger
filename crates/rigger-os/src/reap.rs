@@ -22,7 +22,7 @@
 //!   gated by [`is_reapable_base`] so it can ONLY ever act on a base the caller's own
 //!   `authorized_root` covers.
 //! - [`reap_authorized`] - the termination sequence itself (SIGTERM, grace, rescan, SIGKILL),
-//!   factored out so [`Worktree::remove`](crate::worktree::Worktree::remove)'s independent,
+//!   factored out so `Worktree::remove`'s independent,
 //!   git-identity-based authorization reuses the ONE implementation rather than a second,
 //!   parallel one. [`reap_processes_rooted_under`] is exactly `is_reapable_base` then this.
 //!
@@ -43,12 +43,12 @@
 //! kill. `authorized_root` is never re-derived here (no hardcoded
 //! `<repo>/.rigger/tmp` literal, no git resolution of the caller's repo): the caller passes
 //! the SAME resolved root it already used to build `base_dir` itself
-//! ([`crate::worktree::scratch_root_path_from_env`] for the run's own scratch tree, or any
+//! (`rigger_worktree::worktree::scratch_root_path_from_env` for the run's own scratch tree, or any
 //! other registered scratch root, wherever it is placed) - so the boundary can never silently
 //! diverge
 //! from what the rest of the codebase already treats as authoritative, however that root is
 //! placed (a relocated `RIGGER_TMPDIR`/`defaults.workdir`, or a cache home entirely outside
-//! any git tree). [`Worktree::remove`](crate::worktree::Worktree::remove) is the one
+//! any git tree). `Worktree::remove` is the one
 //! exception: a worktree's own dir can legitimately live anywhere relative to its repo (the
 //! same relocation surface), so there is no `authorized_root` any caller could compute that
 //! would reliably contain it; it authorizes its reap by GIT IDENTITY instead (is `self.dir`
@@ -1960,7 +1960,7 @@ pub fn resolve_lexically(path: &Path) -> Option<PathBuf> {
 /// `authorized_root` or this is a logged no-op that signals nothing - the boundary is
 /// checked ONCE, up front, never re-derived per-pid. Once authorized, the actual
 /// SIGTERM/grace/rescan/SIGKILL sequence is [`reap_authorized`] - the ONE termination
-/// implementation this and [`crate::worktree::Worktree::remove`]'s own, independently
+/// implementation this and `rigger_worktree::worktree::Worktree::remove`'s own, independently
 /// (git-identity) authorized reap both run.
 ///
 /// Best-effort and platform-tolerant: on an OS the process interface cannot read the scan
@@ -1983,7 +1983,7 @@ pub fn reap_processes_rooted_under(base_dir: &Path, authorized_root: &Path) {
 /// teardown for every scratch area rigger removes - the binary's sweeps and the per-spawn
 /// reclaim ([`crate::spawn_files::reclaim_spawn_registered_scratch`]) - so
 /// both reach the ONE reap-then-remove; the worktree-removal reap point is
-/// [`crate::worktree::Worktree::remove`], which authorizes its own reap differently (git
+/// `rigger_worktree::worktree::Worktree::remove`, which authorizes its own reap differently (git
 /// identity, not containment - see its own doc comment).
 pub fn reap_then_remove_dir(dir: &Path, authorized_root: &Path) {
     reap_processes_rooted_under(dir, authorized_root);
@@ -1995,7 +1995,7 @@ pub fn reap_then_remove_dir(dir: &Path, authorized_root: &Path) {
 /// caller with its OWN independent authorization can reuse the ONE implementation rather
 /// than a second, parallel one (the charter's "never a second parallel implementation
 /// reconciled after the fact"). [`reap_processes_rooted_under`] is exactly
-/// [`is_reapable_base`] then this; [`crate::worktree::Worktree::remove`] is the other
+/// [`is_reapable_base`] then this; `rigger_worktree::worktree::Worktree::remove` is the other
 /// caller - a worktree's own dir can legitimately live anywhere relative to its repo
 /// (`defaults.workdir`/`RIGGER_TMPDIR` relocation, tested in
 /// `tests/scratch_workdir_config.rs`, with no necessary containment relationship to the
@@ -2550,7 +2550,7 @@ mod tests {
         );
     }
 
-    /// [`reap_authorized`] is the termination sequence [`crate::worktree::Worktree::remove`]
+    /// [`reap_authorized`] is the termination sequence `rigger_worktree::worktree::Worktree::remove`
     /// calls directly after its OWN git-identity authorization (never through
     /// `is_reapable_base`'s containment gate): given a bare, pre-canonicalized base, it asks the
     /// child `spawn` roots there to exit, waits the grace, then ends what is still rooted there.

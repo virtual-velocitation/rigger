@@ -28,7 +28,10 @@ pub fn rejected_row(e: &rigger::eventstore::Event) -> (u64, String) {
     let why = rigger::contextgraph::check_fold_payload(&e.type_, &e.data).unwrap_err();
     (
         e.position,
-        format!("{}: {why}", rigger::contextgraph::sqlite::PAYLOAD_REJECTED),
+        format!(
+            "{}: {why}",
+            rigger::contextgraph::sqlite::log_position::PAYLOAD_REJECTED
+        ),
     )
 }
 

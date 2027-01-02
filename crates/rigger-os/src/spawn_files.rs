@@ -220,7 +220,7 @@ pub fn marker_touches(
 /// [`silent_time`] since its last touch ([`marker_touches`]), outside `holds` - the ONE age read
 /// behind every surface that presents agent liveness (`rigger status`, `rigger watch`, the dash, the
 /// `rigger_activity` MCP tool). The surfaces do not share one reading: `rigger status` alone passes its run's
-/// [`hold_intervals`], and every other surface passes an empty slice, which reads wall-clock age
+/// [`hold_intervals`](rigger_domain::liveness::hold_intervals), and every other surface passes an empty slice, which reads wall-clock age
 /// (the console's Agents view then counts the holds out of the dash's).
 pub fn marker_ages(
     events: &[Event],

@@ -43,7 +43,6 @@ use crate::common;
 mod console_wasm;
 
 use common::env_test_lock;
-use common::repo::repo_text;
 use std::path::PathBuf;
 
 const CARGO_MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -106,41 +105,77 @@ fn target_installed_false_on_a_nonexistent_sysroot() {
 }
 
 // ---------------------------------------------------------------------------
-// core_module_paths: cheap, always-on.
+// workspace_sources and watched_files: cheap, always-on.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn core_module_paths_extracts_a_flat_string_array() {
-    let json =
-        r#"{"core_modules": ["src/a.rs", "src/b.rs", "src/contextgraph/mod.rs"], "other": []}"#;
-    assert_eq!(
-        console_wasm::core_module_paths(json),
-        vec!["src/a.rs", "src/b.rs", "src/contextgraph/mod.rs"]
-    );
-}
-
-#[test]
-fn core_module_paths_is_empty_without_a_core_modules_key() {
-    assert!(console_wasm::core_module_paths(r#"{"other": [1, 2]}"#).is_empty());
-}
-
-#[test]
-fn core_module_paths_reads_the_real_committed_audit_record() {
-    // The genuine source of truth this seam depends on: prove the parser actually agrees
-    // with `tests/core_lane_purity_audit.rs`'s own reading of the SAME file, not a
-    // reimplementation drifting from it.
-    let text = repo_text("docs/audit/core-lane-purity.json");
-    let paths = console_wasm::core_module_paths(&text);
-    assert!(
-        !paths.is_empty(),
-        "docs/audit/core-lane-purity.json's core_modules must not parse empty"
-    );
-    for p in &paths {
-        assert!(
-            PathBuf::from(CARGO_MANIFEST_DIR).join(p).is_file(),
-            "core_modules entry {p} does not exist in the tree"
-        );
+fn workspace_sources_are_the_relative_files_of_every_dep_info_line() {
+    let outside = std::env::temp_dir().join("registry.rs");
+    let outside = outside.display().to_string().replace(' ', "\\ ");
+    for (dep_info, expected) in [
+        (
+            "/t/core.wasm: src/a.rs src/b.md\n",
+            vec!["src/a.rs", "src/b.md"],
+        ),
+        ("C:\\t\\core.wasm: src/a.rs\r\n", vec!["src/a.rs"]),
+        (
+            r"/my\ t/core.wasm: src/a\ b.rs src/c.rs",
+            vec!["src/a b.rs", "src/c.rs"],
+        ),
+        (
+            "/t/x.wasm: src/b.rs\n\n/t/x.rlib: src/a.rs src/b.rs\n",
+            vec!["src/a.rs", "src/b.rs"],
+        ),
+        (
+            &format!("/t/core.wasm: {outside} src/a.rs"),
+            vec!["src/a.rs"],
+        ),
+        ("/t/core.wasm:\n", vec![]),
+        ("", vec![]),
+    ] {
+        let found = console_wasm::workspace_sources(dep_info);
+        let expected = expected.into_iter().map(PathBuf::from).collect();
+        assert_eq!(found, expected, "{dep_info:?}");
     }
+}
+
+#[test]
+fn watched_files_are_the_sources_their_manifests_and_the_lock_file() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let root = root.path();
+    std::fs::create_dir_all(root.join("crates/a/src")).expect("create the fixture crate");
+    for manifest in ["Cargo.toml", "crates/a/Cargo.toml"] {
+        std::fs::write(root.join(manifest), "").expect("write a fixture manifest");
+    }
+    std::fs::write(root.join("core.d"), "core.wasm: crates/a/src/lib.rs\n")
+        .expect("write the fixture dep-info");
+
+    let watched = console_wasm::watched_files(root, &root.join("core.wasm"));
+
+    let expected = [
+        "crates/a/src/lib.rs",
+        "crates/a/Cargo.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+    ];
+    assert_eq!(watched, Ok(expected.map(|file| root.join(file)).into()));
+}
+
+#[test]
+fn watched_files_names_the_dep_info_that_is_absent_or_names_no_workspace_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let artifact = dir.path().join("core.wasm");
+    let dep_info = dir.path().join("core.d").display().to_string();
+
+    let absent = console_wasm::watched_files(dir.path(), &artifact).expect_err("no dep-info");
+    assert!(absent.contains(&dep_info), "{absent}");
+
+    std::fs::write(dir.path().join("core.d"), "core.wasm:\n").expect("write the dep-info");
+    let empty = console_wasm::watched_files(dir.path(), &artifact).expect_err("no source");
+    assert!(
+        empty.contains(&dep_info) && empty.contains("names no file of this workspace"),
+        "{empty}"
+    );
 }
 
 // ---------------------------------------------------------------------------

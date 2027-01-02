@@ -21,10 +21,11 @@
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until the
    first read is answered the header and the footer say nothing of a run, the scrubber
-   is disabled and the health strip shows dash and store only; the snapshot, the stream
+   is disabled and the dots of the health strip are grey; the snapshot, the stream
    and the position-addressed fold of the script below replace it, never this file re-deriving
    it. */
 :root{
+  color-scheme:light; /* what the browser draws itself: scrollbars and controls */
   --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E9EEF2; --line:#D3DCE3; --line2:#BFCAD3;
   --ink:#17232C; --ink2:#4A5A66; --muted:#7C8B97; --faint:#A9B6C0;
   --accent:#B86F2E; --accent-ink:#FFFFFF; --accent-soft:rgba(184,111,46,.14);
@@ -37,6 +38,7 @@
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
   --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
   --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
   --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
@@ -46,6 +48,7 @@
   --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px -14px rgba(0,0,0,.6);
 }}
 :root[data-theme="dark"]{
+  color-scheme:dark;
   --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
   --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
   --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
@@ -70,6 +73,7 @@
 
 *{box-sizing:border-box}
 html,body{height:100%}
+html{scrollbar-color:var(--line2) transparent} /* every scrollbar, in the colours of its theme */
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -95,37 +99,47 @@ header.top{display:flex;align-items:center;gap:18px;padding:10px 18px;border-bot
 .themebtn{padding:5px 10px;border:1px solid var(--line2);border-radius:8px;font-size:12px;color:var(--ink2)}
 .themebtn:hover{background:var(--surface2)}
 
-nav.tabs{display:flex;align-items:stretch;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+nav.tabs{display:flex;flex-wrap:wrap;align-items:stretch;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface)}
 nav.tabs button{font-family:var(--ui);font-size:13px;padding:10px 14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
 nav.tabs button:hover{color:var(--ink)}
 nav.tabs button[aria-current="page"]{color:var(--ink);border-bottom-color:var(--accent)}
-nav.tabs .health{margin-left:auto;display:flex;align-items:center;gap:14px;font-family:var(--ui);font-size:12px;color:var(--muted)}
-.sig{display:inline-flex;align-items:center;gap:6px}
+/* The strip stands at the right end of the tabs' row, or of a row under it where it has no room there. */
+nav.tabs .health{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px 14px;padding:6px 0;font-family:var(--ui);font-size:12px;color:var(--muted)}
+.sig{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .sig i{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--good)}
 .sig.warn i{background:var(--warn)} .sig.crit i{background:var(--crit)} .sig.stale i{background:var(--stale)}
+/* The budget pill has no state, so no dot: it is bordered, and muted where it has no figure. */
+.sig.pill{padding:3px 9px;border:1px solid var(--line2);border-radius:999px;font-size:11.5px;letter-spacing:.02em;color:var(--ink2)}
+.sig.pill i{display:none} .sig.pill.stale{color:var(--muted)}
+.sig.pill :nth-child(1 of .mono){font-weight:700} /* the sum, and not the counts of agents after it */
 
 /* What the address asked for that the page, or a saved copy, does not have; it takes no room while it says nothing. */
 #addressSaid p{margin:0;padding:6px 18px;border-bottom:1px solid var(--line);background:var(--surface);color:var(--ink2);overflow-wrap:anywhere}
 main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
 section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
 aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
-.dock h2{font-family:var(--ui);font-weight:600;font-size:13px;margin:0 0 8px}
+.dock h2{font-family:var(--ui);font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px;font-weight:600}
 .dock p{margin:0 0 8px;overflow-wrap:anywhere}
 .dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
 .dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .dock pre{margin:4px 0;font:12.5px/1.45 var(--mono);white-space:pre-wrap;font-variant-ligatures:none}
-.dock #mattersHead,.dock #nextHead{margin-top:18px}
+.dock #mattersHead,.dock #nextHead,.dock #runHead{margin-top:18px}
 #next{font-size:13.5px}
 .next{list-style:none;margin:0;padding:0}
 .next li{display:grid;grid-template-columns:22px 1fr;gap:8px}
 .dock .next li{padding:4px 0;border-top:0}
 .next i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:10px var(--mono);color:var(--muted)}
 .next li[aria-current] i{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;font-size:13px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;font-family:var(--mono);font-size:12.5px;text-align:right;overflow-wrap:anywhere}
 #needsStopped{color:var(--crit);font-size:12.5px}
+.dock #runLatest{margin-top:10px}
+.dock #runLatest span:last-child{white-space:nowrap} /* the time, with the separator before it */
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
   #app{grid-template-columns:minmax(0,1fr)}
-  header.top,nav.tabs{flex-wrap:wrap}
+  header.top{flex-wrap:wrap}
   main.body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   aside.dock{order:-1;max-height:30vh;padding:10px 18px;border-left:0;border-bottom:1px solid var(--line)}
 }
@@ -240,8 +254,12 @@ function view(name, start) {
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
     <div class="health" id="health">
-      <span class="sig stale"><i></i>dash</span>
-      <span class="sig stale"><i></i>store</span>
+      <span class="sig stale" id="heartbeatsChip" role="img"><i></i>heartbeats</span>
+      <span class="sig stale" id="frontierChip" role="img"><i></i>frontier</span>
+      <span class="sig stale" id="churnChip" role="img"><i></i>churn</span>
+      <span class="sig stale" id="dashChip" role="img"><i></i>dash</span>
+      <span class="sig stale" id="storeChip" role="img"><i></i>store</span>
+      <span class="sig pill stale" id="budgetChip" role="img"><i></i>budget</span>
     </div>
   </nav>
 
@@ -252,7 +270,7 @@ function view(name, start) {
   </div>
 
   <main class="body">
-__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now and what is next">
+__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now, what is next and how big the run is">
       <h2>Needs you now</h2>
       <p id="needsStopped" hidden></p>
       <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
@@ -262,6 +280,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       <h2 id="nextHead">Next</h2>
       <p class="hint" id="nextNone">Cannot tell yet what is next: the page is loading</p>
       <div id="next"></div>
+      <h2 id="runHead">Run</h2>
+      <p class="hint" id="runNone">Cannot tell yet which run it is: the page is loading</p>
+      <dl class="kv" id="runCard"></dl>
+      <p class="hint" id="runLatest" hidden></p>
     </aside>
   </main>
 
@@ -606,7 +628,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
   // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
   // that is no longer the current one (keepRun); and `stopped` is what is said of
-  // the page having stopped updating, "" while it has not.
+  // the page having stopped updating, "" while it has not: the one condition that says so, for the
+  // rail's line and the strip both.
   var NEEDS = { fold: null, matters: null, stopped: "" };
 
   // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
@@ -712,6 +735,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return { id: RUN.id, why: why };
   }
 
+  // The matter of the kind `kind` the page holds, undefined where none stands. A run has at most one of each.
+  function matterOf(kind) {
+    return (NEEDS.matters || []).find(function (matter) {
+      return matter.kind === kind;
+    });
+  }
+
   // Whether `matter` is its run's finished work, which is there to hand over.
   function isHandOver(matter) {
     return matter.kind === "ready_to_merge";
@@ -739,6 +769,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
     NEEDS.matters = matters;
     keepNeeds(NEEDS.fold);
+    sayHeartbeats();
+    sayFrontier();
     tell("matters");
   }
 
@@ -769,28 +801,47 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         if (mine !== WORKFLOW.asked) return;
         WORKFLOW.answer = answer;
         sayNext();
+        sayHeartbeats();
         tell("workflow");
       });
   }
 
   // What the core says in its view `name` of the run at the moment the slider is at, in the stages of
-  // that workflow, or why it says nothing.
+  // that workflow, none until it is read, or why it says nothing.
   function runNow(name) {
+    var stages = WORKFLOW.answer ? WORKFLOW.answer.stages : [];
     try {
-      return callOp("view", { name: name, position: STATE.cursor, stages: WORKFLOW.answer.stages });
+      return callOp("view", { name: name, position: STATE.cursor, stages: stages });
     } catch (err) {
       return { error: err.message };
     }
+  }
+
+  // What runNow last answered the rail of the run's `figures` and of what is `next`, each null before its
+  // first answer, for the strip to draw from.
+  var NOW = { figures: null, next: null };
+
+  // Whether the moment the slider is at is the newest the page holds, followed live or stepped to.
+  function isAtPresent() {
+    return STATE.cursor === STATE.head;
+  }
+
+  // Why there is nothing to draw of the run in `now`, an answer of runNow, in words, `cannotTell` ahead of
+  // an error, or "" for a run that started.
+  function whyUntold(now, cannotTell) {
+    if (now.run === "started") return "";
+    if (now.run === "none") return sentence(NO_RUN + RUN_COMMAND);
+    if (now.run === "not-started") return NOT_STARTED;
+    return cannotTell + now.error;
   }
 
   // WHAT IS NEXT IN THE RUN (spec 323), beside every view, at the moment the slider is at. Until the run
   // and the workflow are read, what stands there stays.
   function sayNext() {
     if (!STATE.loaded || !WORKFLOW.answer) return;
-    var now = runNow("next");
-    if (now.error) return drawNext(CANNOT_TELL_NEXT + now.error, []);
-    if (now.run === "none") return drawNext(sentence(NO_RUN + RUN_COMMAND), []);
-    if (now.run === "not-started") return drawNext(NOT_STARTED, []);
+    var now = (NOW.next = runNow("next"));
+    var untold = whyUntold(now, CANNOT_TELL_NEXT);
+    if (untold) return drawNext(untold, []);
     var why = WORKFLOW.answer.why;
     var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
     drawNext(why === undefined ? "" : unread + why, nextDrawn(now));
@@ -892,10 +943,278 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return drawn.length ? drawn : [textEl("p", "hint", "Nothing is recorded yet of what comes next.")];
   }
 
+  // WHICH RUN IT IS AND HOW BIG IT IS (spec 325), beside every view, at the moment the slider is at: the
+  // core's figures as the rows of the Run card, the latest decision under them, the churn chip and the budget
+  // pill, or why there are none in their place. They wait for the run alone, since no stage of the workflow
+  // changes them.
+  function sayFigures() {
+    keepFigures(runNow("figures"));
+  }
+
+  // Keep `now`, an answer of the run's figures, and draw the card and what the strip shows of it.
+  function keepFigures(now) {
+    NOW.figures = now;
+    sayHeartbeats();
+    sayFrontier();
+    var untold = whyUntold(now, CANNOT_TELL_RUN);
+    if (untold) return drawFigures(untold, []);
+    drawFigures("", [
+      figureRow("spec", now.number || now.name || now.spec || NO_SPEC, now.spec),
+      figureRow("base", now.base || "not recorded"),
+      figureRow("agents asked for", now.spawns),
+      figureRow("agents at work", now.at_work.length),
+      figureRow("decisions", now.decisions, "Every decision of the run is counted, whoever made it"),
+      figureRow("findings", now.findings),
+    ], now.latest, now.awaiting_audit, now.tokens);
+  }
+
+  var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
+
+  // `said` stands over the `rows` of the Run card, and under them the `latest` decision, where there is one.
+  // The churn chip counts the pieces `awaiting` a finding audit and the budget pill says the run's `tokens`,
+  // or, with anything said in place of the figures, each says that in grey.
+  function drawFigures(said, rows, latest, awaiting, tokens) {
+    sayBudget(said, tokens);
+    sayAt("runNone", said);
+    var card = document.getElementById("runCard");
+    card.replaceChildren.apply(card, rows.flat());
+    if (said) sayChip("churn", "stale", "churn", said);
+    else {
+      var words = "Pieces awaiting a finding audit: " + awaiting + ".";
+      sayChip("churn", awaiting ? "warn" : "good", "churn " + awaiting + " awaiting audit", words);
+    }
+    var line = document.getElementById("runLatest");
+    line.hidden = !latest;
+    line.replaceChildren();
+    if (!latest) return;
+    partsIn(line, ["Latest decision ", fact(latest.id), " ", "\u00b7 " + clockText(latest.at)]);
+    line.title = whenText(latest.at);
+  }
+
+  // A row of that card: its name and what it says, with `whole`, where given, under the pointer.
+  function figureRow(name, says, whole) {
+    var value = textEl("dd", "", String(says));
+    if (whole) value.title = whole;
+    return [textEl("dt", "", name), value];
+  }
+
+  // What the rail and the strip say of the run at the moment the slider is at.
+  function sayRunNow() {
+    sayNext();
+    sayFigures();
+  }
+
   function sayStopped(words) {
     NEEDS.stopped = words;
     sayAt("needsStopped", words);
     sayRun();
+    sayDots();
+  }
+
+  // The page stopped updating at `at`, in milliseconds after the epoch. Where that is said already, it
+  // stays said since when it first did.
+  function stopUpdating(at) {
+    if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(at / 1000) + ".");
+  }
+
+  // THE STREAM THAT UPDATES THE PAGE (spec 325): whether it `isOpen`, whether the page's opening `failed`
+  // before there was one, the `period` in milliseconds the dash sends a heartbeat by, null until it told
+  // that, and the `wait` for the next frame.
+  var STREAM = { isOpen: false, failed: false, period: null, wait: null };
+
+  // A frame came, or the stream opened. Its frames have ceased, and the page with them, once none has come
+  // by the time a second heartbeat is due; one that comes on an open stream ends that.
+  function heard() {
+    var at = Date.now();
+    clearTimeout(STREAM.wait);
+    if (STREAM.period !== null) {
+      STREAM.wait = setTimeout(function () {
+        stopUpdating(at);
+      }, 2 * STREAM.period);
+    }
+    if (STREAM.isOpen && NEEDS.stopped) sayStopped("");
+  }
+
+  // WHETHER THE RECORD CAN BE READ (spec 325): why each of the three reads that tell failed, null where the
+  // last word of it was not that it did: the page's own `opening` read, the `stream`'s of the run and the
+  // dash's `liveness`. `unasked` is why the last asking of that one brought no word, null where it did,
+  // and `asked` counts the askings, so an older answer is dropped.
+  var STORE = { opening: null, stream: null, liveness: null, unasked: null, asked: 0 };
+
+  // Ask the dash whether the record can be read. A 503 is its word that it cannot, and why.
+  function askStore() {
+    var mine = ++STORE.asked;
+    function told(failed, unasked) {
+      if (mine !== STORE.asked) return;
+      if (unasked === null) STORE.liveness = failed;
+      STORE.unasked = unasked;
+      sayDots();
+    }
+    askDash("/liveness").then(
+      function () {
+        told(null, null);
+      },
+      function (err) {
+        if (err.status === 503) told(err.message, null);
+        else told(null, err.message);
+      }
+    );
+  }
+
+  // What the word of each chip of the strip means.
+  var CHIP_MEANS = {
+    heartbeats:
+      "A heartbeat is a sign of life of an agent at work. The second number is how many agents are at work, and " +
+      "the first how many of them are not reported without one.",
+    frontier: "The frontier is how far the run has come, and each record its driver leaves as it works moves it.",
+    churn: "Churn is pieces that keep failing, each left for an operator to audit the findings against it.",
+    dash: "The dash is the dashboard, which sends this page what changes.",
+    store: "The store is where the record of the project's runs is kept, which the dashboard reads.",
+    budget: "Budget is the tokens the run's agents have spent, and no cap is set on it.",
+  };
+
+  // What the pill says of each form of the run's figure (tokensSaid, below).
+  var BUDGET_IS = {
+    tokens: "Every agent that ended reported its tokens.",
+    "tokens-at-least": "Not every agent that ended reported its tokens.",
+    "tokens-unrecorded": "No agent that ended has reported its tokens.",
+  };
+
+  // THE BUDGET PILL (spec 325), last in the strip: the run's figure of `tokens`, or, where `untold` says
+  // why there is none to tell, no figure.
+  function sayBudget(untold, tokens) {
+    if (untold) return sayChip("budget", "pill stale", "budget", untold);
+    var said = tokensSaid(tokens, "tok");
+    var label = said[0] === "tokens-unrecorded" ? "budget: " : "budget ";
+    sayChip("budget", "pill", partsIn(document.createElement("span"), [label].concat(said[1])), BUDGET_IS[said[0]]);
+  }
+
+  // THE FORM OF EVERY CHIP OF THE STRIP: the element `<name>Chip` is a dot, green for `good`, amber for
+  // `warn`, red for `crit` and grey for `stale`, which is not known, beside `text`, words or an element, and
+  // for `pill` no dot. Under the pointer and to assistive technology it is its text, its state in `words` and
+  // what its own word means.
+  function sayChip(name, state, text, words) {
+    var chip = document.getElementById(name + "Chip");
+    chip.className = "sig " + state;
+    var shown = typeof text === "string" ? textEl("span", "", text) : text;
+    chip.replaceChildren(document.createElement("i"), shown);
+    var said = shown.textContent + ": " + words + " " + CHIP_MEANS[name];
+    chip.setAttribute("title", said);
+    chip.setAttribute("aria-label", said);
+  }
+
+  // Why the last word of a read of the record is that it failed, null where none says so.
+  function storeFailure() {
+    return STORE.opening ?? STORE.stream ?? STORE.liveness;
+  }
+
+  // Why the page is not being updated, "" while it is and before its stream first opens.
+  function notUpdated() {
+    if (NEEDS.stopped) return NEEDS.stopped;
+    return STREAM.failed && !STREAM.isOpen ? "The page could not be read and is not being updated. Reload it." : "";
+  }
+
+  // What a chip says before the page has read what it tells, and of what is not known once it stopped updating.
+  var IS_LOADING = "Not known yet: the page is loading.";
+  var IS_NOT_UPDATED = "Not known: the page is not being updated.";
+
+  // WHETHER ANY AGENT AT WORK IS REPORTED WITHOUT A SIGN OF LIFE (spec 325): how many of them the "No sign
+  // of life" matter the rail draws does not name, red exactly while it stands, or why that is not told.
+  function sayHeartbeats() {
+    var silent = matterOf("no_sign_of_life");
+    var untold = whyNoHeartbeats(silent);
+    if (untold) return sayChip("heartbeats", "stale", "heartbeats", untold);
+    var named = silent ? silent.about.agents : [];
+    var atWork = NOW.figures.at_work;
+    var unnamed = atWork.filter(function (agent) {
+      return named.indexOf(agent) === -1;
+    });
+    sayChip(
+      "heartbeats",
+      silent ? "crit" : "good",
+      "heartbeats " + unnamed.length + " of " + atWork.length,
+      silent
+        ? MATTER_IS[silent.kind] + " since " + timeOf(silent.since) + " is reported of " + named.join(", ") + "."
+        : "No agent at work is reported without a sign of life."
+    );
+  }
+
+  // Why the heartbeats are not told, `silent` being the matter that reports some missing, "" where they are.
+  // Under a hold no such matter is looked for, but one that stands is told.
+  function whyNoHeartbeats(silent) {
+    if (!NOW.figures) return notUpdated() || IS_LOADING;
+    var untold = whyUntold(NOW.figures, CANNOT_TELL_RUN);
+    if (untold) return untold;
+    if (!isAtPresent()) return "Not recorded for a past moment.";
+    if (notUpdated()) return IS_NOT_UPDATED;
+    if (storeFailure() !== null) return "Not known: a read of the record failed: " + storeFailure() + ".";
+    if (!NEEDS.matters) return "Not known yet: whether the run has stopped is not read yet.";
+    if (silent) return "";
+    var states = NOW.next && NOW.next.states;
+    if (!states) return "Not known: whether the run is held is not read.";
+    var isHeld = states.some(function (state) {
+      return state.state === "held";
+    });
+    return isHeld ? "The run is held, and no sign of life is looked for meanwhile." : "";
+  }
+
+  // The strip's dots for the page and the record, which tell the present at every position, and the chips
+  // that go by them. The store is told by the last word of each read of it before all else, and of a page
+  // that is not updated is not known.
+  function sayDots() {
+    var dash = ["stale", IS_LOADING];
+    var store = dash;
+    if (notUpdated()) {
+      dash = ["warn", notUpdated()];
+      store = ["stale", IS_NOT_UPDATED];
+    } else if (STREAM.isOpen) {
+      dash = ["good", "The page is being updated."];
+      store = ["good", "The record is being read."];
+    }
+    if (STORE.unasked !== null) store = ["stale", "Not known: the dashboard could not be asked: " + STORE.unasked + "."];
+    if (storeFailure() !== null) store = ["crit", "A read of the record failed: " + storeFailure() + "."];
+    sayChip("dash", dash[0], "dash", dash[1]);
+    sayChip("store", store[0], "store", store[1]);
+    sayHeartbeats();
+    sayFrontier();
+  }
+
+  // When the page was last drawn with nothing known to keep it from what changes, in milliseconds after the
+  // epoch: the present that the run's age is measured to, which stands still while the page has stopped
+  // updating or a read of the record has failed.
+  var updatedAt = Date.now();
+
+  // `minutes` as hours and minutes, or as minutes alone under an hour.
+  function minutesText(minutes) {
+    if (minutes < 60) return minutes + "m";
+    return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  }
+
+  // HOW LONG AGO THE RUN LAST MOVED (spec 325), at the moment the slider is at: an earlier one is as old as
+  // its own record, and whether nothing moved then is not told. Of a done run no age is told. It is drawn
+  // again at each heartbeat, so the age grows with no record.
+  function sayFrontier() {
+    if (!NEEDS.stopped && storeFailure() === null) updatedAt = Date.now();
+    var now = NOW.figures;
+    var untold = now ? whyUntold(now, "Cannot tell when the run last moved: ") : IS_LOADING;
+    if (untold) return sayChip("frontier", "stale", "frontier", untold);
+    var state = ["good", "It is not reported that nothing moves."];
+    var until = updatedAt / 1000;
+    if (!isAtPresent()) {
+      state = ["stale", "The slider shows an earlier moment, and whether nothing moved then is not recorded."];
+      until = now.newest;
+    } else if (!NEEDS.matters) {
+      state = ["stale", "Whether nothing moves is not read yet."];
+    } else if (matterOf("nothing_moving")) {
+      state = ["warn", "It is reported that nothing moves."];
+    }
+    if (now.done && state[0] !== "warn") {
+      return sayChip("frontier", "stale", "frontier", "The run is done, and nothing moves it any more.");
+    }
+    // The store's clock may be ahead of the page's.
+    var age = minutesText(Math.max(0, Math.floor((until - now.moved) / 60)));
+    var words = "The run last moved " + whenText(now.moved) + ". " + state[1];
+    sayChip("frontier", state[0], "frontier " + age + " ago", words);
   }
 
   // `words` show in the element `id`, or with "" it is hidden.
@@ -911,7 +1230,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     sayStatusLine();
     if (!state.error) RUN.shown = state.run;
     sayRun();
-    sayNext();
+    sayRunNow();
     renderCursor();
     renderTrack();
   }
@@ -988,8 +1307,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var play = document.getElementById("play");
     if (play) play.disabled = STATE.positions.length === 0;
     var fill = document.getElementById("fill");
-    if (fill && STATE.head > 0) {
-      fill.style.width = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
+    var knob = document.getElementById("knob");
+    if (knob) knob.hidden = STATE.positions.length === 0;
+    if (fill && knob && STATE.head > 0) {
+      fill.style.width = knob.style.left = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
     }
     paintTrack(callOp("scrub_track", {}));
   }
@@ -1141,6 +1462,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onSelected: on("selected"),
       // The page could not read the run as it opened, which currentRun then says why.
       onUnread: on("unread"),
+      // An agent of the clone's current run was launched, or a launch of one closed.
+      onLaunched: on("launched"),
       // The run's matters were sent (readyToMerge, above).
       onMatters: on("matters"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
@@ -1251,9 +1574,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // An element holding `text` from the record as text, never as markup.
       textEl: textEl,
       // The time `seconds` after the epoch, and the record's time `at`, which it gives in words, in the
-      // reader's own zone and format.
+      // reader's own zone, which it names, on the 24-hour clock (whenText, below).
       whenText: whenText,
       timeText: timeText,
+      // A count of tokens in short (tokensText, below), and a run's figure of them (tokensSaid, below).
+      tokensText: tokensText,
+      tokensSaid: tokensSaid,
     };
   }
 
@@ -1517,17 +1843,49 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById(list + "Table").hidden = words !== "";
   }
 
-  // A time in the reader's own zone and format, to the minute, or to the second where `isExact`.
+  // A time in the reader's own zone, which it names, and the reader's own form of a date, on the 24-hour
+  // clock, to the minute, or to the second where `isExact`.
   function whenText(seconds, isExact) {
     return new Date(seconds * 1000).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: isExact ? "medium" : "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: isExact ? "2-digit" : undefined,
+      hourCycle: "h23",
+      timeZoneName: "short",
+    });
+  }
+
+  // That time's hours and minutes alone. What shows them has whenText's under the pointer.
+  function clockText(seconds) {
+    return new Date(seconds * 1000).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
     });
   }
 
   // A time of the record, `at`, which it gives in words, for the reader.
   function timeText(at) {
     return whenText(Date.parse(at) / 1000);
+  }
+
+  // `count` tokens in whole thousands, rounded down so that "at least" stays true of it, and whole under one.
+  function tokensText(count) {
+    return count < 1000 ? String(count) : Math.floor(count / 1000) + "k";
+  }
+
+  // THE THREE FORMS OF A RUN'S TOKENS (spec 324), which the Briefing and the budget pill say: which one
+  // `tokens`, the sum, how many results report one and how many there are, takes, and the parts that say
+  // it, `unit` after the sum.
+  function tokensSaid(tokens, unit) {
+    if (!tokens.reported) return ["tokens-unrecorded", ["no tokens were recorded"]];
+    var sum = [fact(tokensText(tokens.sum)), " " + unit];
+    if (tokens.reported === tokens.results) return ["tokens", sum];
+    var from = [", from ", fact(tokens.reported), " of the ", fact(tokens.results), " agents that ended"];
+    return ["tokens-at-least", ["at least "].concat(sum, from)];
   }
 
   // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in
@@ -1834,14 +2192,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Read the run as the store holds it into the core and the page. An answer that is no snapshot
-  // fails with its words, so a store that cannot be read is never folded as an empty run.
+  // fails with its words, so a store that cannot be read is never folded as an empty run. The dash
+  // refuses it with a 500 where it could not read the record; no other failure says anything of that.
   function readSnapshot() {
     return askJson("/api/console/snapshot")
+      .catch(function (err) {
+        if (err.status === 500) STORE.opening = err.message;
+        throw err;
+      })
       .then(function (snapshot) {
         var events = snapshot.events || [];
         keepRun(snapshot.run_id || "");
         keepNeeds(
-          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
+          callOp("fold_reset", {
+            events: events,
+            asked_before: snapshot.asked_before || [],
+            launches: snapshot.launches || [],
+          })
         );
         STATE.head = snapshot.head || 0;
         STATE.positions = events
@@ -1856,7 +2223,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   function connectStream(since) {
     var source = new EventSource("/api/console/stream?since=" + since);
-    source.addEventListener("event", function (evt) {
+    // Each frame of `kind` is heard, whatever it tells of, and then `act` takes it.
+    function on(kind, act) {
+      source.addEventListener(kind, function (evt) {
+        heard();
+        act(evt);
+      });
+    }
+    on("event", function (evt) {
       var wire = JSON.parse(evt.data);
       var fold = callOp("fold_push", wire);
       STATE.head = Math.max(STATE.head, wire.position);
@@ -1872,6 +2246,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       if (STATE.live) {
         goTo(STATE.head, true);
       } else {
+        // A record that comes makes the newest one before it an earlier moment, at which only the
+        // launches made by then count.
+        sayRunNow();
         renderTrack();
       }
       if (wire.type === "RunStarted") {
@@ -1883,8 +2260,31 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
     });
-    source.addEventListener("matters", function (evt) {
+    // A launch makes no record of the run, so it moves no slider. Each stream sends them from the first
+    // one, and the core says which it did not hold.
+    on("launch", function (evt) {
+      if (!callOp("launch_push", JSON.parse(evt.data)).is_new) return;
+      sayRunNow();
+      tell("launched");
+    });
+    on("matters", function (evt) {
       keepMatters(evt.data);
+    });
+    // Nothing here draws what these two tell.
+    on("progress", function () {});
+    on("liveness", function () {});
+    on("heartbeat", function () {
+      askStore();
+      sayFrontier();
+    });
+    // How the stream's own read of the run went.
+    on("read", function (evt) {
+      STORE.stream = JSON.parse(evt.data).failed;
+      sayDots();
+    });
+    source.addEventListener("period", function (evt) {
+      STREAM.period = JSON.parse(evt.data).heartbeat_ms;
+      heard(); // once the wait can go by it
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
@@ -1896,8 +2296,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // (write_sse/handle_conn, crates/rigger-servers/src/dash.rs) and resumes from there instead. fold_push
     // is additionally idempotent by position (rigger-console-wasm's own op_fold_push), so
     // even a frame this resume mechanism still lets through twice renders no duplicate
-    // mark and grows session.events by zero, not by one. The health strip's
-    // disconnected signal is specs 95-98's own paint, out of this criterion's scope.
+    // mark and grows session.events by zero, not by one.
     //
     // Stream drop beyond the server's retained window (CONSTRAINTS WALK, "Stream
     // drop"; adj-u94c3-r2-verdict-reject-retained-window-gap-refetch): an ordinary
@@ -1915,12 +2314,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // head - rather than doing nothing and leaving a closed EventSource that never
     // reconnects at all.
     source.onerror = function () {
-      if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(Date.now() / 1000) + ".");
+      STREAM.isOpen = false;
+      stopUpdating(Date.now());
       if (source.readyState !== EventSource.CLOSED) return;
       readSnapshot()
         .then(function () {
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
+          else sayRunNow();
           connectStream(STATE.head);
           askWorkflow(); // the start of a run may have been missed
           tell("shown");
@@ -1930,7 +2331,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         });
     };
     source.onopen = function () {
+      STREAM.isOpen = true;
+      STORE.unasked = null; // of a stream before this one
       sayStopped("");
+      heard();
     };
   }
 
@@ -2365,7 +2769,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       })();
     });
     wireViews();
-    if (!COPY) askWorkflow();
+    if (!COPY) {
+      sayDots();
+      sayChip("churn", "stale", "churn", IS_LOADING);
+      sayBudget(IS_LOADING);
+      askWorkflow();
+    }
     var opened = parseHash();
     openView(opened.view, opened.selection);
     loadCore()
@@ -2380,8 +2789,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         tell("shown");
       })
       .catch(function (err) {
+        if (!COPY) {
+          STREAM.failed = true;
+          sayDots();
+          askStore();
+        }
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
+        keepFigures({ error: err.message });
         tell("unread");
         var statusEl = document.getElementById("statusline");
         if (statusEl) {

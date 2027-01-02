@@ -669,15 +669,15 @@ rigger::test_cases! {
 /// (Rust's module system, not this repo's convention, is what gates its compilation), so a
 /// per-file structural walk over that file's OWN parsed tree ([`preceded_by_test_attribute`] in
 /// `extract.rs`) can never see the attribute that excludes it - it lives in a DIFFERENT file. This
-/// is LIVE in rigger's own tree today, not a hypothetical: `src/lib.rs` declares `#[cfg(test)] mod
-/// blast_radius_eval;` (`crates/rigger-conductor/src/blast_radius_eval.rs`), and this fixture is that exact shape, using a
-/// plain, unattributed `pub fn` in the declared file exactly like
-/// `blast_radius_eval.rs`'s own product functions. The declaring file here is deliberately named
-/// `lib.rs` (round 7, `op-u86c1-r7-out-of-line-module-resolution-follows-rust`): the resolver's
-/// `module_dir` reads the declaring file's name alone, giving a file named `lib.rs`, `mod.rs` or
-/// `main.rs` FLAT same-directory children, which is where rustc puts a crate root `lib.rs`'s
-/// children, and giving a file of any other name children under a subdirectory named after its
-/// stem (see
+/// is LIVE in rigger's own tree today, not a hypothetical: `crates/rigger-grounder/src/lib.rs`
+/// declares `mod blast_radius_eval;` (`crates/rigger-grounder/src/blast_radius_eval.rs`) under a
+/// `test` cfg, and this fixture is that exact shape, using a plain, unattributed `pub fn` in the
+/// declared file exactly like `blast_radius_eval.rs`'s own product functions. The declaring file
+/// here is deliberately named `lib.rs` (round 7,
+/// `op-u86c1-r7-out-of-line-module-resolution-follows-rust`): the resolver's `module_dir` reads the
+/// declaring file's name alone, giving a file named `lib.rs`, `mod.rs` or `main.rs` FLAT
+/// same-directory children, which is where rustc puts a crate root `lib.rs`'s children, and giving
+/// a file of any other name children under a subdirectory named after its stem (see
 /// `an_out_of_line_test_mod_declared_inside_a_non_directory_style_file_resolves_correctly`).
 ///
 /// SURFACE CONFIRMED STILL OPEN (`sdet-u86c1-r5-two-confirmed-live-gaps`): probed empirically
@@ -733,10 +733,10 @@ rigger::test_cases! {
     /// exclude_a_coincidentally_named_sibling_file` below both place the declaring file and its
     /// out-of-line target at the tempdir ROOT (`dir` empty), so `module_candidates`'s
     /// empty-directory branch is the only one any test in this round exercises. This repo's OWN
-    /// round-5-disclosed live instance `src/eventstore/mod.rs` (`#[cfg(test)] pub mod contract;`
-    /// resolving to `src/eventstore/contract.rs`) is the OTHER branch: a `mod.rs`-named declaring
-    /// file that itself lives in a subdirectory, so the resolved sibling path carries that same
-    /// directory prefix. Mirrors that exact shape (round 7,
+    /// round-5-disclosed live instance `crates/rigger-persistence/src/eventstore/mod.rs`
+    /// (`pub mod contract;` under a `test` cfg, resolving to `contract.rs` beside it) is the OTHER
+    /// branch: a `mod.rs`-named declaring file that itself lives in a subdirectory, so the resolved
+    /// sibling path carries that same directory prefix. Mirrors that exact shape (round 7,
     /// `op-u86c1-r7-out-of-line-module-resolution-follows-rust`: `module_dir` reads the file's
     /// name alone and gives a `mod.rs` FLAT sibling children, which is where rustc puts a
     /// `mod.rs`'s children too, while a declaring file named anything but `mod.rs`/`lib.rs`/
@@ -1914,9 +1914,8 @@ rigger::test_cases! {
     /// code: the exact `Kind::Module`/`is_out_of_line_module` failure class every prior round of
     /// this unit was rejected for. This is not a contrived shape: this very repository's own house
     /// style already writes an upward-escaping `#[path = "../build/gitsemver.rs"]`
-    /// (`src/main.rs:59`, `tests/gitsemver_derivation.rs:34`,
-    /// `tests/gitsemver_worktree_periphery.rs:44`, `tests/build_watch_paths.rs:33`), not
-    /// `#[cfg(test)]`-gated today so not itself live-broken, but proof the idiom this resolver
+    /// (`src/main.rs`, `tests/gitsemver_derivation.rs`, `tests/gitsemver_worktree_periphery.rs`),
+    /// not `#[cfg(test)]`-gated today so not itself live-broken, but proof the idiom this resolver
     /// cannot follow is one this codebase actually writes, one `#[cfg(test)]` away from tripping
     /// it. Neither existing round-7 `#[path]` fixture
     /// (`a_path_attribute_override_redirects_out_of_line_resolution_through_the_public_api`,

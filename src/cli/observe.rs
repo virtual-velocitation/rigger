@@ -3,7 +3,7 @@ use super::{
     handed_stamp, ledger, liveness_ages_for_wave, marker_root, mcpserver, metrics, moved_from,
     over_the_run_store, over_the_run_store_at, parse_watch_args, progress, read_project_stream,
     read_run_progress, recorded_dash_url, refresh_registry_entry, relaunch, require_store_dir,
-    resolve_run_base, run_branch_at, run_tip_ci, runscope, scratch_defaults, session_run_id, spawn,
+    resolve_run_base, run_branch_at, run_tip_ci, runscope, scratch_defaults, session_run_id,
     stats_lines, store_if_any, store_to_read_in, store_to_report, watch, watch_poll,
     with_project_store, workflow_defaults, Bell, Event, EventStore, IfMoved, KeptStore, Landings,
     Namespaced, Path, Res, Sidecar, Site, Store, StoreLocation, StoreSelection, WatchArgs,
@@ -34,7 +34,7 @@ use std::time::{Duration, SystemTime};
 /// identity and `.rigger/events.db` path, then delegate to [`stats_lines`], which opens
 /// the db via [`Store`], wraps it in the per-project [`Namespaced`] decorator, reads the
 /// conductor's run stream ([`conductor::STREAM`]) forward - merged with the episode archive beside
-/// the db ([`with_archived_episodes`]) where `rigger reset --runs` may have moved what it folds -
+/// the db ([`with_archived_episodes`](super::with_archived_episodes)) where `rigger reset --runs` may have moved what it folds -
 /// and folds it through the pure [`metrics::project`] read-model.
 ///
 /// Both no-run edges (absent db, empty namespaced run stream) come back from
@@ -390,7 +390,7 @@ fn status_over(
         Err(_) => Vec::new(),
     };
 
-    // Liveness ages: rigger stats each in-flight spawn's marker IN RUST here. The configured
+    // Liveness ages: rigger stats each open request's marker IN RUST here. The configured
     // remediation bound is read from the SAME config (via the shared `workflow_defaults`, spec
     // 83 criterion 2 round 2): the current-blocker classifier's `#n/max` line names it for a
     // failure carrying no stamped bound, and the bound the conductor stamped (the one it
@@ -398,7 +398,7 @@ fn status_over(
     // age read after a released hold counts only the time outside it and a held spawn never
     // reads as a dead one (spec 105 LIVENESS).
     let (defaults, _) = workflow_defaults(loc);
-    let wave = spawn::step_result(run_events)?.wave;
+    let wave = progress::open_requests(run_events, &prog_events)?;
     let liveness_ages: std::collections::HashMap<String, u64> = liveness_ages_for_wave(
         run_events,
         &root,
@@ -627,12 +627,13 @@ pub(super) fn matters_of(
     let (defaults, _) = workflow_defaults(loc);
     let marker_root = marker_root(&loc.repo_root(), &defaults.workdir);
     let run = runscope::current_run_id(events).unwrap_or_default();
-    let wave = spawn::step_result(events)?.wave;
+    let wave = progress::open_requests(events, progress)?;
     matters::of(&matters::Reading {
         events,
         waiting,
         now,
         touched: &rigger::liveness::marker_touches(events, &marker_root, &run, &wave),
+        progress,
         beats: &rigger::liveness::beat_times(progress),
         release,
         way_on: &relaunch::way_on(&loc.dir, &ledger::project(events)?),
@@ -863,7 +864,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 rigger::whole_line::say(format_args!("note: {note}"));
             }
             moved = now;
-            let polled = watch_poll(&mut store, &loc, &selection, |run_events| {
+            let polled = watch_poll(&mut store, &loc, &selection, handed_stamp(), |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
                 if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
@@ -986,7 +987,7 @@ pub(crate) fn cmd_owed() -> Res {
 }
 
 /// The one read of what is owed, which `rigger owed` ([`cmd_owed`]) prints and the console's list
-/// ([`dash_read_owed`]) shows, counting its open questions: the project's run, the clock's now it
+/// (`dashboard::dash_read_owed`) shows, counting its open questions: the project's run, the clock's now it
 /// is judged at, and the age bound with the line that says it.
 pub(super) struct OwedRead {
     events: Vec<Event>,

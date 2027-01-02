@@ -2,11 +2,11 @@
 //! CONFIG-PARSE seam, closed at the check-in seam (spec 91) re-enumeration pass over the
 //! whole spec-104 diff.
 //!
-//! `src/config.rs`'s own doc comment on the field and `crates/rigger-agent-host/src/driver/claude_code.rs`'s
-//! `build_args_types_the_full_launch` both assume the field reaches [`build_args`] already
-//! populated, but neither proves it actually GETS there from a real
-//! `.rigger/agents/<id>.md` document: the implementer's own inline test builds the
-//! `AgentDef` as a Rust struct literal, never through [`parse_agent`]. Its sibling field,
+//! `crates/rigger-domain/src/config.rs`'s own doc comment on the field and
+//! `crates/rigger-agent-host/src/driver/claude_code.rs`'s `build_args_types_the_full_launch` both
+//! assume the field reaches [`build_args`] already populated, but neither proves it actually GETS
+//! there from a real `.rigger/agents/<id>.md` document: the implementer's own inline test builds
+//! the `AgentDef` as a Rust struct literal, never through [`parse_agent`]. Its sibling field,
 //! `model_ladder`, has exactly this config-source-to-behavior seam proven end-to-end
 //! (`step_resolves_the_model_ladders_first_rung_for_the_initial_attempt`, `tests/cli.rs`);
 //! before this file, `fallback_model` had zero references anywhere under `tests/`.

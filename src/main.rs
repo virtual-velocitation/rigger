@@ -110,13 +110,7 @@ const HELP_PASSES_THROUGH: &[&str] = &[
 fn exit_quietly_when_stdout_closes() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let payload = info
-            .payload()
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| info.payload().downcast_ref::<&str>().copied())
-            .unwrap_or_default();
-        if is_closed_stdout_report(payload) {
+        if info.payload_as_str().is_some_and(is_closed_stdout_report) {
             std::process::exit(0);
         }
         report(info);

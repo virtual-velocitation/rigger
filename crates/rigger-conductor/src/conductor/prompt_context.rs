@@ -87,7 +87,7 @@ impl RunCtx<'_> {
     /// `.precise` here has no production reader. `grounded_seed` stays the cheap `seed` path so the
     /// many per-unit / per-reviewer seed calls never pay for the uncapped safe walk. With no grounder
     /// configured the grounder's part is empty (`BlastRadius::default()`). On the symbols-INACTIVE
-    /// path the default [`Grounder::blast_radius`] returns every `ground` hit's file as BOTH views,
+    /// path the default [`Grounder::blast_radius`](rigger_domain::grounder::Grounder::blast_radius) returns every `ground` hit's file as BOTH views,
     /// so `.safe` is the seed and the named files.
     ///
     /// Spec 29c criterion 2: when a unified graph is injected, the two views are re-derived as TWO
@@ -101,7 +101,7 @@ impl RunCtx<'_> {
     }
 
     /// [`grounded_blast_radius`](Self::grounded_blast_radius) with the provenance stamp of the
-    /// grounder read that grounded it ([`Grounder::blast_radius_stamped`]), which
+    /// grounder read that grounded it ([`Grounder::blast_radius_stamped`](rigger_domain::grounder::Grounder::blast_radius_stamped)), which
     /// [`record_blast_radius`](Self::record_blast_radius) records, of `unit_tree`: the worktree
     /// the unit works in when it has one, else the checkout the run lands on.
     pub(super) fn grounded_blast_radius_stamped(
@@ -235,7 +235,7 @@ impl RunCtx<'_> {
         }
     }
 
-    /// The stage's PRECISE grounded seed: the grounder's [`Grounder::seed`] of the stage's
+    /// The stage's PRECISE grounded seed: the grounder's [`Grounder::seed`](rigger_domain::grounder::Grounder::seed) of the stage's
     /// grounding query (its `coverage`/name, or the spec criteria for a planner), whole: every file
     /// it seeds reaches the prompt (whose sections render through their capped writers, with an
     /// elision note) and the gate narrowing. For the `symbols` grounder that is the code the criterion
@@ -261,7 +261,7 @@ impl RunCtx<'_> {
     /// Record a unit's computed blast radius as a `BlastRadiusComputed` audit event (spec 16 unit
     /// 3, architecture 5.5.9), keyed per unit + `attempt` so a resumed run appends it exactly
     /// once. It rides ONLY when a STRUCTURAL grounder is active - detected by a non-empty stamp
-    /// on the radius ([`Grounder::blast_radius_stamped`], from the same read that grounded it),
+    /// on the radius ([`Grounder::blast_radius_stamped`](rigger_domain::grounder::Grounder::blast_radius_stamped), from the same read that grounded it),
     /// the same signal that provides the provenance - so a grep /
     /// nop / no-grounder path emits nothing new and stays byte-for-byte unchanged. When
     /// structural, it is emitted on EVERY path INCLUDING the empty-radius fail-safe (the index, and
@@ -280,7 +280,7 @@ impl RunCtx<'_> {
     /// here (derive-both-from-one-pass), so the audit provenance always matches what the agent saw.
     /// The files the planner named for the unit ([`named_files`](Self::named_files)) are recorded
     /// apart, as `named`: they may stand in no tree yet, and no prompt was seeded on them, but they are
-    /// files the unit names ([`metrics::named_files`]), by which two clones are told that their
+    /// files the unit names ([`metrics::named_files`](rigger_domain::metrics::named_files)), by which two clones are told that their
     /// runs meet. The `safe` view still comes from the two-view `radius`, and
     /// `metrics::project` reads only those - so recording the seed as `precise` does not perturb the
     /// retention metric.
@@ -317,7 +317,7 @@ impl RunCtx<'_> {
 
     /// Build the prompt of a spawn that implements nothing, working in `dir`, whose text is led by
     /// `lead` ([`Self::assemble_prompt`]): a review tier's, with what its unit waited for
-    /// ([`Self::waited`]), if anything, and a re-plan's, with [`re_plan_lead`].
+    /// ([`Self::waited`]), if anything, and a re-plan's, with [`re_plan_lead`](super::re_plan_lead).
     pub(super) fn build_prompt(&self, st: &Stage, dir: &str, lead: &str) -> Result<String, Error> {
         // Every caller of `build_prompt` assembles a NON-implement prompt: the three review tiers
         // (via `build_review_prompt`) and the planner re-spawn (`re_plan`). Spec 36 trims ONLY the
@@ -327,7 +327,7 @@ impl RunCtx<'_> {
     }
 
     /// The [`SPEC_LINE`] of a spawn working in `dir`, or in the run's checkout when that is empty
-    /// ([`SpawnOpts::working_dir`]): the run's spec ([`SpawnHost::spec`]) by the path
+    /// ([`SpawnOpts::working_dir`]): the run's spec ([`SpawnHost::spec`](rigger_domain::agent::SpawnHost::spec)) by the path
     /// [`spec_path`] names it by there. With no repository the spawn works at the project's root.
     /// Empty in a run started with no spec.
     pub(super) fn spec_line(&self, dir: &str) -> String {
@@ -368,7 +368,7 @@ impl RunCtx<'_> {
     /// same way; the `by`-carried `actor` also lets the review-quality folds attribute the
     /// finding on the out-of-process path (see [`review_protocol`]). On a later review round
     /// it ends with that round's block ([`ReviewRound::block`]). `packet` is the account of
-    /// what the round judges ([`review::account_block`], a check-in's [`review::closing_block`] and the
+    /// what the round judges ([`review::account_block`](super::review::account_block), a check-in's [`review::closing_block`](super::review::closing_block) and the
     /// run it is of) and its review packet ([`Self::review_packet`]), read after the gate evidence.
     pub(super) fn build_review_prompt(
         &self,
@@ -393,9 +393,9 @@ impl RunCtx<'_> {
     /// [`Self::build_review_prompt`], the adjudicator in [`Self::run_adjudicator`]: the grounded
     /// [`Self::build_prompt`], led by what the unit waited for in the `attempt` that follows an answer
     /// ([`Self::waited`]), followed by the [`gate_evidence_block`] of the commit the reviewer
-    /// judges - the HEAD of `dir`, addressed by the same [`worktree::head_sha_of`] the gates'
+    /// judges - the HEAD of `dir`, addressed by the same [`History::head`](rigger_domain::worktree::History::head) the gates'
     /// digests are ([`Self::run_gates_at`]) - read from this run's log, and the round's
-    /// `packet`: the account of what it judges ([`review::account_block`]) and the change that commit makes
+    /// `packet`: the account of what it judges ([`review::account_block`](super::review::account_block)) and the change that commit makes
     /// ([`Self::review_packet`]).
     pub(super) fn review_base_prompt(
         &self,
@@ -412,7 +412,7 @@ impl RunCtx<'_> {
     }
 
     /// The [`gate_evidence_block`] of the commit a review tier judges in `dir` - its HEAD,
-    /// addressed by the same [`worktree::head_sha_of`] the gates' digests are
+    /// addressed by the same [`History::head`](rigger_domain::worktree::History::head) the gates' digests are
     /// ([`Self::run_gates_at`]) - read from this run's log. The one source of the block for a
     /// fresh review prompt ([`Self::review_base_prompt`]) and a resumed one
     /// ([`Self::review_resume_task`]).
@@ -432,7 +432,7 @@ impl RunCtx<'_> {
     /// adjudicator's rejection reasoning, so the next attempt addresses the specific failure
     /// instead of a blind re-grounded restart - it leads so "fix exactly these" is read ahead of
     /// the task). `attempt` is the attempt the prompt is for, which names the audit record a
-    /// REQUIRED pattern item asks for ([`audit_id`]).
+    /// REQUIRED pattern item asks for ([`audit_id`](super::audit_id)).
     pub(super) fn build_prompt_with_failure(
         &self,
         st: &Stage,
@@ -508,7 +508,7 @@ impl RunCtx<'_> {
     /// The task a RESUMED review tier is sent on a later round: the findings now recorded about
     /// the unit's files (this round's earlier tiers' among them, which the session has not
     /// seen), what the owner says of those files and their parts now ([`Self::corrections_known`]), the gate evidence of the commit this round judges in `dir` (the session saw only
-    /// an earlier round's), the round's `packet`, its writer's newest account ([`review::account_block`])
+    /// an earlier round's), the round's `packet`, its writer's newest account ([`review::account_block`](super::review::account_block))
     /// and the change ([`Self::review_packet`]), and the round's block - its delta and REQUIRED
     /// list. The session already holds the criterion, the grounding and its review protocol.
     pub(super) fn review_resume_task(

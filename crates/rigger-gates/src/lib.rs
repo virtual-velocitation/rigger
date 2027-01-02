@@ -13,9 +13,9 @@ use rigger_domain::test_cases;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_os::{budget, subprocess};
 // The reaper and the open-files reader the shared host fixtures name as `rigger::reap` and
-// `rigger::holders`.
+// `rigger::os_process`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_os::{holders, reap};
+use rigger_os::{os_process, reap};
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
 /// here from the same file. They name the crate as `rigger::...`, which

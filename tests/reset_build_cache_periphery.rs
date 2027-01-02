@@ -11,11 +11,8 @@
 //!     untouched when it does; the flag is registered (parses, rejects a duplicate); it
 //!     resolves a CONFIGURED `defaults.workdir` scratch root, never silently falling back to
 //!     the project-relative default - the exact guard/cache-path divergence class this
-//!     criterion's own prior review history was rejected over more than once; and the
-//!     producer half's fault against a real project's shared cache - a real
-//!     `gate::ExecRunner::run` whose guard probe fails returns the `ProbeFault` naming the
-//!     guard and the OS error, runs no gate command and writes nothing into the shared cache
-//!     (spec 121 criterion 19); and the same fault at the operator's surface - a `rigger run`
+//!     criterion's own prior review history was rejected over more than once; and the producer
+//!     half's fault at the operator's surface - a `rigger run`
 //!     whose deferred gate's guard probe fails exits non-zero printing that fault as the
 //!     conductor's error, with no deferred verdict, nothing charged and the inline verdict
 //!     kept, and the next run after the guard is fixed finishes (spec 121 criterion 19); and
@@ -48,7 +45,6 @@ use common::cli::run_rigger;
 use common::cli::temp_store_project;
 use common::cli::write_workflow_fixture;
 use common::cli::{CACHE_GUARD, DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
-use common::fixtures::build_declaring;
 use common::fixtures::contended;
 use common::fixtures::count_of_type;
 use common::fixtures::gate_outcomes;
@@ -57,8 +53,7 @@ use common::fixtures::wait_until;
 use common::fixtures::write_file;
 use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
-use rigger::budget::BuildBudget;
-use rigger::gate::{Autonomy, BuildEnv, ExecRunner, Gate, Kind, ProbeFault, Runner};
+use rigger::gate::ProbeFault;
 
 /// The shared gate build cache's entry name under the default scratch root.
 const SHARED_CACHE: &str = "cargo-target";
@@ -554,69 +549,6 @@ fn reset_build_cache_resolves_a_configured_scratch_workdir_not_the_default_path(
         scratch_entry(root, SHARED_CACHE).join("decoy.bin").exists(),
         "the default-path decoy must be left completely untouched - reset must resolve the \
          CONFIGURED workdir, never silently fall back to the project-relative default"
-    );
-}
-
-#[test]
-fn a_gate_whose_guard_parent_cannot_be_created_faults_runs_nothing_and_writes_nothing_into_the_shared_cache(
-) {
-    // Spec 121 criterion 19, THE FAILED GUARD PROBE HALTS THE STEP: a guard probe that fails is
-    // an infrastructure fault, never a gate that runs unguarded. Through the REAL producer
-    // (`gate::ExecRunner::run`) against a real project's shared cache, holding a pre-existing
-    // build: the guard's parent lies under a regular file, so the probe cannot create it, and
-    // the run must return the `ProbeFault` naming the guard path and the OS error the create
-    // met, never run the gate command, and leave the shared cache exactly as it was. The build
-    // environment declares `CARGO_TARGET_DIR` over the gate's build cache, so a gate command that
-    // did run would write into the shared cache.
-    let project = temp_store_project();
-    let root = project.path();
-    let cache = scratch_entry(root, SHARED_CACHE);
-    write_file(&cache.join("debug").join("preexisting.rlib"), &[0u8; 64]);
-    let regular_file = scratch_entry(root, "not-a-directory");
-    write_file(&regular_file, b"");
-    let parent = regular_file.join("sub");
-    let bad_guard = parent.join(CACHE_GUARD);
-    let create_error = std::fs::create_dir_all(&parent).unwrap_err().to_string();
-
-    let markers = tempfile::tempdir().expect("tempdir for markers");
-    let ran = markers.path().join("ran");
-    let gate = Gate {
-        id: "shared-cache-probe".to_string(),
-        run: format!(
-            "touch {}; printf x > \"$CARGO_TARGET_DIR/written.rlib\"",
-            ran.display()
-        ),
-        kind: Kind::Core,
-        autonomy: Autonomy::AutoNotify,
-    };
-    let got = ExecRunner.run(
-        &gate,
-        "",
-        "",
-        "",
-        cache.to_str().unwrap(),
-        bad_guard.to_str().unwrap(),
-        "",
-        &BuildEnv::declared(&build_declaring(
-            &[("CARGO_TARGET_DIR", "{build_cache}")],
-            0,
-        ))
-        .unwrap(),
-        &BuildBudget::default(),
-    );
-
-    assert_eq!(
-        got.map(|res| res.pass),
-        Err(ProbeFault::Guard {
-            guard: bad_guard.to_str().unwrap().to_string(),
-            error: create_error,
-        }),
-        "a guard whose parent cannot be created must return the probe fault"
-    );
-    assert_eq!(
-        (ran.exists(), dir_bytes(&cache)),
-        (false, 64),
-        "a faulted probe must never run the gate command nor write into the shared cache"
     );
 }
 

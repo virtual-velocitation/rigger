@@ -1,16 +1,18 @@
 //! Periphery (real-on-disk-config, real-git, cross-module) test for spec 92's checkin-stage
-//! re-enumeration over the full spec diff (base `8548817`): `src/conductor.rs`'s pre-gate
-//! attempt commit (`RunCtx::run_single_stage`, right after the SDET-author spawn and before the
-//! gates run, so gate-green collapses to committed-green - see the module doc comment there)
-//! switched from `Worktree::commit` to `Worktree::commit_checkpoint`
-//! (commit `066ceaaf9ef754a4d7e0972ed262df0d85fde5d9`, "Every conductor commit is a checkpoint
-//! that bypasses git hooks").
+//! re-enumeration over the full spec diff (base `8548817`):
+//! `crates/rigger-conductor/src/conductor.rs`'s pre-gate attempt commit
+//! (`RunCtx::run_single_stage`, right after the SDET-author spawn and before the gates run, so
+//! gate-green collapses to committed-green - see the module doc comment there) switched from
+//! `Worktree::commit` to `Worktree::commit_checkpoint` (commit
+//! `066ceaaf9ef754a4d7e0972ed262df0d85fde5d9`, "Every conductor commit is a checkpoint that
+//! bypasses git hooks").
 //!
-//! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here). `src/worktree.rs`'s own
-//! `mod tests` proves `Worktree::commit_checkpoint` itself commits through a refusing
-//! `pre-commit` hook while the ordinary `Worktree::commit` is refused by the identical hook
-//! (`commit_checkpoint_commits_through_a_refusing_hook_while_commit_is_refused`, white-box,
-//! calling the method directly on a bare `Worktree`).
+//! WHAT THE IMPLEMENTER'S OWN TESTS ALREADY COVER (not re-proven here).
+//! `crates/rigger-worktree/src/worktree.rs`'s own `mod tests` proves `Worktree::commit_checkpoint`
+//! itself commits through a refusing `pre-commit` hook while the ordinary `Worktree::commit` is
+//! refused by the identical hook
+//! (`commit_checkpoint_commits_through_a_refusing_hook_while_commit_is_refused`, white-box, calling
+//! the method directly on a bare `Worktree`).
 //!
 //! WHAT THAT LEAVES UNTESTED. Nothing anywhere drives the CONDUCTOR'S own pre-gate attempt
 //! commit through a real, installed, refusing hook. This matters concretely: this exact

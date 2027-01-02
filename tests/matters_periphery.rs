@@ -24,7 +24,7 @@ use rigger::eventstore::Event;
 use rigger::ledger::{self, HandOver, ReleaseReady};
 use rigger::liveness;
 use rigger::matters::{self, About, Due, Kind, Length, Matter, Reading, Who};
-use rigger::progress::TYPE_SUPERVISOR_BEAT;
+use rigger::progress::{self, TYPE_SPAWN_LAUNCHED, TYPE_SUPERVISOR_BEAT};
 use rigger::questions;
 use rigger::run::landing::Shown;
 use rigger::spawn;
@@ -67,6 +67,7 @@ stages:
 /// What the current run of a project has on disk at one moment.
 struct OnDisk {
     events: Vec<Event>,
+    launches: Vec<Event>,
     beats: Vec<SystemTime>,
     touched: BTreeMap<String, SystemTime>,
     allowed: AllowedTimes,
@@ -76,7 +77,8 @@ impl OnDisk {
     fn read(root: &Path) -> Self {
         let run = current_run_id_of(root).expect("a started run");
         let events = rigger::run::current_run(&read_run_events(root)).into_owned();
-        let wave = spawn::step_result(&events).unwrap().wave;
+        let launches = current_run_progress_events(root, TYPE_SPAWN_LAUNCHED);
+        let wave = progress::open_requests(&events, &launches).unwrap();
         // Each marker is read under the root its request recorded, so the reader's own is not asked.
         let touched = liveness::marker_touches(&events, "", &run, &wave);
         let beats = current_run_progress_events(root, TYPE_SUPERVISOR_BEAT);
@@ -86,6 +88,7 @@ impl OnDisk {
             touched,
             allowed: AllowedTimes::of(&loaded.workflow.defaults),
             events,
+            launches,
         }
     }
 
@@ -126,6 +129,7 @@ impl OnDisk {
             waiting: &waiting,
             now,
             touched: &self.touched,
+            progress: &self.launches,
             beats: &self.beats,
             release,
             way_on: WAY_ON,

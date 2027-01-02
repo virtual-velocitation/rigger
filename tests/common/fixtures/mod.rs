@@ -41,6 +41,7 @@ mod page;
 mod panic_message;
 mod production_boundary;
 mod project_skill;
+mod prompt_groups;
 mod python_definition_sources;
 mod qualified_sources;
 mod questions;
@@ -82,6 +83,7 @@ pub use page::*;
 pub use panic_message::*;
 pub use production_boundary::*;
 pub use project_skill::*;
+pub use prompt_groups::*;
 pub use python_definition_sources::*;
 pub use qualified_sources::*;
 pub use questions::*;
@@ -111,8 +113,6 @@ mod cursor;
 mod episodes;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod fold;
-#[cfg(any(feature = "store", not(feature = "core")))]
-mod ingest;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod kurrentdb;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -151,8 +151,6 @@ pub use cursor::*;
 pub use episodes::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use fold::*;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use ingest::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use kurrentdb::*;
 #[cfg(any(feature = "store", not(feature = "core")))]

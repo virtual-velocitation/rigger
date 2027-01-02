@@ -233,7 +233,7 @@ pub fn held_unit(reference: &str) -> &str {
 /// The shared gate build cache's directory NAME directly under the scratch root (spec 77
 /// Problem statement: the driver's own `CARGO_TARGET_DIR`, observed at up to 39G) - the
 /// ambient/inherited target any gate build with no per-unit `target_dir` override
-/// ([`unit_cache_sibling`]'s `None` case) builds into. Named ONCE here so `rigger reset
+/// ([`unit_cache_sibling`](crate::spawn::unit_cache_sibling)'s `None` case) builds into. Named ONCE here so `rigger reset
 /// --build-cache` (spec 77 criterion 5), the run-teardown reap
 /// ([`shared_build_cache_guard_path`]'s sibling authority) and every
 /// shared-lock-holding gate build resolve the identical spelling - never a second,
@@ -258,7 +258,7 @@ pub fn shared_build_cache_guard_path(scratch_root: &str) -> String {
 /// `worktree_dir` (spec 70 criterion 3, widened - u4 round 2 fix for
 /// `adv-u3c70-store-fence-half-wired-review-worktree-call-site-unfenced`): a review
 /// worktree (`rigger-review-<stage>-<attempt>`) owns no per-unit build cache to key off
-/// (unlike [`unit_cache_sibling`]'s unit-worktree case, which `gate::ExecRunner::run`
+/// (unlike [`unit_cache_sibling`](crate::spawn::unit_cache_sibling)'s unit-worktree case, which `gate::ExecRunner::run`
 /// already fences via its non-empty `target_dir`), yet `run_fan_out_stage`'s EXHAUSTIVE
 /// gate pass (conductor.rs) still runs real store-opening couriers inside one. This is a
 /// direct sibling of the worktree itself - `{worktree_dir}{gate::STORE_FENCE_SUFFIX}` -

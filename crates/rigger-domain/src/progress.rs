@@ -23,18 +23,26 @@
 //! work is told of what the operator records after it ([`at_work`]).
 //!
 //! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
-//! work in it: its requests at work ([`requests_at_work`], spec 322), and the units paused until an
-//! agent is asked for again ([`paused`]).
+//! work in it: its open requests ([`open_requests`], spec 324), which a launch record can open again,
+//! its requests at work ([`requests_at_work`], spec 322), whether it is stopped on a spec defect
+//! ([`is_stopped_on_a_spec_defect`]), the units paused until an agent is asked
+//! for again ([`paused`]), and the record that last showed the run move ([`last_sign`], spec 322).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::eventstore::{Direction, Error, Event, EventStore, Revision};
-use crate::ledger::{self, RunState, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-use crate::run::META_RUN_ID;
-use crate::spawn::{self, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED};
+use crate::contextgraph::TYPE_GATE_VERDICT;
+use crate::eventstore::{self, Direction, Error, Event, EventStore, Revision};
+use crate::ledger::{
+    self, RunState, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
+use crate::spawn::{
+    self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 
 /// The stream the progress store's events live on WITHIN its own db file. Its file already
 /// isolates it from the run stream; the dedicated stream name keeps the store
@@ -478,7 +486,9 @@ pub fn next_launch_after(latest: Option<&SpawnLaunched>) -> u32 {
 
 /// Each [`SpawnLaunched`] record among `progress_events`, beside its event, in their order: a
 /// record that does not decode names no launch.
-fn decoded_launches(progress_events: &[Event]) -> impl Iterator<Item = (&Event, SpawnLaunched)> {
+pub fn decoded_launches(
+    progress_events: &[Event],
+) -> impl Iterator<Item = (&Event, SpawnLaunched)> {
     progress_events
         .iter()
         .filter_map(|e| Some((e, decode_launch(e)?)))
@@ -497,7 +507,7 @@ fn decode_launch(e: &Event) -> Option<SpawnLaunched> {
 /// as [`TYPE_SPAWN_LAUNCHED`] - by `rigger hook stop-failure --spawn <id> --class <category>`,
 /// the per-spawn settings' `StopFailure` hook family (Design's THE HOOKS: "criterion 5's,
 /// command, record and injection both"). Claude Code invokes that command the moment a turn
-/// ends on one of [`crate::conductor::AgentFailure`]'s categories, so the class
+/// ends on one of [`crate::agent::AgentFailure`]'s categories, so the class
 /// survives even when the stream's own last line never arrives.
 pub const TYPE_STOP_FAILURE: &str = "StopFailure";
 
@@ -511,7 +521,7 @@ pub struct StopFailure {
     pub spawn: String,
     /// Claude Code's own error-category string (e.g. `authentication_failed`), exactly as
     /// carried on the hook's installed `--class` argument - never re-derived or normalized
-    /// here, so a category this crate's [`crate::conductor::AgentFailure`] does
+    /// here, so a category this crate's [`crate::agent::AgentFailure`] does
     /// not yet recognize still records faithfully rather than being coerced at write time.
     pub class: String,
 }
@@ -669,7 +679,7 @@ impl RunStamped for SupervisorBeat {
     const EVENT_TYPE: &'static str = TYPE_SUPERVISOR_BEAT;
 }
 
-/// A live per-agent view (spec 14, unit 2): for one in-flight spawn, what stage it is at,
+/// A live per-agent view (spec 14, unit 2): for one open request ([`open_requests`]), what stage it is at,
 /// what it is currently doing (the latest progress line that says so, else [`STARTING`]), how
 /// long since that line and last touched its liveness marker, and its last run-stream milestone
 /// with its age. The blackout this feature closes is exactly `milestone_age_s` >> `activity_age_s`:
@@ -702,19 +712,19 @@ pub struct AgentActivity {
     pub milestone_age_s: Option<u64>,
 }
 
-/// Consolidate rigger's signals into a live per-agent view for the current run's in-flight
-/// frontier. PURE (no IO): `run_events` is the current run's slice, `progress_events` the
-/// progress store's events for this run, `liveness_ages` the marker age per spawn id the
-/// caller read from the markers, and `now` fixes the clock for the age arithmetic
-/// (deterministic in tests). One entry per in-flight spawn - a parked spawn with no recorded
-/// result, the [`spawn::step_result`] frontier - ordered as that frontier is.
+/// Consolidate rigger's signals into a live per-agent view of the current run's open requests.
+/// PURE (no IO): `run_events` is the current run's slice, `progress_events` the progress
+/// store's events for this run, its launch records among them, `liveness_ages` the marker age
+/// per spawn id the caller read from the markers, and `now` fixes the clock for the age
+/// arithmetic (deterministic in tests). One entry per request [`open_requests`] answers, in its
+/// order.
 pub fn consolidate(
     run_events: &[Event],
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     now: SystemTime,
 ) -> Result<Vec<AgentActivity>, serde_json::Error> {
-    let frontier = spawn::step_result(run_events)?.wave;
+    let open = open_requests(run_events, progress_events)?;
 
     // Latest progress per spawn id: the store appends in order, so a later event for the same
     // id overwrites the earlier one, leaving the most recent activity + when it was reported. The
@@ -736,7 +746,7 @@ pub fn consolidate(
     }
 
     let age = |t: SystemTime| now.duration_since(t).ok().map(|d| d.as_secs());
-    Ok(frontier
+    Ok(open
         .into_iter()
         .map(|w: WaveItem| {
             let (latest_activity, activity_age_s) = match latest_prog.get(&w.id) {
@@ -761,19 +771,87 @@ pub fn consolidate(
         .collect())
 }
 
-/// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, by spawn id:
-/// each request with no result ([`spawn::step_result`]), but one a later request replaced, one from
-/// before its unit last failed, landed or escalated, and one of a unit the latest plan does not name.
-/// A request whose driver died before its answer may never have a result, so without these it would be
-/// at work for good.
+/// THE OPEN REQUESTS of the run whose records are `run_events` and whose launch records are among
+/// `progress_events`, by spawn id: each with no result ([`spawn::step_result`]), and each launched
+/// again after it was stopped for silence ([`is_launched_again`]), whose liveness fault stands as its
+/// result while the new launch works. Who is listed as at work, and whose marker is read, is asked
+/// here; what the conductor and the driver do next is not. PURE.
+pub fn open_requests(
+    run_events: &[Event],
+    progress_events: &[Event],
+) -> Result<Vec<WaveItem>, serde_json::Error> {
+    let mut open = spawn::step_result(run_events)?.wave;
+    // `step_result` failed on a body that cannot be read, so the lenient reads here skip none.
+    let again = (spawn::latest_results_lenient(run_events).into_iter())
+        .filter(|(id, result)| is_launched_again(id, result, progress_events))
+        .filter_map(|(id, _)| spawn::recorded_request_lenient(run_events, &id));
+    open.extend(again.map(|request| WaveItem::from(&request)));
+    open.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(open)
+}
+
+/// Whether the request `id`, whose latest result is the event `result`, was launched again: that
+/// result is a liveness fault, and the latest launch of `id` among `progress_events` is open and was
+/// recorded in a later second than the fault. An open launch recorded no later is the one the fault
+/// stopped, whose close is still to come.
+fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> bool {
+    if !SpawnResult::from_event(result).is_ok_and(|result| result.is_liveness_fault()) {
+        return false;
+    }
+    let second = |event: &Event| eventstore::to_nanos(event.recorded_at) / 1_000_000_000;
+    let latest = latest_launch_of(&launch_records_of(progress_events, id));
+    open_launches(progress_events)
+        .iter()
+        .any(|(opened, launch)| latest.contains(launch) && second(opened) > second(result))
+}
+
+/// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, and whose launch
+/// records are among `progress_events`, by spawn id: each open request ([`open_requests`]), but one a
+/// later request replaced, one from before its unit last failed, landed or escalated, and one of a unit
+/// the latest plan does not name. A request whose driver died before its answer may never have a result,
+/// so without these it would be at work for good. None in a run that is done ([`RunState::done`]) or
+/// stopped on a spec defect ([`is_stopped_on_a_spec_defect`]).
 pub fn requests_at_work(
     run_events: &[Event],
+    progress_events: &[Event],
     run: &RunState,
 ) -> Result<Vec<WaveItem>, serde_json::Error> {
+    if run.done() || is_stopped_on_a_spec_defect(run_events, run) {
+        return Ok(Vec::new());
+    }
     let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);
-    let mut at_work = spawn::step_result(run_events)?.wave;
+    let mut at_work = open_requests(run_events, progress_events)?;
     at_work.retain(|agent| is_planned(&agent.unit) && !is_over(run_events, agent));
     Ok(at_work)
+}
+
+/// The SIGN RECORDS: those a driver leaves as it moves a run. No other record moves when a run is
+/// said to have stopped, a hold, its release and a decision made at a terminal among them.
+const SIGNS: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
+    TYPE_GATE_VERDICT,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_ESCALATED,
+];
+
+/// The newest record among `run_events` that is a sign that the run moved ([`SIGNS`]), which says when it
+/// last did.
+pub fn last_sign(run_events: &[Event]) -> Option<&Event> {
+    let is_sign = |event: &&Event| SIGNS.contains(&event.type_.as_str());
+    run_events.iter().rfind(is_sign)
+}
+
+/// Whether the run whose records are `run_events`, which fold to `run`, is stopped on a spec defect: until
+/// an agent is asked for again, as one is once its workflow was amended, since the run's own flag stands
+/// for good.
+pub fn is_stopped_on_a_spec_defect(run_events: &[Event], run: &RunState) -> bool {
+    let mut since = run_events.rsplit(|event| event.type_ == TYPE_SPEC_DEFECT);
+    run.spec_defect && spawn::recorded_lenient(since.next().unwrap_or_default()).is_empty()
 }
 
 /// What tells the requests of one agent apart from every other's: its unit and role, and its attempt.
@@ -843,7 +921,7 @@ mod tests {
         assert_eq!(stream_of(""), "progress");
     }
     use crate::eventstore::Event;
-    use crate::run::META_RUN_ID;
+    use crate::run::{RunHeld, RunReleased, META_RUN_ID};
     use crate::spawn::SpawnEvent;
     use std::collections::HashMap;
     use std::time::SystemTime;
@@ -972,6 +1050,318 @@ mod tests {
             "reading the mcp servers: arm",
             Some(20),
         );
+    }
+
+    /// `event` as a store records it `millis` milliseconds after the epoch.
+    fn recorded_at_ms(mut event: Event, millis: u64) -> Event {
+        event.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        event
+    }
+
+    /// WHICH REQUESTS ARE OPEN (spec 324): each with no result, and each launched again, whose latest
+    /// result is a liveness fault and whose latest launch is open and was recorded in a later second
+    /// than that fault; by spawn id, whichever of the two each is.
+    #[test]
+    fn the_open_requests_are_those_with_no_result_and_those_launched_again() {
+        const AGENT: &str = "u/implementer#0";
+        const WAITING: &str = "u/lens:sdet#0";
+        let requested = |id: &str| {
+            let request = SpawnRequest {
+                id: id.into(),
+                unit: "u".into(),
+                stage: "build".into(),
+                ..SpawnRequest::default()
+            };
+            recorded_at_ms(request.to_event().unwrap(), 10_000)
+        };
+        let answered = |result: SpawnResult, ms| recorded_at_ms(result.to_event().unwrap(), ms);
+        let fault = || {
+            answered(
+                SpawnResult::liveness_fault(AGENT, "silent", "infra"),
+                60_400,
+            )
+        };
+        let held = recorded_at_ms(RunHeld::default().to_event().unwrap(), 50_000);
+        let released = recorded_at_ms(RunReleased::default().to_event().unwrap(), 90_000);
+        let launched = |launch, ms| recorded_at_ms(opened(AGENT, launch), ms);
+        let closed = |launch, ms| {
+            let close = SpawnLaunched::closed(AGENT, launch, "s", ENDED_STOPPED, "");
+            recorded_at_ms(close.to_stamped_event("run-1").unwrap(), ms)
+        };
+        let stopped = || vec![launched(0, 11_000), closed(0, 60_600)];
+        let then = |mut records: Vec<Event>, more: Vec<Event>| {
+            records.extend(more);
+            records
+        };
+        let silent = || vec![requested(AGENT), fault()];
+        let released_run = vec![requested(AGENT), held, fault(), released];
+        // (case, the run's records, its launch records, the requests that are open)
+        type Row = (
+            &'static str,
+            Vec<Event>,
+            Vec<Event>,
+            &'static [&'static str],
+        );
+        let rows: Vec<Row> = vec![
+            ("no record", vec![], vec![], &[]),
+            (
+                "a request with no result and no launch record",
+                vec![requested(AGENT)],
+                vec![],
+                &[AGENT],
+            ),
+            (
+                "a run held and released, its silent agent launched again",
+                released_run.clone(),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[AGENT],
+            ),
+            (
+                "that run before the new launch",
+                released_run,
+                stopped(),
+                &[],
+            ),
+            (
+                "a fault whose own launch was never closed",
+                silent(),
+                vec![launched(0, 11_000)],
+                &[],
+            ),
+            (
+                "a launch recorded after the fault, in its second",
+                silent(),
+                then(stopped(), vec![launched(1, 60_999)]),
+                &[],
+            ),
+            (
+                "a launch recorded as the next second starts",
+                silent(),
+                then(stopped(), vec![launched(1, 61_000)]),
+                &[AGENT],
+            ),
+            (
+                "a new launch that closed",
+                silent(),
+                then(stopped(), vec![launched(1, 100_000), closed(1, 110_000)]),
+                &[],
+            ),
+            (
+                "a closed launch after one left open",
+                silent(),
+                vec![
+                    launched(0, 70_000),
+                    launched(1, 100_000),
+                    closed(1, 110_000),
+                ],
+                &[],
+            ),
+            (
+                "a fault and then a good result",
+                then(
+                    silent(),
+                    vec![answered(SpawnResult::ok(AGENT, "done"), 120_000)],
+                ),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[],
+            ),
+            (
+                "an error that is no liveness fault",
+                vec![
+                    requested(AGENT),
+                    answered(SpawnResult::failed(AGENT, "boom"), 60_400),
+                ],
+                vec![launched(0, 11_000), launched(1, 100_000)],
+                &[],
+            ),
+            (
+                "a fault, and a new launch of another agent",
+                silent(),
+                then(
+                    stopped(),
+                    vec![recorded_at_ms(opened("u/adversary#0", 1), 100_000)],
+                ),
+                &[],
+            ),
+            (
+                "an agent launched again beside one with no result",
+                then(vec![requested(WAITING)], silent()),
+                then(stopped(), vec![launched(1, 100_000)]),
+                &[AGENT, WAITING],
+            ),
+        ];
+        for (case, run_events, launches, open) in rows {
+            let item = |id: &&str| WaveItem {
+                id: id.to_string(),
+                unit: "u".into(),
+                stage: "build".into(),
+            };
+            let want: Vec<WaveItem> = open.iter().map(item).collect();
+            assert_eq!(
+                open_requests(&run_events, &launches).unwrap(),
+                want,
+                "{case}"
+            );
+        }
+    }
+
+    /// WHICH REQUESTS ARE AT WORK (spec 324): the open ones, an agent launched again among them, but one
+    /// a later request replaced, one from before its unit last failed and one of a unit the latest plan
+    /// does not name; and none once the run is done, nor while it is stopped on a spec defect, until an
+    /// agent is asked for again.
+    #[test]
+    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_done_or_stopped() {
+        use crate::test_support::{
+            dated, ev_value, launched_again, of_unit, requested_spawn, stopped_for_silence,
+        };
+        const AGENT: &str = "u/implementer#0";
+        const RETRY: &str = "u/implementer#0~retry1";
+        const OTHER: &str = "v/implementer#0";
+        let silent = |rest: Vec<Event>| {
+            let silent = stopped_for_silence(AGENT).into_iter();
+            let silent = silent.map(|(second, event)| dated(event, second));
+            let rest = rest.into_iter().map(|event| dated(event, 100));
+            silent.chain(rest).collect::<Vec<Event>>()
+        };
+        let launches = launched_again(AGENT).map(|(second, event)| dated(event, second));
+        let [before, open, closed] = [2, 3, 4].map(|records| &launches[..records]);
+        let defect = || ev_value(ledger::TYPE_SPEC_DEFECT, serde_json::json!({"reason": "r"}));
+        let plan = |units: &[&str]| {
+            ev_value(
+                ledger::TYPE_DAG_RECORDED,
+                serde_json::json!({"units": units}),
+            )
+        };
+        // (case, the run's records, its launch records, the open requests, those at work)
+        type Row<'a> = (
+            &'static str,
+            Vec<Event>,
+            &'a [Event],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "before it is launched again",
+                silent(vec![]),
+                before,
+                &[],
+                &[],
+            ),
+            ("launched again", silent(vec![]), open, &[AGENT], &[AGENT]),
+            ("that launch closed", silent(vec![]), closed, &[], &[]),
+            (
+                "launched again, and replaced by a later request",
+                silent(vec![requested_spawn(RETRY)]),
+                open,
+                &[AGENT, RETRY],
+                &[RETRY],
+            ),
+            (
+                "launched again, and its unit failed since",
+                silent(vec![of_unit(TYPE_UNIT_FAILED, "u")]),
+                open,
+                &[AGENT],
+                &[],
+            ),
+            (
+                "launched again, and its unit dropped from the plan",
+                silent(vec![plan(&["v"])]),
+                open,
+                &[AGENT],
+                &[],
+            ),
+            (
+                "launched again beside one with no result, in the latest plan both",
+                silent(vec![plan(&["u", "v"]), requested_spawn(OTHER)]),
+                open,
+                &[AGENT, OTHER],
+                &[AGENT, OTHER],
+            ),
+            (
+                "asked for since its unit landed, and the run done",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[],
+            ),
+            (
+                "asked for since its unit landed, with another still to land",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    of_unit(ledger::TYPE_UNIT_STARTED, "v"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[RETRY],
+            ),
+            (
+                "one with no result beside the agent launched again, the run stopped on a spec defect",
+                silent(vec![requested_spawn(OTHER), defect()]),
+                open,
+                &[AGENT, OTHER],
+                &[],
+            ),
+            (
+                "an agent asked for since the defect",
+                silent(vec![defect(), requested_spawn(OTHER)]),
+                open,
+                &[AGENT, OTHER],
+                &[AGENT, OTHER],
+            ),
+        ];
+        let ids = |agents: Vec<WaveItem>| -> Vec<String> {
+            agents.into_iter().map(|agent| agent.id).collect()
+        };
+        for (case, run_events, launches, open, at_work) in rows {
+            let run = ledger::project(&run_events).unwrap();
+            let answered = (
+                ids(open_requests(&run_events, launches).unwrap()),
+                ids(requests_at_work(&run_events, launches, &run).unwrap()),
+            );
+            let want = [open, at_work].map(|ids| ids.iter().map(|id| id.to_string()).collect());
+            assert_eq!(answered, want.into(), "{case}");
+        }
+    }
+
+    /// An agent launched again after a silence stop is in the view with its last report, from before
+    /// the stop, and the sign of life its marker gives, and is out of it once that launch closes.
+    #[test]
+    fn consolidate_answers_an_agent_launched_again_with_its_last_report_and_sign_of_life() {
+        let request = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
+        let id = request.id.as_str();
+        let fault = SpawnResult::liveness_fault(id, "silent", "infra");
+        let run_events = [
+            recorded_at_ms(request.to_event().unwrap(), 10_000),
+            recorded_at_ms(fault.to_event().unwrap(), 60_000),
+        ];
+        let mut progress_events = vec![
+            recorded_at_ms(opened(id, 0), 11_000),
+            recorded_at_ms(said(id, "ran the tests"), 30_000),
+            recorded_at_ms(opened(id, 1), 100_000),
+        ];
+        let ages = HashMap::from([(id.to_string(), 7)]);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(130);
+        let view = |progress_events: &[Event]| {
+            let view = consolidate(&run_events, progress_events, &ages, now).unwrap();
+            serde_json::to_value(view).unwrap()
+        };
+        assert_eq!(
+            view(&progress_events),
+            serde_json::json!([{
+                "id": id, "unit": "u", "stage": "u", "latest_activity": "ran the tests",
+                "activity_age_s": 100, "liveness_age_s": 7,
+            }])
+        );
+
+        let close = SpawnLaunched::closed(id, 1, "s", ENDED_COMPLETED, "");
+        let close = close.to_stamped_event("run-1").unwrap();
+        progress_events.push(recorded_at_ms(close, 120_000));
+        assert_eq!(view(&progress_events), serde_json::json!([]));
     }
 
     #[test]

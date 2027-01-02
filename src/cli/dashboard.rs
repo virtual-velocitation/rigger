@@ -2,8 +2,8 @@ use super::{
     clone_stamp, community, conductor, config_store, configured_grounder, contextgraph,
     critique_store, dash, graph_rebuild_owed_note, handed_stamp, joined_with_archive, ledger,
     matters_of, mcpserver, on_record, open_graph_for_write, open_sqlite_store, over_the_run_store,
-    read_owed, read_run_progress, registry_entry, relaunch, resolve_run_base, resolve_store,
-    run_branch_at, runscope, scratch_defaults, spawn, store_selection, store_selection_at,
+    progress, read_owed, read_run_progress, registry_entry, relaunch, resolve_run_base,
+    resolve_store, run_branch_at, runscope, scratch_defaults, store_selection, store_selection_at,
     store_to_read_in, talk, tree_source, with_project_store, Bell, ContextGraph, Event, EventStore,
     HandOver, KeptStore, Landings, Namespaced, OpenGraph, Path, PathBuf, Position, Projector,
     ReadGraph, Res, Sidecar, Site, SiteOpens, SocketAddr, Stamp, Store, StoreLocation,
@@ -459,7 +459,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                     };
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
-                    let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
+                    let liveness = dash_read_liveness(&events, &progress, &scratch_root, &run_id);
                     let questions = dash_questions(read, loc.repo_root());
                     Ok((events, progress, liveness, questions, Some(loc.repo_root())))
                 }
@@ -626,7 +626,7 @@ fn dash_reap_idle_window() -> std::time::Duration {
 /// The scratch root a REGISTERED project at `root` would resolve for ITSELF (spec 62 criterion
 /// 5 round 2: cross-project agent liveness) - that project's OWN `.rigger/workflow.yml`
 /// configured workdir, read through the LIGHTWEIGHT [`config_store::read_scratch_workdir`] probe
-/// (never the full [`config::load`], which would additionally require a loadable agent fleet
+/// (never the full [`config_store::load`], which would additionally require a loadable agent fleet
 /// and a passing [`config_store::Validate::validate`] just to learn one string field - a foreign
 /// project this singleton never launched has no business failing this scan over its own
 /// unrelated config shape), applied through the SAME read-only resolver every other
@@ -863,8 +863,8 @@ fn dash_read_runs(
 }
 
 /// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
-/// `events_db` under `identity`, joined with those the episode archive beside it holds, as
-/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
+/// `events_db` under `identity`, joined, where that may lack one ([`run_in_the_log`]), with those the
+/// episode archive beside it holds, as [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
 /// of a sealed archive are left unopened.
 fn dash_read_opened_run(
     events_db: &str,
@@ -874,20 +874,37 @@ fn dash_read_opened_run(
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore, place: &RunPlace| place.read(store, conductor::STREAM);
     let found = with_project_store(events_db, identity, &sel, None, |store| {
-        let place = find_run(store, conductor::STREAM, id, clone_is_gone)?;
-        place
-            .map(|place| Ok((read(store, &place)?, place)))
-            .transpose()
+        run_in_the_log(store, &sel, id)
     })?;
-    Ok(found.flatten().map(|(live, place)| {
-        let (events, archive) =
-            joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place));
+    Ok(found.flatten().map(|(live, place, is_whole)| {
+        let (events, archive) = match is_whole {
+            true => (live, Archive::Read),
+            false => {
+                joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place))
+            }
+        };
         OpenedRun {
             events,
             archive,
             latest: place.latest,
         }
     }))
+}
+
+/// The records of the run `id` the log `store`, under `sel`, holds, where they lie, and whether they are all there
+/// are of it: no reset moves any out of a server's, so whether one did is asked of the embedded log alone
+/// ([`RunPlace::is_whole`]).
+fn run_in_the_log(
+    store: &dyn EventStore,
+    sel: &StoreSelection,
+    id: &str,
+) -> Result<Option<(Vec<Event>, RunPlace, bool)>, rigger::eventstore::Error> {
+    let Some(place) = find_run(store, conductor::STREAM, id, clone_is_gone)? else {
+        return Ok(None);
+    };
+    let is_whole = !sel.is_sqlite() || place.is_whole(store, conductor::STREAM)?;
+    let live = place.read(store, conductor::STREAM)?;
+    Ok(Some((live, place, is_whole)))
 }
 
 /// The project's messages and the meetings on its specs and on the pieces of its runs, as the dash holds them
@@ -903,6 +920,16 @@ struct HeldMeetings {
 }
 
 impl HeldMeetings {
+    /// Nothing read yet, of the store `sel` selects, out of which a reset moves records where it is the embedded
+    /// log.
+    fn none_of(sel: &StoreSelection) -> Self {
+        HeldMeetings {
+            of: Some(sel.clone()),
+            runs: PieceMeetings::of_a_record(sel.is_sqlite()),
+            ..HeldMeetings::default()
+        }
+    }
+
     /// The store to read on from, of the log at `events_db`; `None` for an absent log, of which no file is
     /// created. What was read of it before it was gone, or of another store, is let go: one under another
     /// selection, or another record put at the same path, an earlier copy of the one read among them
@@ -912,10 +939,7 @@ impl HeldMeetings {
         events_db: &str,
     ) -> Result<Option<Box<dyn EventStore>>, Box<dyn std::error::Error>> {
         let sel = store_selection(None, None)?;
-        let nothing_read = || HeldMeetings {
-            of: Some(sel.clone()),
-            ..HeldMeetings::default()
-        };
+        let nothing_read = || HeldMeetings::none_of(&sel);
         let is_absent = sel.log_absent(events_db);
         if is_absent || self.of.as_ref() != Some(&sel) {
             *self = nothing_read();
@@ -1050,7 +1074,7 @@ fn dash_read_messages(
     Ok(page.into())
 }
 
-/// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`
+/// The project's memory (spec 304), read as [`cmd_peers`](super::observe::cmd_peers) reads it in the folder of the clone `clone`
 /// names, so each record is marked as `rigger peers` marks it there: over the log at `events_db` under
 /// `identity`, and the main line of the repository at `root`. An absent log is an empty memory, and no file is created ([`with_project_store`]).
 fn dash_read_memory(
@@ -1341,9 +1365,10 @@ fn dash_attach_calls(
 }
 
 /// This run's progress from the SEPARATE progress store (spec 14), for the dash's live
-/// per-agent view. Absent/empty is fine (the store is created lazily by the first
-/// `rigger progress`), and only the current run's reports (its own stream) are read.
-fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Event> {
+/// per-agent view and the launch records `rigger watch` reads. Absent/empty is fine (the store
+/// is created lazily by the first `rigger progress`), and only the current run's reports (its
+/// own stream) are read.
+pub(super) fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Event> {
     if !Path::new(progress_db).exists() {
         return Vec::new();
     }
@@ -1353,24 +1378,26 @@ fn dash_read_progress(progress_db: &str, identity: &str, run_id: &str) -> Vec<Ev
     read_run_progress(&backend, identity, run_id)
 }
 
-/// The liveness-marker age (whole seconds since last touch) for each in-flight spawn in
-/// `events` (the current run's slice), read HERE in Rust so the dash PRESENTS it (spec 14) -
+/// The liveness-marker age (whole seconds since last touch) for each open request in
+/// `events` (the current run's slice) and `progress`, that run's progress
+/// ([`progress::open_requests`]), read HERE in Rust so the dash PRESENTS it (spec 14) -
 /// a stat of each marker's modification time, done by rigger rather than a spawned agent. Each
 /// marker is read under the root its request recorded, `scratch_root` only for one that recorded
 /// none (spec 101); a spawn found under neither has no age.
 fn dash_read_liveness(
     events: &[Event],
+    progress: &[Event],
     scratch_root: &str,
     run_id: &str,
 ) -> std::collections::HashMap<String, u64> {
-    let Ok(step) = spawn::step_result(events) else {
+    let Ok(open) = progress::open_requests(events, progress) else {
         return std::collections::HashMap::new();
     };
     rigger::liveness::marker_ages(
         events,
         scratch_root,
         run_id,
-        &step.wave,
+        &open,
         std::time::SystemTime::now(),
         &[],
     )
@@ -1681,6 +1708,37 @@ mod tests {
     };
     use rigger::eventstore::ExpectedRevision;
     use rigger::retention::TYPE_GENERATION_INGESTED;
+
+    /// A RECORD NO RESET MOVES ANY OF IS NEVER ASKED whether one did: opening a latest run, and a look of the
+    /// Conference room, each read past the run's start for that in the embedded log alone, and on a server make no
+    /// read for it.
+    #[test]
+    fn whether_a_reset_moved_records_is_asked_of_the_embedded_log_alone() {
+        let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
+        // (the record, how many reads of a page an opened run makes, and a look of the room)
+        for (sel, opened, looked) in [(StoreSelection::Sqlite, 2, 1), (server, 1, 0)] {
+            let log = Store::open(":memory:").unwrap();
+            let events = [
+                run_started("r-1", &[]),
+                ev_value("SpawnRequested", serde_json::json!({"id": "u/lens:a#0"})),
+            ];
+            let events = events.map(|event| event.with_meta(runscope::META_RUN_ID, "r-1"));
+            log.append(conductor::STREAM, ExpectedRevision::Any, &events)
+                .unwrap();
+            let pages = |store: &ReadCountingStore| {
+                let is_page = |read: &&CountedRead| matches!(read, CountedRead::AllPage { .. });
+                store.reads().iter().filter(is_page).count()
+            };
+            let store = ReadCountingStore::new(&log);
+            let (live, _, is_whole) = run_in_the_log(&store, &sel, "r-1").unwrap().unwrap();
+            assert_eq!((live.len(), is_whole), (2, true), "{sel:?}");
+            assert_eq!(pages(&store), opened, "{sel:?}: an opened run");
+            let store = ReadCountingStore::new(&log);
+            let mut runs = HeldMeetings::none_of(&sel).runs;
+            runs.read(&store, &[], clone_is_gone).unwrap();
+            assert_eq!(pages(&store), looked, "{sel:?}: a look of the room");
+        }
+    }
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
     /// projection directly, not the records around `graph_seeds(events)`. So on an

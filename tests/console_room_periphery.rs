@@ -155,8 +155,7 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
         const ROOM = {room}, AUTHOR = {author}, MARKED = {marked}, HASH = {hash};
         const OPEN = "Their last words were open then:";
         askedRoom[1](true, ROOM); await settle();
-        const when = function(at){{ return new Date(ROOM.meeting.entries[at].when * 1000)
-          .toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const when = function(at){{ return timeSaid(ROOM.meeting.entries[at].when); }};
         same(drawn(), [
           [AUTHOR, "request r-1", when(0), "what the author asked", "Make it <b>render</b>."],
           ["critic", "remark", when(1), MARKED],
@@ -614,7 +613,7 @@ fn the_palette_opens_the_room_and_the_courtrooms_address_is_none() {
         same(askedRoom.map(function(asked){{ return asked.url; }}), ["{ROOM}"], "and asks for the meetings");
         askedRoom[0](true, {room}); await settle();
         same(document.getElementById("roomTranscript").kids.map(texts),
-          [["lens", "asked for a turn, no answer yet", "Jan 1, 2026, 11:30 PM"]], "and draws the last spoken in");
+          [["lens", "asked for a turn, no answer yet", "Jan 1, 2026, 23:30 UTC"]], "and draws the last spoken in");
         location.hash = "#/court/u1/2"; await settle();
         same([saidBy(["addressView"]), shownViews()], [["No view of this page is named court."], ["room"]], "the old address");
         "##
@@ -675,8 +674,7 @@ fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
     let drive = over_the_room(&format!(
         r##"
         const ROOM = {room}, AUTHOR = {author};
-        const at = function(entry){{ return new Date(entry.when * 1000)
-          .toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const at = function(entry){{ return timeSaid(entry.when); }};
         const decided = [ROOM.meeting.entries[0], ROOM.meeting.entries[4]];
         const answer = async function(){{ await settle(); askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
         const marked = function(){{ const li = list("roomTranscript").filter(function(li){{
@@ -738,7 +736,7 @@ fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
         "after_the_end": false});
     let said = json!({"kind": "message", "id": "message-1", "text": "hi", "reply_to": null});
     let question = json!({"kind": "question", "id": "q-1", "summary": "wait?", "quote": "holds",
-        "choices": [], "recommends": "go on"});
+        "choices": [], "recommends": "go on", "answered": {"question": "q-1", "says": "after it"}});
     let none = a_room(json!([entry(1, turn.clone()), entry(2, said.clone())]));
     let of_all = a_room(json!([
         entry(1, decision("r-1", json!("make it"), Value::Null, false)),
@@ -765,11 +763,12 @@ fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
         r##"
         const last = async function(answer){{ await settle(); askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
         await last({of_all});
-        const BY = "mia, Jan 1, 2026, 11:30 PM";
+        const BY = "mia, Jan 1, 2026, 23:30 UTC";
         same(list("roomDecisions").map(texts), [
           ["request r-1", "r-1 says", BY], ["answer to q-1", "go on", BY],
           ["decision d-1, and answer to q-1", "d-1 says", BY], ["close d-2", "d-2 says", BY],
         ], "the list");
+        same(drawn()[2].some(function(said){{ return said.includes("after it"); }}), true, "the answer a question alone tells");
         same(saidBy(["roomUndecided"]), [null], "with some");
         tab("room"); await last({none});
         same([list("roomDecisions").length, saidBy(["roomUndecided"])], [0, ["Nothing was decided yet."]], "with none");
@@ -971,7 +970,7 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
             "answers": answers, "closes": false, "open": []})
     };
     // (an entry, the texts drawn of it after who, what and when)
-    let when = "Jan 2, 2026, 8:30 AM";
+    let when = "Jan 2, 2026, 08:30 GMT+9";
     let cases = [
         (
             at(1, Value::Null, decision(Value::Null)),
@@ -1122,15 +1121,15 @@ fn a_meeting_and_a_message_each_have_an_address() {
         askedRoom[1](true, ROOM); await settle();
         same([location.hash, replaced], ["#/room/meeting/specs/1-a.md?at=1", ["#/room/meeting/specs/1-a.md?at=1"]], "it is named");
         same(saidBy(["roomName", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
-        same(meetings(), [["specs/2 b?.md", "Open", "last word " + JAN + "11:29 PM"],
-          [">", "specs/1-a.md", "Closed by its author", "last word " + JAN + "11:30 PM"],
-          ["specs/3-c.md", "Settled", "last word Dec 31, 2025, 11:30 PM"]], "the list");
+        same(meetings(), [["specs/2 b?.md", "Open", "last word " + JAN + "23:29 UTC"],
+          [">", "specs/1-a.md", "Closed by its author", "last word " + JAN + "23:30 UTC"],
+          ["specs/3-c.md", "Settled", "last word Dec 31, 2025, 23:30 UTC"]], "the list");
         await last("{ROOM}?spec=specs%2F1-a.md&at=1", ROOM);
         same(replaced.length, 1, "a named one stays");
 
         list("roomList")[0].kids[0].click();
         await last("{ROOM}?spec=specs%2F2%20b%3F.md&at=1", OTHER);
-        same([location.hash, drawn()], ["#/room/meeting/specs/2 b%3F.md?at=1", [["lens", "remark", JAN + "11:30 PM", "words 5"]]], "the list leads there");
+        same([location.hash, drawn()], ["#/room/meeting/specs/2 b%3F.md?at=1", [["lens", "remark", JAN + "23:30 UTC", "words 5"]]], "the list leads there");
         const link = function(e){{ return e.tagName === "A" ? e : e.kids.map(link).find(Boolean); }};
         link(list("roomTranscript")[0]).click();
         await last("{ROOM}?spec=specs%2F2%20b%3F.md&at=1", OTHER);
@@ -1397,7 +1396,7 @@ fn a_question_says_whose_it_is_and_one_handed_to_the_owner_says_why() {
             const at = function(kind, id){{ const n = LATE.meeting.entries.findIndex(function(entry){{
               return entry.kind === kind && entry.id === id; }}); return list("roomTranscript")[n]; }};
             const since = function(id){{ const of = LATE.meeting.entries.find(function(entry){{ return entry.id === id; }});
-              return new Date(of.the_owners_since).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+              return timeSaid(Date.parse(of.the_owners_since) / 1000); }};
             const whose = function(id){{ return at("question", id).kids.filter(function(k){{ return k.className === "hint"; }})
               .map(function(k){{ return k.textContent; }}); }};
             const ofNobody = whose("q-old"), his = whose("q-typed");
@@ -1536,13 +1535,13 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
               await fails(at);
               same(room.scrollTop, 160, "the last is brought above the words that stand over the end, once");
               same([drawn(), saidBy(["roomNone", "roomFailed"])], [stood, [null, "The meetings could not be read since " +
-                "Jan 1, 2026, 11:30 PM: " + WHY + ". What is shown was read before."]], "what was drawn stands");
+                "Jan 1, 2026, 23:30 UTC: " + WHY + ". What is shown was read before."]], "what was drawn stands");
               same(document.getElementById("roomWhole").hidden, false, "in sight");
             }}
             await again({next}, "a read that succeeds");
             same([drawn().length, saidBy(["roomFailed"])], [2, [null]], "the turn shows and nothing is said");
             await fails({WHEN} + 7200);
-            same(saidBy(["roomFailed"])[0].slice(0, 59), "The meetings could not be read since Jan 2, 2026, 1:30 AM: ", "a later failure is a new one");
+            same(saidBy(["roomFailed"])[0].slice(0, 61), "The meetings could not be read since Jan 2, 2026, 01:30 UTC: ", "a later failure is a new one");
             "##,
             why = json!(body_of(&failed)),
         ),
@@ -1554,7 +1553,7 @@ fn a_read_that_fails_keeps_the_transcript_and_the_next_one_shows_what_was_record
         Date.now = function(){{ return {WHEN} * 1000; }};
         askedRoom[1](false, "the store is <down>"); await settle();
         same([saidBy(["roomNone", "roomFailed"]), document.getElementById("roomWhole").hidden], [[null,
-          "The meetings could not be read since Jan 1, 2026, 11:30 PM: the store is <down>."], true], "nothing was drawn");
+          "The meetings could not be read since Jan 1, 2026, 23:30 UTC: the store is <down>."], true], "nothing was drawn");
         "##
     ));
     drive_page("#/room", "UTC", true, &drive, "a first read that fails");

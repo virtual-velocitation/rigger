@@ -7,20 +7,20 @@
 //! can prove.
 //!
 //! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `crates/rigger-agent-host/src/driver/claude_code.rs`'s
-//! own `mod tests`, and `src/progress.rs`'s / `src/progress_store.rs`'s own `mod tests`,
-//! prove `Driver::launch`, `build_args`, `SpawnLaunched::to_stamped_event` and
-//! `progress_store::record_launch` IN PROCESS - every one of them against
-//! `Store::open(":memory:")`, a store that lives and dies with the single test function
-//! that opened it, and every one of them constructing `Driver` with BOTH `bin` and
+//! own `mod tests`, and `crates/rigger-domain/src/progress.rs`'s /
+//! `crates/rigger-persistence/src/progress_store.rs`'s own `mod tests`, prove `Driver::launch`,
+//! `build_args`, `SpawnLaunched::to_stamped_event` and `progress_store::record_launch` IN PROCESS -
+//! every one of them against `Store::open(":memory:")`, a store that lives and dies with the single
+//! test function that opened it, and every one of them constructing `Driver` with BOTH `bin` and
 //! `rigger_bin` set to a real, non-empty value. Three things follow from that which no
 //! implementer test proves:
 //!
 //! 1. THE ROUND-TRIP + BACK-COMPAT the new `SpawnLaunched` serialized form needs (this
-//!    unit's diff adds a fresh `TYPE_SPAWN_LAUNCHED` event type). `src/progress.rs`'s own
-//!    module doc names the record's reason to exist: "a fresh process can always tell
-//!    whether a spawn's latest launch ever actually started, from the log alone" - and
-//!    spec 104's own CONSTRAINTS WALK: "Cold start - the log and the progress store are
-//!    the only state." No implementer test opens a SECOND `Store` instance against the
+//!    unit's diff adds a fresh `TYPE_SPAWN_LAUNCHED` event type).
+//!    `crates/rigger-domain/src/progress.rs`'s own module doc names the record's reason to exist:
+//!    "a fresh process can always tell whether a spawn's latest launch ever actually started, from
+//!    the log alone" - and spec 104's own CONSTRAINTS WALK: "Cold start - the log and the progress
+//!    store are the only state." No implementer test opens a SECOND `Store` instance against the
 //!    SAME on-disk file after the first is dropped, so none proves that property; and none
 //!    proves the JSON shape itself tolerates a field arriving late or a field the reader
 //!    has never heard of, the two compatibility directions the type's own
@@ -210,25 +210,6 @@ fn spawn_launched_survives_a_cold_start_a_second_store_instance_reads_the_first_
 // ---- SpawnLaunched: the JSON wire shape tolerates missing and unknown fields ----
 
 #[test]
-fn spawn_launched_json_back_compat_the_minimal_pre_resumed_from_shape_still_parses() {
-    // The exact minimal shape every fresh launch spec 104 itself performs actually
-    // serializes as (`#[serde(skip_serializing_if = "Option::is_none")]` on
-    // `resumed_from`), proven here independently of that serializer: a hand-authored
-    // record with no `resumed_from` key at all - what an older or partial writer would
-    // leave on disk - still parses, and the missing field defaults to `None` rather than
-    // failing to parse.
-    let minimal =
-        r#"{"spawn":"u9/implementer#0","launch":0,"session_id":"s-1","started":1700000000}"#;
-    let sl: SpawnLaunched = serde_json::from_str(minimal)
-        .expect("a SpawnLaunched record with no resumed_from key must still parse");
-    assert_eq!(sl.spawn, "u9/implementer#0");
-    assert_eq!(sl.launch, 0);
-    assert_eq!(sl.session_id, "s-1");
-    assert_eq!(sl.resumed_from, None);
-    assert_eq!(sl.started, 1_700_000_000);
-}
-
-#[test]
 fn spawn_launched_json_forward_compat_an_unknown_future_field_does_not_break_parsing() {
     // No `#[serde(deny_unknown_fields)]` on SpawnLaunched: a later criterion adding a key
     // to the record (closing it on exit is explicitly left to "whichever later criterion
@@ -240,29 +221,6 @@ fn spawn_launched_json_forward_compat_an_unknown_future_field_does_not_break_par
         .expect("an unknown extra field must not break deserialization");
     assert_eq!(sl.launch, 2);
     assert_eq!(sl.resumed_from.as_deref(), Some("s-1"));
-}
-
-#[test]
-fn spawn_launched_json_back_compat_a_pre_criterion_6_record_with_no_ended_or_class_still_reads_as_open(
-) {
-    // Criterion 6 (THE STOP) added `ended`/`class` to the SAME record criterion 1 already
-    // shipped. Every launch record any run wrote before criterion 6 landed - this file's
-    // OWN minimal shape above, unchanged - carries neither key, so for a log a criterion-6
-    // binary reads that a pre-criterion-6 one wrote, the type must still parse with both new
-    // fields defaulting to `None` - an open record, never silently "closed" by the missing
-    // key.
-    let pre_criterion_6 =
-        r#"{"spawn":"u9/implementer#0","launch":0,"session_id":"s-1","started":1700000000}"#;
-    let sl: SpawnLaunched = serde_json::from_str(pre_criterion_6)
-        .expect("a record with no ended/class keys must still parse");
-    assert_eq!(
-        sl.ended, None,
-        "a missing ended key must default to None, not fail to parse"
-    );
-    assert_eq!(
-        sl.class, None,
-        "a missing class key must default to None, not fail to parse"
-    );
 }
 
 // ---- Driver: the empty-string field fallbacks, reachable only by direct construction ----

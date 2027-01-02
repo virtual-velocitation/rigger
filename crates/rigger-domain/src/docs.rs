@@ -1763,13 +1763,13 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
 /// interval from `ctx.watch_poll_interval_secs` - all
 /// populated by the composition root straight from
 /// `crate::watch::Signal` (`name()`/`response()`) and `crate::watch::DEFAULT_INTERVAL_SECS`,
-/// the exact values `rigger watch` itself prints on an anomaly line (`src/watch.rs`) - so
-/// this skill's own headline claim ("names the five signals each mapped to its response
-/// skill") is pinned against the runtime, never hand-copied: a renamed signal or a changed
-/// response breaks the render the same moment it would break `rigger watch`'s own output.
-/// Reading these facts through `ctx`, like every other drift-prone value in this file,
-/// rather than importing `crate::watch` directly keeps this render a pure function of its
-/// one injected context - the same DI-provable shape `docs_context_reads_every_fact_from_code`
+/// the exact values `rigger watch` itself prints on an anomaly line
+/// (`crates/rigger-domain/src/watch.rs`) - so this skill's own headline claim ("names the five
+/// signals each mapped to its response skill") is pinned against the runtime, never hand-copied: a
+/// renamed signal or a changed response breaks the render the same moment it would break `rigger
+/// watch`'s own output. Reading these facts through `ctx`, like every other drift-prone value in
+/// this file, rather than importing `crate::watch` directly keeps this render a pure function of
+/// its one injected context - the same DI-provable shape `docs_context_reads_every_fact_from_code`
 /// and the sentinel-context tests already hold every other fact in this file to.
 fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
     let [escalated, dead_driver, dash_not_serving, reject_recurrence, frontier_stall] =

@@ -14,10 +14,10 @@
 //! against the new parameter - `&|_, _| {}`, a no-op - and none of them assert anything
 //! about what that parameter actually does. This file closes that gap.
 //!
-//! The implementer's own unit tests (`src/canary.rs`, `#[cfg(test)] mod tests`) already pin
-//! the same behavioral contracts - exactly-once-per-item delivery, content parity with the
-//! returned report, and genuine per-item streaming rather than a batched call after every
-//! worker thread joins - but only at the PRIVATE seam, using `#[cfg(test)]`-private driver
+//! The implementer's own unit tests (`crates/rigger-conductor/src/canary_store.rs`, `#[cfg(test)]
+//! mod tests`) already pin the same behavioral contracts - exactly-once-per-item delivery, content
+//! parity with the returned report, and genuine per-item streaming rather than a batched call after
+//! every worker thread joins - but only at the PRIVATE seam, using `#[cfg(test)]`-private driver
 //! doubles unreachable from here. This suite re-proves them from OUTSIDE the crate, over the
 //! public entry (`rigger::canary::run_canary`), with drivers written fresh for this file -
 //! the same "cannot reuse canary.rs's own private `Scripted`" discipline every sibling file

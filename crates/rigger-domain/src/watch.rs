@@ -400,9 +400,9 @@ pub struct WatchInputs<'a> {
     /// free and no record left, a relaunched driver that ended before its run did. The caller
     /// passes `Some` only from inside a take of the step lock that succeeded; `None` otherwise.
     pub relaunched_driver_output: Option<&'a Path>,
-    /// Heartbeat-marker AGE in seconds, keyed by spawn id, for the run's CURRENTLY PARKED
-    /// frontier, on wall clock: unlike `rigger status`'s, no open hold is subtracted. Empty when
-    /// nothing is parked, which reads as "every heartbeat stale" vacuously.
+    /// Heartbeat-marker AGE in seconds, keyed by spawn id, for the run's open requests
+    /// ([`crate::progress::open_requests`]), on wall clock: unlike `rigger status`'s, no open hold is
+    /// subtracted. Empty when none is open, which reads as "every heartbeat stale" vacuously.
     pub wave_liveness_ages: &'a BTreeMap<String, u64>,
     /// The dash liveness probe's already-classified outcome.
     pub dash: DashProbe,
@@ -425,7 +425,7 @@ pub struct WatchInputs<'a> {
     /// run's stale breadcrumb as a false anomaly, since neither breadcrumb file
     /// carries a run identity to tell the two apart. Per
     /// adv2-u69c1-r5-root-cause-marker-lacks-run-identity, reshaping
-    /// [`crate::dash::DashMarker`] to add one risks regressing spec 39's own
+    /// `rigger_servers::dash::DashMarker` to add one risks regressing spec 39's own
     /// documented cross-run-persistent-singleton idempotency contract (the marker
     /// is DELIBERATELY meant to survive across runs), so this pairs with
     /// [`Self::run_started_at`] instead: a SEPARATE per-run fact, derived from the

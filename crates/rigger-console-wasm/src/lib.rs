@@ -26,15 +26,16 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use rigger_console::console;
+use rigger_console::console::figures::{figures, META_DECISION};
 use rigger_console::console::next::next;
 use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
-use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
-use rigger_domain::run::META_RUN_ID;
+use rigger_domain::run::{current_run_id, current_run_start, META_BASE, META_RUN_ID};
 use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
@@ -70,6 +71,10 @@ struct ConsoleSession {
     /// nothing else does. One the stream carries afterwards joins `events`, so `scrub_track` ticks for
     /// it too.
     asked_before: Vec<Event>,
+    /// The launch records of the current run in the order of their own store, whose positions are apart
+    /// from those of `events` (spec 324). What is next and the figures alone read them
+    /// ([`ConsoleSession::launches_at`]).
+    launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
     /// `fold_reset` failed. A view that would say there is no run says this instead.
     unloaded: Option<String>,
@@ -92,6 +97,7 @@ impl ConsoleSession {
         ConsoleSession {
             events: Vec::new(),
             asked_before: Vec::new(),
+            launches: Vec::new(),
             unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
             current: fold_beside(&[], &[], 0).unwrap_or_default(),
@@ -110,6 +116,28 @@ impl ConsoleSession {
     ) -> Result<console::ConsoleState, serde_json::Error> {
         let asked_before = events_up_to(&self.asked_before, until);
         fold_beside(&asked_before, events, self.max_retries)
+    }
+
+    /// The launch records that count at the position by which `events` are the session's. At the newest
+    /// record of the run every one held does, since a relaunch makes no record of the run; at an earlier
+    /// one those recorded no later than the run's last record by then, in the whole seconds the page is
+    /// sent. A record of a question the stream carried from another run is none of this one's.
+    fn launches_at(&self, events: &[Event]) -> Vec<Event> {
+        let run = current_run_id(&self.events);
+        let is_the_runs = |event: &&Event| {
+            let of = event.meta.get(META_RUN_ID);
+            of.is_none() || of == run.as_ref()
+        };
+        let last_of = |events: &[Event]| {
+            let of_the_run = events.iter().filter(is_the_runs);
+            let last = of_the_run.max_by_key(|event| event.position);
+            last.map(|event| (event.position, event.recorded_at))
+        };
+        let (newest, last) = (last_of(&self.events), last_of(events));
+        let counts = |launch: &&Event| {
+            last == newest || last.is_some_and(|(_, at)| launch.recorded_at <= at)
+        };
+        self.launches.iter().filter(counts).cloned().collect()
     }
 }
 
@@ -153,8 +181,9 @@ thread_local! {
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) and
 /// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
-/// `to_the_owner`, by which it says whose a question is (spec 241), and `nanos`, a decision's past its
-/// `recorded_at`, by which it says since when - never
+/// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
+/// recorded, and `decision`, the dash's mark of a decision of its run, both of which `figures` answers (spec
+/// 325), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
@@ -204,6 +233,12 @@ struct WireEvent {
     // The record's `META_TO_THE_OWNER` mark, on a question raised at a terminal alone.
     #[serde(default)]
     to_the_owner: Option<String>,
+    // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
+    #[serde(default)]
+    base: Option<String>,
+    // The id of a decision, on the records the dash marks as one ([`META_DECISION`]).
+    #[serde(default)]
+    decision: Option<String>,
 }
 
 impl WireEvent {
@@ -227,12 +262,44 @@ impl WireEvent {
             (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
+            (META_BASE, self.base),
+            (META_DECISION, self.decision),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
             }
         }
         e
+    }
+}
+
+/// What the page is sent of a launch record (spec 324): whose launch it is, which, whether the record
+/// closes it, and where it stands on the progress store and when it was made.
+#[derive(serde::Deserialize)]
+struct WireLaunch {
+    spawn: String,
+    launch: u32,
+    closes: bool,
+    position: u64,
+    recorded_at: u64,
+}
+
+impl WireLaunch {
+    fn into_event(self) -> Result<Event, serde_json::Error> {
+        let record = match self.closes {
+            // How the launch ended is not sent.
+            true => SpawnLaunched::closed(self.spawn, self.launch, "", "", ""),
+            false => SpawnLaunched {
+                spawn: self.spawn,
+                launch: self.launch,
+                ..SpawnLaunched::default()
+            },
+        };
+        let mut event = Event::new(TYPE_SPAWN_LAUNCHED, serde_json::to_vec(&record)?);
+        event.position = self.position;
+        event.recorded_at =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.recorded_at);
+        Ok(event)
     }
 }
 
@@ -267,6 +334,9 @@ struct FoldResetInput {
     // sends none, which then folds `events` alone.
     #[serde(default)]
     asked_before: Vec<WireEvent>,
+    // The run's launch records (spec 324), absent likewise.
+    #[serde(default)]
+    launches: Vec<WireLaunch>,
     #[serde(default)]
     max_retries: Option<u32>,
 }
@@ -292,11 +362,16 @@ fn load(session: &mut ConsoleSession, input: &[u8]) -> Result<(), String> {
     let asked_before: Vec<Event> = (parsed.asked_before.into_iter())
         .map(WireEvent::into_event)
         .collect();
+    let launches = (parsed.launches.into_iter()).map(WireLaunch::into_event);
+    let launches: Vec<Event> = launches
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
     session.current =
         fold_beside(&asked_before, &events, max_retries).map_err(|e| e.to_string())?;
     session.events = events;
     session.asked_before = asked_before;
+    session.launches = launches;
     session.max_retries = max_retries;
     Ok(())
 }
@@ -322,12 +397,32 @@ fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
     events.push(ev.into_event());
     match session.fold(&events, None) {
         Ok(state) => {
+            // An agent's id is the same in every run, so another run's launches would count in this one.
+            if current_run_id(&events) != current_run_id(&session.events) {
+                session.launches.clear();
+            }
             session.events = events;
             session.current = state;
             ok_json(fold_state_reply(&session.current))
         }
         Err(e) => error_reply(format!("fold_push: {e}")),
     }
+}
+
+/// `launch_push` (spec 324): hold the launch record `input` beside those of the current run, and answer
+/// whether it `is_new`. One held already, as a stream opened again sends them from its start, is not held
+/// twice: an opening sent again after its close would read as open. No fold reads a launch, so none is made.
+fn op_launch_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
+    let parsed = serde_json::from_slice::<WireLaunch>(input).and_then(WireLaunch::into_event);
+    let launch = match parsed {
+        Ok(launch) => launch,
+        Err(e) => return error_reply(format!("launch_push: malformed input: {e}")),
+    };
+    let is_new = (session.launches.iter()).all(|held| held.position != launch.position);
+    if is_new {
+        session.launches.push(launch);
+    }
+    ok_json(serde_json::json!({ "is_new": is_new }))
 }
 
 #[derive(serde::Deserialize)]
@@ -414,7 +509,7 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater` and `next` are no facets of that fold: each is read at the
+/// `console::fold` computes. `theater`, `next` and `figures` are no facets of that fold: each is read at the
 /// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
 /// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -427,8 +522,13 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
         "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
-        "theater" => op_of_the_run(session, input, theater),
+        "theater" => op_of_the_run(session, input, |read, _, max_retries, stages| {
+            theater(read, max_retries, stages)
+        }),
         "next" => op_of_the_run(session, input, next),
+        "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
+            figures(read, launches, max_retries)
+        }),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
@@ -453,11 +553,13 @@ enum OfTheRunReply<T> {
     Started(T),
 }
 
-/// What answers a view of the run: its records, the configured remediation bound and the stages.
-type OfTheRun<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+/// What answers a view of the run: its records, its launch records that count there
+/// ([`ConsoleSession::launches_at`]), the configured remediation bound and the stages.
+type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
-/// `view("theater")` (spec 302) and `view("next")` (spec 323): what `read` answers of the run at the
-/// position asked of in the stages asked with, or an error saying why the session holds none to read.
+/// `view("theater")` (spec 302), `view("next")` (spec 323) and `view("figures")` (spec 325), which no stage
+/// changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
+/// saying why the session holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,
     input: &[u8],
@@ -477,7 +579,8 @@ fn op_of_the_run<T: serde::Serialize>(
             let events = events_up_to(&session.events, Some(asked.position));
             let asked_before = events_up_to(&session.asked_before, Some(asked.position));
             let records = read_beside(&asked_before, &events);
-            match read(&records, session.max_retries, asked.stages) {
+            let launches = session.launches_at(&events);
+            match read(&records, &launches, session.max_retries, asked.stages) {
                 Ok(answer) => OfTheRunReply::Started(answer),
                 Err(e) => return error_reply(format!("view: {e}")),
             }
@@ -848,7 +951,7 @@ fn op_map_hit(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Answer one op call: `op` names one of the twelve ops THE MEMBER CRATE's design lists;
+/// Answer one op call: `op` names one of the twelve ops THE MEMBER CRATE's design lists, or `launch_push` (spec 324);
 /// `input` is that op's raw JSON argument bytes. Never panics - every failure path (an
 /// unknown op, malformed JSON, a graph query with no graph loaded yet) is a JSON `{"error":
 /// ...}` reply instead, the ABI's own documented contract.
@@ -867,6 +970,7 @@ fn dispatch(session: &mut ConsoleSession, op: &str, input: &[u8]) -> Vec<u8> {
     match op {
         "fold_reset" => op_fold_reset(session, input),
         "fold_push" => op_fold_push(session, input),
+        "launch_push" => op_launch_push(session, input),
         "fold_at" => op_fold_at(session, input),
         "view" => op_view(session, input),
         "graph_load" => op_graph_load(session, input),
@@ -1022,6 +1126,7 @@ mod dispatch_tests {
         for op in [
             "fold_reset",
             "fold_push",
+            "launch_push",
             "fold_at",
             "view",
             "graph_load",
@@ -1353,6 +1458,231 @@ mod dispatch_tests {
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
     }
 
+    /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
+    /// sent with, an agent launched again after a silence stop among those at work from that launch on, and
+    /// its decisions those the records are sent marked as, and with when the run had last moved by then and
+    /// when its newest record was made.
+    #[test]
+    fn the_figures_are_answered_at_the_position_they_are_asked_at() {
+        use serde_json::json;
+        let mut s = ConsoleSession::new();
+        let mut events = stopped("r1", 1, [10, 50, 70]);
+        events[0]["base"] = json!("main");
+        events[0]["data"]["spec"] = json!("specs/325-the-frame.md");
+        events.push(sent(5, 90, "ReviewFinding", json!({"id": "f-1"})));
+        for (position, at, id) in [(6, 95, "d-1"), (7, 99, "d-2")] {
+            let mut decided = sent(position, at, "DecisionMade", json!({"id": id}));
+            decided["decision"] = json!(id);
+            events.push(decided);
+        }
+        events.push(sent(8, 100, "DecisionMade", json!({"id": "account-u"})));
+        let launches = [launch(1, 80, 1, false)];
+        let given = json!({"events": events, "launches": launches});
+        call(&mut s, "fold_reset", &given.to_string());
+        let figures = |spawns: u32, at_work: &[&str], findings: u32, ended: u32| {
+            json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
+                "number": "325", "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
+                "decisions": 0, "latest": null,
+                "awaiting_audit": 0, "done": false,
+                "tokens": {"sum": 0, "reported": 0, "results": ended}})
+        };
+        let decided = |decisions: u32, id: &str, at: u64| {
+            let mut answer = figures(1, &[AGENT], 1, 1);
+            answer["decisions"] = json!(decisions);
+            answer["latest"] = json!({"id": id, "at": at});
+            answer
+        };
+        for (position, want) in [
+            (0, json!({"run": "not-started"})),
+            (1, figures(0, &[], 0, 0)),
+            (3, figures(1, &[AGENT], 0, 0)),
+            (4, figures(1, &[], 0, 1)),
+            (5, figures(1, &[AGENT], 1, 1)),
+            (6, decided(1, "d-1", 95)),
+            (8, decided(2, "d-2", 99)),
+        ] {
+            let mut answer = view_at(&mut s, "figures", position);
+            for apart in ["moved", "newest"] {
+                answer.as_object_mut().unwrap().remove(apart);
+            }
+            assert_eq!(answer, want, "{position}");
+        }
+        for (position, moved, newest) in [(1, 10, 10), (3, 50, 50), (4, 70, 70), (5, 70, 90)] {
+            let answer = view_at(&mut s, "figures", position);
+            let times = [&answer["moved"], &answer["newest"]];
+            assert_eq!(times, [&json!(moved), &json!(newest)], "{position}");
+        }
+    }
+
+    /// The agent every launch here is of, and what it works on.
+    const AGENT: &str = "u/implementer#0";
+
+    /// A record of the run as the page is given it, made in the second `at`.
+    fn sent(position: u64, at: u64, type_: &str, data: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"type": type_, "data": data, "position": position, "recorded_at": at})
+    }
+
+    /// The run `run` from `position` on, each record in the second given: [`AGENT`] asked for, then
+    /// stopped for silence.
+    fn stopped(
+        run: &str,
+        position: u64,
+        [start, asked, fault]: [u64; 3],
+    ) -> Vec<serde_json::Value> {
+        use rigger_domain::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
+        let request = SpawnRequest {
+            id: AGENT.to_string(),
+            unit: "u".to_string(),
+            ..SpawnRequest::default()
+        };
+        let silent = SpawnResult::liveness_fault(AGENT, "silent", "infra");
+        let [request, silent] = [request.to_event(), silent.to_event()]
+            .map(|made| made.unwrap().decode::<serde_json::Value>().unwrap());
+        vec![
+            sent(
+                position,
+                start,
+                "RunStarted",
+                serde_json::json!({"run": run}),
+            ),
+            sent(
+                position + 1,
+                start,
+                "UnitStarted",
+                serde_json::json!({"id": "u"}),
+            ),
+            sent(position + 2, asked, "SpawnRequested", request),
+            sent(position + 3, fault, "SpawnResult", silent),
+        ]
+    }
+
+    /// The launch record at `position` among those of [`AGENT`] as the page is given it, made in the
+    /// second `at`: of its launch `launch`, which it opens or `closes`.
+    fn launch(position: u64, at: u64, launch: u32, closes: bool) -> serde_json::Value {
+        serde_json::json!({"spawn": AGENT, "launch": launch, "closes": closes, "position": position,
+            "recorded_at": at})
+    }
+
+    /// Whether what is next at `position` holds an agent at work.
+    fn is_at_work(s: &mut ConsoleSession, position: u64) -> bool {
+        let answer = view_at(s, "next", position);
+        let entries = answer["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("what is next is answered: {answer}"));
+        entries.iter().any(|entry| entry["kind"] == "at-work")
+    }
+
+    /// AN AGENT LAUNCHED AGAIN IS NEXT WHERE ITS LAUNCH COUNTS (spec 324): given a run whose agent was
+    /// stopped for silence, when a launch opens it again, then what is next holds it at the newest record
+    /// of the run, whenever that launch was recorded, and at an earlier one that was recorded no earlier
+    /// than the launch, to the second; once the launch closes the newest holds nobody, and a record that
+    /// comes after makes that position an earlier one, which holds who was at work by then. A launch record
+    /// sent again is not new and changes nothing.
+    #[test]
+    fn what_is_next_counts_a_launch_recorded_by_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        let began = |position, at, unit: &str| {
+            sent(position, at, "UnitStarted", serde_json::json!({"id": unit}))
+        };
+        let mut events = stopped("r1", 1, [10, 50, 70]);
+        events.extend([began(5, 89, "v"), began(6, 90, "w"), began(7, 100, "x")]);
+        let launches = [
+            launch(1, 51, 0, false),
+            launch(2, 71, 0, true),
+            launch(4, 90, 1, false),
+        ];
+        let given = serde_json::json!({"events": events, "launches": launches}).to_string();
+        call(&mut s, "fold_reset", &given);
+
+        // (the launch record that comes and whether it is new, who is at work at each position after it)
+        type Row = (Option<(serde_json::Value, bool)>, &'static [(u64, bool)]);
+        let rows: [Row; 6] = [
+            (
+                None,
+                &[
+                    (3, true),
+                    (4, false),
+                    (5, false),
+                    (6, true),
+                    (7, true),
+                    (99, true),
+                ],
+            ),
+            (
+                Some((launch(4, 90, 1, false), false)),
+                &[(5, false), (6, true), (7, true)],
+            ),
+            (
+                Some((launch(6, 101, 1, true), true)),
+                &[(5, false), (6, true), (7, false), (99, false)],
+            ),
+            // The opening sent again after its close opens nothing.
+            (Some((launch(4, 90, 1, false), false)), &[(7, false)]),
+            (
+                Some((launch(7, 102, 2, false), true)),
+                &[(6, true), (7, true)],
+            ),
+            (
+                Some((launch(8, 103, 2, true), true)),
+                &[(5, false), (6, true), (7, false)],
+            ),
+        ];
+        for (at, (comes, at_work)) in rows.into_iter().enumerate() {
+            if let Some((sent, is_new)) = comes {
+                let answer = call(&mut s, "launch_push", &sent.to_string());
+                assert_eq!(answer, serde_json::json!({ "is_new": is_new }), "row {at}");
+            }
+            for (position, want) in at_work {
+                assert_eq!(is_at_work(&mut s, *position), *want, "row {at}, {position}");
+            }
+        }
+        call(&mut s, "fold_push", &began(8, 110, "y").to_string());
+        for (position, want) in [(5, false), (6, true), (7, true), (8, false)] {
+            assert_eq!(
+                is_at_work(&mut s, position),
+                want,
+                "a later record, {position}"
+            );
+        }
+    }
+
+    /// THE NEWEST RECORD IS THE RUN'S OWN: another run's record of a question, which comes to the open page
+    /// after it, makes the run's newest no earlier one, so a launch made between the two still counts there.
+    #[test]
+    fn another_runs_record_makes_the_newest_of_this_run_no_earlier_one() {
+        let mut s = ConsoleSession::new();
+        let given = serde_json::json!({"events": stopped("r1", 1, [10, 50, 70]),
+            "launches": [launch(1, 90, 1, false)]});
+        call(&mut s, "fold_reset", &given.to_string());
+        let said = serde_json::json!({"id": "d", "summary": "said elsewhere"});
+        for (run, want) in [("r-other", true), ("r1", false)] {
+            let position = s.events.len() as u64 + 1;
+            let mut record = sent(position, 80 + position, "DecisionMade", said.clone());
+            record["run"] = serde_json::json!(run);
+            call(&mut s, "fold_push", &record.to_string());
+            assert_eq!(is_at_work(&mut s, 4), want, "a record of {run} came");
+            assert!(is_at_work(&mut s, position), "at the record of {run}");
+        }
+    }
+
+    /// THE LAUNCHES ARE THE CURRENT RUN'S: an agent's id is the same in every run, so a launch of the run
+    /// before is none of the run that starts while the page is open, and one of the run stays its own where
+    /// that run is started again.
+    #[test]
+    fn the_launches_held_are_those_of_the_run_that_is_current() {
+        for (run, want) in [("r1", true), ("r2", false)] {
+            let mut s = ConsoleSession::new();
+            let given = serde_json::json!({"events": stopped("r1", 1, [10, 50, 70]),
+                "launches": [launch(1, 90, 1, false)]});
+            call(&mut s, "fold_reset", &given.to_string());
+            assert!(is_at_work(&mut s, 4), "premise: it is at work");
+            for event in stopped(run, 5, [80, 81, 82]) {
+                call(&mut s, "fold_push", &event.to_string());
+            }
+            assert_eq!(is_at_work(&mut s, 8), want, "{run} started");
+        }
+    }
+
     /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
     /// 302): `fold_push` answers the dock at the head, whatever `fold_at` answered last, and a record
     /// held already is answered with the moment that was asked for.
@@ -1378,7 +1708,7 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (specs 302 and 323) the Theater and what is next say which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302, 323 and 325) the Theater, what is next and the figures say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
@@ -1406,19 +1736,19 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            for name in ["theater", "next"] {
+            for name in ["theater", "next", "figures"] {
                 assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
             }
         }
     }
 
-    /// The Theater, or what is next, asked without the position it is to be read at is refused, never
+    /// The Theater, what is next or the figures, asked without the position it is to be read at is refused, never
     /// answered live.
     #[test]
     fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        for name in ["theater", "next"] {
+        for name in ["theater", "next", "figures"] {
             let v = call(
                 &mut s,
                 "view",

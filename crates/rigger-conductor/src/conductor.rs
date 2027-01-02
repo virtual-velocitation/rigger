@@ -250,7 +250,7 @@ pub const META_COMPENSATE_TARGET: &str = "compensate_target";
 
 /// The `UnitStatus.status` token a durable compensation-QUEUED mark carries (spec 12,
 /// unit 4). It is deliberately NOT a [`ledger::Status`] variant, so the ledger fold
-/// ([`ledger::State::apply`]) leaves the target's status untouched (`Status::parse` returns
+/// ([`ledger::RunState::apply`]) leaves the target's status untouched (`Status::parse` returns
 /// `None`) and the metrics fold ignores it (its `match` has no arm for it): the mark records
 /// the compensation INTENT for crash-resume recovery WITHOUT prematurely folding the target
 /// out of `Integrated` (it must stay integrated until the drain actually reverts it). The
@@ -261,7 +261,7 @@ const STATUS_COMPENSATION_QUEUED: &str = "compensation-queued";
 /// operator correction
 /// `op-u88c2-round-4-adoption-keys-corrected-escalated-baselines-are-always-candidates`
 /// item 3): [`RunCtx::adopt_prior_criterion_branch`] stamps this the MOMENT it decides to
-/// adopt - BEFORE the git side effect ([`Worktree::create_branch_at`]) that actually seeds
+/// adopt - BEFORE the git side effect ([`Trees::create_branch`]) that actually seeds
 /// the adopting unit's branch, which itself happens BEFORE the eventual `UnitStarted` that
 /// would otherwise be the only place this decision is recorded. This closes the crash
 /// window: whichever of the two writes below it a process dies before, a resumed call
@@ -613,7 +613,7 @@ fn cacheable_green<'e>(key: &VerdictKey, e: &'e Event) -> Option<(&'e str, &'e s
 }
 
 /// A gate verdict as the driver signs and records it (signed verdicts): the fields its payload
-/// and its metadata carry. [`event`](Self::event) builds the row with its MAC under the live key.
+/// and its metadata carry. [`event_addressed`](Self::event_addressed) builds the row with its MAC under the live key.
 #[derive(Clone, Copy)]
 struct VerdictRow<'a> {
     replay_key: &'a str,
@@ -703,7 +703,7 @@ fn verdict_verifies(key: &VerdictKey, e: &Event) -> bool {
 /// on or wrote. A pass a settle record cites is history: a later process re-reaching its key
 /// replays it as recorded, under any key, while a pass no settle record cites is the frontier and
 /// counts only when its MAC verifies under the live key. A record cites the rows recorded BEFORE
-/// it ([`SettledRows`]), so a row appended later under a cited id is not settled. Keyed by the
+/// it, so a row appended later under a cited id is not settled. Keyed by the
 /// cited ids, so one battery's record is appended once.
 fn settle_record(scope: &str, ids: &[String]) -> Event {
     let hash = fnv1a_64(ids.join("\n").as_bytes());
@@ -722,21 +722,6 @@ fn settle_record(scope: &str, ids: &[String]) -> Event {
         META_REPLAY_KEY,
         format!("{scope}{GATES_SETTLED_INFIX}{hash:016x}"),
     )
-}
-
-/// Whether `e` is a settle record ([`settle_record`]): a gate verdict row that records no gate
-/// run, only which passes a completed gate battery acted on.
-pub fn is_settle_record(e: &Event) -> bool {
-    e.type_ == contextgraph::TYPE_GATE_VERDICT
-        && e.meta
-            .get(META_REPLAY_KEY)
-            .is_some_and(|k| k.contains(GATES_SETTLED_INFIX))
-}
-
-/// Whether `e` is a gate verdict row of a gate run, skip or request, not a settle record.
-#[cfg(test)]
-fn is_gate_verdict_row(e: &Event) -> bool {
-    e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e)
 }
 
 /// The log positions of the gate verdict rows a settle record cites ([`settle_record`]), resolved
@@ -1097,10 +1082,8 @@ fn worktree_changed(trees: &dyn History, dir: &str, commit: &str, gate_id: &str)
 }
 
 /// The tree one of the driver's gate runs began on ([`RunCtx::run_gates_at`]): its HEAD, empty
-/// with no worktree, and the tracked changes no commit records ([`tracked_changes`]), or why they
+/// with no worktree, and the tracked changes no commit records ([`History::tracked_changes`]), or why they
 /// are unreadable. Read before each gate, so each is judged on what it changed.
-///
-/// [`tracked_changes`]: crate::worktree::tracked_changes
 struct GateStart {
     head: String,
     changes: Result<Vec<(String, String)>, String>,
@@ -1324,7 +1307,7 @@ fn unit_gate_runs<'a>(
 /// THE GATES GRADE, THE REVIEWERS JUDGE THE RESIDUE: the block every review tier's prompt
 /// carries naming what the deterministic gates already proved on the exact commit it judges -
 /// `commit`, the [`digest_address`] of each gate's [`META_INPUT_DIGEST`], the same
-/// [`worktree::head_sha_of`] `run_gates_at` addresses its gates by - so a reviewer reads what the
+/// [`History::head`] `run_gates_at` addresses its gates by - so a reviewer reads what the
 /// log shows green on that commit instead of re-running it. The block states the evidence only:
 /// the rule against re-running a gate is the working-discipline body's `## When you review`
 /// section, never a second copy here. One line per gate, in the
@@ -1560,8 +1543,8 @@ enum PlanCommitOutcome {
     /// deduplicated) named in the failure fed back to the planner.
     OutOfScope(Vec<String>),
     /// The session ended with work in the stage's output no commit records, which no landing
-    /// carries: [`worktree::own_commits_refusals`]'s lines, the same its `Stop` hook holds the
-    /// session on, and [`worktree::tree_status`], both fed back to the planner, whose retry finds
+    /// carries: [`History::own_commits_refusals`]'s lines, the same its `Stop` hook holds the
+    /// session on, and [`History::status`], both fed back to the planner, whose retry finds
     /// the work still in the same tree. Work outside the output alone never lands and is no
     /// refusal.
     Uncommitted {
@@ -2133,7 +2116,7 @@ fn pending_compensations_from_log(prior_events: &[Event]) -> Vec<Compensation> {
 const STATUS_INTEGRATE_CONFLICT_REGEN: &str = "integrate-conflict-regenerate-pending";
 
 /// Round 4 TABLE row 1's after-record status: the outcome of a
-/// [`RunCtx::record_merge_attempt`]-bracketed [`Worktree::merge_into_worktree`] call - clean
+/// [`RunCtx::record_merge_attempt`]-bracketed [`UnitTree::merge_into_worktree`] call - clean
 /// (ready to land) or conflicted (with the conflicting path list). Fold-neutral like its
 /// siblings below - none of these is a real lifecycle status, so `ledger::Status::parse`
 /// returns `None` for every one and folding is a no-op on `Unit.status`; all ride the
@@ -2317,7 +2300,7 @@ fn integrate_row(e: &Event) -> Option<(String, String, u32, Value)> {
 /// genuine "nothing new" on resume - indistinguishable, from git state alone, from a stage that
 /// never had anything to land at all. `run_tip` (the OLDER base this landing merged FROM) is
 /// carried so a resumed `integrate_and_emit` can recompute the files this landing touched via
-/// [`Worktree::diff_names`] (merge-base mode) against it, since the CURRENT base has already
+/// [`History::diff_names`] (merge-base mode) against it, since the CURRENT base has already
 /// absorbed them.
 ///
 /// LANDED (spec 103, criterion 3 - RE-GATE WHAT LANDED): per `(unit, attempt)`, the `(pass,
@@ -2873,7 +2856,7 @@ enum ReviewerOutput {
 
 /// The sentinel a degenerate-reviewer HALT (Gap 18, spec 07) embeds in its error so
 /// [`run_wave`](RunCtx::run_wave) recognizes it through its own error wrapping and routes
-/// it through its halt arm over [`HALT_MARKERS`] - like [`PARKED_MARKER`] it uses control
+/// it through its halt arm over [`HALT_MARKERS`] - like [`PARKED_MARKER`](rigger_domain::agent::PARKED_MARKER) it uses control
 /// characters no real error text carries. That arm
 /// propagates the loud halt but emits NO per-unit lesson: a lesson there would misattribute
 /// the OPERATOR's broken reviewer to the unit under review (finding adv-u2gap18-halt-lesson-
@@ -3100,7 +3083,7 @@ struct UnitProposed {
 
 /// The replayable TRAJECTORY of a completed run (spec 13, unit 2 - trajectory replay/eval):
 /// the events recording what the WORLD did during the run - each agent's recorded
-/// [`SpawnResult`](spawn::TYPE_SPAWN_RESULT) (the OUTPUT the [`ReplayDriver`] answers a
+/// [`SpawnResult`](spawn::TYPE_SPAWN_RESULT) (the OUTPUT the `ReplayDriver` answers a
 /// spawn from) and each gate's recorded [`GateVerdict`](contextgraph::TYPE_GATE_VERDICT)
 /// (the pass/fail [`run_gates`](RunCtx::run_gates) replays) - and NOTHING the conductor
 /// DERIVES from the config (unit lifecycle, review routing, escalation, decisions).
@@ -3247,9 +3230,7 @@ fn drive(
     // so a prior run's residue can never suppress this run's own keyed emit (the Gap 11 zombie
     // boundary). Perception is never seeded (spec 107): the type test comes first
     // ([`crate::replay_keys::ReplayKeys::seeded`]), so neither a derived event's key nor a ledger
-    // entry's enters the set even if it looks like a lifecycle key, and the ingest sink asks no
-    // key set what to record - it asks the store and the graph for each batch
-    // ([`crate::ingest::entry_of_batch`]). `prior_events` is the read of the run this function
+    // entry's enters the set even if it looks like a lifecycle key. `prior_events` is the read of the run this function
     // already took - no extra store round-trip.
     let replayed_keys = crate::replay_keys::ReplayKeys::seeded(prior_events);
     // Gate-verdict replay cache (finding arch-gate-verdict-redundant-scan): seed the
@@ -3853,7 +3834,7 @@ struct RunCtx<'a> {
     units: Mutex<BTreeMap<String, ledger::Unit>>,
     /// The `(unit, attempt)` keys ([`conflict_regenerate_key`]'s shape) for which the prior
     /// log durably recorded at least one spec 88 criterion 1 round 4 TABLE marker (round 4's
-    /// own fix, `resume_phase`'s sole reader): [`Worktree::branch_has_work`]'s `tip == base`
+    /// own fix, `resume_phase`'s sole reader): [`History::branch_has_work`]'s `tip == base`
     /// check alone cannot distinguish "this branch never carried committed work" (the ONLY
     /// case `resume_phase`'s own doc comment names: "the prior worktree's commits were
     /// lost") from "this branch's work already fast-forward-landed into base" (GAP 9's row-4
@@ -3881,8 +3862,7 @@ struct RunCtx<'a> {
     /// [`emit_keyed`](RunCtx::emit_keyed) consults it so a pass re-running the conductor over
     /// recorded history appends each keyed unit-lifecycle event AT MOST ONCE - the log stays free
     /// of duplicate UnitStarted/green/verified/reviewed/ManualReview events no matter how many
-    /// conductor passes replay it. It holds no key of perception (spec 107): the ingest sink
-    /// ([`emit_keyed_batch`](RunCtx::emit_keyed_batch)) neither reads nor extends it.
+    /// conductor passes replay it. It holds no key of perception (spec 107).
     replayed_keys: crate::replay_keys::ReplayKeys,
     /// The recorded gate verdicts keyed by their replay key -> [`RecordedVerdict`], seeded
     /// ONCE at run start from the prior log's `GateVerdict` events and extended as this
@@ -3962,7 +3942,7 @@ struct RunCtx<'a> {
     /// so a crash between that real mutation and its durable after-record leaves git state
     /// alone unable to tell that apart from a stage that genuinely never had anything to
     /// contribute. `run_tip` lets the resumed call recompute the actual touched-files set via
-    /// [`Worktree::diff_names`] (merge-base mode) against the OLDER base this landing merged from.
+    /// [`History::diff_names`] (merge-base mode) against the OLDER base this landing merged from.
     pending_landing: Mutex<HashMap<String, (u32, String, String)>>,
     /// Every durably-recorded `integrate-landed` row (spec 103, criterion 3 - RE-GATE WHAT
     /// LANDED), per `(unit, attempt)`: `(pass, sha, pre_merge)`. Seeded at run start from
@@ -6553,7 +6533,7 @@ impl RunCtx<'_> {
 
     /// REMOVE A TREE ITS STAGE IS DONE WITH, OR SAY WHY IT STAYS: `w`'s removal where its stage
     /// ends, its outcome already decided. Git refusing it (a lock a person set meanwhile, which
-    /// [`Worktree::remove`] reads) or a read failing keeps the tree where it is, and the run says
+    /// [`UnitTree::remove`] reads) or a read failing keeps the tree where it is, and the run says
     /// so through [`Deps::log`], naming the tree, its branch and the refusal. Nothing else would:
     /// a transient tree (a standalone review's, the plan-critique gate's, a post-merge
     /// re-gate's) is never created again to read the lock, and a unit's tree is held only at its
@@ -7478,10 +7458,10 @@ impl RunCtx<'_> {
     ///
     /// | # | record-before | mutation | record-after |
     /// |---|---|---|---|
-    /// | 1 | [`Self::record_merge_attempt`]: the run tip about to be merged | [`Worktree::merge_into_worktree`]: `git merge --no-commit --no-ff` into the unit worktree | [`Self::record_merge_outcome`]: "clean" (ready to land) or the conflicting path list |
-    /// | 2 | [`Self::record_regenerate_pending`]: the paths about to be placeholder-staged (mixed-conflict episode) | [`Worktree::accept_incoming`]: `git checkout --theirs` per regenerable path | [`Self::record_placeholder_staged`]: those paths finished staging |
+    /// | 1 | [`Self::record_merge_attempt`]: the run tip about to be merged | [`UnitTree::merge_into_worktree`]: `git merge --no-commit --no-ff` into the unit worktree | [`Self::record_merge_outcome`]: "clean" (ready to land) or the conflicting path list |
+    /// | 2 | [`Self::record_regenerate_pending`]: the paths about to be placeholder-staged (mixed-conflict episode) | [`UnitTree::accept_incoming`]: `git checkout --theirs` per regenerable path | [`Self::record_placeholder_staged`]: those paths finished staging |
     /// | 3 | [`Self::record_regenerate_pending`]: the regenerate-pending set (identical marker for a mixed episode; its own fresh marker for a confined-to-regenerable conflict, round 4's own gap fix) | [`Self::regenerate_conflicted_paths`]: run the registered regeneration command through the gates interface and commit | [`Self::record_regenerate_commit`]: the regeneration commit's sha |
-    /// | 4 | [`Self::record_landing_intent`]: the landing intent (unit tip, run tip) | [`Worktree::land`]: `git merge --no-edit` onto the run branch | [`Self::record_landed`]: the landed sha |
+    /// | 4 | [`Self::record_landing_intent`]: the landing intent (unit tip, run tip) | [`UnitTree::land`]: `git merge --no-edit` onto the run branch | [`Self::record_landed`]: the landed sha |
     ///
     /// Row 1's and row 4's OWN git mutations are individually idempotent via worktree state
     /// alone once re-entered (`merge_into_worktree`'s `MERGE_HEAD` / `conflicting_paths`
@@ -8286,7 +8266,7 @@ impl RunCtx<'_> {
     /// map [`Self::read_plan_landed`] wrote on some PRIOR call (if any) is consulted
     /// FIRST; only a sha this unit has never confirmed before is even considered for
     /// a fresh git mutation, and any such sha found ALREADY on the run branch by
-    /// [`Worktree::find_landed_by_patch_id`] (content identity, never tree position -
+    /// [`UnitTree::landed_as`] (content identity, never tree position -
     /// so an unrelated commit landing on the run branch in between changes nothing)
     /// is confirmed without mutating anything. The outcome always carries every
     /// intended sha's real landed identity - `PlanCommitOutcome::None` is reachable
@@ -8774,7 +8754,7 @@ impl RunCtx<'_> {
     /// passes its `retry` counter verbatim (`"{retry}"` - the pre-existing, byte-identical key
     /// shape `sdet-u88c1r3-gap8-crosscall-dedup`'s test already pins), where this is ALSO row
     /// 2's before-record - the paths are about to be placeholder-staged via
-    /// [`Worktree::accept_incoming`] before a real regeneration can run, and no separate row-3
+    /// [`UnitTree::accept_incoming`] before a real regeneration can run, and no separate row-3
     /// write is needed at regeneration time since it is the identical obligation. The
     /// confined-to-regenerable branch (round 4, closing a gap the mixed branch alone used to
     /// cover: this path never recorded the obligation at all before running the regeneration
@@ -8821,7 +8801,7 @@ impl RunCtx<'_> {
     }
 
     /// Durably record (spec 88, criterion 1 round 4, TABLE row 2's after-record, "staged") that
-    /// `paths` finished [`Worktree::accept_incoming`] placeholder-staging for `unit`'s mixed-
+    /// `paths` finished [`UnitTree::accept_incoming`] placeholder-staging for `unit`'s mixed-
     /// conflict episode at `attempt`/`retry` - the mutation the row's before-record
     /// ([`Self::record_regenerate_pending`], already durable by construction before this runs)
     /// brackets. Keyed identically to that before-record's episode tag so the pair is
@@ -8882,7 +8862,7 @@ impl RunCtx<'_> {
     /// into its own worktree, at `attempt`/`pass` (`pass` counts EVERY loop iteration of
     /// `integrate_and_emit`'s merge-attempt loop for this call, so a confined-regenerate or
     /// owed-regenerate loop-back gets its own fresh pass and record, never reusing a stale
-    /// one). Brackets [`Worktree::merge_into_worktree`]; the after-record is
+    /// one). Brackets [`UnitTree::merge_into_worktree`]; the after-record is
     /// [`Self::record_merge_outcome`].
     fn record_merge_attempt(
         &self,
@@ -8901,7 +8881,7 @@ impl RunCtx<'_> {
     }
 
     /// Durably record (spec 88, criterion 1 round 4, TABLE row 1's after-record, "merge-in-
-    /// progress outcome (conflicts or clean)") the result of the [`Worktree::merge_into_worktree`]
+    /// progress outcome (conflicts or clean)") the result of the [`UnitTree::merge_into_worktree`]
     /// call [`Self::record_merge_attempt`] bracketed for `unit`'s `attempt`/`pass`: `conflicts`
     /// is empty for a clean/ready outcome, or names the conflicting paths.
     fn record_merge_outcome(
@@ -8928,7 +8908,7 @@ impl RunCtx<'_> {
     /// Durably record (spec 88, criterion 1 round 4, TABLE row 4's before-record, "the landing
     /// intent (unit tip, run tip)") that `unit` is about to land `unit_tip` (its own,
     /// already-resolved-and-committed branch head) onto the run branch currently at `run_tip`,
-    /// at `attempt`/`pass`. Brackets [`Worktree::land`]; the after-record is
+    /// at `attempt`/`pass`. Brackets [`UnitTree::land`]; the after-record is
     /// [`Self::record_landed`].
     fn record_landing_intent(
         &self,
@@ -8990,7 +8970,7 @@ impl RunCtx<'_> {
     /// all keeps the empty commit: a stage with nothing to land.
     ///
     /// The fallback's `pre_merge` is safe to roll back to: an empty pass means the worktree's
-    /// HEAD equals the run branch's tip ([`Worktree::merge_into_worktree`]), so nothing landed
+    /// HEAD equals the run branch's tip ([`UnitTree::merge_into_worktree`]), so nothing landed
     /// after the recorded landing, and a reset to its `pre_merge` undoes this unit alone. A
     /// sibling that landed while the lock was dropped for the regeneration makes that pass
     /// merge its tip, a non-empty commit that lands and stands.
@@ -9148,7 +9128,7 @@ impl RunCtx<'_> {
     /// NAMES ITS PATHS): `Worktree::land` refused `unit`'s fast-forward because local content
     /// in the run checkout sits at `paths`. For each path, read the LOCAL blocking bytes
     /// straight off `self.deps.repo`'s own working tree and cross-reference them against
-    /// every unit branch's tip ([`worktree::unit_branches`] + [`worktree::blob_at`]) - a
+    /// every unit branch's tip ([`Trees::unit_branches`] + [`History::file_at`]) - a
     /// match means the blocked content is not lost work, it is already durably captured on
     /// that branch. Records ONE lesson (through the shared [`Self::emit_lesson`] authority,
     /// same as every other lesson this conductor emits) whose summary names every blocking
@@ -9281,7 +9261,7 @@ impl RunCtx<'_> {
     /// The fan-out implement template's [`inherited_shape`], read from the ORIGINAL workflow
     /// definition (`self.cfg.workflow.stages`): the template itself is removed from the live
     /// runtime `stages` once expanded into per-criterion baseline units, so the pinned static
-    /// definition is the only place left carrying it. Every unit [`harvest_proposed`] adds starts
+    /// definition is the only place left carrying it. Every unit [`harvest_proposed`](RunCtx::harvest_proposed) adds starts
     /// from it, as every baseline does; GATE INHERITANCE (spec 103, decided) makes its gate list
     /// THE base a proposal's own named gates are unioned onto, never the reverse. Re-derived
     /// fresh from `self.cfg` on every call (never cached on `self` or on a `Stage`), so a resumed
@@ -11180,7 +11160,7 @@ struct StartedCriterionProbe {
 /// [`RunCtx::adopt_prior_criterion_branch`]'s durable provenance record and
 /// [`prior_criterion_unit`]'s match use the exact SAME derivation - never two parallel
 /// ones that could drift apart): the LAST `RunStarted` in `events`, stemmed
-/// through [`ledger::spec_stem`] (the same authority [`pr_head_branch`] uses). The conductor's
+/// through [`ledger::spec_stem`] (the same authority `pr_head_branch` uses). The conductor's
 /// callers hand it the records of the run they drive alone ([`crate::run::live::records_of`]), since
 /// the last start on the record may be another clone's. [`current_run_item`] maps it to that
 /// run's item, for the run-start orphan sweep and `rigger reset --runs`' close of that run's
@@ -11472,10 +11452,10 @@ fn criterion_landings(
 }
 
 /// Whether every one of `commits` is in the history of the branch checked out in `repo`: the run
-/// branch every integrate lands on ([`Worktree::land`]) and every compensation reverts on. The
+/// branch every integrate lands on ([`UnitTree::land`]) and every compensation reverts on. The
 /// log alone never lands a criterion, since a run branch deleted, recreated or reset after the
 /// earlier run no longer holds its work. `false` with no repository, with no commit, and for an
-/// empty commit or one git cannot place in that history ([`worktree::is_ancestor`]), so a unit
+/// empty commit or one git cannot place in that history ([`History::in_history`]), so a unit
 /// with nothing to check is built again: the guard only ever errs toward a rebuild.
 fn on_run_branch(trees: &dyn History, repo: &str, commits: &[String]) -> bool {
     !repo.is_empty()
@@ -11586,7 +11566,7 @@ fn branch_is_foreign(owner: &Option<(String, String)>, criterion_id: &str, spec:
 /// spec) and it carries commits HEAD lacks (spec 88 round 6, primary blocker fix; an
 /// occupant whose tip HEAD holds is only deleted): `rigger/orphaned/<sanitized-id>-
 /// <short-tip>`. Never a destructive `Worktree::delete_branch` alone - the branch is
-/// first re-pointed here (via [`Worktree::create_branch_at`], a new ref, exactly the
+/// first re-pointed here (via [`Trees::create_branch`], a new ref, exactly the
 /// "never a rename" pattern the legitimate adoption path already uses to keep an old name
 /// resolvable) so its commits stay reachable under a real name, honoring spec 88's own
 /// Goal-level Operator rule ("a unit's reviewed history is never discarded by the
@@ -12297,7 +12277,7 @@ fn doc_only_round(delta: Option<&(String, Vec<String>)>) -> &'static str {
 /// bare `unit` id alone, so a later, wholly unrelated unit reusing the same literal
 /// planner slug for a DIFFERENT criterion or spec silently replayed an earlier,
 /// unrelated unit's decision - real cross-spec content contamination via the git side
-/// effect ([`Worktree::create_branch_at`]), not merely a missed exclusion. `criterion_id`
+/// effect ([`Trees::create_branch`]), not merely a missed exclusion. `criterion_id`
 /// and `spec` are read off the SAME event's own top-level fields (stamped by
 /// [`RunCtx::adopt_prior_criterion_branch`] at write time from `st.criterion_id` and
 /// [`current_run_spec`] - the adopting unit's OWN identity, distinct from the nested
@@ -12404,7 +12384,7 @@ impl Throwaway {
     /// [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the current
     /// HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] and
     /// [`RunCtx::run_plan_critique_gate`] remove both the dir and its branch when the stage or
-    /// gate ends; what a stopped or parked one leaves, [`worktree::remove_review_trees`] removes.
+    /// gate ends; what a stopped or parked one leaves, the worktree adapter's `remove_review_trees` removes.
     /// Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never collide with,
     /// or survive as, a unit branch.
     const REVIEW: Throwaway = Throwaway {
@@ -12419,7 +12399,7 @@ impl Throwaway {
     /// (already-landed-out-of) `rigger-wt-<slug>` dir would race whatever that worktree does
     /// next - so it gets its own scratch-rooted, throwaway location instead.
     /// [`RunCtx::gate_the_merge`] discards any leftover, points the branch at the exact
-    /// landed sha via [`Worktree::create_branch_at`] (so the worktree checks out precisely the
+    /// landed sha via [`Trees::create_branch`] (so the worktree checks out precisely the
     /// tree `UnitIntegrated` is about to certify) and removes both the instant its gate suite
     /// ends, pass or fail.
     const POSTMERGE: Throwaway = Throwaway {

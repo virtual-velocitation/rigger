@@ -5,7 +5,7 @@
 //! fix this file's own soak test below drove; see that test's doc comment) serialization.
 //!
 //! WHY THIS FILE EXISTS. Criterion 4 landed at `9e578a8` (unit u103c4) with ONLY the
-//! implementer's own `mod tests` inside `src/worktree.rs` -
+//! implementer's own `mod tests` inside `crates/rigger-worktree/src/worktree.rs` -
 //! `heal_never_prunes_a_locked_admin_entry`, `heal_never_prunes_an_admin_entry_younger_than_
 //! the_grace_period`, `concurrent_worktree_creates_in_one_repository_all_succeed_across_50_
 //! rounds`. That unit's own SDET pass reached a provably-empty periphery accounting
@@ -18,16 +18,15 @@
 //! is authored at): criterion 7 (unit u103c7, POST-MERGE GATES RUN ON THE LANDED TREE) adds a
 //! SECOND, genuinely new cross-module caller of `Worktree::create` -
 //! `RunCtx::integrate_and_emit`'s throwaway `rigger-postmerge-<unit>-<attempt>` scratch
-//! worktree (`src/conductor.rs`) - against the SAME shared repo `run_wave` creates unit
-//! worktrees in, during the SAME wave. That call site is preceded by `Worktree::discard`,
-//! whose `clear_worktree_dir` path runs `git worktree remove --force` and `git worktree
-//! prune` UNGUARDED by `repo_create_lock` - exactly the gap the architecture lens raised
+//! worktree (`crates/rigger-conductor/src/conductor.rs`) - against the SAME shared repo `run_wave`
+//! creates unit worktrees in, during the SAME wave. That call site is preceded by
+//! `Worktree::discard`, whose `clear_worktree_dir` path runs `git worktree remove --force` and `git
+//! worktree prune` UNGUARDED by `repo_create_lock` - exactly the gap the architecture lens raised
 //! against u103c4 (`arch-u103c4-remove-not-under-repo-lock`, "a second, unguarded writer to
 //! the resource this criterion names as the one it is making single-authority") and the
-//! adjudicator discarded as out of THAT unit's scope ("nothing else in this spec touches
-//! `src/worktree.rs`'s heal", recommending a follow-up criterion). Criterion 7 makes it
-//! reachable in-spec, not merely theoretical - which is exactly the kind of composition a
-//! single unit's own diff-scoped accounting is structurally unable to see, and the whole-spec
+//! adjudicator discarded as out of THAT unit's scope (nothing else in that spec touched the
+//! worktree's heal, so it recommended a follow-up criterion). Criterion 7 makes it reachable in-spec, not merely theoretical - which is exactly the kind of composition
+//! a single unit's own diff-scoped accounting is structurally unable to see, and the whole-spec
 //! checkin sweep exists to catch.
 //!
 //! Building on (not silently diverging from) `u103c4-heal-predicate-and-per-repo-lock-
@@ -46,17 +45,14 @@
 //! create composition criterion 7 introduces. NOT OWNED: the predicate's own unit-level
 //! truth table in isolation (the implementer's `mod tests` already pins it precisely,
 //! including the backdating mechanics) and `integrate_and_emit`'s own post-merge wiring
-//! (owned by `tests/postmerge_gate_modified_file_periphery.rs` /
-//! `tests/postmerge_gate_error_cleanup_periphery.rs`, spec 103 criterion 7).
+//! (owned by `tests/postmerge_gate_modified_file_periphery.rs`, spec 103 criterion 7).
 //!
-//! Like the implementer's own concurrency test, `create_serializes_concurrent_sibling_
-//! creates_at_the_crate_boundary` and `discard_then_create_never_corrupts_a_concurrent_
-//! siblings_admin_entry` below are soak/regression-lock proofs over a real, timing-dependent
+//! Like the implementer's own concurrency test, `discard_then_create_never_corrupts_a_concurrent_
+//! siblings_admin_entry` below is a soak/regression-lock proof over a real, timing-dependent
 //! git race - not a guaranteed reproduction of any specific defect on every run. The two
 //! predicate tests are the deterministic proof of the heal decision table itself.
 
 use crate::common;
-use common::fixtures::assert_concurrent_creates_succeed;
 use common::git::temp_git_project_with_commit;
 
 use rigger::worktree::Worktree;
@@ -71,8 +67,8 @@ fn admin_dir(repo: &str, dir: &str) -> std::path::PathBuf {
 }
 
 /// Backdate `path`'s mtime by `secs_ago` seconds, so a heal grace-period check reads it as
-/// old without the test actually sleeping. Mirrors `src/worktree.rs`'s own `mod tests`
-/// helper of the same shape, reimplemented here since it is crate-private.
+/// old without the test actually sleeping. Mirrors `crates/rigger-worktree/src/worktree.rs`'s own
+/// `mod tests` helper of the same shape, reimplemented here since it is crate-private.
 fn backdate(path: &Path, secs_ago: u64) {
     let target = SystemTime::now() - Duration::from_secs(secs_ago);
     std::fs::File::open(path)
@@ -155,26 +151,6 @@ fn create_at_the_crate_boundary_spares_a_locked_or_too_young_admin_entry_and_hea
         young_admin.is_dir(),
         "an admin entry younger than the grace period must survive the heal even though its \
          commondir marker is missing"
-    );
-}
-
-#[test]
-fn create_serializes_concurrent_sibling_creates_at_the_crate_boundary() {
-    // Mirrors `src/worktree.rs`'s own `concurrent_worktree_creates_in_one_repository_all_
-    // succeed_across_50_rounds` (the original race `repo_admin_lock`, formerly named
-    // `repo_create_lock`, exists to close), but
-    // driven entirely through the compiled crate's public `Worktree::create`, from outside
-    // the crate - proving the lock's contract holds at the real crate boundary, not merely
-    // inside the module that defines it.
-    let repo = temp_git_project_with_commit();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().to_str().unwrap().to_string();
-    assert_concurrent_creates_succeed(
-        &repo_path,
-        &format!("{root}/wt-"),
-        30,
-        " at the crate boundary",
     );
 }
 

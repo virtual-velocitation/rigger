@@ -14,7 +14,7 @@ use rigger::config_store::{self, definition_hash};
 use rigger::console;
 use rigger::contextgraph::{
     self, fold_clause, fold_loss_clause, not_folded,
-    sqlite::{Projector, PruneStats, RebuildLock},
+    sqlite::{rebuild::RebuildLock, Projector, PruneStats},
     ContextGraph, Located, OpenGraph, RecordFold,
 };
 use rigger::dash;
@@ -106,7 +106,7 @@ const DASH_MARKER_FILE: &str = "dash.marker";
 /// The per-project breadcrumb, under [`RIGGER_DIR`], naming the run id whose OWN drive most
 /// recently attempted a dash start (spec 69, round-8 fix for
 /// adv-u69c1r7-mint-order-bug-is-structural-not-a-coverage-gap). Written by
-/// [`record_dash_attempt`] on EVERY [`start_run_dashboard`] call that is not itself suppressed
+/// `run::record_dash_attempt` on EVERY `run::start_run_dashboard` call that is not itself suppressed
 /// by the opt-out - regardless of whether that attempt started a dash or failed - because both
 /// outcomes mean the same thing for this breadcrumb's purpose: THIS run's own drive just vouched
 /// for the dash, so a probe that later finds it dead is this run's concern to report, not a
@@ -115,7 +115,7 @@ const DASH_MARKER_FILE: &str = "dash.marker";
 /// This exists because [`watch::WatchInputs::dash_breadcrumb_written_at`] /
 /// [`watch::WatchInputs::run_started_at`]'s wall-clock `written < started` comparison, though
 /// empirically correct against the real call order in `rigger run` (RunStarted mints via
-/// [`enforce_definition_pin`] / [`fresh_run_if_requested`] BEFORE the dash-start call in the
+/// `run::enforce_definition_pin` / `run::fresh_run_if_requested` BEFORE the dash-start call in the
 /// very same function - never the other way around, verified against the compiled binary,
 /// not merely read from source), is still reasoning about ORDER to infer OWNERSHIP - exactly the
 /// kind of proxy round 3-7's own reject history shows is easy to get backwards (round 7's own
@@ -603,7 +603,7 @@ fn graph_passed_over_note(graph_db: &str, project: &str) -> Option<String> {
 /// How many events a `graph.db` passed over, by cause (spec 124, CATCH-UP LINES), as `rigger
 /// setup`'s passed-over line and `rigger validate`'s note ([`graph_passed_over_note`]) both spell
 /// it; `None` when it passed none over, so neither line is printed.
-fn passed_over_by_cause(passed: &contextgraph::sqlite::PassedOver) -> Option<String> {
+fn passed_over_by_cause(passed: &contextgraph::sqlite::log_position::PassedOver) -> Option<String> {
     (passed.total() > 0).then(|| format!("({} rejected payload(s))", passed.rejected))
 }
 
@@ -1034,9 +1034,9 @@ fn registry_entry(
 }
 
 /// Refresh THIS invocation's entry in the machine-global instance registry (spec 50) as a
-/// ONE-SHOT re-stamp - the courier counterpart to [`register_run_instance`]'s heartbeat thread
+/// ONE-SHOT re-stamp - the courier counterpart to `run::register_run_instance`'s heartbeat thread
 /// (spec 62, "couriers count as activity"). A courier command (`progress`, `emit`, `result`)
-/// advances a run but is short-lived: it has no long-lived scope to hold a [`RunRegistration`]
+/// advances a run but is short-lived: it has no long-lived scope to hold a `run::RunRegistration`
 /// guard over, so it re-stamps the SAME entry a live driver's heartbeat thread would - same
 /// file, by [`rigger::registry::Instance::id`], keyed off the resolved store's root and store
 /// identity - once, right here, and returns. This is what keeps an instance whose only activity
@@ -1053,10 +1053,10 @@ fn registry_entry(
 /// already has in hand from [`require_store_dir`] - never re-resolved here, so a courier's
 /// registry entry is always keyed to the exact store its real work just wrote to. `loc.identity()`
 /// (bound to the RESOLVED root, not the process cwd) is used for the `project` label rather than
-/// the ambient [`project_identity`], for the same reason [`StoreLocation::identity`]'s own doc
+/// the cwd's own identity, for the same reason [`StoreLocation::identity`]'s own doc
 /// comment gives: a courier can run from a cwd that is not the store's owner (a nested worktree).
 ///
-/// BEST-EFFORT and warn-only, mirroring [`register_run_instance`]'s degrade exactly: a homeless
+/// BEST-EFFORT and warn-only, mirroring `run::register_run_instance`'s degrade exactly: a homeless
 /// environment (no resolvable state home) or a write error never fails, slows, or warns away the
 /// courier's real work beyond a single stderr line - the registry's loss is harmless (spec 50).
 ///
@@ -1921,12 +1921,12 @@ impl StoreLocation {
 /// those two fields delegates to (spec 83 criterion 2), but for three that read [`workflow_defaults`]
 /// itself: [`watch_poll`], for the obligation age bound too, [`matters_of`], for the allowed times
 /// too, and [`cmd_status`] in every form but `--line`. Those that delegate: `rigger status --line`,
-/// [`reclaim_spawn_scratch`] and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
+/// `run::reclaim_spawn_scratch` and `rigger mcp --spawn` ([`cmd_mcp`]) (round 2 + round 3's `loc`,
 /// resolved by [`require_store_dir`]'s owning-root walk), plus [`cmd_dash`] and `cmd_replay` (round
 /// 3, each passing a `StoreLocation` built from ITS OWN pre-existing repo/cwd resolution -
-/// `cmd_dash`'s raw process cwd and `cmd_replay`'s [`git_repo`] - unchanged by this function;
+/// `cmd_dash`'s raw process cwd and `cmd_replay`'s git repository - unchanged by this function;
 /// see each caller's own doc comment for why). Its read is [`workflow_defaults`], the binary's one
-/// call of [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
+/// call of [`config_store::read_scratch_defaults`], NEVER [`config_store::load`]: `config::load` additionally
 /// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config_store::Validate::validate`]
 /// just to learn two string/int fields - a committed `.rigger/workflow.yml` may declare a gate
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
@@ -1967,7 +1967,7 @@ fn workflow_defaults(loc: &StoreLocation) -> (config::Defaults, Option<config::E
 /// walk's identity does), and [`resolve_store`] reaches the server by its connection string (the
 /// resolved dir's `events.db` path is ignored for the server backend). This is the ONE
 /// server-location authority every server-backed store access shares - the store-opening couriers
-/// ([`require_store_dir`]) that WRITE and the residue scan's run-liveness read ([`read_run_units`])
+/// ([`require_store_dir`]) that WRITE and the residue scan's run-liveness read (`validate::read_run_units`)
 /// that READS - so a server-configured project resolves the SAME store from every path (spec 48,
 /// "one resolution authority"), never a second parallel mapping that could drift.
 fn server_store_location(site: &Site) -> Result<StoreLocation, String> {
@@ -2353,17 +2353,20 @@ fn over_the_run_store_at<T>(
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    over_the_backend(resolve_store(selection, &loc.record())?.as_ref(), loc, act)
+    let backend = resolve_store(selection, &loc.record())?;
+    over_the_backend(backend.as_ref(), loc, handed_stamp(), act)
 }
 
-/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]).
+/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]), for a
+/// process `handed` a stamp, or none ([`handed_stamp`]).
 fn over_the_backend<T>(
     backend: &dyn EventStore,
     loc: &StoreLocation,
+    handed: Option<Stamp>,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let store = Namespaced::new(backend, &loc.identity()?);
-    act(&match handed_stamp() {
+    act(&match handed {
         Some(handed) => store.stamped(Some(handed)),
         None => store.at_a_terminal(clone_stamp(loc)),
     })
@@ -2393,14 +2396,15 @@ impl Default for KeptStore {
 }
 
 impl KeptStore {
-    /// [`over_the_run_store_at`], for one look of the loop.
+    /// [`over_the_run_store_at`], for one look of the loop, `handed` as [`over_the_backend`] takes it.
     fn over<T>(
         &mut self,
         loc: &StoreLocation,
         selection: &StoreSelection,
+        handed: Option<Stamp>,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, act);
+        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, handed, act);
         self.over_backend(selection, &loc.record(), over)
     }
 
@@ -2702,7 +2706,7 @@ fn store_file(dir: &Path, name: &str) -> String {
 /// this write replaces the earlier outcome.
 ///
 /// Pure over the already-read events (no I/O) so both rules are unit-testable without a
-/// store, mirroring the other `rigger result` seams ([`parse_result_args`]/[`build_result`]).
+/// store, mirroring the other `rigger result` seams (`run::parse_result_args`/`run::build_result`).
 fn result_advisories(events: &[Event], id: &str) -> Vec<String> {
     let mut notes = Vec::new();
     if !spawn::is_recorded(events, id) {
@@ -2773,7 +2777,7 @@ fn step_lock(rigger_dir: &Path) -> PathBuf {
 /// `rigger_dir` is the `.rigger` directory the lock file ([`step_lock`]) lives under, so a caller
 /// resolves it exactly as it resolves every other store file: the driver always runs against the
 /// CWD-relative [`RIGGER_DIR`] (it just ensured that directory exists), while a probe run from a
-/// nested worktree - [`refuse_derived_reset_if_live`]'s live-writer guard (spec 71, criterion 2) -
+/// nested worktree - `hygiene::refuse_derived_reset_if_live`'s live-writer guard (spec 71, criterion 2) -
 /// passes the STORE'S resolved [`StoreLocation::dir`] instead. A caller that instead hardcoded
 /// [`RIGGER_DIR`] here would probe the wrong (or nonexistent) `.rigger` under its own cwd and
 /// misread "not this repo's `.rigger`" as "the lock is held" - the false refusal a nested-worktree
@@ -2871,7 +2875,7 @@ fn item_checked_out(repo: &str, tree: &std::path::Path) -> Option<String> {
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
 /// `backend` - its own per-run stream alone ([`progress::read_run`], spec 101), the one progress
-/// read `rigger status` and the dash snapshot fold. An unreadable stream is no progress.
+/// read `rigger status`, `rigger watch` and the dash snapshot fold. An unreadable stream is no progress.
 fn read_run_progress(backend: &dyn EventStore, project: &str, run_id: &str) -> Vec<Event> {
     progress::read_run(&Namespaced::new(backend, project), run_id).unwrap_or_default()
 }
@@ -3048,7 +3052,7 @@ fn refuse_while_the_shared_run_branch_exists(repo: &str, command: &str) -> Res {
 /// HEAD ALSO does not resolve - a genuinely empty / unborn-HEAD repo. When the configured base
 /// does not resolve but the current HEAD IS a real commit, the HEAD fallback anchors the run
 /// branch on the operator's own branch: a REACHABLE base the run branch descends from, so a PR
-/// still applies. That case proceeds (and [`anchor_run_branch`] advises it): the
+/// still applies. That case proceeds (and `run::anchor_run_branch` advises it): the
 /// run still gets a branch of its own, cut from HEAD
 /// ([`Worktree::planned_run_branch_setup`]). A would-be [`RunBranchSetup::CreatedFromBase`] has
 /// a resolvable base and proceeds; a would-be [`RunBranchSetup::Reused`] means the run already
@@ -3107,7 +3111,7 @@ fn refuse_when_base_unreachable(
 /// under way (re-checking every relaunch would spuriously refuse a spec of not-yet-created
 /// files mid-run) - and a would-be HEAD fallback ([`RunBranchSetup::CreatedFromHead`]) has no
 /// resolvable base to look paths up in. Both skip. `cmd` labels the command in the refusal and the
-/// advisory (matching [`anchor_run_branch`]). Spec 18,
+/// advisory (matching `run::anchor_run_branch`). Spec 18,
 /// criterion 7.
 fn refuse_when_base_lacks_spec_paths(
     repo: &str,
@@ -4111,7 +4115,7 @@ fn baseline_run_slice(events: &[Event], run_id: &str) -> Option<Vec<Event>> {
 /// resolution point)
 /// from git `<rev>` via a throwaway DETACHED worktree under `scratch_root`, removed once loaded.
 /// Reading the config through a real checkout (rather than piping `git show`) reuses the exact
-/// [`config::load`] / [`definition_hash`] readers the live path uses, so a replay evaluates
+/// [`config_store::load`] / [`definition_hash`] readers the live path uses, so a replay evaluates
 /// precisely the config a run at `<rev>` would.
 fn materialize_config_at_rev(
     repo: &str,
@@ -4224,7 +4228,7 @@ fn recorded_dash_url(loc: &StoreLocation) -> Option<String> {
     (!url.is_empty()).then_some(url)
 }
 
-/// Every currently in-flight spawn's liveness-marker age (spec 14; spec 83 criterion 2), read
+/// The liveness-marker age of every request of `wave` (spec 14; spec 83 criterion 2), read
 /// through `holds`: the ONE age-map builder `cmd_status` and `watch_poll` both call - no second,
 /// independently re-derived copy of this loop to drift out of step with the first. The two do
 /// not share one reading: `cmd_status` passes its run's hold intervals, so an age read after a
@@ -4314,8 +4318,10 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
             }
             "--interval" => {
                 let v = args.get(i + 1).ok_or("watch: --interval expects seconds")?;
-                interval_secs = v.parse::<u64>().map_err(|_| {
-                    format!("watch: --interval expects an integer number of seconds, got {v:?}")
+                interval_secs = v.parse::<u64>().map_err(|e| {
+                    format!(
+                        "watch: --interval expects an integer number of seconds, got {v:?}: {e}"
+                    )
                 })?;
                 i += 2;
             }
@@ -4350,19 +4356,21 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// here is store, process-table, or status truth.
 ///
 /// `loc`/`selection` are INJECTED rather than read ambiently in here (mirrors
-/// [`refuse_derived_reset_if_live`]'s same shape): the composition root
+/// `hygiene::refuse_derived_reset_if_live`'s same shape): the composition root
 /// (`cmd_watch`) resolves them via [`store_to_report`], so this function - and the
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
 /// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
 /// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
-/// `store` is what the watch reads through, poll after poll.
+/// `store` is what the watch reads through, poll after poll, for a process `handed` a stamp, or none
+/// ([`handed_stamp`]).
 fn watch_poll(
     store: &mut KeptStore,
     loc: &StoreLocation,
     selection: &StoreSelection,
+    handed: Option<Stamp>,
     ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
-    store.over(loc, selection, |run_store| {
+    store.over(loc, selection, handed, |run_store| {
         watch_poll_over(loc, run_store, ci)
     })
 }
@@ -4474,7 +4482,9 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// at the poll's `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable
 /// workflow), and so do the open questions about the run's spec
 /// ([`rigger::questions::open_about_run`]), against no bound, and the pieces waiting for a
-/// question ([`rigger::questions::waiting`]).
+/// question ([`rigger::questions::waiting`]). Beside that read stands one of the run's progress
+/// ([`dash_read_progress`]), whose launch records say which requests are open
+/// ([`progress::open_requests`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 /// `ci` is called once, with the current run's slice, outside that take: it may reach the network,
@@ -4518,7 +4528,7 @@ fn watch_poll_over(
         .and_then(|_| relaunch::relaunched_driver_output(&loc.dir));
     drop(step_lock);
 
-    // Each currently-parked spawn's heartbeat-marker age (spec 19a), through the builder
+    // Each open request's heartbeat-marker age (spec 19a), through the builder
     // `cmd_status` calls but on wall clock, with no hold subtracted: `DeadDriver` needs every
     // age past `DEAD_DRIVER_HEARTBEAT_BOUND`, and an age with an open hold subtracted never
     // gets there, so reading the run's holds here would lose a dead supervisor. The one
@@ -4527,7 +4537,8 @@ fn watch_poll_over(
     let (defaults, _unreadable) = workflow_defaults(loc);
     let obligation_age_bound = rigger::obligations::bound(&defaults);
     let workdir = defaults.workdir;
-    let wave = spawn::step_result(&run_events)?.wave;
+    let prog_events = dash_read_progress(&loc.file("progress.db"), &loc.identity()?, &run_id);
+    let wave = progress::open_requests(&run_events, &prog_events)?;
     let wave_liveness_ages = liveness_ages_for_wave(
         &run_events,
         &loc.repo_root(),
@@ -4669,7 +4680,7 @@ fn watch_poll_over(
 
     // Round-8 fix (spec 69, adv-u69c1r7-mint-order-bug-is-structural-not-a-coverage-gap): whether
     // THIS project's CURRENTLY WATCHED run's own drive attempted a dash start THIS run - an
-    // explicit run-id match against `DASH_ATTEMPT_FILE` ([`record_dash_attempt`]'s write site),
+    // explicit run-id match against `DASH_ATTEMPT_FILE` (`run::record_dash_attempt`'s write site),
     // not an inference from timestamps. A match means Signal 3 must never suppress: this run's
     // own drive just vouched for the dash. An absent file or one naming a different run (every
     // existing seeded-event test included, since none of them drive the real dash-start call)
@@ -4788,7 +4799,7 @@ struct RunUnits {
     /// deterministic `rigger-wt-<slug>` worktree is itself residue, and its slug must not
     /// be mistaken for a live unit's per-process `-<8hex>` tail (adv-u6res-uuid8-tail).
     dead_slugs: std::collections::HashSet<String>,
-    /// The [`crate::liveness::marker_filename`]-encoded leaf name of every spawn the
+    /// The [`marker_filename`](rigger_os::spawn_files::marker_filename)-encoded leaf name of every spawn the
     /// CURRENT run has REQUESTED but has NOT YET ANSWERED - "in-flight" in the exact sense
     /// the spawn log records it. A spawn drops out the instant ANY result lands on it -
     /// success, reject, `--error`, or the liveness-fault result the host records when it stops
@@ -4796,9 +4807,9 @@ struct RunUnits {
     /// reads as dead here as soon as that fault is recorded, with no second,
     /// independently-derived notion of "in flight".
     live_spawn_leaf_names: std::collections::HashSet<String>,
-    /// The [`crate::liveness::marker_filename`]-encoded run-id leaf of the CURRENT run
+    /// The [`marker_filename`](rigger_os::spawn_files::marker_filename)-encoded run-id leaf of the CURRENT run
     /// itself (`None` when no run has ever started) - the exact subdir name
-    /// [`crate::driver::replay::spawn_scratch_path`] nests every spawn's `agent-scratch`
+    /// [`spawn_scratch_path`](rigger_os::spawn_files::spawn_scratch_path) nests every spawn's `agent-scratch`
     /// leaf under (`agent-scratch/<sanitized run_id>/<sanitized spawn_id>`). `dead_
     /// spawn_leaf_bytes`'s per-leaf liveness check (`live_spawn_leaf_names`) is scoped to
     /// spawns THIS run itself requested, so it must only be consulted for the run-id subdir
@@ -5515,8 +5526,8 @@ fn is_build_cache_tombstone(name: &str) -> bool {
 
 /// Reclaim the shared gate build cache at `cache` (spec 77 criterion 5, BOUNDED SHARED
 /// CACHE) - the ONE mutation authority over this resource: both the operator-invoked
-/// `rigger reset --build-cache` ([`reset_build_cache`]) and the best-effort run-teardown
-/// sweep ([`reclaim_run_scratch`]) call this, so the safety protocol can never diverge
+/// `rigger reset --build-cache` (`hygiene::reset_build_cache`) and the best-effort run-teardown
+/// sweep (`run::reclaim_run_scratch`) call this, so the safety protocol can never diverge
 /// between call sites (spec 77 Global Constraint 3: fail-safe deletion only, skip anything
 /// a liveness guard claims).
 ///
@@ -5723,7 +5734,7 @@ const FOOTPRINT_RECLAIM_HINT_SPAWN_SCOPED: &str =
 /// all - the ad-hoc leak the AGENT SCRATCH IS SPAWN-OWNED Design bullet names by example
 /// (`agent-scratch/u77c4-target`, a `CARGO_TARGET_DIR` an agent pointed directly under
 /// `agent-scratch` instead of through the `rigger_scratch` tool's own `<run>/<spawn>`
-/// container). The per-spawn reclaim on a recorded result ([`reclaim_spawn_scratch`]) is keyed
+/// container). The per-spawn reclaim on a recorded result (`run::reclaim_spawn_scratch`) is keyed
 /// on a spawn id this shape does not carry, so it will NEVER reach it automatically - this names
 /// the operator verb that does.
 const FOOTPRINT_RECLAIM_HINT_UNOWNED_AGENT_SCRATCH: &str =
@@ -5769,7 +5780,7 @@ fn scratch_totals(scratch_root: &Path) -> (u64, u64, u64) {
 /// spec 77 criterion 5's `reset --build-cache` target). Per `d-p77-c6-prior-art`
 /// ("reusing scan_residue's directory-walking rather than building a second parallel
 /// scanner"): the DEAD half of worktrees/per-unit-caches comes DIRECTLY from calling
-/// [`scan_residue`] - the same authority [`residue_advisories`] reads - and summing its
+/// [`scan_residue`] - the same authority `validate::residue_advisories` reads - and summing its
 /// already-classified entries, never a second, independently-derived liveness decision.
 /// [`scan_residue`]'s worktrees and caches only ever hold DEAD entries (by construction: a
 /// live one is never pushed), so every byte it returns for a category counts fully toward that
@@ -5892,8 +5903,8 @@ type SizedPaths = Vec<(PathBuf, u64)>;
 /// `root`'s direct child directories whose name is NOT in `live_leaf_names`, each with its
 /// size - the one-level DEAD half of a scratch root whose direct children
 /// are themselves spawn leaves (a well-formed `agent-scratch` run-id container's own shape:
-/// every entry directly under it IS a [`crate::liveness::marker_filename`]-encoded spawn
-/// leaf, [`crate::driver::replay::spawn_scratch_path`]). A leaf present in `live_leaf_names`
+/// every entry directly under it IS a [`marker_filename`](rigger_os::spawn_files::marker_filename)-encoded spawn
+/// leaf, [`spawn_scratch_path`](rigger_os::spawn_files::spawn_scratch_path)). A leaf present in `live_leaf_names`
 /// is spared (it is a real in-flight spawn's own scratch); everything else - a completed
 /// spawn's leaf `reclaim_spawn_scratch` has not yet reclaimed, or a leftover from a run
 /// this process no longer tracks - counts fully dead, mirroring how [`scratch_footprint`]
@@ -5915,7 +5926,7 @@ fn dead_spawn_leaves(
 }
 
 /// Whether `dir`'s own direct children are ALL directories - the shape a WELL-FORMED run-id
-/// container under `agent-scratch` always has, since [`crate::driver::replay::spawn_scratch_path`]
+/// container under `agent-scratch` always has, since [`spawn_scratch_path`](rigger_os::spawn_files::spawn_scratch_path)
 /// only ever creates spawn-id SUBDIRECTORIES there, never a bare file directly inside a
 /// run-id dir. [`classify_agent_scratch`]'s structural test for telling such a container
 /// apart from an ad-hoc dir with no run/spawn nesting at all (a leaked `CARGO_TARGET_DIR`
@@ -6847,7 +6858,7 @@ mod tests {
         let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
         let (mut kept, opened) = kept_over_stand_ins(usize::MAX);
         for _ in 0..3 {
-            watch_poll(&mut kept, &loc, &server, |_| watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&mut kept, &loc, &server, None, |_| watch::CiProbe::NoRunTip).unwrap();
             let landings = Landings::default();
             landings.record_found(&mut kept, &loc, &server).unwrap();
         }
@@ -7028,7 +7039,7 @@ mod tests {
         let log = [crate::test_support::poisoned_decision_at(1)];
         assert_eq!(
             crate::test_support::rebuild_answer(&graph_db, true, &mut |after, sink| {
-                contextgraph::sqlite::stream_past(&log, after, 10, sink)
+                contextgraph::sqlite::rebuild::stream_past(&log, after, 10, sink)
             }),
             crate::test_support::clean_rebuild()
         );
@@ -8983,7 +8994,7 @@ mod tests {
 
     /// Write `n` bytes at `probe-repo/<file>` inside the spawn leaf `spawn_leaf` of the run
     /// subdir `run_leaf` under `scratch`'s `agent-scratch` - the real
-    /// `agent-scratch/<run-id>/<spawn-id>` nesting [`crate::driver::replay::spawn_scratch_path`]
+    /// `agent-scratch/<run-id>/<spawn-id>` nesting [`spawn_scratch_path`](rigger_os::spawn_files::spawn_scratch_path)
     /// creates.
     fn seed_agent_scratch_leaf(
         scratch: &Path,
@@ -9061,7 +9072,7 @@ mod tests {
         // flag a dead-share breach like every other reclaimable category - mirrors
         // `footprint_advisories_flags_a_category_whose_dead_share_reaches_the_threshold`
         // for THIS category, over the real `agent-scratch/<run-id>/<spawn-id>` nesting
-        // ([`crate::driver::replay::spawn_scratch_path`]'s own doc comment), not a
+        // ([`spawn_scratch_path`]'s own doc comment), not a
         // synthetic flat fixture. The DEAD spawn shares the live one's run but has no result
         // recorded and is not in the live set (a hung, never-retried spawn: nothing has
         // reclaimed it, and nothing else will until a real `rigger result` names it).
@@ -14429,6 +14440,7 @@ mod tests {
                 &mut KeptStore::default(),
                 &loc,
                 &StoreSelection::Sqlite,
+                None,
                 |_| watch::CiProbe::NoRunTip,
             )
             .unwrap();
@@ -14793,7 +14805,7 @@ mod tests {
 
     /// Spec 83 criterion 2, ROUND 2 (the reject's own required fix - a half-applied fix left
     /// standing): [`scratch_defaults`] - the shared resolver [`cmd_status`] and
-    /// [`reclaim_spawn_scratch`] ALL now delegate to - must resolve `defaults.workdir`
+    /// `run::reclaim_spawn_scratch` ALL now delegate to - must resolve `defaults.workdir`
     /// AND `defaults.max_retries` from the store's OWNING root (`loc.dir`'s `workflow.yml`)
     /// and must succeed even when that owning root has NO loadable `.rigger/agents/` fleet
     /// at all (the exact shape `config::load` refuses outright, silently zeroing both fields
@@ -14928,6 +14940,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -14986,6 +14999,24 @@ mod tests {
             parse_watch_args,
             &[&["--interval", "soon"], &["--interval"], &["--bogus"]],
         );
+    }
+
+    /// A NUMBER IS REFUSED WITH ITS REASON: one that is no integer and one too large each name
+    /// what the number is refused for, by `watch` and by `ground`.
+    #[test]
+    fn a_number_an_argument_cannot_hold_is_refused_with_the_reason() {
+        for given in ["soon", "99999999999999999999999"] {
+            let why = given.parse::<u64>().unwrap_err().to_string();
+            let args = |words: [&str; 2]| words.map(String::from);
+            let refusals = [
+                parse_watch_args(&args(["--interval", given])).map(|_| ()),
+                graph::cmd_ground(&args(["a query", given])),
+            ];
+            for refused in refusals {
+                let refused = refused.unwrap_err().to_string();
+                assert!(refused.ends_with(&why), "{refused}");
+            }
+        }
     }
 
     /// The headline scenario (spec 69, Done-when "a test proves THE WATCHDOG"): a store
@@ -15071,8 +15102,9 @@ mod tests {
         // shape `Store::append` itself refuses, so it can only be reproduced by going around it
         // with a raw connection - mirrors
         // `append_refuses_a_stream_whose_position_order_and_revision_order_already_
-        // disagree` (src/eventstore/sqlite.rs). The reissued row now sits AFTER the boundary
-        // in the log, so the run the poll reads holds it where the log recorded it.
+        // disagree` (crates/rigger-persistence/src/eventstore/sqlite.rs). The reissued row now sits
+        // AFTER the boundary in the log, so the run the poll reads holds it where the log recorded
+        // it.
         let scoped_run_stream = loc.run_stream().unwrap();
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
@@ -15099,6 +15131,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -15185,6 +15218,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -15234,6 +15268,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();

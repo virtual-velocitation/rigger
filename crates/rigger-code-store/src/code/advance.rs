@@ -399,11 +399,19 @@ pub(crate) fn extract_parallel<'b>(
             out.extend(
                 worker
                     .join()
-                    .map_err(|_| "an extractor panicked".to_string())?,
+                    .map_err(|panic| format!("an extractor panicked: {}", said_by(&*panic)))?,
             );
         }
         Ok(out)
     })
+}
+
+/// The message a panic with `payload` was raised with: `panic!` carries one as text, and only a
+/// payload raised as another type holds none.
+fn said_by(payload: &(dyn std::any::Any + Send)) -> &str {
+    (payload.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("it gave no message")
 }
 
 /// How a caller waits on the store.
@@ -1272,6 +1280,31 @@ mod tests {
             let mut facts = self.toy.extract(entry, bytes);
             (self.edit)(&mut facts);
             facts
+        }
+    }
+
+    /// AN EXTRACTOR'S PANIC IS NAMED: an advance whose extractor panics fails with the words it
+    /// panicked with, fixed or written for the file it read.
+    #[test]
+    fn an_advance_whose_extractor_panics_says_what_the_panic_said() {
+        const FIXED: &str = "no grammar reads this";
+        let cases: [(Edit, &str); 2] = [
+            (|_| panic!("{FIXED}"), FIXED),
+            (|facts| panic!("lost in {}", facts.path), "lost in src/a.rs"),
+        ];
+        for (edit, said) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let source = MemSource::default();
+            let tip = source.commit("c1", &A[..1]);
+            let toy = ToyExtract::new(FP);
+            let advanced = Store::new(root.path()).advance(
+                &source,
+                &Edited { toy, edit },
+                &CountingGroup::default(),
+                &tip,
+            );
+            let why = advanced.err().expect("the panic fails the advance");
+            assert!(why.to_string().contains(said), "{why}");
         }
     }
 

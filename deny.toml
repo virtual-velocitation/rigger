@@ -51,12 +51,12 @@ deny = [
     { crate = "rigger-gates", wrappers = ["rigger", "rigger-config"] },
     { crate = "rigger-grounder", wrappers = ["rigger", "rigger-servers"] },
     { crate = "rigger-os", wrappers = ["rigger", "rigger-agent-host", "rigger-gates", "rigger-grounder", "rigger-persistence", "rigger-servers", "rigger-worktree"] },
-    { crate = "rigger-persistence", wrappers = ["rigger", "rigger-agent-host", "rigger-graph", "rigger-servers"] },
+    { crate = "rigger-persistence", wrappers = ["rigger", "rigger-graph", "rigger-servers"] },
     { crate = "rigger-worktree", wrappers = ["rigger", "rigger-servers"] },
 
     # The other adapters, the conductor and the delivery crates.
     { crate = "rigger-agent-host", wrappers = ["rigger"] },
-    { crate = "rigger-code-store", wrappers = ["rigger", "rigger-grounder", "rigger-servers"] },
+    { crate = "rigger-code-store", wrappers = ["rigger", "rigger-grounder"] },
     { crate = "rigger-conductor", wrappers = ["rigger", "rigger-servers"] },
     { crate = "rigger-console", wrappers = ["rigger", "rigger-console-wasm", "rigger-servers"] },
     { crate = "rigger-graph", wrappers = ["rigger", "rigger-servers"] },

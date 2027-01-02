@@ -394,8 +394,10 @@ pub fn fold_of(p: &dyn RecordFold, events: &[Event]) -> rigger::contextgraph::Fo
 }
 
 /// What a rebuild that ran answers ([`rebuild_answer`]) when it pruned nothing.
-pub fn clean_rebuild() -> Result<Option<rigger::contextgraph::sqlite::Rebuilt>, String> {
-    Ok(Some(rigger::contextgraph::sqlite::Rebuilt::default()))
+pub fn clean_rebuild() -> Result<Option<rigger::contextgraph::sqlite::rebuild::Rebuilt>, String> {
+    Ok(Some(
+        rigger::contextgraph::sqlite::rebuild::Rebuilt::default(),
+    ))
 }
 
 /// Rebuild the graph file `graph_db` under the project `test` from `source`, owed when `owed` says
@@ -403,8 +405,8 @@ pub fn clean_rebuild() -> Result<Option<rigger::contextgraph::sqlite::Rebuilt>, 
 pub fn rebuild_answer(
     graph_db: &str,
     owed: bool,
-    source: &mut rigger::contextgraph::sqlite::RebuildSource,
-) -> Result<Option<rigger::contextgraph::sqlite::Rebuilt>, String> {
+    source: &mut rigger::contextgraph::sqlite::rebuild::RebuildSource,
+) -> Result<Option<rigger::contextgraph::sqlite::rebuild::Rebuilt>, String> {
     Projector::open(graph_db, "test")
         .unwrap()
         .rebuild(
@@ -434,9 +436,9 @@ pub fn folds_each(p: &dyn RecordFold, events: &[Event]) {
 pub fn one_read(
     log: &[Event],
     after: u64,
-    sink: &mut rigger::contextgraph::sqlite::RebuildSink,
+    sink: &mut rigger::contextgraph::sqlite::rebuild::RebuildSink,
 ) -> Result<(), rigger::contextgraph::Error> {
-    rigger::contextgraph::sqlite::stream_past(log, after, usize::MAX, sink)
+    rigger::contextgraph::sqlite::rebuild::stream_past(log, after, usize::MAX, sink)
 }
 
 /// A rebuild source's one read past `after`: the events of `log` handed to `sink` as two read
@@ -447,7 +449,7 @@ pub fn two_read_batches(
     log: &[Event],
     split: usize,
     after: u64,
-    sink: &mut rigger::contextgraph::sqlite::RebuildSink,
+    sink: &mut rigger::contextgraph::sqlite::rebuild::RebuildSink,
     between: impl FnOnce(),
 ) -> Result<(), rigger::contextgraph::Error> {
     let (first, second) = log.split_at(split);

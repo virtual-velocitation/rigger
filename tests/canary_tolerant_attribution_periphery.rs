@@ -1,7 +1,8 @@
 //! Periphery (integration) test for spec 61 criterion 1 (TOLERANT ATTRIBUTION), unit-1:
 //! a tier catches when it raises a finding about the anchor under TOLERANT path spelling -
-//! `Finding::catches`/`paths_match` (src/canary.rs) score the catch when a reviewer's
-//! `about` entry and the item's `anchor` name the same file at a path-segment boundary.
+//! `Finding::catches`/`paths_match` (crates/rigger-conductor/src/canary_store.rs) score the catch
+//! when a reviewer's `about` entry and the item's `anchor` name the same file at a path-segment
+//! boundary.
 //!
 //! The implementer's own inside-out unit tests pin `paths_match`/`catches` directly, but
 //! every one of them gives `Finding.about` a SINGLE-element slice - none proves `.any()`

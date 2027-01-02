@@ -14,10 +14,11 @@
 use crate::common;
 
 use crate::common::fixtures::RecordsRead;
+use crate::common::fixtures::KIND_UNIT;
 use common::fixtures::ev_at;
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{
-    KIND_UNIT, TYPE_DECISION_MADE, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING, TYPE_UNIT_INTEGRATED,
+    TYPE_DECISION_MADE, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED,
 };
 use rigger::dash::graph_seeds;

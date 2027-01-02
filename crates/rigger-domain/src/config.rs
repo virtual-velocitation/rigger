@@ -207,7 +207,7 @@ pub struct AgentDef {
     /// agent whose liveness marker stays silent, outside any hold of the run, for longer
     /// than this is a hung/infra fault: its host stops a session silent past it and records
     /// the liveness fault. `None` (unset in the agent's frontmatter) inherits
-    /// `defaults.max_wall_clock`, folded in at [`load`] time; a resolved `0`
+    /// `defaults.max_wall_clock`, folded in at `config_store::load` time; a resolved `0`
     /// (or absent default) means unbounded - the agent is never timed out. Per-role by
     /// construction: each agent's own value overrides the workflow default.
     #[serde(default)]
@@ -1030,7 +1030,7 @@ pub struct Defaults {
     /// inherits this unless its own frontmatter sets `max_wall_clock`. `0` (the default)
     /// means unbounded - liveness timeouts are opt-in, so an un-set workflow is
     /// byte-for-byte back-compatible (no spawn is ever timed out). Applied to each agent
-    /// at [`load`] time so a parked spawn carries its resolved bound.
+    /// at `config_store::load` time so a parked spawn carries its resolved bound.
     #[serde(default)]
     pub max_wall_clock: u64,
     /// The obligation age bound in SECONDS (spec 138): an open obligation older than this is
@@ -1462,7 +1462,7 @@ pub struct BuildConfig {
     pub jobs: u32,
     /// The machine-wide build concurrency budget (spec 65): how many actual compiler
     /// invocations may run at once, across every rigger process on the machine, before
-    /// the next one blocks for a free slot ([`crate::budget::BuildBudget`] is the
+    /// the next one blocks for a free slot ([`crate::gate::BuildBudget`] is the
     /// resolver that reads this). Omitted resolves to [`DEFAULT_MAX_CONCURRENT_BUILDS`] (a
     /// deliberately non-zero default distinct from this field's plain `u32::default()`); an
     /// EXPLICIT `0` means unlimited -
@@ -1691,7 +1691,7 @@ pub fn resolve_wall_clocks(agents: &mut BTreeMap<String, AgentDef>, defaults: &D
 /// Index a set of `(name, AgentDef)` pairs by id, enforcing the fleet invariants the
 /// loader relies on: every agent has a non-empty id, and no two agents share one. This
 /// is the SINGLE definition of a valid agent identity, so a caller assembling a
-/// prospective fleet (e.g. `rigger setup --agents`) validates by the same rule [`load`]
+/// prospective fleet (e.g. `rigger setup --agents`) validates by the same rule `config_store::load`
 /// does rather than re-implementing (and drifting from) it. `name` is a filename, used
 /// only for error context.
 pub fn index_agents(
@@ -2307,7 +2307,7 @@ fn plan_critique_gate_name(cfg: &Config) -> Option<String> {
 /// check is deterministic (a certain hang), so it is a HARD error naming the exact fix.
 ///
 /// Called from `rigger validate` (and, once wired by unit 2, at run start) - NOT from
-/// [`load`], so the run-start refusal stays a separate, deliberate wiring over this one
+/// `config_store::load`, so the run-start refusal stays a separate, deliberate wiring over this one
 /// authority rather than a second copy of the check.
 pub fn lint_gating_verdict_lines(cfg: &Config) -> Result<(), Error> {
     for id in gating_agent_ids(cfg) {

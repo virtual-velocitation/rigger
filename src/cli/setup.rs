@@ -9,7 +9,7 @@ use super::{
     PASSED_OVER_RETRIED, PROJECT_ID_FILE, RIGGER_DIR, WORKFLOW_FILE,
 };
 use rigger::claude_push;
-use rigger::contextgraph::sqlite::CatchUp;
+use rigger::contextgraph::sqlite::catch_up::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
 use rigger::operator_lines;
 use rigger::worktree::git;
@@ -1334,10 +1334,16 @@ fn rebuild_owed_graph(
         selection => {
             let backend = resolve_store(selection, &loc.record())?;
             let store = Namespaced::new(backend.as_ref(), &project);
-            let mut positions =
-                contextgraph::sqlite::stream_positions(&store, conductor::STREAM, REBUILD_BATCH);
-            let mut source =
-                contextgraph::sqlite::stream_source(&store, conductor::STREAM, REBUILD_BATCH);
+            let mut positions = contextgraph::sqlite::catch_up::stream_positions(
+                &store,
+                conductor::STREAM,
+                REBUILD_BATCH,
+            );
+            let mut source = contextgraph::sqlite::rebuild::stream_source(
+                &store,
+                conductor::STREAM,
+                REBUILD_BATCH,
+            );
             pay_owed_rebuild(
                 &held,
                 &graph,
@@ -1450,8 +1456,8 @@ fn live_run_delete_refusal(reasons: &str) -> String {
 /// spec 124, THE CURSOR AND ITS SEEDING): the positions of its live selection, and the store stamp
 /// of the event it holds at a position.
 struct SeedingReads<'r, 's> {
-    live: &'r mut contextgraph::sqlite::PositionSource<'s>,
-    stamp_of: &'r mut contextgraph::sqlite::StampLookup<'s>,
+    live: &'r mut contextgraph::sqlite::catch_up::PositionSource<'s>,
+    stamp_of: &'r mut contextgraph::sqlite::catch_up::StampLookup<'s>,
 }
 
 /// The live-run refusal a new rebuild of `graph.db` meets: [`refuse_if_live`] over the log it is
@@ -1474,7 +1480,7 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// Seed the `caught_up` cursor of `graph`, the `graph.db` whose rebuild lock is `held`, against the
 /// log through `seeding`, handed the head of `log` read once here and its missing positions aged
 /// against the clock read once here ([`Projector::seed_cursor`]); read why the file owes its
-/// rebuild ([`contextgraph::sqlite::causes_once_seeded`]) - the older fold rule the file records
+/// rebuild ([`contextgraph::sqlite::catch_up::causes_once_seeded`]) - the older fold rule the file records
 /// ([`Projector::owed_because`]), and the lost fold ([`contextgraph::OWED_LOST_FOLD`]) when the
 /// seeding ran and found the prefix violated;
 /// when the pay starts a NEW rebuild, a fresh shadow the log is folded into from its start
@@ -1489,7 +1495,7 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// finished - the resume and the tail with no liveness asked, so beside a live run too; print how
 /// far along the rebuild is, what its run-closure prune removed from the rebuilt graph
 /// ([`operator_lines::pruned_line`], as `rigger reset --runs` words its own); then, when the seeding met another writer's write lock
-/// ([`contextgraph::sqlite::Seeding::Skipped`]), that the catch-up was not started, the next setup
+/// ([`contextgraph::sqlite::catch_up::Seeding::Skipped`]), that the catch-up was not started, the next setup
 /// seeding the file (spec 124, CATCH-UP LINES), and otherwise fold the file forward from its cursor
 /// to the log's head ([`catch_up_to_head`]), saying how that ended; then, rebuilt or not, how many
 /// events the file records passed over, by cause, whenever it records any
@@ -1502,11 +1508,11 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// stop at a failure is a failed passed-over read setup's failure, and after it a mark the removal
 /// cannot remove, naming the mark.
 fn pay_owed_rebuild(
-    held: &contextgraph::sqlite::RebuildLock,
+    held: &contextgraph::sqlite::rebuild::RebuildLock,
     graph: &Projector,
     log: &dyn EventStore,
     seeding: SeedingReads,
-    source: &mut contextgraph::sqlite::RebuildSource,
+    source: &mut contextgraph::sqlite::rebuild::RebuildSource,
     refuse_if_live: &LiveRunRefusal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let seeded = graph.seed_cursor(
@@ -1515,7 +1521,7 @@ fn pay_owed_rebuild(
         log.log_head()?,
         std::time::SystemTime::now(),
     )?;
-    let causes = contextgraph::sqlite::causes_once_seeded(graph.owed_because()?, &seeded);
+    let causes = contextgraph::sqlite::catch_up::causes_once_seeded(graph.owed_because()?, &seeded);
     let owed = !causes.is_empty();
     // A NEW rebuild - one whose pay starts a fresh shadow and folds the log from its start - is
     // refused while the run is live, and the step lock the probe took is held until the rebuild
@@ -1552,7 +1558,7 @@ fn pay_owed_rebuild(
             );
         }
     }
-    let caught_up = if seeded == contextgraph::sqlite::Seeding::Skipped {
+    let caught_up = if seeded == contextgraph::sqlite::catch_up::Seeding::Skipped {
         println!("{}", operator_lines::SEEDING_SKIPPED_LINE);
         Ok(None)
     } else {
@@ -1617,7 +1623,7 @@ fn catch_up_to_head(
 /// measured in log positions from where this rebuild started, because the rows it folds are a
 /// selection of them; a log holding nothing past that start is wholly folded.
 fn rebuild_progress_line(
-    at: contextgraph::sqlite::RebuildProgress,
+    at: contextgraph::sqlite::rebuild::RebuildProgress,
     printed: &mut u64,
 ) -> Option<String> {
     let percent = (at.through.saturating_sub(at.start) * 100)
@@ -1713,7 +1719,7 @@ fn install_status_line(root: &Path) -> Result<InstallOutcome, Box<dyn std::error
 }
 
 /// Install the operator's own MCP surface (spec 92, criterion 4): merges a
-/// `rigger` entry (`rigger mcp`, see [`cmd_mcp`]) into `.mcp.json`'s `mcpServers`, so the
+/// `rigger` entry (`rigger mcp`, see [`cmd_mcp`](super::dashboard::cmd_mcp)) into `.mcp.json`'s `mcpServers`, so the
 /// interactive session gets `rigger_peers`/`rigger_ground`/`rigger_graph` as tools -  the
 /// same three lookups a loop agent has - instead of a shell, and `rigger_say`/`rigger_listen`/
 /// `rigger_messages` to talk with the project's other orchestrators by (spec 223). Drift-aware like every other
@@ -2256,7 +2262,7 @@ fn load_template_set(root: &Path, sets: &str, dir: &Path) -> Result<TemplateSet,
     }
     let text = |path: &Path, rel: &str| {
         let bytes = std::fs::read(path).map_err(|e| refuse(format!("{rel} is unreadable: {e}")))?;
-        String::from_utf8(bytes).map_err(|_| refuse(format!("{rel} is not UTF-8 text")))
+        String::from_utf8(bytes).map_err(|e| refuse(format!("{rel} is not UTF-8 text: {e}")))
     };
     let own = |name: &str| text(&dir.join(name), &format!("{SETS_DIR}/{key}/{name}"));
     let set = own(SET_SPEC_FILE)?;
@@ -2691,6 +2697,7 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 mod tests {
     use super::super::{acquire_step_lock, relaunch, STEP_BUSY_TOKEN};
     use super::*;
+    use crate::test_support::all_groups;
     use crate::test_support::git_init_quiet;
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
@@ -2945,7 +2952,7 @@ mod tests {
     /// events folded so far, the position reached and the percent, measured from where it started.
     #[test]
     fn a_rebuild_reports_each_tenth_of_the_log_it_reaches_once() {
-        use contextgraph::sqlite::RebuildProgress;
+        use contextgraph::sqlite::rebuild::RebuildProgress;
         let lines = |start, batches: &[(u64, usize)], head| -> Vec<String> {
             let mut printed = 0;
             batches
@@ -3367,14 +3374,14 @@ mod tests {
                     ("scaffold/demo/set.yml", b"\xff\n"),
                     ("scaffold/demo/files", b""),
                 ]),
-                "gate template set demo: scaffold/demo/set.yml is not UTF-8 text",
+                "gate template set demo: scaffold/demo/set.yml is not UTF-8 text: <utf8>",
             ),
             (
                 files(&[
                     ("scaffold/demo/set.yml", b"detect: []\n"),
                     ("scaffold/demo/files", b"\xff\n"),
                 ]),
-                "gate template set demo: scaffold/demo/files is not UTF-8 text",
+                "gate template set demo: scaffold/demo/files is not UTF-8 text: <utf8>",
             ),
             (
                 files(&[
@@ -3382,9 +3389,12 @@ mod tests {
                     ("scaffold/demo/files", b"gates/a.sh\n"),
                     ("gates/a.sh", b"\xff\n"),
                 ]),
-                "gate template set demo: gates/a.sh is not UTF-8 text",
+                "gate template set demo: gates/a.sh is not UTF-8 text: <utf8>",
             ),
         ];
+        let not_utf8 = String::from_utf8(b"\xff\n".to_vec())
+            .unwrap_err()
+            .to_string();
         for (under_root, refusal) in rows {
             let root = root_with(&under_root);
             let io = std::fs::read_dir(root.path().join("scaffold"))
@@ -3392,7 +3402,8 @@ mod tests {
                 .map_or(String::new(), |e| e.to_string());
             let expected = refusal
                 .replace("<root>", &root.path().display().to_string())
-                .replace("<io>", &io);
+                .replace("<io>", &io)
+                .replace("<utf8>", &not_utf8);
             assert_eq!(
                 load_template_sets(root.path()),
                 Err(expected),
@@ -5706,13 +5717,13 @@ mod tests {
     }
 
     /// Every agent text rigger ships, labelled: the committed personas and scaffold seeds, every
-    /// prompt-surface registry group `rigger::prompt_surface::all_groups()` returns (labelled
+    /// prompt-surface registry group [`all_groups`] returns (labelled
     /// `REGISTRY <surface>::<name>`, the reviewer discipline and its build-cache sentence on each
     /// review-tier surface among them), the fan-out helpers, the built-in instruction entries, the
     /// seat's built-in text (labelled `SEAT_BUILTIN <name>`) and the model guidance.
     fn every_shipped_agent_text() -> Vec<(String, String)> {
         let mut all = every_shipped_persona();
-        all.extend(rigger::prompt_surface::all_groups().into_iter().map(|g| {
+        all.extend(all_groups().into_iter().map(|g| {
             (
                 format!("REGISTRY {}::{}", g.surface, g.name),
                 g.text.to_string(),
@@ -5902,7 +5913,7 @@ mod tests {
         \"summary\":\"<one line>\",\"governs\":[\"<file>\"],\"supersedes\":\"<prior-id-or-empty>\"}\n\
         This writes it to the shared event log live, so other agents see it immediately.";
 
-    /// Spec 121's NO REGISTERED TEXT PRESCRIBES: no group `rigger::prompt_surface::all_groups()`
+    /// Spec 121's NO REGISTERED TEXT PRESCRIBES: no group [`all_groups`]
     /// returns spells a phrase of the cadence and method list or a marker of the MARKERS rule.
     /// The two checks first run over held texts, so each is shown to flag what it must: the
     /// pre-move `EMIT_PROTOCOL` by its cadence clause alone, a capitalised phrase by the
@@ -5947,7 +5958,7 @@ mod tests {
              MARKERS rule the toolchain word, and neither the contract sentence"
         );
 
-        let registry: Vec<(String, &str)> = rigger::prompt_surface::all_groups()
+        let registry: Vec<(String, &str)> = all_groups()
             .into_iter()
             .map(|g| (format!("{}::{}", g.surface, g.name), g.text))
             .collect();

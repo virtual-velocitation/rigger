@@ -82,7 +82,7 @@ fn the_built_dash_answers_the_account_of_a_run_by_its_id() {
     };
     let told = |state_of: &Value, plan: &str, pieces: Vec<Value>, when: &str| {
         let (_dash, served) = dash_over(root, state.path());
-        let latest = json!({"latest": true, "archive": state_of, "plan": "recorded", "unread": 0,
+        let latest = json!({"latest": true, "archive": {"state": "read"}, "plan": "recorded", "unread": 0,
             "asked": {"kind": "criteria", "criteria": ["b", "c"]},
             "pieces": [piece("u4", false, "under-way")]});
         let earlier = json!({"latest": false, "archive": state_of, "plan": plan, "unread": 0,
@@ -154,7 +154,7 @@ fn solo_stood(root: &Path, stood: &str, type_: &str) {
     let since = unix_seconds(record.expect(type_).valid_from);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
-    let account = json!({"latest": true, "archive": {"state": "absent"}, "plan": "recorded",
+    let account = json!({"latest": true, "archive": {"state": "read"}, "plan": "recorded",
         "unread": 0, "asked": {"kind": "not-recorded"},
         "pieces": [{"id": "solo", "own_step": false, "stood": stood, "at": since}]});
     let answer = json_at(&served, &format!("{ACCOUNT}?id={run}"));
@@ -288,8 +288,7 @@ fn over_an_account(drive: &str) -> String {
         r#"
         const accounts = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{ACCOUNT}"; }}); }};
         const answer = async function(ok, body, status){{ const a = accounts(); a[a.length - 1](ok, body, status); await settle(); }};
-        const at = function(n){{ return new Date(({STARTED} + n) * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const at = function(n){{ return timeSaid({STARTED} + n); }};
         const HEAD = ["Piece", "Where it stood last", "When"], OWN = "the run's own step, not a piece of the work";
         const says = function(words, what){{ same(el("openAccount").kids.flatMap(texts), words, what); }};
         const ONE = {one}, ONE_SAYS = ["What was asked", "specs/<b>1</b>.md", "What came of it"].concat(HEAD,
@@ -357,7 +356,7 @@ fn an_open_run_shows_its_short_account() {
         ),
         (
             vec![start],
-            Archive::Absent,
+            Archive::Read,
             true,
             json!([]),
             asked_spec.clone(),
