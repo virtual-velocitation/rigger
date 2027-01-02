@@ -1099,8 +1099,9 @@ pub const AGENT_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// agents only: the agent CLI ignores it, so the operator's own sessions keep their login.
 pub const RIGGER_AGENT_TOKEN_VAR: &str = "RIGGER_CLAUDE_CODE_OAUTH_TOKEN";
 
-/// One entry of the pending frontier: the identity of a parked spawn that still awaits its
-/// result - which spawn, of which unit, at which stage. The dash, `rigger status`, `rigger watch`
+/// One entry of the pending frontier, or of the open requests
+/// ([`crate::progress::open_requests`]): the identity of a parked spawn that still awaits its
+/// result, or that was launched again - which spawn, of which unit, at which stage. The dash, `rigger status`, `rigger watch`
 /// and the activity view read it; the prompt, persona and placement stay on the recorded
 /// [`SpawnRequest`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

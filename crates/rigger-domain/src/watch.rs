@@ -400,9 +400,9 @@ pub struct WatchInputs<'a> {
     /// free and no record left, a relaunched driver that ended before its run did. The caller
     /// passes `Some` only from inside a take of the step lock that succeeded; `None` otherwise.
     pub relaunched_driver_output: Option<&'a Path>,
-    /// Heartbeat-marker AGE in seconds, keyed by spawn id, for the run's CURRENTLY PARKED
-    /// frontier, on wall clock: unlike `rigger status`'s, no open hold is subtracted. Empty when
-    /// nothing is parked, which reads as "every heartbeat stale" vacuously.
+    /// Heartbeat-marker AGE in seconds, keyed by spawn id, for the run's open requests
+    /// ([`crate::progress::open_requests`]), on wall clock: unlike `rigger status`'s, no open hold is
+    /// subtracted. Empty when none is open, which reads as "every heartbeat stale" vacuously.
     pub wave_liveness_ages: &'a BTreeMap<String, u64>,
     /// The dash liveness probe's already-classified outcome.
     pub dash: DashProbe,

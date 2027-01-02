@@ -2869,7 +2869,7 @@ fn item_checked_out(repo: &str, tree: &std::path::Path) -> Option<String> {
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
 /// `backend` - its own per-run stream alone ([`progress::read_run`], spec 101), the one progress
-/// read `rigger status` and the dash snapshot fold. An unreadable stream is no progress.
+/// read `rigger status`, `rigger watch` and the dash snapshot fold. An unreadable stream is no progress.
 fn read_run_progress(backend: &dyn EventStore, project: &str, run_id: &str) -> Vec<Event> {
     progress::read_run(&Namespaced::new(backend, project), run_id).unwrap_or_default()
 }
@@ -4218,7 +4218,7 @@ fn recorded_dash_url(loc: &StoreLocation) -> Option<String> {
     (!url.is_empty()).then_some(url)
 }
 
-/// Every currently in-flight spawn's liveness-marker age (spec 14; spec 83 criterion 2), read
+/// The liveness-marker age of every request of `wave` (spec 14; spec 83 criterion 2), read
 /// through `holds`: the ONE age-map builder `cmd_status` and `watch_poll` both call - no second,
 /// independently re-derived copy of this loop to drift out of step with the first. The two do
 /// not share one reading: `cmd_status` passes its run's hold intervals, so an age read after a
@@ -4468,7 +4468,9 @@ fn ci_probe_from_check_runs(sha: &str, body: &str) -> watch::CiProbe {
 /// at the poll's `now`, against the age bound [`workflow_defaults`] reads (none over an unreadable
 /// workflow), and so do the open questions about the run's spec
 /// ([`rigger::questions::open_about_run`]), against no bound, and the pieces waiting for a
-/// question ([`rigger::questions::waiting`]).
+/// question ([`rigger::questions::waiting`]). Beside that read stands one of the run's progress
+/// ([`dash_read_progress`]), whose launch records say which requests are open
+/// ([`progress::open_requests`]).
 /// Its one take of the step lock reads the driver's record left in the lock and stats the
 /// relaunched driver's output file ([`relaunch::relaunched_driver_output`]) before it drops.
 /// `ci` is called once, with the current run's slice, outside that take: it may reach the network,
@@ -4512,7 +4514,7 @@ fn watch_poll_over(
         .and_then(|_| relaunch::relaunched_driver_output(&loc.dir));
     drop(step_lock);
 
-    // Each currently-parked spawn's heartbeat-marker age (spec 19a), through the builder
+    // Each open request's heartbeat-marker age (spec 19a), through the builder
     // `cmd_status` calls but on wall clock, with no hold subtracted: `DeadDriver` needs every
     // age past `DEAD_DRIVER_HEARTBEAT_BOUND`, and an age with an open hold subtracted never
     // gets there, so reading the run's holds here would lose a dead supervisor. The one
@@ -4521,7 +4523,8 @@ fn watch_poll_over(
     let (defaults, _unreadable) = workflow_defaults(loc);
     let obligation_age_bound = rigger::obligations::bound(&defaults);
     let workdir = defaults.workdir;
-    let wave = spawn::step_result(&run_events)?.wave;
+    let prog_events = dash_read_progress(&loc.file("progress.db"), &loc.identity()?, &run_id);
+    let wave = progress::open_requests(&run_events, &prog_events)?;
     let wave_liveness_ages = liveness_ages_for_wave(
         &run_events,
         &loc.repo_root(),

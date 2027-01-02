@@ -991,7 +991,7 @@ pub fn should_reap_singleton(
 }
 
 /// What the dash's data provider yields per request: the run's events, this run's progress
-/// reports (spec 14), each in-flight spawn's liveness-marker age, what the log of questions
+/// reports (spec 14), each open request's liveness-marker age ([`progress::open_requests`]), what the log of questions
 /// says of the run ([`Questions`]), and the repository root they were read at: the dash's own
 /// project's, the attached instance's, or `None` for a selector that names no instance. A route
 /// that reads the run branch reads it at that root over those run events ([`serve_on`]), never at
@@ -1156,10 +1156,9 @@ pub struct StateView {
     /// The live pending frontier + fixpoint/halt, reused verbatim from
     /// [`spawn::step_result`] (already `Serialize`).
     pub step: spawn::Step,
-    /// The live per-agent view (spec 14): for each in-flight spawn, what it is doing now, how
+    /// The live per-agent view (spec 14): for each open request, what it is doing now, how
     /// long since its last activity and heartbeat, and its last store milestone - the present
-    /// view that fills the milestone-to-milestone blackout. Empty when nothing is in flight or
-    /// no progress store was supplied.
+    /// view that fills the milestone-to-milestone blackout. Empty when no request is open.
     pub activity: Vec<AgentActivity>,
     pub graph: GraphView,
     /// The run-tree SPINE (spec 30 c3): the run projected as
@@ -2477,7 +2476,7 @@ pub fn build_state(
     );
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
-    // The live per-agent view, folded from the frontier + this run's progress + the marker
+    // The live per-agent view, folded from the open requests + this run's progress + the marker
     // ages the caller read. `now` is the wall clock (like `generated_at` below), so the
     // snapshot's activity ages are as of when it was built.
     let activity =

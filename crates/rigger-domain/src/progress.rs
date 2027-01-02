@@ -23,18 +23,19 @@
 //! work is told of what the operator records after it ([`at_work`]).
 //!
 //! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
-//! work in it: its requests at work ([`requests_at_work`], spec 322), and the units paused until an
-//! agent is asked for again ([`paused`]).
+//! work in it: its open requests ([`open_requests`], spec 324), which a launch record can open again,
+//! its requests at work ([`requests_at_work`], spec 322), and the units paused until an agent is asked
+//! for again ([`paused`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::eventstore::{Direction, Error, Event, EventStore, Revision};
+use crate::eventstore::{self, Direction, Error, Event, EventStore, Revision};
 use crate::ledger::{self, RunState, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
 use crate::run::META_RUN_ID;
-use crate::spawn::{self, SpawnEvent, SpawnRequest, WaveItem, TYPE_SPAWN_REQUESTED};
+use crate::spawn::{self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED};
 
 /// The stream the progress store's events live on WITHIN its own db file. Its file already
 /// isolates it from the run stream; the dedicated stream name keeps the store
@@ -669,7 +670,7 @@ impl RunStamped for SupervisorBeat {
     const EVENT_TYPE: &'static str = TYPE_SUPERVISOR_BEAT;
 }
 
-/// A live per-agent view (spec 14, unit 2): for one in-flight spawn, what stage it is at,
+/// A live per-agent view (spec 14, unit 2): for one open request ([`open_requests`]), what stage it is at,
 /// what it is currently doing (the latest progress line that says so, else [`STARTING`]), how
 /// long since that line and last touched its liveness marker, and its last run-stream milestone
 /// with its age. The blackout this feature closes is exactly `milestone_age_s` >> `activity_age_s`:
@@ -702,19 +703,19 @@ pub struct AgentActivity {
     pub milestone_age_s: Option<u64>,
 }
 
-/// Consolidate rigger's signals into a live per-agent view for the current run's in-flight
-/// frontier. PURE (no IO): `run_events` is the current run's slice, `progress_events` the
-/// progress store's events for this run, `liveness_ages` the marker age per spawn id the
-/// caller read from the markers, and `now` fixes the clock for the age arithmetic
-/// (deterministic in tests). One entry per in-flight spawn - a parked spawn with no recorded
-/// result, the [`spawn::step_result`] frontier - ordered as that frontier is.
+/// Consolidate rigger's signals into a live per-agent view of the current run's open requests.
+/// PURE (no IO): `run_events` is the current run's slice, `progress_events` the progress
+/// store's events for this run, its launch records among them, `liveness_ages` the marker age
+/// per spawn id the caller read from the markers, and `now` fixes the clock for the age
+/// arithmetic (deterministic in tests). One entry per request [`open_requests`] answers, in its
+/// order.
 pub fn consolidate(
     run_events: &[Event],
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     now: SystemTime,
 ) -> Result<Vec<AgentActivity>, serde_json::Error> {
-    let frontier = spawn::step_result(run_events)?.wave;
+    let open = open_requests(run_events, progress_events)?;
 
     // Latest progress per spawn id: the store appends in order, so a later event for the same
     // id overwrites the earlier one, leaving the most recent activity + when it was reported. The
@@ -736,7 +737,7 @@ pub fn consolidate(
     }
 
     let age = |t: SystemTime| now.duration_since(t).ok().map(|d| d.as_secs());
-    Ok(frontier
+    Ok(open
         .into_iter()
         .map(|w: WaveItem| {
             let (latest_activity, activity_age_s) = match latest_prog.get(&w.id) {
@@ -759,6 +760,40 @@ pub fn consolidate(
             }
         })
         .collect())
+}
+
+/// THE OPEN REQUESTS of the run whose records are `run_events` and whose launch records are among
+/// `progress_events`, by spawn id: each with no result ([`spawn::step_result`]), and each launched
+/// again after it was stopped for silence ([`is_launched_again`]), whose liveness fault stands as its
+/// result while the new launch works. Who is listed as at work, and whose marker is read, is asked
+/// here; what the conductor and the driver do next is not. PURE.
+pub fn open_requests(
+    run_events: &[Event],
+    progress_events: &[Event],
+) -> Result<Vec<WaveItem>, serde_json::Error> {
+    let mut open = spawn::step_result(run_events)?.wave;
+    // `step_result` failed on a body that cannot be read, so the lenient reads here skip none.
+    let again = (spawn::latest_results_lenient(run_events).into_iter())
+        .filter(|(id, result)| is_launched_again(id, result, progress_events))
+        .filter_map(|(id, _)| spawn::recorded_request_lenient(run_events, &id));
+    open.extend(again.map(|request| WaveItem::from(&request)));
+    open.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(open)
+}
+
+/// Whether the request `id`, whose latest result is the event `result`, was launched again: that
+/// result is a liveness fault, and the latest launch of `id` among `progress_events` is open and was
+/// recorded in a later second than the fault. An open launch recorded no later is the one the fault
+/// stopped, whose close is still to come.
+fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> bool {
+    if !SpawnResult::from_event(result).is_ok_and(|result| result.is_liveness_fault()) {
+        return false;
+    }
+    let second = |event: &Event| eventstore::to_nanos(event.recorded_at) / 1_000_000_000;
+    let latest = latest_launch_of(&launch_records_of(progress_events, id));
+    open_launches(progress_events)
+        .iter()
+        .any(|(opened, launch)| latest.contains(launch) && second(opened) > second(result))
 }
 
 /// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, by spawn id:
@@ -844,7 +879,7 @@ mod tests {
     }
     use crate::eventstore::Event;
     use crate::run::{RunHeld, RunReleased, META_RUN_ID};
-    use crate::spawn::{SpawnEvent, SpawnResult};
+    use crate::spawn::SpawnEvent;
     use std::collections::HashMap;
     use std::time::SystemTime;
 
