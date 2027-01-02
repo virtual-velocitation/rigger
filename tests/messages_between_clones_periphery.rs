@@ -8,8 +8,9 @@
 //! meets one of them, in any clone (criterion 3), and each act of saying, reading and listening has a
 //! `--json` form and a tool of `rigger mcp` that does the same (criterion 4). And for spec 222: an ask,
 //! sent with `--ask`, is owed in every clone until `--answers` answers or withdraws it (criterion 1), and
-//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), and for spec
-//! 314 names in it no file the sending run's workflow lists under `list_files`.
+//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), for spec
+//! 314 naming in it no file the sending run's workflow lists under `list_files`, and for spec 245 telling the
+//! two runs of each file once, whatever pieces name it (criterion 1).
 //! And for spec 227: `rigger say --owner`, and `rigger_say` with `owner`, post a line a person typed in the
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).
@@ -63,9 +64,11 @@ use std::time::{Duration, Instant, SystemTime};
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::utc;
 use rigger::mcpserver::OWNER_BESIDE_ANOTHER;
+use rigger::messages::Saying;
 use rigger::operator_lines::{
     answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
 };
+use rigger::run::live::{LiveRun, Meeting};
 use rigger_domain::prompt_surface::{
     fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, QUESTION_THE_ORCHESTRATORS,
     QUESTION_WAITED_ON,
@@ -1428,12 +1431,25 @@ fn run_of(shared: &Path, root: &Path) -> String {
     started.expect("the clone started a run").meta["run_id"].clone()
 }
 
-/// TWO RUNS IN ONE FILE ARE TOLD (spec 222): given a live run of the docs whose pieces name the file that
-/// defines `work_on` once started and landed, only might touch it, name no file, or name it and have not
-/// started, when the engine drives a run whose piece's criterion names `work_on`, then once its builder
+/// How rigger itself says, its labels ahead, that `runs`, each beside its orchestrator, meet in `files`, `told`
+/// others having been told before.
+fn they_meet(runs: [(&str, &str); 2], told: usize, files: &[&str]) -> String {
+    let mut runs = runs.map(|(run, orchestrator)| LiveRun {
+        run: run.to_string(),
+        orchestrator: orchestrator.to_string(),
+    });
+    runs.sort();
+    let files = files.iter().map(|file| file.to_string()).collect();
+    let saying = Saying::of(Meeting { runs, files }, told);
+    let about: Vec<String> = saying.about.iter().map(ToString::to_string).collect();
+    format!("about {} | {}", about.join(", "), saying.text)
+}
+
+/// TWO RUNS IN ONE FILE ARE TOLD (specs 222 and 245): given a live run of the docs whose pieces name the file that
+/// defines `work_on` once started, one landed and one at work, only might touch it, name no file, or name it
+/// and have not started, when the engine drives a run whose piece's criterion names `work_on`, then once its builder
 /// is at work the hook gives each of the two clones, and the console's, which listens to that file, one
-/// message from rigger itself that names both runs, both orchestrators, the piece of each that names the
-/// file, and the file alone; a clone that listens to none of it is given nothing; and the engine's
+/// message from rigger itself that names both runs, both orchestrators and the file alone; a clone that listens to none of it is given nothing; and the engine's
 /// run lands, no clone told again.
 #[test]
 fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
@@ -1453,6 +1469,8 @@ fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
         starts("landed"),
         names("landed", &["src/apart.rs", "src/named.rs"]),
         ("UnitIntegrated", json!({"id": "landed"})),
+        starts("works"),
+        names("works", &["src/named.rs"]),
         starts("wide"),
         names("wide", &["src/apart.rs"]),
         starts("none"),
@@ -1481,10 +1499,7 @@ fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
         panic!("one message is sent: {sent:?}");
     };
     let run = run_of(shared, engine);
-    let words = format!(
-        "about file:src/named.rs, run:{run}, run:r-docs | two live runs meet: the criteria of piece \
-         solo of run {run} (engine) and of piece landed of run r-docs (docs) both name src/named.rs"
-    );
+    let words = they_meet([(&run, "engine"), ("r-docs", "docs")], 0, &["src/named.rs"]);
     let id = notice["id"].as_str().unwrap();
     let line = [four.line(0, "rigger itself", id, &words)];
     let of_each = [&line[..], &line, &line, &[]].map(given);
@@ -1549,6 +1564,13 @@ fn write_a_piece_that_waits(root: &Path, spec: &str) {
     commit_definitions(root);
 }
 
+/// The code of [`write_a_piece_that_waits`] at `root` defines `work_on` in `src/apart.rs` too, committed, so its
+/// piece names both files.
+fn defines_it_twice(root: &Path) {
+    std::fs::write(root.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
+    git_ok_with_identity(root, &["commit", "-q", "-am", "a second file of work_on"]);
+}
+
 /// The workflow of the clone at `root` lists `glob` under `list_files`, committed.
 fn lists_files(root: &Path, glob: &str) {
     let workflow = rigger_file(root, "workflow.yml");
@@ -1560,8 +1582,13 @@ fn lists_files(root: &Path, glob: &str) {
 
 /// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
 fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
-    let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
-    let (out, err, ok, _fake) = run_on_arms_beside_with(root, &args, &envs, scratch, "", |_| {});
+    drives_by(root, who, &["run", spec], scratch);
+}
+
+/// [`drives_to_its_wait`], by the command `args`.
+fn drives_by(root: &Path, who: &str, args: &[&str], scratch: &Path) {
+    let envs = [(ORCHESTRATOR, who)];
+    let (out, err, ok, _fake) = run_on_arms_beside_with(root, args, &envs, scratch, "", |_| {});
     let waits = out.contains("incomplete: not every unit integrated");
     assert!(ok && waits, "stderr:\n{err}\nstdout:\n{out}");
 }
@@ -1571,9 +1598,10 @@ fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
 /// the engine's run starts that piece and waits for a person, then no message is sent; once the docs'
 /// piece names the engine's file too and the engine's run is taken up again, each watch prints one
 /// message, of the file both name and not the other, and neither clone owes anything for it; and it is
-/// the only one though the files are recorded again and the run taken up once more. And the same where
-/// the file they shared first is one the engine's workflow lists under `list_files` (spec 314): a pair
-/// that shares only listed files is told nothing, and the message it is told of once it shares another
+/// the only one though the files are recorded again and the run taken up once more, by a run of its spec and by
+/// `--adopt`, until the docs start their next run, which is told of the same file once (spec 245). And the same
+/// where the file they shared first is one the engine's workflow lists under `list_files` (spec 314): runs
+/// that share only listed files are told nothing, and the message it is told of once it shares another
 /// names that other alone, in its words and its labels.
 #[test]
 fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
@@ -1623,8 +1651,7 @@ fn tells_once_of_a_file_named_since(
     write_a_piece_that_waits(engine, "specs/x.md");
     if let Some(glob) = list {
         lists_files(engine, glob);
-        std::fs::write(engine.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
-        git_ok_with_identity(engine, &["commit", "-q", "-am", "a second file of work_on"]);
+        defines_it_twice(engine);
     }
     let scratch = tempfile::tempdir().unwrap();
     let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
@@ -1648,13 +1675,8 @@ fn tells_once_of_a_file_named_since(
     let sent = messages_on(shared);
     assert_eq!(sent.len(), 1, "{sent:?}");
     let run = run_of(shared, engine);
-    let mut runs = [(&*run, "solo", "engine"), ("r-docs", "u7", "docs")];
-    runs.sort();
-    let [(one, a, who), (other, b, whose)] = runs;
-    let words = format!(
-        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
-         {a} of run {one} ({who}) and of piece {b} of run {other} ({whose}) both name src/named.rs"
-    );
+    let meets = |docs: &str| they_meet([(&run, "engine"), (docs, "docs")], 0, &["src/named.rs"]);
+    let words = meets("r-docs");
     let id = sent[0]["id"].as_str().unwrap();
     let line = [two.line(0, "rigger itself", id, &words)];
     for (at, watch) in watches.iter().enumerate() {
@@ -1664,10 +1686,196 @@ fn tells_once_of_a_file_named_since(
 
     names(&["src/named.rs"]);
     drives();
+    let adopt = ["run", "--adopt", &run, "specs/x.md"];
+    let adopts = || drives_by(engine, "engine", &adopt, scratch.path());
+    adopts();
     assert_eq!(messages_on(shared), sent, "told once");
     for root in [engine, docs] {
         assert_eq!(call(root), given(&line), "{root:?}");
     }
+
+    let next = [
+        ("RunStarted", json!({"run": "r-next", "spec": "specs/y.md"})),
+        begun[1].clone(),
+        (
+            "BlastRadiusComputed",
+            json!({"id": "u7", "precise": ["src/named.rs"]}),
+        ),
+    ];
+    two.run_records(1, "r-next", "docs", &next);
+    adopts();
+    drives();
+    let sent = messages_on(shared);
+    let [_, notice] = &sent[..] else {
+        panic!("their next run is told of once: {sent:?}");
+    };
+    let id = notice["id"].as_str().unwrap();
+    let line = [two.line(0, "rigger itself", id, &meets("r-next"))];
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&line), "{root:?}");
+    }
+}
+
+/// TOLD AGAIN ONLY OF WHAT IS NEW (spec 245): given an engine whose piece names two files and a live run of the
+/// docs with two pieces that name the first, when the engine's run is driven to its wait, then one message names
+/// that file; when a later piece of the docs names it alone and the run is taken up again, then none is sent; and
+/// when another names both, then one is, with the second file alone in its words and its labels beside the count of
+/// those told, and each clone is given each message once.
+#[test]
+fn a_file_two_runs_come_to_share_later_is_told_alone_with_the_count_of_those_told() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    defines_it_twice(engine);
+    let start = json!({"run": "r-docs", "spec": "specs/y.md"});
+    two.run_records(1, "r-docs", "docs", &[("RunStarted", start)]);
+    let piece_starts = |unit: &str, named: &[&str]| {
+        let started = json!({"id": unit, "spec_criterion": "it works"});
+        let radius = json!({"id": unit, "precise": named});
+        let records = [("UnitStarted", started), ("BlastRadiusComputed", radius)];
+        two.run_records(1, "r-docs", "docs", &records);
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+
+    for unit in ["u1", "u2"] {
+        piece_starts(unit, &["src/apart.rs"]);
+    }
+    drives();
+    let first = messages_on(shared);
+    assert_eq!(first.len(), 1, "{first:?}");
+    piece_starts("u3", &["src/apart.rs"]);
+    drives();
+    assert_eq!(messages_on(shared), first, "a later piece of the same file");
+    piece_starts("u4", &["src/apart.rs", "src/named.rs"]);
+    for _ in 0..2 {
+        drives();
+    }
+
+    let sent = messages_on(shared);
+    let run = run_of(shared, engine);
+    let notices = [(0, "src/apart.rs"), (1, "src/named.rs")];
+    assert_eq!(sent.len(), notices.len(), "{sent:?}");
+    let told = sent.iter().zip(notices).map(|(sent, (told, file))| {
+        let words = they_meet([(&run, "engine"), ("r-docs", "docs")], told, &[file]);
+        two.line(0, "rigger itself", sent["id"].as_str().unwrap(), &words)
+    });
+    let told: Vec<String> = told.collect();
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&told), "{root:?}");
+        assert_eq!(call(root), json!({}), "{root:?}, again");
+    }
+}
+
+/// EACH PAIR BY THE RECORD, AN OLDER RIGGER'S NOTICES INCLUDED (spec 245): given an engine whose piece names two
+/// files, a live run of the docs that names the first and one of the console that names both, and on the record a
+/// notice that a piece of the engine's and one of the docs' share the first, as a rigger from before wrote it, when
+/// the engine's run is taken up again, then the console's run alone is told of, with both files; when the docs' piece
+/// comes to name the second file in place of the first, then the docs' run is told of that one alone, beside the
+/// count of the one before; and when it names the first again, of nothing. Each notice holds the two runs under the
+/// three names that older rigger reads a message by.
+#[test]
+fn each_pair_of_three_live_runs_is_told_what_no_notice_told_it_an_older_riggers_included() {
+    let three = Clones::on_one_record(3, 3);
+    let (engine, shared) = (three.root(0), three.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    defines_it_twice(engine);
+    let scratch = tempfile::tempdir().unwrap();
+    let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+    drives();
+    let run = run_of(shared, engine);
+
+    let names = |at: usize, run: &str, who: &str, files: &[&str]| {
+        let radius = json!({"id": "u7", "precise": files});
+        three.run_records(at, run, who, &[("BlastRadiusComputed", radius)]);
+    };
+    let (first, second) = ("src/apart.rs", "src/named.rs");
+    for (at, run, who, files) in [
+        (1, "r-docs", "docs", &[first][..]),
+        (2, "r-console", "console", &[first, second]),
+    ] {
+        let start = json!({"run": run, "spec": "specs/y.md"});
+        let piece = json!({"id": "u7", "spec_criterion": "it works"});
+        let begun = [("RunStarted", start), ("UnitStarted", piece)];
+        three.run_records(at, run, who, &begun);
+        names(at, run, who, files);
+    }
+    let clones = [0, 1, 2].map(|at| json!([clone_at(three.root(at)).0, this_host()]));
+    let text = format!(
+        "two live runs meet: the criteria of piece solo of run {run} (engine) and of piece u7 of run r-docs \
+         (docs) both name {first}"
+    );
+    let about = [
+        format!("file:{first}"),
+        format!("run:{run}"),
+        "run:r-docs".to_string(),
+    ];
+    let mut meets = [(&*run, "solo", "engine"), ("r-docs", "u7", "docs")];
+    meets.sort();
+    let before = json!({
+        "id": "message-before",
+        "summary": format!("about {} | {text}", about.join(", ")),
+        "message": {
+            "recorded": clones,
+            "named": [[clones[0], "engine"], [clones[1], "docs"], [clones[2], "console"]],
+            "labelled": {"about": about, "to": clones[..2], "text": text},
+            "meets": meets.map(|(run, unit, who)| json!({"run": run, "unit": unit, "orchestrator": who})),
+        },
+    });
+    let (path, host) = (clone_at(engine).0, this_host());
+    let before = stamped(
+        ev_value("DecisionMade", before),
+        [&run, &path, &host, "engine"],
+    )
+    .with_meta("group", "messages")
+    .with_meta("riggers_own", "true");
+    seed_on_the_run(shared, before);
+
+    // Each notice sent since: the runs as an older rigger reads them, and its labels and its words.
+    let sent = || -> Vec<Value> {
+        let messages = messages_on(shared).into_iter().skip(1);
+        messages
+            .map(|m| json!([m["message"]["meets"], m["summary"]]))
+            .collect()
+    };
+    let notice = |other: &str, who: &str, told: usize, files: &[&str]| {
+        let mut runs = [(&*run, "engine"), (other, who)];
+        let words = they_meet(runs, told, files);
+        runs.sort();
+        let meets = runs.map(|(run, who)| json!({"run": run, "unit": "", "orchestrator": who}));
+        json!([meets, words])
+    };
+    let of_console = notice("r-console", "console", 0, &[first, second]);
+    for _ in 0..2 {
+        drives();
+        assert_eq!(
+            sent(),
+            std::slice::from_ref(&of_console),
+            "the docs were told of theirs"
+        );
+    }
+    let of_docs = notice("r-docs", "docs", 1, &[second]);
+    for files in [&[second][..], &[first, second]] {
+        names(1, "r-docs", "docs", files);
+        drives();
+        assert_eq!(sent(), [of_console.clone(), of_docs.clone()], "{files:?}");
+    }
+
+    let given = |at: usize| -> Vec<Value> {
+        let read = printed_json(three.root(at), &["say", "--read", "--json"]);
+        let read = read.as_array().unwrap().iter();
+        read.map(|m| json!([m["orchestrator"], m["text"]]))
+            .collect()
+    };
+    let of = |text: &Value| json!(["rigger itself", text]);
+    let words = |notice: &Value| {
+        let (_, words) = notice[1].as_str().unwrap().split_once(" | ").unwrap();
+        of(&json!(words))
+    };
+    let all = [of(&json!(text)), words(&of_console), words(&of_docs)];
+    assert_eq!(given(0), all, "the engine is given all three");
+    assert_eq!(given(1), all, "the docs, whose piece names the first file");
+    assert_eq!(given(2), all[1..], "the console, whose piece names both");
 }
 
 /// A DRIVER GOES BY THE WORKFLOW OF ITS OWN CLONE (spec 314): given two clones whose pieces name one file,
@@ -1694,13 +1902,8 @@ fn a_file_one_clone_lists_is_still_told_of_by_the_driver_of_a_clone_that_does_no
     let [notice] = &sent[..] else {
         panic!("the docs do not list it: {sent:?}");
     };
-    let mut runs = [(engine, "engine"), (docs, "docs")].map(|(at, who)| (run_of(shared, at), who));
-    runs.sort();
-    let [(one, who), (other, whose)] = runs;
-    let words = format!(
-        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
-         solo of run {one} ({who}) and of piece solo of run {other} ({whose}) both name src/named.rs"
-    );
+    let [ours, theirs] = [engine, docs].map(|at| run_of(shared, at));
+    let words = they_meet([(&ours, "engine"), (&theirs, "docs")], 0, &["src/named.rs"]);
 
     engine_drives();
     assert_eq!(messages_on(shared), sent, "told once");
@@ -1736,13 +1939,14 @@ fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is
         let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let engine_drives =
             || drives_to_its_wait(engine, "engine", "specs/x.md", scratch[0].path());
-        // Each message given to the clone at `root`: who sent it, and the pieces of the docs it names.
+        // Each message given to the clone at `root`: who sent it, whether of the docs' first run, and of how
+        // many orchestrators and files.
         let told = |root: &Path| -> Vec<Value> {
             let read = printed_json(root, &["say", "--read", "--json"]);
             let of = |m: &Value| {
                 let text = m["text"].as_str().unwrap();
-                let pieces = ["piece solo", "piece u7", "(engine)", "(docs)"];
-                json!([m["orchestrator"], pieces.map(|p| text.matches(p).count())])
+                let named = ["run r-docs ", "(engine)", "(docs)", "src/named.rs"];
+                json!([m["orchestrator"], named.map(|n| text.matches(n).count())])
             };
             read.as_array().unwrap().iter().map(of).collect()
         };
@@ -1761,7 +1965,7 @@ fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is
         drives_to_its_wait(docs, "docs", "specs/y.md", scratch[1].path());
         engine_drives();
         for root in [engine, docs] {
-            let next = json!(["rigger itself", [2, 0, 1, 1]]);
+            let next = json!(["rigger itself", [0, 1, 1, 1]]);
             assert_eq!(told(root), [next], "{root:?}");
         }
     });

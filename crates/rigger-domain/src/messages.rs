@@ -4,8 +4,8 @@
 //! when it was sent and, for one with labels (spec 223), what it is about and the clones that listened
 //! to that then. An ask (spec 222) is a message that also carries `owed`, so it is an obligation
 //! ([`crate::obligations`]) until a decision supersedes it, and an answer one that supersedes its ask
-//! ([`Act`]). That two runs meet in a file is a message too, one no orchestrator sends: rigger itself does
-//! ([`Saying::of`]). And one passes on a line the owner typed in a session of its sender's clone (spec
+//! ([`Act`]). That two runs meet in files is a message too, one no orchestrator sends: rigger itself does
+//! ([`Saying::of`]), of each file once ([`Saying::left_of`], spec 245). And one passes on a line the owner typed in a session of its sender's clone (spec
 //! 227), his word and no peer's ([`Saying::passing_on`]), of the lines the session's host keeps
 //! ([`TypedLines`], [`chosen`]), which may be his answer to a question too (spec 241): that message also
 //! carries the `answer` any answer does, which [`crate::questions`] reads. The summary opens with the ask an
@@ -38,11 +38,12 @@ use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
     MESSAGE_ABOUT, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
     MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
-    MESSAGE_NOTICE, MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS, OWNERS_WORD_ROW, TOLD_ROW,
+    MESSAGE_MEETS_TOLD, MESSAGE_NOTICE, MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS,
+    OWNERS_WORD_ROW, TOLD_ROW,
 };
 use crate::questions::{self, payload, question_on, recorder_of, stamp, stamped_by, Answer, Asked};
 use crate::reply::one_line;
-use crate::run::live::{said_run, Meeting, Piece};
+use crate::run::live::{said_run, LiveRun, Meeting};
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
     clone_of, made_by_rigger, orchestrator_of, owned, riggers_own, CloneId, Stamp,
@@ -95,8 +96,8 @@ pub enum Act {
     Asks,
     /// It answers the ask of this id, and so closes it: from the asker's own clone it withdraws it.
     Answers(String),
-    /// It says that these two pieces meet, which rigger itself says ([`Saying::of`]).
-    Meets([Piece; 2]),
+    /// It says that these two runs meet, which rigger itself says ([`Saying::of`]).
+    Meets([LiveRun; 2]),
     /// It passes on this line the owner typed, its words his ([`Saying::passing_on`]).
     Passes(Passed),
 }
@@ -132,10 +133,10 @@ impl Act {
         }
     }
 
-    /// The two pieces it says meet.
-    pub fn meets(&self) -> Option<&[Piece; 2]> {
+    /// The two runs it says meet.
+    pub fn meets(&self) -> Option<&[LiveRun; 2]> {
         match self {
-            Act::Meets(pieces) => Some(pieces),
+            Act::Meets(runs) => Some(runs),
             Act::Tells | Act::Asks | Act::Answers(_) | Act::Passes(_) => None,
         }
     }
@@ -153,18 +154,17 @@ impl Act {
         self.passes()?.answers.as_deref()
     }
 
-    /// Whether it is said once on a record, however often it is asked for: that two pieces meet, and a line
-    /// the owner typed, once for each question that line answers.
+    /// Whether it is said once on a record, however often it is asked for ([`Saying::left_of`]): that two runs
+    /// meet in a file, and a line the owner typed, once for each question that line answers.
     pub fn is_said_once(&self) -> bool {
         self.meets().is_some() || self.passes().is_some()
     }
 
-    /// Whether it says once more what `said` says, of what is said once: a line of the owner's is known by
-    /// its host's id for it, since he may type the same words again. Passed on for a question, it repeats only
+    /// Whether it passes on once more the line of the owner's `said` does, known by its host's id for it, since he
+    /// may type the same words again. Passed on for a question, it repeats only
     /// that line passed on for that question; passed on plainly, that line passed on in any way.
     pub fn repeats(&self, said: &Act) -> bool {
         match (self, said) {
-            (Act::Meets(pieces), Act::Meets(told)) => pieces == told,
             (Act::Passes(passed), Act::Passes(before)) => {
                 let answers_anew = passed.answers.is_some() && passed.answers != before.answers;
                 passed.line == before.line && !answers_anew
@@ -189,20 +189,25 @@ pub struct Saying {
 }
 
 impl Saying {
-    /// WHAT RIGGER ITSELF SAYS OF `meeting` (spec 222): the two pieces, their runs, the orchestrators and
-    /// the files the pieces share, about both runs and each of those files.
-    pub fn of(meeting: Meeting) -> Self {
-        let Meeting { pieces, files } = meeting;
-        let [one, other] = &pieces;
-        let runs = pieces.each_ref().map(|piece| (Kind::Run, &piece.run));
-        let about = files.iter().map(|file| (Kind::File, file)).chain(runs);
+    /// WHAT RIGGER ITSELF SAYS OF `meeting` (specs 222 and 245): the two runs, their orchestrators, how many files
+    /// earlier notices of the two named, which is `told`, and how many and which these are, about both runs and
+    /// each of these files.
+    pub fn of(meeting: Meeting, told: usize) -> Self {
+        let Meeting { runs, files } = meeting;
+        let [one, other] = &runs;
+        let of_runs = runs.each_ref().map(|one| (Kind::Run, &one.run));
+        let about = files.iter().map(|file| (Kind::File, file)).chain(of_runs);
+        let told = match told {
+            0 => String::new(),
+            told => fill(MESSAGE_MEETS_TOLD, &[("count", &told.to_string())]),
+        };
         let slots = [
-            ("piece", &*one.unit),
-            ("run", &one.run),
+            ("run", &*one.run),
             ("orchestrator", &one.orchestrator),
-            ("other_piece", &other.unit),
             ("other_run", &other.run),
             ("other_orchestrator", &other.orchestrator),
+            ("told", &told),
+            ("new", &files.len().to_string()),
             (
                 "files",
                 &files.iter().cloned().collect::<Vec<_>>().join(LIST_SEP),
@@ -211,7 +216,34 @@ impl Saying {
         Saying {
             text: fill(MESSAGE_MEETS, &slots),
             about: about.map(|(kind, of)| Label::new(kind, of)).collect(),
-            act: Act::Meets(pieces),
+            act: Act::Meets(runs),
+        }
+    }
+
+    /// WHAT OF IT IS STILL TO BE SAID behind `said`, the messages on the record: that two runs meet, in the files
+    /// alone that no notice of those two is about, whichever pieces or driver it came from (spec 245), and
+    /// anything else as it is. `Err` where nothing is left, with the id of the first notice of the two runs, or of
+    /// the first message that passes on the same line of the owner's ([`Act::repeats`]).
+    pub fn left_of(&self, said: &[Message]) -> Result<Cow<'_, Self>, String> {
+        let Act::Meets(runs) = &self.act else {
+            let first = said.iter().find(|said| self.act.repeats(&said.act));
+            return first.map_or(Ok(Cow::Borrowed(self)), |first| Err(first.id.clone()));
+        };
+        let ids = |runs: &[LiveRun; 2]| runs.each_ref().map(|one| one.run.clone());
+        let of_these = |said: &&Message| said.act.meets().map(ids) == Some(ids(runs));
+        let earlier: Vec<&Message> = said.iter().filter(of_these).collect();
+        let is_file = |label: &&Label| label.kind() == Kind::File;
+        let told = earlier.iter().flat_map(|said| &said.about);
+        let told: BTreeSet<&Label> = told.filter(is_file).collect();
+        let new = self.about.iter().filter(is_file);
+        let new = new.filter(|file| !told.contains(file));
+        let files: BTreeSet<String> = new.map(|file| file.value().to_string()).collect();
+        match earlier.first() {
+            Some(first) if files.is_empty() => Err(first.id.clone()),
+            _ => {
+                let runs = runs.clone();
+                Ok(Cow::Owned(Self::of(Meeting { runs, files }, told.len())))
+            }
         }
     }
 }
@@ -348,7 +380,7 @@ impl Agent {
 
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
 /// each with its name ([`Named`]), none on one from before labels; what one with labels adds; the two
-/// pieces one of rigger's own says meet, by which a pair is known as told; the line an owner's word
+/// runs one of rigger's own says meet, by which its files are known as told of those two; the line an owner's word
 /// passes on, by which that line is known as passed on, the question it answers standing in the record's own
 /// `answer`; and the piece the agent that sent it works on, whose run and spawn its record is stamped with. `recorded` is written still
 /// because a rigger from before labels reads whom a message is for from it alone.
@@ -359,11 +391,20 @@ struct Sent {
     #[serde(skip_serializing_if = "Option::is_none")]
     labelled: Option<Labelled>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    meets: Option<[Piece; 2]>,
+    meets: Option<[Met; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     passes: Option<Passed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     piece: Option<String>,
+}
+
+/// One of the two runs a notice says meet. `unit` named a piece of it before spec 245, and is written still, empty,
+/// because a rigger from before that reads no notice without it.
+#[derive(Serialize, Deserialize)]
+struct Met {
+    run: String,
+    unit: String,
+    orchestrator: String,
 }
 
 /// What a message with labels adds: the labels, the clones that listened to one of them when it was sent,
@@ -437,7 +478,7 @@ pub enum Sender {
 }
 
 /// The event by which the orchestrator of the clone `by` names, `agent` of a run of that clone, or rigger
-/// itself where two pieces meet, says `saying`, its text whole, and the id of its own it is under. It goes
+/// itself where two runs meet, says `saying`, its text whole, and the id of its own it is under. It goes
 /// to each clone that listens to one of its labels ([`Listens::hears`]), by `listening`, what each listens to,
 /// and to `asker`, the clone whose ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
 /// by the others, says who asked and how it is answered; an answer supersedes its ask; what rigger says is
@@ -463,11 +504,16 @@ pub fn sent(
             .collect(),
         text: text.clone(),
     });
+    let met = |LiveRun { run, orchestrator }: LiveRun| Met {
+        run,
+        unit: String::new(),
+        orchestrator,
+    };
     let sent = Sent {
         recorded: named.keys().cloned().collect(),
         named: Some(named.clone().into_iter().collect()),
         labelled,
-        meets: act.meets().cloned(),
+        meets: act.meets().map(|runs| runs.clone().map(met)),
         passes: act.passes().cloned(),
         piece: agent.and_then(|agent| agent.piece.clone()),
     };
@@ -522,7 +568,10 @@ pub fn message(event: &Event) -> Option<Message> {
     let sent: Sent = serde_json::from_value(data.get_mut(MESSAGE_KEY)?.take()).ok()?;
     let supersedes = data.get("supersedes").and_then(Value::as_str);
     let act = match (sent.meets, sent.passes, supersedes.and_then(superseded)) {
-        (Some(pieces), _, _) => Act::Meets(pieces),
+        (Some(met), _, _) => Act::Meets(met.map(|met| LiveRun {
+            run: met.run,
+            orchestrator: met.orchestrator,
+        })),
         (None, Some(line), _) => Act::Passes(Passed {
             answers: questions::question_answered(&data),
             ..line
@@ -1128,6 +1177,14 @@ pub(crate) mod tests {
         event
     }
 
+    /// Two live runs, in the order of their ids.
+    fn two_runs() -> [LiveRun; 2] {
+        [("r-1", "engine"), ("r-2", "rigger")].map(|(run, orchestrator)| LiveRun {
+            run: run.to_string(),
+            orchestrator: orchestrator.to_string(),
+        })
+    }
+
     /// A NOTICE (spec 226) names a message's id, its labels and its sender on one line, and none of its words,
     /// whatever the message does beside telling them.
     #[test]
@@ -1142,12 +1199,7 @@ pub(crate) mod tests {
             at: SystemTime::UNIX_EPOCH,
             answers: None,
         };
-        let piece = |unit: &str| Piece {
-            run: "r-1".to_string(),
-            unit: unit.to_string(),
-            orchestrator: "engine".to_string(),
-        };
-        let pieces = [piece("u1"), piece("u7")];
+        let runs = two_runs();
         let word = "WORDS\nof two lines";
         let labels = ["tag:x", "topic:pit"];
         let mut named_over_two_lines = message(&said(word)).unwrap();
@@ -1174,7 +1226,7 @@ pub(crate) mod tests {
                 "from engine",
             ),
             (
-                sent(said_to(Act::Meets(pieces), None, &["tag:b"], word)),
+                sent(said_to(Act::Meets(runs), None, &["tag:b"], word)),
                 "about tag:b | from rigger itself",
             ),
             (
@@ -1239,20 +1291,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// WHAT RIGGER ITSELF SAYS WHERE TWO PIECES MEET (spec 222): it reads back whole, about both runs and
+    /// WHAT RIGGER ITSELF SAYS WHERE TWO RUNS MEET (specs 222 and 245): it reads back whole, about both runs and
     /// each file, for each clone that listens to one of them, that of the driver that sent it too; it is from
     /// rigger itself, whatever name that driver records under, is marked rigger's own and is owed by nobody.
     #[test]
-    fn a_notice_that_two_pieces_meet_is_riggers_own_and_for_the_clone_that_sent_it_too() {
-        let piece = |run: &str, unit: &str, orchestrator: &str| Piece {
-            run: run.to_string(),
-            unit: unit.to_string(),
-            orchestrator: orchestrator.to_string(),
-        };
-        let pieces = [piece("r-1", "u1", "engine"), piece("r-2", "u7", "rigger")];
+    fn a_notice_that_two_runs_meet_is_riggers_own_and_for_the_clone_that_sent_it_too() {
+        let runs = two_runs();
         let files = ["b.rs", "a.rs"].map(String::from).into();
-        let pieces_meet = pieces.clone();
-        let saying = Saying::of(Meeting { pieces, files });
+        let saying = Saying::of(Meeting { runs, files }, 0);
         let listens = |(name, label): (&str, &str)| {
             let given = labels(&[label]);
             (
@@ -1276,15 +1322,13 @@ pub(crate) mod tests {
         event.recorded_at = SystemTime::UNIX_EPOCH;
 
         let about = ["file:a.rs", "file:b.rs", "run:r-1", "run:r-2"];
-        let text =
-            "two live runs meet: the criteria of piece u1 of run r-1 (engine) and of piece u7 of \
-                    run r-2 (rigger) both name a.rs, b.rs";
+        let text = meets("", "2", "a.rs, b.rs");
         let id = format!("message-{}", event.id);
         let read = Message {
             id: id.clone(),
             text: text.to_string(),
             about: labels(&about),
-            act: Act::Meets(pieces_meet),
+            act: Act::Meets(two_runs()),
             orchestrator: "rigger itself".to_string(),
             agent: None,
             clone: clone("a"),
@@ -1829,8 +1873,124 @@ pub(crate) mod tests {
         assert_eq!(chosen(Vec::new(), None), Err(none.to_string()));
     }
 
-    /// WHAT IS SAID ONCE (specs 222 and 227): that two pieces meet, by the pair, and a line of the owner's, by
-    /// its host's id for it, whatever time it says; nothing else repeats anything, itself included.
+    /// [`MESSAGE_MEETS`] of [`two_runs`], filled with these.
+    fn meets(told: &str, new: &str, files: &str) -> String {
+        let runs = [
+            ("run", "r-1"),
+            ("orchestrator", "engine"),
+            ("other_run", "r-2"),
+            ("other_orchestrator", "rigger"),
+        ];
+        let rest = [("told", told), ("new", new), ("files", files)];
+        fill(MESSAGE_MEETS, &[&runs[..], &rest].concat())
+    }
+
+    /// WHAT OF A MEETING IS STILL TO BE TOLD (spec 245), behind the messages on the record: the files no notice of
+    /// these two runs is about, with how many those are about, each counted once, and nothing where that is every
+    /// file. A notice of one of these runs and a third, and a peer's message about the same runs and files, tell
+    /// nothing of it.
+    #[test]
+    fn a_meeting_is_left_with_the_files_no_notice_of_its_runs_names() {
+        let about = |files: &[&str]| -> Vec<String> {
+            let files = files.iter().map(|file| format!("file:{file}"));
+            files
+                .chain(["run:r-1", "run:r-2"].map(String::from))
+                .collect()
+        };
+        let notice = |runs: [LiveRun; 2], files: &[&str]| {
+            let about = about(files);
+            let about: Vec<&str> = about.iter().map(String::as_str).collect();
+            message(&said_to(Act::Meets(runs), None, &about, "told")).unwrap()
+        };
+        let ours = |files: &[&str]| notice(two_runs(), files);
+        let with = |run: &str| {
+            let [one, mut other] = two_runs();
+            other.run = run.to_string();
+            [one, other]
+        };
+        let peers = message(&said_about(&["file:a.rs", "run:r-1", "run:r-2"], "hi")).unwrap();
+        let one_before = fill(MESSAGE_MEETS_TOLD, &[("count", "1")]);
+        let three_before = fill(MESSAGE_MEETS_TOLD, &[("count", "3")]);
+        // (the messages on the record, the words and the files left, `None` for nothing)
+        type Left<'a> = Option<(String, &'a [&'a str])>;
+        let rows: [(Vec<Message>, Left); 8] = [
+            (
+                vec![],
+                Some((meets("", "2", "a.rs, b.rs"), &["a.rs", "b.rs"])),
+            ),
+            (
+                vec![notice(with("r-3"), &["a.rs", "b.rs"]), peers],
+                Some((meets("", "2", "a.rs, b.rs"), &["a.rs", "b.rs"])),
+            ),
+            (
+                vec![ours(&["a.rs"])],
+                Some((meets(&one_before, "1", "b.rs"), &["b.rs"])),
+            ),
+            (
+                vec![ours(&["a.rs", "c.rs"]), ours(&["c.rs", "d.rs"])],
+                Some((meets(&three_before, "1", "b.rs"), &["b.rs"])),
+            ),
+            (
+                vec![ours(&["c.rs"])],
+                Some((meets(&one_before, "2", "a.rs, b.rs"), &["a.rs", "b.rs"])),
+            ),
+            (vec![ours(&["a.rs", "b.rs"])], None),
+            (vec![ours(&["b.rs"]), ours(&["a.rs"])], None),
+            (vec![ours(&["a.rs", "b.rs", "c.rs"])], None),
+        ];
+        let files = || ["a.rs", "b.rs"].map(String::from).into();
+        let whole = Saying::of(
+            Meeting {
+                runs: two_runs(),
+                files: files(),
+            },
+            0,
+        );
+        for (n, (said, left)) in rows.into_iter().enumerate() {
+            let expected = match left {
+                Some((text, files)) => Ok(Saying {
+                    text,
+                    about: about(files).iter().map(|l| l.parse().unwrap()).collect(),
+                    act: Act::Meets(two_runs()),
+                }),
+                None => Err(said[0].id.clone()),
+            };
+            let left = whole.left_of(&said).map(|left| left.into_owned());
+            assert_eq!(left, expected, "row {n}");
+        }
+    }
+
+    /// THE COUNTS STAND ON A SESSION'S LINE (spec 245): a notice of more files than a line runs to, of two runs by
+    /// ids as long as rigger mints, is cut among its files, behind both counts.
+    #[test]
+    fn a_notice_of_many_files_is_cut_behind_its_counts() {
+        let mut runs = two_runs();
+        for live in &mut runs {
+            live.run = format!("{:-<36}", live.run);
+        }
+        let named = |files: &str| {
+            let told = fill(MESSAGE_MEETS_TOLD, &[("count", "12")]);
+            let slots = [
+                ("run", &*runs[0].run),
+                ("orchestrator", "engine"),
+                ("other_run", &runs[1].run),
+                ("other_orchestrator", "rigger"),
+                ("told", &told),
+                ("new", "40"),
+                ("files", files),
+            ];
+            fill(MESSAGE_MEETS, &slots)
+        };
+        let files = (10..50).map(|n| format!("src/file_{n}.rs")).collect();
+        let (runs, whole) = (runs.clone(), named("src/file_10.rs, src/file_11.rs"));
+        let text = Saying::of(Meeting { runs, files }, 12).text;
+        let cut = one_line(&text);
+        assert!(cut.len() < text.len() && cut.starts_with(&whole), "{cut}");
+    }
+
+    /// WHAT IS SAID ONCE (specs 222, 227 and 245): that two runs meet in a file, which is told apart file by file
+    /// ([`Saying::left_of`]), and a line of the owner's, by its host's id for it, whatever time it says; and
+    /// nothing but a line repeats anything.
     #[test]
     fn a_meeting_and_an_owners_line_are_said_once_and_nothing_else_is() {
         let passes = |line: &str, secs: u64| {
@@ -1839,20 +1999,13 @@ pub(crate) mod tests {
             let answers = None;
             Act::Passes(Passed { line, at, answers })
         };
-        let meets = |unit: &str| {
-            Act::Meets(["r-1", "r-2"].map(|run| Piece {
-                run: run.to_string(),
-                unit: unit.to_string(),
-                orchestrator: "o".to_string(),
-            }))
-        };
+        let meets = || Act::Meets(two_runs());
         let answers = Act::Answers("m".to_string());
         for (act, said, repeats) in [
             (passes("l", 1), passes("l", 2), true),
             (passes("l", 1), passes("k", 1), false),
-            (meets("u"), meets("u"), true),
-            (meets("u"), meets("v"), false),
-            (passes("l", 1), meets("u"), false),
+            (meets(), meets(), false),
+            (passes("l", 1), meets(), false),
             (Act::Tells, Act::Tells, false),
             (Act::Asks, Act::Asks, false),
             (answers.clone(), answers, false),
@@ -2386,11 +2539,6 @@ pub(crate) mod tests {
             spawn: "u1/implementer#0".to_string(),
             piece: None,
         };
-        let piece = |unit: &str| Piece {
-            run: "r-1".to_string(),
-            unit: unit.to_string(),
-            orchestrator: "engine".to_string(),
-        };
         let passed = Passed {
             line: "row-1".to_string(),
             at: SystemTime::UNIX_EPOCH,
@@ -2405,7 +2553,7 @@ pub(crate) mod tests {
                 Sender::Orchestrator,
             ),
             (Some(&agent), Act::Tells, Sender::Agent),
-            (None, Act::Meets([piece("u1"), piece("u2")]), Sender::Rigger),
+            (None, Act::Meets(two_runs()), Sender::Rigger),
             (None, Act::Passes(passed), Sender::Owner),
         ] {
             let event = said_by(agent, act.clone(), None, &[], "hi");

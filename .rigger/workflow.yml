@@ -108,7 +108,7 @@ defaults:
   #     class: product
 
 # Files nearly every piece adds a line to. A notice that two live runs meet names none of
-# them, and a pair of pieces that shares no other file is told nothing.
+# them, and two runs that share no other file are told nothing.
 list_files:
   - tests/all.rs
   - tests/spec_lint.rs
