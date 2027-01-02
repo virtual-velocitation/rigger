@@ -3,9 +3,9 @@
 //! of `piece_meeting`, or put on the record in the shapes such a run leaves where a corner needs one; the built
 //! binary's dash is asked for them, and the served page's own script is run under node over its answers, as
 //! `console_room_periphery` runs it for a spec's: for the order a meeting is told in, the attempts and the
-//! runs told apart, what an open room shows of what is recorded meanwhile and of an earlier moment, what moves
-//! a run up the list, what an address opens, and what is told once another record stands in the place of the
-//! one read.
+//! runs told apart, the number each attempt reads as, what an open room shows of what is recorded meanwhile
+//! and of an earlier moment, what moves a run up the list, what an address opens, and what is told once
+//! another record stands in the place of the one read.
 
 use crate::common;
 use crate::console_page::{
@@ -13,7 +13,7 @@ use crate::console_page::{
 };
 
 use common::cli::{
-    clone_at, copy_record, init_event_log, read_run_events, run_payloads, say_with,
+    clone_at, copy_record, init_event_log, read_run_events, run_payloads, run_rigger_ok, say_with,
     seed_on_the_run, seed_turn, temp_project, this_host, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{ev_value, stamped, NOTHING, OF_B, REJECT_FEATURE, REMARK};
@@ -25,7 +25,7 @@ use common::served::http_probe;
 
 use rigger::conductor::strip_failure_marker;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
-use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
+use rigger::ledger::{STATUS_ANSWERED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS};
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{
     attempt_of, spawn_role, spawn_turn_id, turn_of, SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED,
@@ -297,6 +297,59 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
     }
 }
 
+/// THE NUMBER AN ATTEMPT READS AS STAYS, by a dash up all along: as each attempt is built its meeting reads as the
+/// number the built `rigger status` prints then, and the meetings before it read as they did, once their own
+/// attempt has failed and once another has begun. An attempt an answer set aside is not counted, so the next
+/// reads as it did. What failed of another run's piece of that name moves none.
+#[test]
+fn an_attempts_meeting_keeps_the_number_rigger_status_printed_as_it_was_built() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let asks_at = |attempt| asks(&turn("lens:arch", attempt, 1));
+    let of_b = [starts("run-b", ANOTHER), fails(0), fails(1), asks_at(2)];
+    record(root, OF_B, of_b);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let begun = ev_value(TYPE_UNIT_STARTED, json!({"id": "solo"}));
+    // (the case, what is recorded, the number status prints where the piece is being built, and the number each
+    // attempt's meeting reads as once its first turn is asked for)
+    type Step<'a> = (&'a str, Event, Option<u32>, &'a [(u32, u32)]);
+    let steps: [Step; 4] = [
+        ("the first", begun, Some(1), &[(0, 1)]),
+        ("the first failed", fails(0), None, &[(0, 1)]),
+        ("the second", status("green", 1), Some(2), &[(0, 1), (1, 2)]),
+        (
+            "the one after an answer",
+            status(STATUS_ANSWERED, 2),
+            Some(2),
+            &[(0, 1), (1, 2), (2, 2)],
+        ),
+    ];
+    for (case, recorded, building, numbers) in steps {
+        record(root, ours, [recorded]);
+        let printed = run_rigger_ok(root, &["status"]);
+        let said = |number: &u32| printed.contains(&format!("solo: building (attempt {number})"));
+        let said: Vec<u32> = (1..=4).filter(said).collect();
+        assert_eq!(said, Vec::from_iter(building), "{case}: {printed}");
+        if building.is_some() {
+            record(root, ours, [asks_at(numbers.last().unwrap().0)]);
+        }
+        let room = json_at(&served, ROOM);
+        let rows = room["meetings"].as_array().unwrap();
+        let read = |run: &str| -> Vec<Value> {
+            let row = rows.iter().find(|row| row["run"] == run).expect(run);
+            let each = row["meetings"].as_array().unwrap().iter();
+            each.map(|met| json!([met["attempt"], met["reads_as"]]))
+                .collect()
+        };
+        let expected: Vec<Value> = numbers.iter().map(|one| json!(one)).collect();
+        assert_eq!(read("r-1"), expected, "{case}");
+        assert_eq!(read("run-b"), [json!([2, 3])], "{case}: the other run");
+    }
+}
+
 /// A MEETING THAT FAILED NAMES THE GATE IT FAILED ON, in a run of the built `rigger` whose builder leaves that
 /// gate red through every ask, and the page says it of the meeting shown.
 #[test]
@@ -358,6 +411,13 @@ fn loses(id: &str) -> Event {
 fn status(status: &str, attempt: u32) -> Event {
     let status = json!({"id": "solo", "status": status, "attempt": attempt});
     ev_value(TYPE_UNIT_STATUS, status)
+}
+
+/// The failure of the attempt `attempt` of the piece `solo`, counted as each before it was.
+fn fails(attempt: u32) -> Event {
+    let failed =
+        json!({"id": "solo", "attempt": attempt, "attempts": attempt + 1, "cause": "gate:ok"});
+    ev_value(TYPE_UNIT_FAILED, failed)
 }
 
 /// A project with a record on which its clone's run `r-1`, on [`SPEC`], has started, and the clone and its
@@ -561,10 +621,6 @@ fn a_turn_answered_moves_its_run_up_the_list_and_a_request_a_verdict_and_a_messa
             "it is read here",
         );
     };
-    let failed = || {
-        let failed = json!({"id": "solo", "attempt": 0, "cause": "gate:ok"});
-        ev_value(TYPE_UNIT_FAILED, failed)
-    };
     // (what is recorded, the runs and the spec's meeting in order by it, the one opened with none named)
     type Step<'a> = (&'a str, &'a dyn Fn(), [&'a str; 3], &'a str);
     let steps: [Step; 9] = [
@@ -613,7 +669,7 @@ fn a_turn_answered_moves_its_run_up_the_list_and_a_request_a_verdict_and_a_messa
         ),
         (
             "the one's attempt failed",
-            &|| record(root, OF_B, [failed()]),
+            &|| record(root, OF_B, [fails(0)]),
             ["r-1", ANOTHER, "run-b"],
             "run-b",
         ),
