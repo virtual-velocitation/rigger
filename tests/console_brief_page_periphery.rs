@@ -13,8 +13,8 @@
 
 use crate::console_brief_periphery::{
     account, answered, began, began_for, closing, deciding, done, escalated, held, landed,
-    landed_at, our_start, plan, planned, replaced, sent_back, start, swept, whole_brief_of, worked,
-    Records, BRIEF, FROM, LIST_WORDS, OURS, RUN, SHORT,
+    landed_at, our_start, plan, planned, replaced, sent_back, start, swept, verdict,
+    whole_brief_of, worked, Records, BRIEF, FROM, LIST_WORDS, OURS, RUN, SHORT,
 };
 use crate::console_page::{
     dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
@@ -83,7 +83,7 @@ fn of_worked() -> Value {
 /// under what the run is headed by and above its account, in this order: its spec's name and the moment of
 /// its newest record; its id, how long it took, the agents it asked for and its pieces landed of planned;
 /// where each piece stands and how many agents are at work, over its closing account and who checked it;
-/// what landed, each in one line; every reject with its reasons; the decisions, each with who recorded it,
+/// what landed, each in one line; each reject with why and how many findings more; the decisions, each with who recorded it,
 /// its words whole and what replaced it; what happens next; each piece's account with what it left undone;
 /// and what the page is made from. Words of the record that hold markup show as text.
 #[test]
@@ -104,8 +104,8 @@ fn an_opened_run_shows_its_brief_above_its_account() {
               ["closing", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."]],
               ["landed", ["landed", "a", "a is drawn.", at(50), "c-a", "0"],
                 ["landed", "c", "c is drawn.", at(60), "c-c", "1", "left-undone"], ["landed", "b", "b is drawn.", at(61), "c-b", "2"]],
-              ["failed", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "the count is off"],
-                ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"], ["gate:fmt", "c", "2", "fmt"]],
+              ["rejected", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "1"],
+                ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"]],
               ["decisions", ["decision", "d-list", "implementer", {words}, "d-table"],
                 ["decision", "d-table", "operator", "<b>A table</b>, not a list."]],
               ["next", ["done"]],
@@ -324,10 +324,11 @@ fn what_happens_next_stands_where_nothing_else_does() {
     drive_page(&opened(), "UTC", true, &drive, claim);
 }
 
-/// WHAT IS SAID OF THE CLOSING ACCOUNT AND OF EACH CAUSE: given a run whose closing account is at each
-/// place one can be, and one with an attempt that failed for each kind of cause, WHEN its brief is drawn,
-/// THEN each place has its own words, with who checked the account or refused it or that nobody did, and
-/// the line of each attempt says its cause where no reason goes with it.
+/// WHAT IS SAID OF THE CLOSING ACCOUNT AND OF EACH REJECT: given a run whose closing account is at each
+/// place one can be, and one with a reject with no reason, one with one and one with further findings beside
+/// an attempt failed for another cause, WHEN its brief is drawn, THEN each place has its own words, with who
+/// checked the account or refused it or that nobody did, and each reject has one line: its piece, its
+/// attempt, why where anything says, and how many findings more where there are more.
 #[test]
 fn each_form_of_an_account_and_of_a_failure_is_told() {
     let accounts = |closing: Value, accounts: Value| {
@@ -410,22 +411,24 @@ fn each_form_of_an_account_and_of_a_failure_is_told() {
     let claim = "each place a closing account can be is told";
     drive_page(&opened(), "UTC", true, &drive, claim);
 
-    let conflict = json!({"review_reason": "an old reject"});
-    let refusal = json!({"refusal": "fatal: unmerged paths"});
+    let reject = |unit: &str, attempt: u32, findings: &[&str]| {
+        let rest = json!({"review_reason": verdict("", findings)});
+        sent_back(unit, attempt, "reject", rest)
+    };
     let records = planned(vec![
-        (40, sent_back("a", 0, "git-refused", refusal)),
-        (41, sent_back("a", 1, "integrate-conflict", conflict)),
-        (42, sent_back("b", 0, "reject", json!({}))),
-        (43, sent_back("b", 1, "gate:test", json!({}))),
+        (40, reject("b", 0, &[])),
+        (41, sent_back("b", 1, "gate:test", json!({}))),
+        (42, reject("b", 2, &["<b>The list</b> is empty. So."])),
+        (43, reject("c", 0, &["The list is empty.", "No.", "Nor."])),
     ]);
     let brief = whole_brief_of(records, "", Archive::Read);
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
-        same(drawn().find(function(block){{ return block[0] === "failed"; }}), ["failed",
-          ["git-refused", "a", "1", "fatal: unmerged paths"], ["integrate-conflict", "a", "2", "integrate-conflict"],
-          ["reject", "b", "1"], ["gate:test", "b", "2", "test"]], "every attempt");"#
+        same(drawn().find(function(block){{ return block[0] === "rejected"; }}), ["rejected",
+          ["reject", "b", "1"], ["reject", "b", "3", "<b>The list</b> is empty."],
+          ["reject", "c", "1", "The list is empty.", "2"]], "each reject");"#
     ));
-    let claim = "each kind of cause is told";
+    let claim = "each form of a reject is told";
     drive_page(&opened(), "UTC", true, &drive, claim);
 }
 
@@ -451,7 +454,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
         stands,
         ["closing", ["not-yet"]],
         unread("landed"),
-        unread("failed"),
+        unread("rejected"),
         [
             "decisions",
             ["unread", "1"],
@@ -512,7 +515,7 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
               ["summary", ["at-work", "0"]]], "no figure");
             same(el("runBrief").kids[1].textContent.includes({said}), true, "what stands of the archive");
             same(drawn().map(function(block){{ return [block[0], block.length]; }}).slice(4),
-              [["closing", 2], ["landed", 4], ["failed", 6], ["decisions", 3], ["next", 2], ["accounts", 4], ["footer", 1]],
+              [["closing", 2], ["landed", 4], ["rejected", 5], ["decisions", 3], ["next", 2], ["accounts", 4], ["footer", 1]],
               "the rest stands");"#,
             said = json!(said),
         ));

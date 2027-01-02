@@ -2,7 +2,7 @@
 //! by its id on a log of hand-built records, as the dash finds one on the project's, for where that run
 //! stands: its name, its figures and its state, each piece's state, the requests at work, what is next,
 //! that it is no clone's current run, and what stands of the archive; and for what came of it: its closing
-//! account and each piece's, what landed, every failed attempt with its reason, and the decisions taken.
+//! account and each piece's, what landed, each attempt a review rejected and why, and the decisions taken.
 //!
 //! NOT OWNED HERE: the table of what is next for every place a unit can stand (`rigger-console`'s
 //! `next.rs` tests), which record is an account and who checked one (`rigger-domain`'s `run::accounts`
@@ -209,7 +209,7 @@ fn route_over(read: Result<Option<OpenedRun>, String>) -> (String, String) {
 }
 
 /// The parts of a brief that say what came of its run.
-const CAME: [&str; 5] = ["closing", "accounts", "landed", "failed", "decisions"];
+const CAME: [&str; 5] = ["closing", "accounts", "landed", "rejected", "decisions"];
 
 /// Where [`RUN`] stands by the brief the dash answers of it ([`whole_brief_of`]), what came of it left out.
 fn brief_of(records: Records, gone: &str, archive: Archive) -> Value {
@@ -835,6 +835,12 @@ fn required(findings: &[&str]) -> Value {
     json!(findings.iter().map(item).collect::<Vec<_>>())
 }
 
+/// What a decider that rejects answers: `said`, and under it its verdict line, which requires `findings`.
+pub fn verdict(said: &str, findings: &[&str]) -> String {
+    let line = json!({"verdict": "reject", "required": required(findings)});
+    format!("{said}\n{line}")
+}
+
 /// `event` as the session `spawn` recorded it.
 fn by(event: Event, spawn: &str) -> Event {
     event.with_meta(META_SPAWN, spawn)
@@ -901,8 +907,9 @@ fn accounted_landing(unit: &str, at: u64, rejects: u32, left_undone: bool) -> Va
     landing_with(bare_landing(unit, at, rejects), but)
 }
 
-fn attempt_failed(unit: &str, attempt: u32, cause: &str, reasons: &[&str]) -> Value {
-    json!({"unit": unit, "attempt": attempt, "cause": cause, "reasons": reasons})
+/// A reject of `unit` as the brief tells it, `more` being how many findings it holds beside `why`.
+fn rejected(unit: &str, attempt: u32, why: &str, more: usize) -> Value {
+    json!({"unit": unit, "attempt": attempt, "why": why, "more": more})
 }
 
 /// The decision `id`, whose words are `id` too.
@@ -932,7 +939,7 @@ pub fn worked() -> Records {
                 "critique",
                 0,
                 "reject",
-                json!({"required": required(&["no piece draws the list"])}),
+                json!({"review_reason": verdict("", &["no piece draws the list"])}),
             ),
         ),
         (30, landed("critique")),
@@ -953,7 +960,7 @@ pub fn worked() -> Records {
                 0,
                 "reject",
                 json!({
-                    "review_reason": "two things are wrong",
+                    "review_reason": verdict("two things are wrong", &[]),
                     "required": required(&["the list is empty", "the count is off"]),
                 }),
             ),
@@ -966,7 +973,10 @@ pub fn worked() -> Records {
                 "c",
                 0,
                 "reject",
-                json!({"required": required(&["the view is blank"])}),
+                json!({
+                    "review_reason": verdict("", &["the view is blank"]),
+                    "required": required(&["the view is blank"]),
+                }),
             ),
         ),
         (
@@ -975,7 +985,7 @@ pub fn worked() -> Records {
                 "b",
                 1,
                 "reject",
-                json!({"review_reason": "the count is still off"}),
+                json!({"review_reason": verdict("the count is still off", &[])}),
             ),
         ),
         (
@@ -1013,9 +1023,10 @@ pub fn worked() -> Records {
 /// rejected twice and one rejected and then failed on a check, both landed since, when its brief is asked
 /// for, then the dash answers its closing account and who checked it; each piece's account, with what it
 /// left undone; each piece that landed, in the order they did, with the first sentence of its account, its
-/// commit, when, how many rejects came before and whether something was not done; every failed attempt in its order, the plan's among them, with the reason
-/// its cause gives, so the check's holds nothing of the review whose changes were still owed; and each
-/// decision with who recorded it, its words whole and what replaced it. A run that is no clone's current
+/// commit, when, how many rejects came before and whether something was not done; each attempt a review
+/// rejected in its order, the plan's among them, with one sentence of why and how many findings more, the
+/// one the check failed not among them; and each decision with who recorded it, its words whole and what
+/// replaced it. A run that is no clone's current
 /// one, or whose archive cannot be read, had the same come of it.
 #[test]
 fn the_brief_says_what_came_of_a_run() {
@@ -1031,12 +1042,11 @@ fn the_brief_says_what_came_of_a_run() {
         "landed": all(json!([
             landing("a", 50, 0, false), landing("c", 60, 1, true), landing("b", 61, 2, false),
         ])),
-        "failed": all(json!([
-            attempt_failed("critique", 1, "reject", &["no piece draws the list"]),
-            attempt_failed("b", 1, "reject", &["the list is empty", "the count is off"]),
-            attempt_failed("c", 1, "reject", &["the view is blank"]),
-            attempt_failed("b", 2, "reject", &["the count is still off"]),
-            attempt_failed("c", 2, "gate:fmt", &["fmt"]),
+        "rejected": all(json!([
+            rejected("critique", 1, "no piece draws the list", 0),
+            rejected("b", 1, "the list is empty", 1),
+            rejected("c", 1, "the view is blank", 0),
+            rejected("b", 2, "the count is still off", 0),
         ])),
         "decisions": all(json!([
             {"id": "d-list", "by": "implementer", "words": LIST_WORDS, "replaced_by": "d-table"},
@@ -1055,15 +1065,15 @@ fn the_brief_says_what_came_of_a_run() {
 /// nothing came yet, when its brief is asked for, then each part is there with no entry; where a record of
 /// a part does not decode that part counts it, and holds the rest; and a run from before accounts says its
 /// accounts were not recorded. An account says whether it was checked and by whom. A landing taken back is
-/// none, and one of an earlier run's work names that work's commit. A failure's reason is the one its
-/// cause gives. A decision names who recorded it where anything says, and the first later one that
-/// replaced it; what is no decision of the run's, a question or a message say, is none.
+/// none, and one of an earlier run's work names that work's commit. A decision names who recorded it where
+/// anything says, and the first later one that replaced it; what is no decision of the run's, a question
+/// or a message say, is none.
 #[test]
 fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
     let of_planned = |but: Value| {
         let mut came = json!({
             "closing": {"state": "not-yet"}, "accounts": all(json!([])), "landed": all(json!([])),
-            "failed": all(json!([])), "decisions": all(json!([])),
+            "rejected": all(json!([])), "decisions": all(json!([])),
         });
         for (key, value) in but.as_object().unwrap() {
             assert!(came.get(key).is_some(), "{key} is a part of what came");
@@ -1089,10 +1099,6 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
         owed["supersedes"] = json!(old);
         owed
     };
-    let blank = json!({"required": required(&["", " \n"]), "review_reason": "\n"});
-    let mut counted = json!({"attempts": 2});
-    counted["refusal"] = json!("fatal: unmerged paths");
-    let conflict = json!({"gate_evidence": ["fmt: red"], "review_reason": "an old reject"});
     let said = Saying {
         text: "the list moves".to_string(),
         about: BTreeSet::new(),
@@ -1120,13 +1126,16 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "accounts": one_unread(json!([])), "landed": one_unread(json!([])),
-                "failed": one_unread(json!([])), "decisions": one_unread(json!([])),
+                "rejected": one_unread(json!([])), "decisions": one_unread(json!([])),
             }),
         ),
         (
             "records that do not decode beside some that do",
             planned(vec![
-                (40, failed("a")),
+                (
+                    40,
+                    sent_back("a", 0, "reject", json!({"review_reason": verdict("", &[])})),
+                ),
                 (41, ev(TYPE_UNIT_FAILED, "{")),
                 (42, account("a", "")),
                 (43, ev(TYPE_DECISION_MADE, "{")),
@@ -1137,7 +1146,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             json!({
                 "accounts": one_unread(json!([told_account("a", "")])),
                 "landed": one_unread(json!([accounted_landing("a", 46, 1, false)])),
-                "failed": one_unread(json!([attempt_failed("a", 1, "reject", &[])])),
+                "rejected": one_unread(json!([rejected("a", 1, "", 0)])),
                 "decisions": one_unread(json!([decided("d", None, None)])),
             }),
         ),
@@ -1176,11 +1185,12 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             planned(vec![
                 (40, closing()),
                 (41, requested_spawn("checkin/adjudicator#0")),
-                (42, sent_back("checkin", 0, "reject", json!({}))),
+                (42, answered("checkin/adjudicator#0")),
+                (43, sent_back("checkin", 0, "reject", json!({}))),
             ]),
             json!({
                 "closing": told_closing(json!({"refused-by": "adjudicator"})),
-                "failed": all(json!([attempt_failed("checkin", 1, "reject", &[])])),
+                "rejected": all(json!([rejected("checkin", 1, "", 0)])),
             }),
         ),
         (
@@ -1221,9 +1231,8 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "landed": all(json!([bare_landing("c", 42, 0), bare_landing("b", 45, 1)])),
-                "failed": all(json!([
-                    attempt_failed("a", 1, "reject", &["the list lies"]),
-                    attempt_failed("b", 1, "reject", &["the count lies"]),
+                "rejected": all(json!([
+                    rejected("a", 1, "the list lies", 0), rejected("b", 1, "the count lies", 0),
                 ])),
             }),
         ),
@@ -1249,26 +1258,6 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "landed": all(json!([bare_landing("a", 40, 0), bare_landing("b", 60, 0)])),
-            }),
-        ),
-        (
-            "failed for each other cause",
-            planned(vec![
-                (40, sent_back("a", 4, "git-refused", counted)),
-                (41, sent_back("a", 5, "integrate-conflict", conflict)),
-                (42, sent_back("a", 6, "reject", blank)),
-                (
-                    43,
-                    ev_value(TYPE_UNIT_FAILED, json!({"id": "a", "attempts": 3})),
-                ),
-            ]),
-            json!({
-                "failed": all(json!([
-                    attempt_failed("a", 5, "git-refused", &["fatal: unmerged paths"]),
-                    attempt_failed("a", 6, "integrate-conflict", &[]),
-                    attempt_failed("a", 7, "reject", &[]),
-                    attempt_failed("a", 3, "unknown", &[]),
-                ])),
             }),
         ),
         (
@@ -1559,6 +1548,210 @@ fn a_landed_piece_is_told_in_the_first_sentence_of_its_account() {
     for (case, records, landed) in rows {
         let came = came_of(records, "", Archive::Read);
         assert_eq!(came["landed"], all(landed), "{case}");
+    }
+}
+
+/// EACH TIME A REVIEW SENT A PIECE BACK, AND WHY IN ONE SENTENCE: given a run with failed attempts, when its
+/// brief is asked for, then the dash answers those a review rejected alone, in record order: one whose
+/// record holds a verdict line, one a later review took back, and one whose own adjudicator answered, each
+/// of the three enough by itself. Why is the first finding of what the record requires, else of what the
+/// verdict line does, with how many more that list holds, else the decider's own words, else nothing. What
+/// rigger refused itself and what failed for any other cause is not listed, whatever review it still
+/// carries, and a landed piece counts the rejects listed of it. All of it is the same once the run's
+/// mechanics are moved to the archive.
+#[test]
+fn the_brief_lists_each_reject_with_one_sentence_of_why() {
+    let reject = |unit: &str, attempt: u32, reason: &str, findings: &[&str]| {
+        let rest = json!({"review_reason": reason, "required": required(findings)});
+        sent_back(unit, attempt, "reject", rest)
+    };
+    let of_a = |why: &str, more: usize| json!([rejected("a", 1, why, more)]);
+    let (empty, off) = ("The list is empty.", "The count is off.");
+    let lies = verdict("The list\nlies. So does b.", &[empty]);
+    let said = |id: &str| SpawnResult::ok(id, "Not done. Go on.").to_event().unwrap();
+    let crashed = SpawnResult::failed("b/adjudicator#0", "it crashed");
+    let refusal = "the decision \"d\" has no summary";
+    let old = json!({"review_reason": verdict("", &[empty]), "required": required(&[empty])});
+
+    // (the case, the run's records, its rejects, each piece that landed with its count of them)
+    let rows: Vec<(&str, Records, Value, Value)> = vec![
+        (
+            "three findings, the first of several sentences and one blank",
+            planned(vec![(
+                40,
+                reject(
+                    "a",
+                    0,
+                    &verdict("It is not done.", &[off]),
+                    &["It lists\nnothing. The fold drops it.", " \n", off],
+                ),
+            )]),
+            of_a("It lists nothing.", 1),
+            json!([]),
+        ),
+        (
+            "a blank finding ahead of the one there is",
+            planned(vec![(40, reject("a", 0, &verdict("", &[]), &["", empty]))]),
+            of_a(empty, 0),
+            json!([]),
+        ),
+        (
+            "fewer findings on record than in the verdict line",
+            planned(vec![(
+                40,
+                reject("a", 0, &verdict("", &[empty, off, "No."]), &[off]),
+            )]),
+            of_a(off, 0),
+            json!([]),
+        ),
+        (
+            "a reject of the plan, which records none beside its verdict line",
+            vec![
+                (0, our_start()),
+                (10, plan()),
+                (20, landed("plan")),
+                (22, reject("critique", 0, &verdict("No.", &[empty]), &[])),
+            ],
+            json!([rejected("critique", 1, empty, 0)]),
+            json!([]),
+        ),
+        (
+            "blank findings alone on record, three in the verdict line",
+            planned(vec![(
+                40,
+                reject("a", 0, &verdict("No.", &[empty, " ", off]), &[" "]),
+            )]),
+            of_a(empty, 1),
+            json!([]),
+        ),
+        (
+            "no finding in either, and several sentences above the verdict line",
+            planned(vec![(
+                40,
+                reject(
+                    "a",
+                    0,
+                    &verdict("7\nof 9 views are blank. Go on.", &[" "]),
+                    &[],
+                ),
+            )]),
+            of_a("7 of 9 views are blank.", 0),
+            json!([]),
+        ),
+        (
+            "the verdict line alone, naming no finding",
+            planned(vec![(40, reject("a", 0, &verdict("", &[]), &[]))]),
+            of_a("", 0),
+            json!([]),
+        ),
+        (
+            "a landing taken back, told by the words of the contradiction alone",
+            planned(vec![
+                (40, landed("a")),
+                (
+                    41,
+                    reject("a", 0, " \n", &[off]).with_meta(META_CONTRADICTION, lies),
+                ),
+            ]),
+            of_a("The list lies.", 0),
+            json!([]),
+        ),
+        (
+            "an adjudicator's answer with no verdict line, told by its words alone",
+            planned(vec![
+                (40, said("a/adjudicator#1~retry1")),
+                (41, reject("a", 1, "Not done. Go on.", &[off])),
+            ]),
+            json!([rejected("a", 2, "Not done.", 0)]),
+            json!([]),
+        ),
+        (
+            "no answer of the attempt's own adjudicator",
+            planned(vec![
+                (40, said("a/adjudicator#0")),
+                (41, said("a/adjudicator#2")),
+                (42, said("a/adversary#1")),
+                (43, requested_spawn("a/adjudicator#1")),
+                (44, reject("a", 1, refusal, &[off])),
+                (45, crashed.to_event().unwrap()),
+                (46, reject("b", 0, refusal, &[off])),
+                (47, said("a/adjudicator#1")),
+            ]),
+            json!([]),
+            json!([]),
+        ),
+        (
+            "a refused record after a reject whose findings it still carries",
+            planned(vec![
+                (40, said("a/adjudicator#0")),
+                (41, reject("a", 0, &verdict("", &[empty]), &[empty])),
+                (42, reject("a", 1, refusal, &[empty])),
+                (43, landed("a")),
+            ]),
+            of_a(empty, 0),
+            json!([["a", 1]]),
+        ),
+        (
+            "a plan's commit rigger refused",
+            vec![
+                (0, our_start()),
+                (10, plan()),
+                (
+                    20,
+                    reject("plan", 0, "it touched paths outside specs: src/a.rs", &[]),
+                ),
+            ],
+            json!([]),
+            json!([]),
+        ),
+        (
+            "failed for each other cause, its adjudicator having answered",
+            planned(vec![
+                (40, said("a/adjudicator#0")),
+                (41, sent_back("a", 0, "gate:fmt", old.clone())),
+                (42, sent_back("a", 1, "git-refused", old.clone())),
+                (43, sent_back("a", 2, "integrate-conflict", old.clone())),
+                (44, sent_back("a", 3, "", old)),
+                (45, landed("a")),
+            ]),
+            json!([]),
+            json!([["a", 0]]),
+        ),
+        (
+            "sent back twice and then landed, another piece between",
+            planned(vec![
+                (40, reject("a", 0, &verdict("", &[empty]), &[empty])),
+                (41, reject("b", 0, &verdict("", &[off]), &[off])),
+                (42, reject("a", 1, &verdict("", &[off]), &[off])),
+                (43, landed("a")),
+            ]),
+            json!([
+                rejected("a", 1, empty, 0),
+                rejected("b", 1, off, 0),
+                rejected("a", 2, off, 0),
+            ]),
+            json!([["a", 2]]),
+        ),
+    ];
+    for (case, records, rejects, counts) in rows {
+        let gone = Archive::Unreadable {
+            reason: "no such file".to_string(),
+        };
+        for (log, archive) in [(records.clone(), Archive::Read), (swept(records), gone)] {
+            let came = came_of(log, "", archive.clone());
+            assert_eq!(
+                came["rejected"],
+                all(rejects.clone()),
+                "{case}, {archive:?}"
+            );
+            let landed = came["landed"]["entries"].as_array().unwrap().iter();
+            let counted = landed.map(|landed| json!([landed["unit"], landed["rejects"]]));
+            assert_eq!(
+                json!(counted.collect::<Vec<_>>()),
+                counts,
+                "{case}, {archive:?}"
+            );
+        }
     }
 }
 

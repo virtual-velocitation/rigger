@@ -314,9 +314,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             "rejects": rejects, "left_undone": false, "commit": &commit.as_str().unwrap()[..7],
         })
     };
-    // Its judge required nothing by name, so the reason is the judge's own words.
-    let rejected =
-        |unit: &str| json!({"unit": unit, "attempt": 1, "cause": "reject", "reasons": [reject]});
+    // Its judge answered its verdict line alone and required nothing, so nothing says why.
+    let rejected = |unit: &str| json!({"unit": unit, "attempt": 1, "why": "", "more": 0});
     let account = |unit: &str| json!({"unit": unit, "summary": SAME_AS_BEFORE, "not_done": ""});
     let mut closing = closing_account(&id, SAME_AS_BEFORE)["account"].take();
     closing.as_object_mut().unwrap().remove("of");
@@ -350,7 +349,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             "entries": [landed("u-alpha", 1), landed("u-beta", 0)],
             "unread": 0,
         },
-        "failed": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},
+        "rejected": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},
         "decisions": {
             "entries": [
                 {"id": "d-rows", "by": "implementer", "words": taken["summary"], "replaced_by": "d-cards"},
