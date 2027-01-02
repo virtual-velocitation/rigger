@@ -26,6 +26,8 @@
     #agentPane h3{font-size:13px;font-weight:600;margin:20px 0 4px}
     #agentPane p{margin:0 0 6px;overflow-wrap:anywhere}
     #agentPane .said{max-width:80ch;white-space:pre-wrap}
+    /* Each whole, in a box of its own, so that what follows it is in reach. */
+    #agentTaskText,#agentInstructionsText{max-height:30vh;overflow:auto}
     #agentPane .error{color:var(--crit)}
     #agentPane summary{cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}
     #agentPane summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
@@ -223,9 +225,12 @@ view("agents", function (page) {
     if (place.hidden || id === opened) return;
     opened = id;
     seen = undefined;
-    pane.scrollTop = 0; // while it is shown, since a hidden element keeps its place
+    byId("agentTask").open = byId("agentInstructions").open = true;
+    // While they are shown, since a hidden element keeps its place.
+    [pane, byId("agentTaskText"), byId("agentInstructionsText")].forEach(function (el) {
+      el.scrollTop = 0;
+    });
     pane.hidden = true;
-    byId("agentTask").open = true;
     byId("agentInstructions").open = false;
     if (id) agentPage.ask();
   }

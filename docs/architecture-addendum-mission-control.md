@@ -631,7 +631,7 @@ Right: the selected agent's page, from the record alone, in order:
 1. **Header** - its role with its id beside it, its state with how long it ran or how long ago it last reported,
    and its tokens where its result reports them.
 2. **What it was asked** - when, the piece's criterion, its task open and its instructions behind a
-   disclosure, both whole. Where a launch continued a session, it says that what was sent then is not
+   disclosure, both whole and each scrolling by itself. Where a launch continued a session, it says that what was sent then is not
    on record.
 3. **What it last reported** - while it is at work, with its sign of life.
 4. **What it found and decided** - each `ReviewFinding` and each decision whose `meta.spawn` is this
