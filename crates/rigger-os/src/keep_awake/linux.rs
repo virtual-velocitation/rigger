@@ -12,8 +12,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::message::Type;
+use zbus::{Connection, MatchRule, Message, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
 /// The bus name logind owns on the system bus.
 const LOGIND: &str = "org.freedesktop.login1";
@@ -64,12 +64,17 @@ const DEADLINE: Duration = Duration::from_secs(25);
 /// stands, so the portal has it to end: the guard closes the portal's connection as it drops,
 /// and the portal ends its inhibitor with that connection.
 pub(super) fn acquire(reason: &str) -> Result<SleepGuard, Unavailable> {
-    let bus = Builder::system().map_err(no_system_bus)?;
     let graphical = graphical_session(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         std::env::var_os("DISPLAY").as_deref(),
     );
-    acquire_on(bus, graphical, Builder::session, reason, DEADLINE)
+    acquire_on(
+        Builder::system(),
+        graphical,
+        Builder::session(),
+        reason,
+        DEADLINE,
+    )
 }
 
 /// Whether the process runs in a graphical session: a Wayland or an X display named, by the
@@ -87,8 +92,8 @@ fn graphical_session(wayland_display: Option<&OsStr>, display: Option<&OsStr>) -
 /// calling thread drives; the connection and the reply drop inside it, and the runtime is
 /// shut down before this returns, so the descriptor the guard holds is the one copy the process
 /// keeps. The shutdown joins every thread the runtime started, waiting no longer than what
-/// remains of `deadline`: past it, a thread still running, one blocked in a connect the deadline
-/// cut short among them, is left to end on its own rather than hold the acquire past its bound.
+/// remains of `deadline`: past it, a thread still running, one blocked in the lookup of a bus's TCP
+/// address among them, is left to end on its own rather than hold the acquire past its bound.
 ///
 /// Once logind grants, and only when `graphical`, the acquire also asks the desktop portal for its
 /// inhibitor over the session-bus connection `session` builds, within what remains of `deadline`
@@ -100,7 +105,7 @@ fn graphical_session(wayland_display: Option<&OsStr>, display: Option<&OsStr>) -
 fn acquire_on(
     bus: Builder<'_>,
     graphical: bool,
-    session: impl FnOnce() -> zbus::Result<Builder<'static>>,
+    session: Builder<'static>,
     reason: &str,
     deadline: Duration,
 ) -> Result<SleepGuard, Unavailable> {
@@ -109,7 +114,7 @@ fn acquire_on(
     let taken = runtime.block_on(async {
         let inhibitor = async {
             let bus = bus.build().await.map_err(no_system_bus)?;
-            inhibit(&bus, reason).await.map_err(unavailable)
+            inhibit(&bus, reason).await
         };
         tokio::time::timeout(deadline, inhibitor)
             .await
@@ -122,11 +127,8 @@ fn acquire_on(
     runtime.shutdown_timeout(deadline.saturating_sub(started.elapsed()));
     let descriptor = taken?;
     let portal = graphical
-        .then(session)
-        .and_then(Result::ok)
-        .and_then(|session| {
-            PortalInhibitor::take(session, reason, deadline.saturating_sub(started.elapsed()))
-        });
+        .then(|| PortalInhibitor::take(session, reason, deadline.saturating_sub(started.elapsed())))
+        .flatten();
     Ok(SleepGuard::new(move || {
         if let Some(portal) = portal {
             portal.release();
@@ -136,8 +138,8 @@ fn acquire_on(
 }
 
 /// The runtime each bus connection of this adapter runs on: a current-thread one, with its I/O and
-/// time drivers, that keeps no idle thread, so the blocking thread zbus's unix connect runs on ends
-/// with its connect instead of idling beside the thread that drives the runtime.
+/// time drivers, that keeps no idle thread, so the blocking thread zbus looks a bus's TCP address up
+/// on ends with its lookup instead of idling beside the thread that drives the runtime.
 fn bus_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -233,13 +235,13 @@ fn hold_portal_inhibitor(
 /// stream of responses with the error that closed it, and the responses end at that error.
 async fn portal_inhibit(bus: &Connection, reason: &str) -> zbus::Result<bool> {
     let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender(PORTAL)?
-        .interface(PORTAL_REQUEST)?
-        .member("Response")?
-        .build();
+        .msg_type(Type::Signal)
+        .sender(PORTAL)
+        .interface(PORTAL_REQUEST)
+        .member("Response")
+        .build()?;
     let mut responses = MessageStream::for_match_rule(rule, bus, None).await?;
-    let options = HashMap::from([("reason", zbus::zvariant::Value::from(reason))]);
+    let options = HashMap::from([("reason", Variant::from(reason))]);
     let handle: OwnedObjectPath = bus
         .call_method(
             Some(PORTAL),
@@ -259,7 +261,7 @@ async fn portal_inhibit(bus: &Connection, reason: &str) -> zbus::Result<bool> {
             .path()
             .is_some_and(|path| *path == *handle)
         {
-            let (code, _results): (u32, HashMap<String, OwnedValue>) =
+            let (code, _results): (u32, HashMap<String, OwnedVariant>) =
                 response.body().deserialize()?;
             return Ok(code == RESPONSE_SUCCESS);
         }
@@ -268,24 +270,39 @@ async fn portal_inhibit(bus: &Connection, reason: &str) -> zbus::Result<bool> {
 }
 
 /// Ask logind for the inhibitor, without the interactive-authorization flag, so no
-/// authorization prompt opens mid-run. The descriptor is zvariant's close-on-exec duplicate of
-/// the one the reply carries, so a child spawned while the guard stands never inherits it; the
-/// reply, and the original with it, drops on return. zbus receives that original without
-/// close-on-exec, so a child another thread spawns between its receipt and this return inherits
-/// it and holds the inhibitor past the guard: a caller acquires before it starts any thread that
-/// spawns a child.
-async fn inhibit(bus: &Connection, reason: &str) -> zbus::Result<OwnedFd> {
-    let reply = bus
-        .call_method(
-            Some(LOGIND),
-            LOGIND_PATH,
-            Some(LOGIND_MANAGER),
-            "Inhibit",
-            &("sleep:idle", "rigger", reason, "block"),
-        )
-        .await?;
-    let descriptor: zbus::zvariant::OwnedFd = reply.body().deserialize()?;
+/// authorization prompt opens mid-run. The descriptor is zbus's close-on-exec duplicate of the one
+/// the reply carries, which zbus receives close-on-exec too, so no child ever inherits it; the
+/// reply, and the original with it, drops on return.
+///
+/// The reply is read off the connection's own messages: `Connection::call_method` keeps no more of
+/// an error reply of a standard name than that name and its detail, and [`refused`] classifies an
+/// error by who sent it.
+async fn inhibit(bus: &Connection, reason: &str) -> Result<OwnedFd, Unavailable> {
+    let reply = logind_reply(bus, reason).await.map_err(unavailable)?;
+    if reply.message_type() == Type::Error {
+        return Err(refused(&reply));
+    }
+    let descriptor: zbus::OwnedFd = reply.body().deserialize().map_err(unavailable)?;
     Ok(descriptor.into())
+}
+
+/// Logind's reply to `Inhibit` for `reason`, an error reply as much as a return; an error when the
+/// connection ends before one comes.
+async fn logind_reply(bus: &Connection, reason: &str) -> zbus::Result<Message> {
+    let call = Message::method_call(LOGIND_PATH, "Inhibit")
+        .destination(LOGIND)
+        .interface(LOGIND_MANAGER)
+        .build(&("sleep:idle", "rigger", reason, "block"))?;
+    let mut messages = MessageStream::from(bus);
+    bus.send(&call).await?;
+    while let Some(message) = std::future::poll_fn(|cx| Pin::new(&mut messages).poll_next(cx)).await
+    {
+        let message = message?;
+        if message.header().reply_serial() == Some(call.primary_header().serial_num()) {
+            return Ok(message);
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
 }
 
 /// Unavailable because no connection to the system bus opens: none is reachable, or the bus
@@ -294,31 +311,31 @@ fn no_system_bus(error: zbus::Error) -> Unavailable {
     Unavailable(format!("cannot connect to the system bus: {error}"))
 }
 
-/// Unavailable because `Inhibit` failed, classified by the error reply's sender, never its name:
-/// an error the bus driver sent means logind never answered (no process owns or provides its
-/// name, its activation failed, or the bus's policy refused the call); an error any other sender
-/// sent is logind's refusal; a failure that is no error reply (no answer, or an answer with no
-/// descriptor) is neither.
+/// Unavailable because `Inhibit` was answered with the error `reply`, classified by its sender, never
+/// its name: an error the bus driver sent means logind never answered (no process owns or provides
+/// its name, its activation failed, or the bus's policy refused the call); an error any other
+/// sender sent is logind's refusal.
+fn refused(reply: &Message) -> Unavailable {
+    let header = reply.header();
+    let name = header.error_name().map_or("", |name| name.as_str());
+    let body = reply.body();
+    let detail = body.deserialize().unwrap_or("no details");
+    let by = match header.sender() {
+        Some(sender) if sender.as_str() == BUS_DRIVER => "logind was not reached on the system bus",
+        _ => "logind refused the inhibitor",
+    };
+    Unavailable(format!("{by}: {name}: {detail}"))
+}
+
+/// Unavailable because `Inhibit` failed with no error reply: no answer came, or an answer with no
+/// descriptor.
 fn unavailable(error: zbus::Error) -> Unavailable {
-    match &error {
-        zbus::Error::MethodError(_, _, reply)
-            if reply
-                .header()
-                .sender()
-                .is_some_and(|sender| sender.as_str() == BUS_DRIVER) =>
-        {
-            Unavailable(format!("logind was not reached on the system bus: {error}"))
-        }
-        zbus::Error::MethodError(..) => {
-            Unavailable(format!("logind refused the inhibitor: {error}"))
-        }
-        _ => Unavailable(format!("cannot take a logind inhibitor: {error}")),
-    }
+    Unavailable(format!("cannot take a logind inhibitor: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{acquire_on, graphical_session, no_system_bus, unavailable};
+    use super::{acquire_on, graphical_session, no_system_bus, refused, unavailable};
     use crate::test_support::{
         client_end, connected_end, fake_bus, logind_inhibit, pending, portal_inhibit, private_bus,
         Answer, Call, FakeBus, LogindInhibit, PortalInhibit, Request,
@@ -330,21 +347,20 @@ mod tests {
     use zbus::connection::Builder;
 
     /// An error reply named `name` to an `Inhibit` call, sent by `sender` and carrying `detail`
-    /// where each is given, as zbus hands it to the caller.
-    fn error_reply(sender: Option<&str>, name: &str, detail: Option<&str>) -> zbus::Error {
+    /// where each is given.
+    fn error_reply(sender: Option<&str>, name: &str, detail: Option<&str>) -> zbus::Message {
         let call = zbus::Message::method_call("/org/freedesktop/login1", "Inhibit")
-            .unwrap()
             .build(&())
             .unwrap();
-        let mut reply = zbus::Message::error(&call.header(), name).unwrap();
+        let mut reply = zbus::Message::error(&call.header(), name);
         if let Some(sender) = sender {
-            reply = reply.sender(sender).unwrap();
+            reply = reply.sender(sender);
         }
         let reply = match detail {
             Some(detail) => reply.build(&detail),
             None => reply.build(&()),
         };
-        zbus::Error::from(reply.unwrap())
+        reply.unwrap()
     }
 
     /// Where logind takes the adapter's `Inhibit` and never answers it, the acquire answers
@@ -356,13 +372,13 @@ mod tests {
     fn an_inhibit_logind_never_answers_is_answered_unavailable_at_the_deadline() {
         let (listener, address) = private_bus("silent-logind");
         let logind = fake_bus::<LogindInhibit>(listener, Answer::Nothing);
-        let bus = Builder::address(address.as_str()).expect("the private bus's address");
+        let bus = Builder::address(address.as_str());
         let (portal, portal_address) = private_bus("unasked-portal");
         assert_eq!(
             acquire_on(
                 bus,
                 true,
-                || Builder::address(portal_address.as_str()),
+                Builder::address(portal_address.as_str()),
                 "a reason",
                 Duration::from_secs(5)
             )
@@ -478,9 +494,9 @@ mod tests {
             let portal = answer.map(|answer| fake_bus::<PortalInhibit>(listener, answer));
             let started = Instant::now();
             let held = acquire_on(
-                Builder::address(address.as_str()).expect("the private logind's address"),
+                Builder::address(address.as_str()),
                 true,
-                || Builder::address(portal_address.as_str()),
+                Builder::address(portal_address.as_str()),
                 "a reason",
                 deadline,
             );
@@ -532,9 +548,9 @@ mod tests {
         let logind = fake_bus::<LogindInhibit>(listener, Answer::Descriptor(Duration::ZERO));
         let (portal, portal_address) = private_bus("unasked-portal");
         let held = acquire_on(
-            Builder::address(address.as_str()).expect("the private logind's address"),
+            Builder::address(address.as_str()),
             false,
-            || Builder::address(portal_address.as_str()),
+            Builder::address(portal_address.as_str()),
             "a reason",
             Duration::from_secs(5),
         );
@@ -594,7 +610,7 @@ mod tests {
             ),
             (
                 "the bus driver: no process owns or provides logind's name",
-                unavailable(error_reply(
+                refused(&error_reply(
                     driver,
                     "org.freedesktop.DBus.Error.ServiceUnknown",
                     Some("The name org.freedesktop.login1 was not provided by any .service files"),
@@ -605,7 +621,7 @@ mod tests {
             ),
             (
                 "the bus driver: logind's activation failed",
-                unavailable(error_reply(
+                refused(&error_reply(
                     driver,
                     "org.freedesktop.DBus.Error.Spawn.ChildExited",
                     Some("Process org.freedesktop.login1 exited with status 1"),
@@ -616,7 +632,7 @@ mod tests {
             ),
             (
                 "the bus driver: its policy refuses the call to logind",
-                unavailable(error_reply(
+                refused(&error_reply(
                     driver,
                     "org.freedesktop.DBus.Error.AccessDenied",
                     Some("Rejected send message"),
@@ -626,7 +642,7 @@ mod tests {
             ),
             (
                 "logind denies the lock",
-                unavailable(error_reply(
+                refused(&error_reply(
                     logind,
                     "org.freedesktop.DBus.Error.AccessDenied",
                     Some("Permission denied"),
@@ -636,7 +652,7 @@ mod tests {
             ),
             (
                 "logind refuses with no detail",
-                unavailable(error_reply(
+                refused(&error_reply(
                     logind,
                     "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
                     None,
@@ -646,7 +662,7 @@ mod tests {
             ),
             (
                 "a sender other than the bus driver, under a name the driver also sends",
-                unavailable(error_reply(
+                refused(&error_reply(
                     logind,
                     "org.freedesktop.DBus.Error.ServiceUnknown",
                     Some("unknown"),
@@ -655,7 +671,7 @@ mod tests {
             ),
             (
                 "an error reply naming no sender",
-                unavailable(error_reply(
+                refused(&error_reply(
                     None,
                     "org.freedesktop.DBus.Error.AccessDenied",
                     Some("Permission denied"),
