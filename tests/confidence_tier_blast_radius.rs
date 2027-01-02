@@ -153,6 +153,8 @@ fn recorded_blast_radius(graph: Option<&Projector>) -> Option<Value> {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        clone_is_gone: rigger_os::host::clone_is_gone,
+        trees: &rigger_worktree::trees::GitTrees,
         definition: &rigger_config::config_store::ProjectDefinition,
         spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),

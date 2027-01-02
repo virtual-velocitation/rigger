@@ -62,6 +62,11 @@ impl Label {
         self.kind
     }
 
+    /// What it names, of its kind.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
     /// The label of the spec whose file is at `path`, `None` for a path that names no file, as a run of
     /// no spec has.
     pub fn of_spec(path: &str) -> Option<Self> {

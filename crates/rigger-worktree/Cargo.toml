@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # root forwards both features, so every lane compiles exactly the surface it did before.
 default = ["store"]
 store = ["rigger-domain/store", "rigger-os/store", "rigger-code-store/store"]
-core = ["rigger-domain/core", "rigger-os/core", "rigger-root/core", "rigger-code-store/core"]
+core = ["rigger-domain/core", "rigger-os/core", "rigger-code-store/core"]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
@@ -32,14 +32,6 @@ tempfile = "3"
 rigger-code-store = { path = "../rigger-code-store", default-features = false, features = ["doubles"] }
 uuid = { version = "1", features = ["v4"] }
 serde_json = "1"
-# The adapter's tests read the run log through the SQLite store, and the shared fixtures name the
-# conductor, config, gate, ingest and registry vocabulary (recorded in tests/boundary_audit.rs
-# ADAPTER_VIOLATIONS). A test is its own composition root, so it reaches them through the root
-# package as a dev-dependency, renamed because the shared fixtures already call this crate
-# `rigger`. No default features, so the dev-dependency never widens the root's lane when both
-# crates are tested in one invocation; `core` above forwards to it, so this crate's core-lane
-# tests build the root in the same lane as every other dependency.
-rigger-root = { package = "rigger", path = "../..", default-features = false }
 
 [lints]
 workspace = true

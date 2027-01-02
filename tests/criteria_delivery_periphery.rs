@@ -135,6 +135,8 @@ fn baseline_unit_started_carries_the_full_multiline_criterion_including_its_owns
         criteria: vec![criterion.clone()],
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        clone_is_gone: rigger_os::host::clone_is_gone,
+        trees: &rigger_worktree::trees::GitTrees,
         definition: &rigger_config::config_store::ProjectDefinition,
         spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),

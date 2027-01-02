@@ -525,6 +525,13 @@ pub fn parked_spawn(id: &str) -> Error {
     ))
 }
 
+/// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
+/// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
+/// review spawn sites, since the marker survives as a substring.
+pub fn is_parked(e: &Error) -> bool {
+    e.0.contains(PARKED_MARKER)
+}
+
 /// Sentinel prefixed to the [`Error`] a spawn's in-process emit callback returns when the emit
 /// guard refused a record the agent emitted (the guard's doc, `contextgraph::check_emit`'s in the
 /// graph adapter, lists what it refuses), so the conductor tells the refusal (a defect in what

@@ -55,7 +55,7 @@ impl Talk for ThisSession {
     }
 
     fn untold(&self) -> Result<String, String> {
-        let did = say::read(IfMoved::Refuse, self.spawn.as_deref());
+        let did = say::read(self.spawn.as_deref(), TypedInSession::of_a_server);
         did.map(|done| done.words).map_err(|e| e.to_string())
     }
 }

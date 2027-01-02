@@ -77,7 +77,7 @@ use crate::spawn_files;
 #[cfg(test)]
 use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
-use crate::worktree::{self, CommitLine, FileDiff, Worktree};
+use crate::worktree::{self, CommitLine, FileDiff, History, Trees, UnitTree};
 use rigger_domain::code_view::{AdvanceCodeStore, Head};
 use rigger_domain::glob::any_glob_matches;
 use rigger_domain::liveness::SpawnMarkers;
@@ -100,22 +100,22 @@ pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters
 // implement it without naming the conductor; re-exported so every `conductor::` path holds.
 pub use rigger_domain::agent::{
-    classify_failure, no_result_error, parked_spawn, spawn_request, store_fault,
+    classify_failure, is_parked, no_result_error, parked_spawn, spawn_request, store_fault,
     strip_failure_marker, AgentDriver, AgentFailure, AgentResult, Error, HelperCopy, RunSpec,
     SpawnHost, SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
     in_producer_output, HostModel, RunDefinition, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER,
-    PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
+use rigger_domain::message_store;
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
 use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
+use rigger_domain::run_store::{CloneIsGone, Starting};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
-use rigger_persistence::message_store;
 
 /// The run's event stream name. Defined in [`crate::run`] (spec 93, criterion 1) rather
 /// than here: `run.rs` is a `core` module and needs this constant, while `conductor` is
@@ -904,6 +904,7 @@ impl GateInputs {
     /// is the unit worktree path a post-merge re-gate borrows its cache and scratch root from,
     /// `None` for every other run.
     fn resolve(
+        trees: &dyn Trees,
         cfg: &Config,
         repo: &str,
         dir: &str,
@@ -933,8 +934,8 @@ impl GateInputs {
         // re-gate should build into the SAME warm cache the pre-merge gates already populated,
         // not a cold shared one. Both fall back to `postmerge_unit_dir`, the path the unit's OWN
         // worktree occupies, shared by `target` and `gate_scratch` below.
-        let target = crate::worktree::unit_cache_sibling(dir)
-            .or_else(|| postmerge_unit_dir.and_then(crate::worktree::unit_cache_sibling))
+        let target = crate::spawn::unit_cache_sibling(dir)
+            .or_else(|| postmerge_unit_dir.and_then(crate::spawn::unit_cache_sibling))
             .unwrap_or_default();
         // The unit's gate scratch root (spec 113, THE GATE SCRATCH ROOT IS HANDED
         // GENERICALLY): the `rigger-gate-<slug>` sibling of the SAME `dir`, the SAME sibling
@@ -942,14 +943,13 @@ impl GateInputs {
         // rigger never creates it; a gate that uses it does. Empty for a standalone review
         // worktree or a worktree-less run, so the runner removes the variable there. Shares
         // `postmerge_unit_dir`'s fallback with `target` for the post-merge re-gate.
-        let gate_scratch =
-            crate::worktree::unit_sibling(dir, crate::worktree::UNIT_GATE_SCRATCH_PREFIX)
-                .or_else(|| {
-                    postmerge_unit_dir.and_then(|d| {
-                        crate::worktree::unit_sibling(d, crate::worktree::UNIT_GATE_SCRATCH_PREFIX)
-                    })
+        let gate_scratch = crate::spawn::unit_sibling(dir, crate::spawn::UNIT_GATE_SCRATCH_PREFIX)
+            .or_else(|| {
+                postmerge_unit_dir.and_then(|d| {
+                    crate::spawn::unit_sibling(d, crate::spawn::UNIT_GATE_SCRATCH_PREFIX)
                 })
-                .unwrap_or_default();
+            })
+            .unwrap_or_default();
         // The shared gate build cache's guard path (spec 77 criterion 5, BOUNDED SHARED
         // CACHE), on the SAME signal as `target` above: a non-empty `target` means this
         // gate builds into its OWN per-unit `cargo-target-<slug>` cache, never at risk from
@@ -960,7 +960,7 @@ impl GateInputs {
         // every OTHER shared-cache build holds AND resolve `{build_cache}` to the SAME dir that
         // guard protects (see `shared_build_cache_paths_of`).
         let (build_cache_dir, build_cache_guard) = if target.is_empty() {
-            shared_build_cache_paths_of(cfg, repo, log)
+            shared_build_cache_paths_of(trees, cfg, repo, log)
         } else {
             (String::new(), String::new())
         };
@@ -974,7 +974,7 @@ impl GateInputs {
         // derives by reaching into a sibling domain module itself (`conductor` ->
         // `{gate, worktree}`, never `gate` -> `worktree`). A unit worktree (non-empty `target`)
         // or the worktree-less path both yield None here and the empty default.
-        let store_fence = crate::worktree::review_fence_sibling(dir).unwrap_or_default();
+        let store_fence = worktree::review_fence_sibling(dir).unwrap_or_default();
         Ok(GateInputs {
             target,
             gate_scratch,
@@ -1137,11 +1137,13 @@ fn changed_refusal(gate_id: &str, changed: Result<Vec<String>, String>) -> Strin
 /// Why the run of gate `gate_id` that began on `dir`'s clean `commit` addresses no commit, when
 /// it moved HEAD or left any uncommitted path, so `rigger gate <id>`'s verdict addresses exactly
 /// the commit it ran on ([`gate_once`], [`changed_refusal`]); `None` otherwise.
-fn worktree_changed(dir: &str, commit: &str, gate_id: &str) -> Option<String> {
-    if crate::worktree::head_sha_of(dir) == commit && !tree_is_dirty(dir) {
+fn worktree_changed(trees: &dyn History, dir: &str, commit: &str, gate_id: &str) -> Option<String> {
+    if trees.head(dir) == commit && !tree_is_dirty(trees, dir) {
         return None;
     }
-    let changed = crate::worktree::paths_changed_since(dir, commit).map_err(|e| e.to_string());
+    let changed = trees
+        .paths_changed_since(dir, commit)
+        .map_err(|e| e.to_string());
     Some(changed_refusal(gate_id, changed))
 }
 
@@ -1157,10 +1159,10 @@ struct GateStart {
 
 impl GateStart {
     /// The tree at `dir` now.
-    fn read(dir: &str) -> Self {
+    fn read(trees: &dyn History, dir: &str) -> Self {
         GateStart {
-            head: crate::worktree::head_sha_of(dir),
-            changes: crate::worktree::tracked_changes(dir).map_err(|e| e.to_string()),
+            head: trees.head(dir),
+            changes: trees.tracked_changes(dir).map_err(|e| e.to_string()),
         }
     }
 
@@ -1198,14 +1200,19 @@ impl GateStart {
     /// the run began gives nothing to judge it against, so its result addresses no commit
     /// ([`Self::unaddressed`]). A tree git cannot read after the run is no change of the unit's
     /// but the conductor's git step failing, so it is that step's halt ([`git_step`]).
-    fn refusal(&self, dir: &str, gate_id: &str) -> Result<Option<String>, Error> {
+    fn refusal(
+        &self,
+        trees: &dyn History,
+        dir: &str,
+        gate_id: &str,
+    ) -> Result<Option<String>, Error> {
         let Ok(before) = &self.changes else {
             return Ok(None);
         };
-        if self.head.is_empty() || crate::worktree::head_sha_of(dir) != self.head {
+        if self.head.is_empty() || trees.head(dir) != self.head {
             return Ok(None);
         }
-        let made: Vec<String> = git_step(crate::worktree::tracked_changes(dir))?
+        let made: Vec<String> = git_step(trees.tracked_changes(dir))?
             .into_iter()
             .filter(|change| !before.contains(change))
             .map(|(_, path)| path)
@@ -1228,8 +1235,8 @@ fn named_paths(paths: &[String]) -> String {
 }
 
 /// Whether `dir` holds changes no commit records; an unreadable status counts as dirty.
-fn tree_is_dirty(dir: &str) -> bool {
-    crate::worktree::path_is_dirty(dir).unwrap_or(true)
+fn tree_is_dirty(trees: &dyn History, dir: &str) -> bool {
+    trees.is_dirty(dir).unwrap_or(true)
 }
 
 /// Run the declared gate `gate_id` once on `dir`'s committed tree, through the gate run and the
@@ -1245,6 +1252,7 @@ fn tree_is_dirty(dir: &str) -> bool {
 /// Refuses, running nothing, an undeclared gate (naming the declared ones), a dirty tree and a tree
 /// with no commit; a failed guard probe is returned as its error.
 fn gate_once(
+    trees: &dyn Trees,
     cfg: &Config,
     runner: &dyn gate::Runner,
     taxonomy: &failure::Taxonomy,
@@ -1262,17 +1270,17 @@ fn gate_once(
             declared.join(", ")
         )));
     };
-    if tree_is_dirty(dir) {
+    if tree_is_dirty(trees, dir) {
         return Err(Error(format!(
             "gate: {dir} has uncommitted changes; commit them, then run `rigger gate {gate_id}`, \
              so the verdict addresses the commit the driver gates"
         )));
     }
-    let commit = crate::worktree::head_sha_of(dir);
+    let commit = trees.head(dir);
     if commit.is_empty() {
         return Err(Error(format!("gate: {dir} has no commit to gate")));
     }
-    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch, log)?;
+    let inputs = GateInputs::resolve(trees, cfg, repo, dir, None, run_base, run_branch, log)?;
     let g = Gate {
         id: gate_id.to_string(),
         run: gc.run.clone(),
@@ -1283,7 +1291,7 @@ fn gate_once(
         .map_err(|fault| without_halt_markers(probe_fault_halt(fault)))?;
     // A result addresses the commit only if the gate left it as it found it: otherwise no one can
     // say which tree it describes, so it fails closed.
-    if let Some(refusal) = worktree_changed(dir, &commit, gate_id) {
+    if let Some(refusal) = worktree_changed(trees, dir, &commit, gate_id) {
         return Ok(GateVerbRun {
             gate: gate_id.to_string(),
             command: gc.run.clone(),
@@ -1311,6 +1319,7 @@ fn gate_once(
 /// gate carries `$RIGGER_RUN_BRANCH` only from its caller's environment), for information only.
 /// Nothing is recorded: a verdict counts only when the driver ran the gate and signed it.
 pub fn run_gate_for_information(
+    trees: &dyn Trees,
     cfg: &Config,
     store: &dyn EventStore,
     runner: &dyn gate::Runner,
@@ -1325,6 +1334,7 @@ pub fn run_gate_for_information(
         .failure_taxonomy()
         .map_err(|e| Error(e.to_string()))?;
     gate_once(
+        trees,
         cfg,
         runner,
         &taxonomy,
@@ -1657,7 +1667,7 @@ struct ReviewOutcome {
     /// when the `reviewed` status emit is DEFERRED (speculation, `defer_reviewed`), same
     /// scope as `adj_resolved` above. The winning candidate's deferred `reviewed#{lane}`
     /// stamp (`emit_speculation_winner_status`) reads this instead of a live
-    /// `worktree::head_sha_of(dir)` taken after the exhaustive gate run (and, on the merge
+    /// `self.deps.trees.head(dir)` taken after the exhaustive gate run (and, on the merge
     /// path, after `integrate_and_emit`'s own `catch_up_owed_regeneration`) - either of
     /// which can have moved `dir`'s tip past the sha the round actually reviewed, the same
     /// live-re-read bug class criterion 6 already closed for the single-lane stamp. Empty
@@ -1730,7 +1740,7 @@ struct Compensation {
 struct SpecCandidate {
     lane: u32,
     attempt: u32,
-    wt: Worktree,
+    wt: Box<dyn UnitTree>,
     dir: String,
     resolved_model: String,
 }
@@ -1763,7 +1773,7 @@ struct LostLanes {
     cause: Option<String>,
     failure: PriorFailure,
     breaks: Vec<LaneBreak>,
-    left: Vec<Worktree>,
+    left: Vec<Box<dyn UnitTree>>,
     keep_fault: Option<Error>,
     unjudged: Vec<u32>,
     refusals: BTreeMap<String, String>,
@@ -1790,9 +1800,12 @@ struct LaneBreak {
 /// it keeps until its outcome (`left`, [`LostLanes::left`]).
 fn lane_trees<'a>(
     candidates: &'a [SpecCandidate],
-    left: &'a [Worktree],
-) -> impl Iterator<Item = &'a Worktree> {
-    candidates.iter().map(|c| &c.wt).chain(left)
+    left: &'a [Box<dyn UnitTree>],
+) -> impl Iterator<Item = &'a dyn UnitTree> {
+    candidates
+        .iter()
+        .map(|c| &*c.wt)
+        .chain(left.iter().map(|wt| &**wt))
 }
 
 impl LostLanes {
@@ -2715,7 +2728,7 @@ impl PriorFailure {
 /// `UnitFailed` carries that sha either way and an escalation's teardown keeps the edits on the
 /// unit's branch. A no-op on the worktree-less path (`None`). Never called for a producer, whose
 /// tree lands only the commits its agent makes.
-fn checkpoint_attempt(wt: Option<&Worktree>, unit: &str, attempt: u32) -> Result<(), Error> {
+fn checkpoint_attempt(wt: Option<&dyn UnitTree>, unit: &str, attempt: u32) -> Result<(), Error> {
     if let Some(w) = wt {
         git_step(w.commit_checkpoint(&format!("rigger: {unit} attempt {}", attempt + 1)))?;
     }
@@ -3048,6 +3061,10 @@ pub struct Deps<'a> {
     pub spawn_markers: &'a dyn SpawnMarkers,
     /// The definition the run's checkout holds, read before and after each move of its branch.
     pub definition: &'a dyn RunDefinition,
+    /// Whether the clone another run was started from is known to be gone.
+    pub clone_is_gone: CloneIsGone,
+    /// The repository the run works in, and the trees and branches its units work on.
+    pub trees: &'a dyn Trees,
     /// The project's code store, asked to advance right after every landed merge; None advances
     /// nothing. The store follows the desk's `HEAD`, which a landing on the item does not move:
     /// the advance takes up a desk `HEAD` that moved meanwhile, and the landing itself reaches
@@ -3202,14 +3219,22 @@ pub fn run_serving(
     // and appends nothing. The run id then rides every event this process emits. A minted
     // boundary is folded like every other event the run appends. A store fault that stops the
     // run's start is held like a fault of its drive.
-    crate::run_store::ensure_started(&deps.folding(), &deps.criteria)
-        .map_err(Error::from)
-        .and_then(|run_id| drive(cfg, deps, verdict_key, channel, run_id))
-        .map_err(|e| held_on_a_fault(deps, e))
+    rigger_domain::run_store::ensure_started(
+        &deps.folding(),
+        &deps.criteria,
+        Starting {
+            run: uuid::Uuid::new_v4().to_string(),
+            at: std::time::SystemTime::now(),
+            clone_is_gone: deps.clone_is_gone,
+        },
+    )
+    .map_err(Error::from)
+    .and_then(|run_id| drive(cfg, deps, verdict_key, channel, run_id))
+    .map_err(|e| held_on_a_fault(deps, e))
 }
 
 /// THE CONDUCTOR'S FAULT HOLD: hold the run on `e`, a fault of the conductor's own that ended the
-/// run's start or its drive, before the run returns it ([`crate::run_store::hold_on_a_fault`], the fault's
+/// run's start or its drive, before the run returns it ([`rigger_domain::run_store::hold_on_a_fault`], the fault's
 /// text with its class marker stripped): for the orchestrator first, for a person when the same
 /// fault recurs after a release in the same run. `rigger status` and `rigger watch` name it with
 /// whoever resolves it, no probe ends it, and `rigger release` continues the run. It is the one home of every error a begun run's drive returns: each
@@ -3232,9 +3257,9 @@ fn held_on_a_fault(deps: &Deps, e: Error) -> Error {
     let e = without_halt_markers(e);
     let fault = strip_failure_marker(&e);
     let held = if retries_a_unit {
-        crate::run_store::hold_on_refused_unit_work(&deps.folding(), &fault)
+        rigger_domain::run_store::hold_on_refused_unit_work(&deps.folding(), &fault)
     } else {
-        crate::run_store::hold_on_a_fault(&deps.folding(), &fault)
+        rigger_domain::run_store::hold_on_a_fault(&deps.folding(), &fault)
     };
     if let Err(write) = held {
         (deps.log)(&format!(
@@ -3840,7 +3865,7 @@ struct RunCtx<'a> {
     cfg: &'a Config,
     deps: &'a Deps<'a>,
     /// The id of the current run (spec 06, unit 1): the fresh id minted by
-    /// [`crate::run_store::ensure_started`] when this run began, or the adopted id of the run
+    /// [`rigger_domain::run_store::ensure_started`] when this run began, or the adopted id of the run
     /// in flight. Every event this process appends through [`append_and_fold`](RunCtx::append_and_fold)
     /// carries it in [`crate::run::META_RUN_ID`] metadata, and it is threaded onto each
     /// spawn (via [`SpawnOpts::run_id`]) so a parked request is attributable to its run.
@@ -4125,7 +4150,7 @@ impl RunCtx<'_> {
 
     /// Run `move_branch`, a move of the run branch the checkout holds, and re-pin the run to the
     /// definition the move left there, its workflow with it, when the move changed a definition that
-    /// matched the pin ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
+    /// matched the pin ([`rigger_domain::run_store::record_definition_move`]): a run's own landing is never definition
     /// drift to a relaunch, while an edit from outside the run still is. The checkout is the
     /// item's tree, which holds the configuration the run was loaded from and its helper copies,
     /// so a move that changes either changes the definition. Called with
@@ -4140,7 +4165,7 @@ impl RunCtx<'_> {
     ) -> Result<T, Error> {
         let repo = &self.deps.repo;
         let run = self.deps.run_branch.as_deref();
-        let on = checkout_branch(repo)?;
+        let on = checkout_branch(self.deps.trees, repo)?;
         if !repo.is_empty() && (on.is_none() || on.as_deref() != run) {
             let on = on.map_or("a detached HEAD".to_string(), |b| format!("branch {b}"));
             let not_run = run.map_or("and the run names no branch of its own".to_string(), |b| {
@@ -4153,7 +4178,7 @@ impl RunCtx<'_> {
         let before = self.checkout_definition();
         let moved = git_step(move_branch())?;
         if let (Some(before), Some(after)) = (before, self.checkout_definition()) {
-            if crate::run_store::record_definition_move(
+            if rigger_domain::run_store::record_definition_move(
                 &self.deps.folding(),
                 &self.run_id,
                 &before,
@@ -4225,7 +4250,7 @@ impl RunCtx<'_> {
                 let mut done: Vec<String> = Vec::new();
                 for commit in &commits {
                     self.moving_the_run_branch(|| {
-                        Worktree::revert_on_base(
+                        self.deps.trees.revert_on_base(
                             &self.deps.repo,
                             commit,
                             &format!(
@@ -4341,7 +4366,7 @@ impl RunCtx<'_> {
         st: &Stage,
         owes: Option<AccountOf>,
         run: &[Event],
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
     ) -> Result<(String, String), Error> {
         let (plan, ask) = match owes {
             None => return Ok((String::new(), String::new())),
@@ -4351,7 +4376,7 @@ impl RunCtx<'_> {
                 closing_account(&self.run_id, wt.is_some()),
             ),
         };
-        let files = wt.map(|wt| self.files_ask(st, run, &wt.dir)).transpose()?;
+        let files = wt.map(|wt| self.files_ask(st, run, wt.dir())).transpose()?;
         Ok((plan, ask + &files.unwrap_or_default()))
     }
 
@@ -4927,7 +4952,11 @@ impl RunCtx<'_> {
             return;
         }
         let list_files = &self.cfg.workflow.list_files;
-        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding(), list_files) {
+        if let Err(e) = message_store::tell_of_meetings(
+            &self.deps.folding(),
+            list_files,
+            self.deps.clone_is_gone,
+        ) {
             self.owes_a_look.store(true, Ordering::SeqCst);
             (self.deps.log)(&format!(
                 "rigger: could not look for the live runs whose pieces name a file a piece of this one \
@@ -4976,7 +5005,7 @@ impl RunCtx<'_> {
         // unit reuses its branch's work instead of re-implementing from scratch.
         let phase = self.resume_phase(st)?;
         let wt = self.stage_worktree(st)?;
-        let dir = wt.as_ref().map(|w| w.dir.clone()).unwrap_or_default();
+        let dir = wt.as_ref().map(|w| w.dir().to_string()).unwrap_or_default();
         // Out-of-band any-parked signal (spec 64 c1 round 4,
         // sdet-u1c1-r3-unit-worktree-torn-down-beside-genuine-park): the SAME shape
         // `run_fan_out_stage` reads from `run_fan_out_review_loop` for the review-worktree
@@ -4996,7 +5025,7 @@ impl RunCtx<'_> {
         // may be answered (signed verdicts).
         let live = (!dir.is_empty()).then(|| self.live_unit(&dir, &st.name));
         let mut open = OpenAttempt::default();
-        let result = self.run_single_stage(st, wt.as_ref(), &dir, phase, &any_parked, &mut open);
+        let result = self.run_single_stage(st, wt.as_deref(), &dir, phase, &any_parked, &mut open);
         drop(live);
         // Git refusing a step on the unit's own work ended the attempt `open` holds: it is
         // charged like a failed gate, the REQUIRED list it owed still owed, and the tree is kept
@@ -5005,7 +5034,7 @@ impl RunCtx<'_> {
         // unit's kept ref, off its branch, and its tree goes as any escalated unit's does.
         let refused = matches!(&result, Err(e) if refused_unit_work(e));
         let result = match result {
-            Err(e) if refused => self.charge_refused_work(st, wt.as_ref(), &open, &e),
+            Err(e) if refused => self.charge_refused_work(st, wt.as_deref(), &open, &e),
             other => other,
         };
         let kept_for_retry = refused && result.is_err();
@@ -5014,7 +5043,10 @@ impl RunCtx<'_> {
         // tree git could not capture, an attempt whose checkpoint git did not answer) is kept
         // for it, one whose status cannot be read counted as holding work. A HALT NEVER
         // DISCARDS A TREE (spec 89, criterion 1).
-        let holds_work = result.is_err() && wt.as_ref().is_some_and(|w| tree_is_dirty(&w.dir));
+        let holds_work = result.is_err()
+            && wt
+                .as_ref()
+                .is_some_and(|w| tree_is_dirty(self.deps.trees, w.dir()));
         // A PARKED return is not the stage ending - it is the stage HANDING WORK to
         // out-of-process agents that run BETWEEN conductor processes, in this worktree,
         // against this build cache. Removing either here deletes the tree the parked
@@ -5032,7 +5064,7 @@ impl RunCtx<'_> {
         // this independently of which one the swap prioritized (see the comment above).
         let parked_unwind =
             any_parked.load(Ordering::SeqCst) || matches!(&result, Err(e) if is_parked(e));
-        if let Some(w) = &wt {
+        if let Some(w) = wt.as_deref() {
             if !parked_unwind && !kept_for_retry && !holds_work {
                 self.remove_or_say(w);
             }
@@ -5046,9 +5078,12 @@ impl RunCtx<'_> {
             // delete a branch that is still checked out in a worktree. The unit's recorded keeps
             // ([`Worktree::keep_tree_aside`]) go with its branch ([`worktree::reap_keeps`]).
             if matches!(result, Ok(true)) {
-                let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
+                let _ = self.deps.trees.delete_branch(&self.deps.repo, w.branch());
                 let keeps = self.recorded_keeps(&st.name);
-                let _ = worktree::reap_keeps(&self.deps.repo, &w.branch, &keeps);
+                let _ = self
+                    .deps
+                    .trees
+                    .reap_keeps(&self.deps.repo, Some(w.branch()), &keeps);
             }
         }
         result
@@ -5272,7 +5307,7 @@ impl RunCtx<'_> {
     fn spawn_sdet_author(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         attempt: u32,
         // The stage run's infra retry ordinal (F3): the sdet-author spawns over the round's
@@ -5372,7 +5407,7 @@ impl RunCtx<'_> {
                 &[],
                 // It builds the unit's own tree, so it keeps the unit's cache, warm for the
                 // gates that run right after it.
-                crate::worktree::unit_cache_sibling(dir),
+                crate::spawn::unit_cache_sibling(dir),
             ) {
                 // A log that cannot be read is a fault, propagated - never a cold start. A
                 // re-run after a refusal starts fresh rather than continuing the session that
@@ -5397,7 +5432,7 @@ impl RunCtx<'_> {
             let opts = SpawnOpts {
                 tree_duty: wt
                     .map(|w| TreeDuty::Checkpoint {
-                        branch: w.branch.clone(),
+                        branch: w.branch().to_string(),
                     })
                     .unwrap_or_default(),
                 ..opts
@@ -5483,7 +5518,7 @@ impl RunCtx<'_> {
     fn run_single_stage(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         phase: ResumePhase,
         any_parked: &std::sync::atomic::AtomicBool,
@@ -5899,7 +5934,7 @@ impl RunCtx<'_> {
                 // cache: the implementer's own `cargo build`/`cargo test` invocations see
                 // what a gate build for this `dir` sees, over the same per-unit cache,
                 // instead of embedding a `target/` dir inside the worktree itself.
-                let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(dir));
+                let site = self.spawn_env(&build_env, crate::spawn::unit_cache_sibling(dir));
                 let fresh = SpawnOpts {
                     system_prompt: self.build_system_prompt(&agent_def),
                     dir: dir.to_string(),
@@ -5938,7 +5973,7 @@ impl RunCtx<'_> {
                             output: self.deps.spawn_host.producer_output.clone(),
                         },
                         Some(w) => TreeDuty::Checkpoint {
-                            branch: w.branch.clone(),
+                            branch: w.branch().to_string(),
                         },
                         None => TreeDuty::None,
                     },
@@ -6176,7 +6211,7 @@ impl RunCtx<'_> {
                             next.review_reason = format!(
                                 "{}\n\ngit status in {} reads:\n{status}",
                                 refusals.join("\n"),
-                                wt.map(|w| w.dir.as_str()).unwrap_or_default()
+                                wt.map(|w| w.dir()).unwrap_or_default()
                             );
                             next.kept = self.kept_at_the_bound(
                                 st,
@@ -6273,7 +6308,7 @@ impl RunCtx<'_> {
                         // and just re-asserted present by `ensure_present` above), stamped so
                         // a later reject/approve on the SAME sha reads as a flip-flop. Empty
                         // (omitted) on a repo-less unit with no worktree.
-                        let reviewed_sha = worktree::head_sha_of(dir);
+                        let reviewed_sha = self.deps.trees.head(dir);
                         self.emit_keyed_meta(
                             &verified_key(&st.name, attempts),
                             ledger::TYPE_UNIT_STATUS,
@@ -6553,12 +6588,14 @@ impl RunCtx<'_> {
     /// next create. The error is not propagated: it would make a person's lock the failure of a
     /// stage whose outcome is already recorded, or mask the error the stage ended on. A tree
     /// already gone keeps nothing, so nothing is said of it.
-    fn remove_or_say(&self, w: &Worktree) {
+    fn remove_or_say(&self, w: &dyn UnitTree) {
         if let Err(e) = w.remove() {
-            if std::path::Path::new(&w.dir).exists() {
+            if std::path::Path::new(w.dir()).exists() {
                 (self.deps.log)(&format!(
                     "rigger: kept the worktree at {} (branch {}): {}",
-                    w.dir, w.branch, e.0
+                    w.dir(),
+                    w.branch(),
+                    e.0
                 ));
             }
         }
@@ -6660,11 +6697,11 @@ impl RunCtx<'_> {
             let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
             let impl_id = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
             let wt = self.speculation_lane_worktree(st, lane)?;
-            let dir = wt.dir.clone();
+            let dir = wt.dir().to_string();
             // While the candidate drives its lane's worktree, a `rigger gate <id>` request from
             // it may be answered (signed verdicts).
             let _live = self.live_unit(&dir, &st.name);
-            let refused_still = self.bring_back_kept(st, Some(&wt), attempt)?;
+            let refused_still = self.bring_back_kept(st, Some(&*wt), attempt)?;
             let entered = match logged.free_attempt == Some(base) {
                 true => attempt,
                 false => logged.at_attempt,
@@ -6687,7 +6724,7 @@ impl RunCtx<'_> {
             // it owes one ([`Self::owes_account`]), and the handover contract, and a session that
             // ended without either, or left a file it changed with no answer, loses the lane.
             let owes = self.owes_account(st);
-            let (plan, ask) = self.account_ask(st, owes, &run, Some(&wt))?;
+            let (plan, ask) = self.account_ask(st, owes, &run, Some(&*wt))?;
             prompt.push_str(&plan);
             prompt.push_str(&ask);
             prompt.push_str(&author_handover());
@@ -6696,7 +6733,7 @@ impl RunCtx<'_> {
             // The ONE build-environment authority resolved at this lane's own per-unit cache:
             // every speculation candidate's own `cargo` invocations land in its own lane's
             // per-unit cache, never a `target/` dir embedded in its own lane worktree.
-            let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(&dir));
+            let site = self.spawn_env(&build_env, crate::spawn::unit_cache_sibling(&dir));
             let opts = SpawnOpts {
                 system_prompt: self.build_system_prompt(&agent_def),
                 dir: dir.clone(),
@@ -6724,7 +6761,7 @@ impl RunCtx<'_> {
                 // The candidate's checkpoint commits its lane's tree onto the
                 // lane's branch once the session ends.
                 tree_duty: TreeDuty::Checkpoint {
-                    branch: wt.branch.clone(),
+                    branch: wt.branch().to_string(),
                 },
                 ..self.spawn_opts()
             };
@@ -6761,7 +6798,7 @@ impl RunCtx<'_> {
                             result: &result,
                             owes: owes.map(|account| Owed {
                                 account,
-                                tree: Some(&wt),
+                                tree: Some(&*wt),
                             }),
                             died: unanswered_at(&run, &impl_id),
                         })
@@ -6779,7 +6816,7 @@ impl RunCtx<'_> {
                     }
                     match self.spawn_sdet_author(
                         st,
-                        Some(&wt),
+                        Some(&*wt),
                         &dir,
                         attempt,
                         0,
@@ -6831,8 +6868,8 @@ impl RunCtx<'_> {
                 // status cannot be read counted so) is kept, a clean one removed, and the
                 // lane's branch kept either way.
                 Err((LaneError::Fault, e)) => {
-                    if !tree_is_dirty(&dir) {
-                        self.remove_or_say(&wt);
+                    if !tree_is_dirty(self.deps.trees, &dir) {
+                        self.remove_or_say(&*wt);
                     }
                     // A store read failing before the implementer's launch carries no halt
                     // marker, so it reaches the wave as the infra halt it is. One before the sdet
@@ -6873,13 +6910,13 @@ impl RunCtx<'_> {
                         lost.unanswered.push(missing.files);
                     }
                     if class == LaneError::Refused {
-                        self.lane_refused(st, lane, &wt, &e, &mut lost);
+                        self.lane_refused(st, lane, &*wt, &e, &mut lost);
                         lost.unjudged.push(lane);
                         lost.left.push(wt);
                     } else if self.held(&st.name)? {
                         lost.left.push(wt);
                     } else {
-                        self.remove_lane(&wt);
+                        self.remove_lane(&*wt);
                     }
                 }
             }
@@ -6963,7 +7000,7 @@ impl RunCtx<'_> {
                     true,
                     &radius.safe,
                     &lane_any_parked,
-                    Some(&candidates[i].wt),
+                    Some(&*candidates[i].wt),
                     // A candidate is a parallel first attempt: no REQUIRED list is open on it.
                     &[],
                 )
@@ -6985,7 +7022,7 @@ impl RunCtx<'_> {
                 Ok(review) => Some(review),
                 Err(e) if self.lane_error(&st.name, attempt, &e) == LaneError::Refused => {
                     let wt = &candidates[i].wt;
-                    self.lane_refused(st, candidates[i].lane, wt, &e, &mut lost);
+                    self.lane_refused(st, candidates[i].lane, &**wt, &e, &mut lost);
                     None
                 }
                 Err(e) => return Err(e),
@@ -7031,7 +7068,7 @@ impl RunCtx<'_> {
                 // winner), so a speculating unit would report inflated review quality to the
                 // spec-13 self-improvement loop. A fold-neutral marker keeps the shared unit
                 // `Fresh` for resume while the metrics fold counts the reject.
-                self.record_speculation_reject(st, attempt, &dir, &group, &candidates[i].wt)?;
+                self.record_speculation_reject(st, attempt, &dir, &group, &*candidates[i].wt)?;
                 lost.review(review_failure_cause(&review.reason), &review.reason);
                 continue; // rejected candidate loses; try the next candidate.
             }
@@ -7067,12 +7104,15 @@ impl RunCtx<'_> {
                 self.drop_lanes_left_out(st, &lanes);
                 // The refused lanes' keeps go with the group; the unit's own recorded keeps wait
                 // for its landing.
-                let _ = worktree::drop_keeps(&self.deps.repo, lost.kept());
+                let _ = self
+                    .deps
+                    .trees
+                    .reap_keeps(&self.deps.repo, None, lost.kept());
                 return self.end_unmerged(&st.name, attempt);
             }
             let mut infra = InfraRetries::recorded(&self.read_current_run()?, &st.name, attempt);
             let integration = match self.land(
-                Some(&candidates[i].wt),
+                Some(&*candidates[i].wt),
                 st,
                 attempt,
                 IntegrationApproval::approved(),
@@ -7084,7 +7124,7 @@ impl RunCtx<'_> {
                 // next is tried.
                 Err(e) if self.lane_error(&st.name, attempt, &e) == LaneError::Refused => {
                     let wt = &candidates[i].wt;
-                    self.lane_refused(st, candidates[i].lane, wt, &e, &mut lost);
+                    self.lane_refused(st, candidates[i].lane, &**wt, &e, &mut lost);
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -7114,7 +7154,7 @@ impl RunCtx<'_> {
                 // Held until the group's outcome is known ([`LostLanes`]): written as this
                 // lane's own failure when a later lane wins, or carried in the group's one
                 // record when none does, so one loss is never counted twice.
-                lost.post_merge(attempt, evidence, worktree::head_sha_of(&dir));
+                lost.post_merge(attempt, evidence, self.deps.trees.head(&dir));
                 continue;
             }
             // The winner integrated (integration.blocked is None): NOW record its DEFERRED
@@ -7140,14 +7180,17 @@ impl RunCtx<'_> {
             // The winner's work merged into the base: tear down its worktree and branch too,
             // exactly as the single-lane path deletes an integrated unit's branch, and the
             // unit's recorded keeps with them, the keeps of this group's refused lanes included.
-            self.remove_lane(&candidates[i].wt);
+            self.remove_lane(&*candidates[i].wt);
             let keeps: Vec<ledger::Kept> = self
                 .recorded_keeps(&st.name)
                 .iter()
                 .chain(lost.kept())
                 .cloned()
                 .collect();
-            let _ = worktree::reap_keeps(&self.deps.repo, &unit_branch(&st.name), &keeps);
+            let _ =
+                self.deps
+                    .trees
+                    .reap_keeps(&self.deps.repo, Some(&unit_branch(&st.name)), &keeps);
             return Ok(true);
         }
 
@@ -7279,7 +7322,7 @@ impl RunCtx<'_> {
         let review_wt = self.review_only_worktree(st, attempt)?;
         let dir = review_wt
             .as_ref()
-            .map(|w| w.dir.clone())
+            .map(|w| w.dir().to_string())
             .unwrap_or_default();
         // Out-of-band any-parked signal (spec 64 c1 round 3,
         // adv-u1c1-r2-park-swap-swallows-concurrent-genuine-error): set by
@@ -7303,8 +7346,8 @@ impl RunCtx<'_> {
             // exactly as before. A PARKED unwind keeps both - the
             // out-of-process reviewer runs BETWEEN conductor processes in this exact tree.
             if !parked_unwind {
-                self.remove_or_say(w);
-                let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
+                self.remove_or_say(&**w);
+                let _ = self.deps.trees.delete_branch(&self.deps.repo, w.branch());
             }
         }
         result
@@ -7401,7 +7444,7 @@ impl RunCtx<'_> {
                     // left behind is still deleted here, silently. A branch checked out where the
                     // run may not take it - a person's tree, the main checkout, a tree git marks
                     // locked or prunable - is kept, with the reclaim's answer saying where.
-                    match worktree::reclaim_worktree_on_branch(&self.deps.repo, &branch, &scratch) {
+                    match self.deps.trees.reclaim(&self.deps.repo, &branch, &scratch) {
                         Ok(reclaimed) => {
                             if reclaimed.is_some()
                                 && !matches!(fence, worktree::SpawnFence::NoSpawn)
@@ -7411,8 +7454,12 @@ impl RunCtx<'_> {
                                     fence.evidence(&u.id)
                                 ));
                             }
-                            let _ = Worktree::delete_branch(&self.deps.repo, &branch);
-                            let _ = worktree::reap_keeps(&self.deps.repo, &branch, &u.keeps);
+                            let _ = self.deps.trees.delete_branch(&self.deps.repo, &branch);
+                            let _ = self.deps.trees.reap_keeps(
+                                &self.deps.repo,
+                                Some(&branch),
+                                &u.keeps,
+                            );
                             None
                         }
                         Err(e) => Some(e.0),
@@ -7430,7 +7477,7 @@ impl RunCtx<'_> {
         // A ref rigger holds aside, kept or orphaned, whose tip HEAD's history holds carries
         // nothing HEAD lacks, so it is reaped: the quarantine's own rule for a branch it would
         // move aside. One holding commits HEAD lacks stays for a person.
-        match worktree::reap_held_refs(&self.deps.repo, "HEAD") {
+        match self.deps.trees.reap_held(&self.deps.repo) {
             Ok(reaped) => {
                 for name in reaped {
                     log(&format!(
@@ -7505,7 +7552,7 @@ impl RunCtx<'_> {
     /// question holds the unit, is its last ([`Self::stop_landing`]).
     fn integrate_and_emit(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         // The unit being integrated: its name and agent drive the FILE_TOUCHED records, and its
         // gate library drives the post-merge re-gate (spec 12, unit 5), which re-runs the full
         // library `st.gates` against the merged tree.
@@ -7665,7 +7712,7 @@ impl RunCtx<'_> {
         // the repo from a branch still carrying the abandoned merge commit, silently erasing
         // whatever the repo held (a batch-mate's already-integrated work included). A merge an
         // outage left ungated is not abandoned: it comes off the repo alone ([`Self::take_back`]).
-        let unit_head_before_merge = worktree::head_sha_of(&wt.dir);
+        let unit_head_before_merge = self.deps.trees.head(wt.dir());
         // Spec 88, criterion 1 (INTEGRATE-CONFLICT MERGES), round 2: the operator ruling
         // op-u88c1-round-1-conflict-resolution-is-a-parked-spawn-not-an-inline-loop.
         // `integrate_mu` is held ONLY across each fast, bounded, git-only merge attempt -
@@ -7749,7 +7796,7 @@ impl RunCtx<'_> {
                 // could leave behind. It also serves as row 1's before-record content (the run
                 // branch tip about to be merged) and row 4's before-record content (the run tip
                 // half of "the landing intent").
-                let pre_merge = worktree::head_sha_of(&self.deps.repo);
+                let pre_merge = self.deps.trees.head(&self.deps.repo);
                 // TABLE row 1's before-record: "the conflicting path list" - i.e. the merge
                 // attempt about to run, whose outcome (row 1's after-record, just below) names
                 // that list if it conflicts.
@@ -8041,7 +8088,9 @@ impl RunCtx<'_> {
             };
             if !merged.pass {
                 self.moving_the_run_branch(|| {
-                    Worktree::reset_to(&self.deps.repo, &commit, &pre_merge)
+                    self.deps
+                        .trees
+                        .roll_back(&self.deps.repo, &commit, &pre_merge)
                 })?;
                 // Defense in depth (spec 64 criterion 3), same as every other post-gate touch
                 // of `wt` in this function: the post-merge gate just above is real wall-clock
@@ -8070,7 +8119,8 @@ impl RunCtx<'_> {
         // before this call's first landing to the landed tip. It holds the unit's own paths AND
         // every path a regeneration committed at landing (which rewrites files beyond the
         // conflicted one), and a fresh landing and a resumed one derive it alike.
-        let landed = git_step(wt.diff_names(
+        let landed = git_step(self.deps.trees.diff_names(
+            wt.dir(),
             landed_from.as_deref().unwrap_or(&pre_merge),
             crate::worktree::DiffMode::MergeBase,
         ))?;
@@ -8091,7 +8141,7 @@ impl RunCtx<'_> {
         // working the unit keeps its warm cache.
         drop(lock);
         if let Some((unit_dir, scratch)) = postmerge_reclaim {
-            crate::worktree::reclaim_gate_scratch_sibling(&unit_dir, &scratch);
+            self.deps.trees.reclaim_gate_scratch(&unit_dir, &scratch);
         }
         Ok(Integration {
             commit,
@@ -8106,14 +8156,14 @@ impl RunCtx<'_> {
     /// tip, never merged with it, for the attempt that answers the red to work from.
     fn end_on_the_tip(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         st: &Stage,
         attempt: u32,
         infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         // Held as a landing holds it, so no sibling lands over the tip while its gates run.
         let _landing = self.integrate_mu.lock().unwrap();
-        let tip = worktree::head_sha_of(&self.deps.repo);
+        let tip = self.deps.trees.head(&self.deps.repo);
         // Its own gates alone: those of a run on the tip that a stopped driver cut off, or that
         // were red, name the tip too.
         if self.last_judged(|key| unit_of_gate_key(key) == Some(&*st.name)) == tip {
@@ -8162,17 +8212,16 @@ impl RunCtx<'_> {
         // them, leaving a leftover pinned at a now-stale sha. The safe resume is always
         // discard-then-recreate, exactly like a standalone review's
         // `review_only_worktree` - never adopt a leftover post-merge checkout.
-        git_step(Worktree::discard(
-            &self.deps.repo,
-            &pm_dir,
-            &pm_branch,
-            &scratch,
-        ))?;
-        git_step(Worktree::create_branch_at(
-            &self.deps.repo,
-            &pm_branch,
-            commit,
-        ))?;
+        git_step(
+            self.deps
+                .trees
+                .discard(&self.deps.repo, &pm_dir, &pm_branch, &scratch),
+        )?;
+        git_step(
+            self.deps
+                .trees
+                .create_branch(&self.deps.repo, &pm_branch, commit),
+        )?;
         // Captured into a local instead of `?`-ed directly (round 3 fix for
         // adv-u103c7-r3-createbranch-then-create-leaks-branch), mirroring the
         // capture-then-cleanup shape `run_gates_at`'s own call seven lines below already
@@ -8184,14 +8233,14 @@ impl RunCtx<'_> {
         // path (`Worktree::create` erred before returning a live worktree), so only
         // the branch needs reaping here - the dir-and-branch pair `run_gates_at`'s own
         // cleanup reaps below is for the LATER window, once a real `pm_wt` exists.
-        let create_result = git_step(Worktree::create(
+        let create_result = git_step(self.deps.trees.create(
             &self.deps.repo,
             &pm_dir,
             &pm_branch,
             &scratch,
         ));
         if create_result.is_err() {
-            let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
+            let _ = self.deps.trees.delete_branch(&self.deps.repo, &pm_branch);
         }
         let pm_wt = create_result?;
         // Captured into a local instead of `?`-ed directly (round 2 fix for
@@ -8204,9 +8253,9 @@ impl RunCtx<'_> {
         // re-gate never parks - reap it UNCONDITIONALLY before propagating any Err,
         // exactly as this function's own doc comment and spec 103 criterion 7's
         // Design text both already (unconditionally) promise.
-        let gate_result = self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, selection);
-        self.remove_or_say(&pm_wt);
-        let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
+        let gate_result = self.run_gates_at(st, pm_wt.dir(), attempt, ordinal, selection);
+        self.remove_or_say(&*pm_wt);
+        let _ = self.deps.trees.delete_branch(&self.deps.repo, &pm_branch);
         gate_result
     }
 
@@ -8216,8 +8265,11 @@ impl RunCtx<'_> {
     /// operator's edit to a file the merge changed: the merge then stays, the run says so, and the
     /// next drive gates it where it is.
     fn take_back(&self, unit: &str, commit: &str, pre_merge: &str) {
-        let taken =
-            self.moving_the_run_branch(|| Worktree::reset_to(&self.deps.repo, commit, pre_merge));
+        let taken = self.moving_the_run_branch(|| {
+            self.deps
+                .trees
+                .roll_back(&self.deps.repo, commit, pre_merge)
+        });
         if let Err(refused) = taken {
             (self.deps.log)(&format!(
                 "rigger: the run branch keeps {commit}, unit {unit:?}'s merge, which an outage \
@@ -8232,7 +8284,7 @@ impl RunCtx<'_> {
     /// landing counts as standing.
     fn was_taken_back(&self, sha: &str) -> bool {
         matches!(
-            worktree::in_history(&self.deps.repo, sha, "HEAD"),
+            self.deps.trees.in_history(&self.deps.repo, sha, "HEAD"),
             Ok(false)
         )
     }
@@ -8280,7 +8332,7 @@ impl RunCtx<'_> {
     fn integrate_plan_commits(
         &self,
         unit: &str,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
     ) -> Result<PlanCommitOutcome, Error> {
         self.integrate_plan_commits_inner(unit, wt)
             .map_err(|e| plan_landing_failed(unit, e))
@@ -8289,7 +8341,7 @@ impl RunCtx<'_> {
     fn integrate_plan_commits_inner(
         &self,
         unit: &str,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
     ) -> Result<PlanCommitOutcome, Error> {
         let Some(w) = wt else {
             return Ok(PlanCommitOutcome::None);
@@ -8298,21 +8350,21 @@ impl RunCtx<'_> {
         // anything lands, so the retry commits it beside whatever it already committed and all
         // of it lands once. Work outside the output never lands, so it fails nothing alone.
         let output = self.deps.spawn_host.producer_output.as_str();
-        let refusals = git_step(worktree::own_commits_refusals(&w.dir, output))?;
+        let refusals = git_step(self.deps.trees.own_commits_refusals(w.dir(), output))?;
         if !refusals.is_empty() {
             return Ok(PlanCommitOutcome::Uncommitted {
                 refusals,
-                status: worktree::tree_status(&w.dir),
+                status: self.deps.trees.status(w.dir()),
             });
         }
-        let shas = git_step(w.commits_since_base())?;
-        if shas.is_empty() {
+        let made = git_step(w.commits_since_base())?;
+        if made.is_empty() {
             return Ok(PlanCommitOutcome::None);
         }
         // Validate scope BEFORE landing anything, at TWO granularities: the aggregate
         // three-dot diff (`committed_since_base`) catches the common case, but nets a
         // path to NOTHING when a LATER commit in this SAME sequence reverts an EARLIER
-        // commit's own touch outside the output to it - so also walk every commit in `shas`
+        // commit's own touch outside the output to it - so also walk every commit in `made`
         // INDIVIDUALLY (`adv-u88c4-scope-check-nets-the-diff-not-each-commit`). A
         // producer's git access must never let a transient write outside the output ride the
         // run branch just because a later commit in the same batch undid it - either
@@ -8326,14 +8378,13 @@ impl RunCtx<'_> {
             .into_iter()
             .filter(|p| !in_producer_output(p, output))
             .collect();
-        for sha in &shas {
-            let per_commit = git_step(w.files_touched_by_commit(sha))?;
-            offending.extend(
-                per_commit
-                    .into_iter()
-                    .filter(|p| !in_producer_output(p, output)),
-            );
-        }
+        let (shas, touched): (Vec<String>, Vec<Vec<String>>) = made.into_iter().unzip();
+        offending.extend(
+            touched
+                .into_iter()
+                .flatten()
+                .filter(|p| !in_producer_output(p, output)),
+        );
         if !offending.is_empty() {
             offending.sort();
             offending.dedup();
@@ -8376,7 +8427,7 @@ impl RunCtx<'_> {
         // an entry this cannot confirm stays pending for the cherry-pick below.
         let mut still_pending: Vec<String> = Vec::new();
         for s in &pending {
-            match git_step(w.find_landed_by_patch_id(s, self.run_base_env()))? {
+            match git_step(w.landed_as(s, self.run_base_env()))? {
                 Some(l) => {
                     landed_map.insert(s.clone(), l);
                 }
@@ -8385,7 +8436,7 @@ impl RunCtx<'_> {
         }
 
         if !still_pending.is_empty() {
-            match self.moving_the_run_branch(|| w.cherry_pick_onto_run_branch(&still_pending))? {
+            match self.moving_the_run_branch(|| w.pick_onto_run_branch(&still_pending))? {
                 worktree::CherryPickOutcome::Conflict(detail) => {
                     return Ok(PlanCommitOutcome::Conflict(detail));
                 }
@@ -8405,9 +8456,7 @@ impl RunCtx<'_> {
                         // guess contract as the pre-check above, now over the run
                         // branch's state AFTER this call's own mutation.
                         for orig in &still_pending {
-                            if let Some(sha) =
-                                git_step(w.find_landed_by_patch_id(orig, self.run_base_env()))?
-                            {
+                            if let Some(sha) = git_step(w.landed_as(orig, self.run_base_env()))? {
                                 landed_map.insert(orig.clone(), sha);
                             }
                         }
@@ -8567,16 +8616,15 @@ impl RunCtx<'_> {
     /// pass answers its run's note ([`gate::GateResult::note`]), which the regeneration commit's
     /// row records ([`Self::record_regenerate_commit`]).
     fn run_regenerate_command(&self, dir: &str, run: &str) -> Result<String, Error> {
-        let target = crate::worktree::unit_cache_sibling(dir).unwrap_or_default();
-        let gate_scratch =
-            crate::worktree::unit_sibling(dir, crate::worktree::UNIT_GATE_SCRATCH_PREFIX)
-                .unwrap_or_default();
+        let target = crate::spawn::unit_cache_sibling(dir).unwrap_or_default();
+        let gate_scratch = crate::spawn::unit_sibling(dir, crate::spawn::UNIT_GATE_SCRATCH_PREFIX)
+            .unwrap_or_default();
         let (build_cache_dir, build_cache_guard) = if target.is_empty() {
             self.shared_build_cache_paths()
         } else {
             (String::new(), String::new())
         };
-        let store_fence = crate::worktree::review_fence_sibling(dir).unwrap_or_default();
+        let store_fence = worktree::review_fence_sibling(dir).unwrap_or_default();
         let build_env = self.build_env()?;
         let budget = self.build_budget();
         let g = Gate {
@@ -8629,7 +8677,7 @@ impl RunCtx<'_> {
     /// in the order they ran ([`Self::run_regenerate_command`]).
     fn regenerate_conflicted_paths(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         unit: &str,
         paths: &[String],
     ) -> Result<(String, String), Error> {
@@ -8643,13 +8691,13 @@ impl RunCtx<'_> {
         }
         let mut notes = String::new();
         for cmd in commands {
-            notes.push_str(&self.run_regenerate_command(&wt.dir, cmd)?);
+            notes.push_str(&self.run_regenerate_command(wt.dir(), cmd)?);
         }
         let committed = on_regenerable_paths(git_step(wt.commit_checkpoint(&format!(
             "rigger: regenerate conflicting artifacts for {unit}"
         ))))?;
         if committed.is_empty() {
-            Ok((worktree::head_sha_of(&wt.dir), notes))
+            Ok((self.deps.trees.head(wt.dir()), notes))
         } else {
             Ok((committed, notes))
         }
@@ -8683,7 +8731,7 @@ impl RunCtx<'_> {
     /// decide whether anything is left to land.
     fn catch_up_owed_regeneration(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         unit: &str,
         attempt: u32,
     ) -> Result<bool, Error> {
@@ -8707,7 +8755,7 @@ impl RunCtx<'_> {
     /// "owed".
     fn regenerate_and_record(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         unit: &str,
         attempt: u32,
         paths: &[String],
@@ -9043,7 +9091,7 @@ impl RunCtx<'_> {
     fn spawn_conflict_resolution_implementer(
         &self,
         st: &Stage,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         attempt: u32,
         retry: u32,
         source: &[String],
@@ -9052,28 +9100,28 @@ impl RunCtx<'_> {
         let id = spawn_retry_id(&st.name, ROLE_IMPLEMENTER, attempt, retry);
         let agent_def = self.stage_agent(st, "agent", &st.agent, attempt)?;
         if self.agent_isolated(&st.agent) {
-            self.assert_isolated_cwd("implementer", &st.agent, &wt.dir)
+            self.assert_isolated_cwd("implementer", &st.agent, wt.dir())
                 .map_err(|refused| infra_fault(refused.0))?;
         }
         let site = self.spawn_env(
             &self.build_env()?,
-            crate::worktree::unit_cache_sibling(&wt.dir),
+            crate::spawn::unit_cache_sibling(wt.dir()),
         );
         let waited = self.waited(&st.name, attempt, false)?;
-        let spec = self.spec_line(&wt.dir);
+        let spec = self.spec_line(wt.dir());
         let prompt = format!(
             "{waited}{spec}{}{}",
             conflict_resolution_prompt(&st.name, source),
             self.question_ask()
         );
         let prompt = refused.task(&prompt);
-        let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &id, &wt.dir);
+        let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &id, wt.dir());
         let spawned = self.deps.driver.spawn(
             &agent_def,
             &prompt,
             &SpawnOpts {
                 system_prompt: self.build_system_prompt(&agent_def),
-                dir: wt.dir.clone(),
+                dir: wt.dir().to_string(),
                 isolation: true,
                 parallel: false,
                 blast_radius: source.to_vec(),
@@ -9094,7 +9142,7 @@ impl RunCtx<'_> {
                 // is asked before it stops whether the merge is still unfinished or that commit
                 // would be refused.
                 tree_duty: TreeDuty::Checkpoint {
-                    branch: wt.branch.clone(),
+                    branch: wt.branch().to_string(),
                 },
                 ..self.spawn_opts()
             },
@@ -9135,9 +9183,9 @@ impl RunCtx<'_> {
     /// path and any matching branch, then returns the [`LAND_REFUSED_MARKER`]-tagged
     /// infra-fault [`run_wave`](RunCtx::run_wave) routes through its own no-attempt-charged
     /// arm.
-    fn land_refused(&self, unit: &str, wt: &Worktree, paths: &[String]) -> Error {
+    fn land_refused(&self, unit: &str, wt: &dyn UnitTree, paths: &[String]) -> Error {
         let repo = &self.deps.repo;
-        let branches = worktree::unit_branches(repo);
+        let branches = self.deps.trees.unit_branches(repo).unwrap_or_default();
         let named: Vec<String> = paths
             .iter()
             .map(|p| {
@@ -9157,7 +9205,7 @@ impl RunCtx<'_> {
                 let matching_branch = local.as_ref().and_then(|local| {
                     branches
                         .iter()
-                        .find(|b| worktree::blob_at(repo, b, p).as_ref() == Some(local))
+                        .find(|b| self.deps.trees.file_at(repo, b, p).as_ref() == Some(local))
                 });
                 match matching_branch {
                     Some(b) => format!("{p} (identical to {b}'s tip)"),
@@ -9175,7 +9223,7 @@ impl RunCtx<'_> {
         landing_refused(unit, paths)
     }
 
-    fn stage_worktree(&self, st: &Stage) -> Result<Option<Worktree>, Error> {
+    fn stage_worktree(&self, st: &Stage) -> Result<Option<Box<dyn UnitTree>>, Error> {
         if self.deps.repo.is_empty() || st.agent.is_empty() {
             return Ok(None);
         }
@@ -9202,7 +9250,7 @@ impl RunCtx<'_> {
         // the deterministic path (deregister/remove it, then re-add).
         let scratch = self.scratch_root();
         let dir = unit_worktree_dir(&scratch, &st.name);
-        let wt = git_step(Worktree::create(
+        let wt = git_step(self.deps.trees.create(
             &self.deps.repo,
             &dir,
             &unit_branch(&st.name),
@@ -9226,7 +9274,11 @@ impl RunCtx<'_> {
     /// seeded from the prior log, so its later rounds review in the same tree. No
     /// per-process UUID: a resumed review step recomputes the same path and reclaims it
     /// instead of leaking a fresh worktree each process.
-    fn review_only_worktree(&self, st: &Stage, attempt: u32) -> Result<Option<Worktree>, Error> {
+    fn review_only_worktree(
+        &self,
+        st: &Stage,
+        attempt: u32,
+    ) -> Result<Option<Box<dyn UnitTree>>, Error> {
         if self.deps.repo.is_empty() {
             return Ok(None);
         }
@@ -9241,8 +9293,16 @@ impl RunCtx<'_> {
         // current HEAD rather than ADOPT the stale checkout and review stale code
         // (adv-u4det-review-adopt-staleness). This is the opposite of the unit worktree,
         // whose durable branch is exactly what `create` reuses.
-        git_step(Worktree::discard(&self.deps.repo, &dir, &branch, &scratch))?;
-        let wt = git_step(Worktree::create(&self.deps.repo, &dir, &branch, &scratch))?;
+        git_step(
+            self.deps
+                .trees
+                .discard(&self.deps.repo, &dir, &branch, &scratch),
+        )?;
+        let wt = git_step(
+            self.deps
+                .trees
+                .create(&self.deps.repo, &dir, &branch, &scratch),
+        )?;
         Ok(Some(wt))
     }
 
@@ -11122,7 +11182,7 @@ pub fn unit_branch(unit_id: &str) -> String {
 pub fn unit_worktree_dir(scratch_root: &str, unit_id: &str) -> String {
     format!(
         "{scratch_root}/{}{}",
-        crate::worktree::UNIT_WORKTREE_PREFIX,
+        crate::spawn::UNIT_WORKTREE_PREFIX,
         sanitize_for_path(unit_id)
     )
 }
@@ -11445,12 +11505,12 @@ fn criterion_landings(
 /// earlier run no longer holds its work. `false` with no repository, with no commit, and for an
 /// empty commit or one git cannot place in that history ([`worktree::is_ancestor`]), so a unit
 /// with nothing to check is built again: the guard only ever errs toward a rebuild.
-fn on_run_branch(repo: &str, commits: &[String]) -> bool {
+fn on_run_branch(trees: &dyn History, repo: &str, commits: &[String]) -> bool {
     !repo.is_empty()
         && !commits.is_empty()
-        && commits
-            .iter()
-            .all(|commit| !commit.is_empty() && worktree::is_ancestor(repo, commit, "HEAD"))
+        && commits.iter().all(|commit| {
+            !commit.is_empty() && trees.in_history(repo, commit, "HEAD").unwrap_or(false)
+        })
 }
 
 /// The `(criterion_id, spec)` THIS BARE unit id's branch was most recently started under,
@@ -12024,7 +12084,7 @@ fn unanswered_at(events: &[Event], id: &str) -> Option<Position> {
 /// each file it leaves changed there (spec 221).
 struct Owed<'w> {
     account: AccountOf,
-    tree: Option<&'w Worktree>,
+    tree: Option<&'w dyn UnitTree>,
 }
 
 /// An author's hand-back, as [`RunCtx::handover_miss`] judges it.
@@ -12630,7 +12690,7 @@ mod build_env;
 pub(crate) use build_env::*;
 mod events;
 mod faults;
-pub use faults::*;
+pub(crate) use faults::*;
 mod gates;
 use gates::{is_of_a_first_gate, unit_of_first_gate_key};
 mod infra_retry;

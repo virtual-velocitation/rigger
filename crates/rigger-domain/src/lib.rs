@@ -65,6 +65,9 @@ pub mod lookup;
 /// becomes the owner's.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod matters;
+/// What is said and heard on the record (spec 216).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod message_store;
 /// What the orchestrators of a project's clones say to each other (spec 216).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod messages;
@@ -74,6 +77,9 @@ pub mod obligations;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod playbooks;
 pub mod progress;
+/// What a spawn says of its progress, kept on a store of its own.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod progress_store;
 /// The prompt-surface registry (spec 121): the `Group` type, `fill`, and the domain's own prompt
 /// texts, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
@@ -89,6 +95,9 @@ pub mod retention;
 pub mod review;
 pub mod run;
 pub mod run_at;
+/// A run started, adopted, re-pinned and held on the record.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod run_store;
 pub mod safety;
 /// What a run's agents decided, learned and found: read from the log, labelled and ranked.
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -96,6 +105,9 @@ pub mod sidecar;
 /// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
 pub mod sleep_hold;
 pub mod spawn;
+/// A spawn's request and its result put on the record.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spec;
 pub mod spec_path;
@@ -159,6 +171,10 @@ mod instructions_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/obligations.rs"]
 mod obligations_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/page.rs"]
+mod page_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/panic_message.rs"]
@@ -184,6 +200,8 @@ mod test_support {
     pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::obligations_fixtures::*;
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    pub use crate::page_fixtures::*;
     pub use crate::panic_message_fixtures::*;
     pub use crate::questions_fixtures::*;
     pub use crate::spawn_request_fixtures::*;

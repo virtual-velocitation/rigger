@@ -37,6 +37,7 @@ mod manifest;
 mod name_filter_sources;
 mod obligations;
 mod orphan_sweep;
+mod page;
 mod panic_message;
 mod production_boundary;
 mod project_skill;
@@ -77,6 +78,7 @@ pub use manifest::*;
 pub use name_filter_sources::*;
 pub use obligations::*;
 pub use orphan_sweep::*;
+pub use page::*;
 pub use panic_message::*;
 pub use production_boundary::*;
 pub use project_skill::*;
@@ -116,15 +118,21 @@ mod kurrentdb;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod ledger;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod parked_spawns;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod passed_over;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod plan_critique;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod progress_frames;
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod spawn_call;
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod sqlite;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod store;
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod worktree_race;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod write_lock;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -150,15 +158,21 @@ pub use kurrentdb::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use ledger::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
+pub use parked_spawns::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub use passed_over::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use plan_critique::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use progress_frames::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
+pub use spawn_call::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub use sqlite::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use store::*;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use worktree_race::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use write_lock::*;
 

@@ -35,7 +35,7 @@ use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore, Filter};
 use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::review::{close_decision, turn_spawn_id};
-use rigger::run::live::Piece;
+use rigger::run::live::LiveRun;
 use rigger::run::stamp::Stamp;
 use rigger::spawn::{SpawnResult, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
@@ -889,9 +889,8 @@ fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
     let labels = ["spec:9", &by_file];
     let agent = handed(whose, "u1/implementer#0");
     say_with(root, &agent, &[], &labels, "an agent's");
-    let piece = |unit: &str| Piece {
-        run: "r-1".to_string(),
-        unit: unit.to_string(),
+    let live = |run: &str| LiveRun {
+        run: run.to_string(),
         orchestrator: "docs".to_string(),
     };
     let passed = Passed {
@@ -900,7 +899,7 @@ fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
         answers: None,
     };
     for (act, text) in [
-        (Act::Meets([piece("u1"), piece("u2")]), "rigger's own"),
+        (Act::Meets([live("r-1"), live("r-2")]), "rigger's own"),
         (Act::Passes(passed), "the owner's word"),
     ] {
         let saying = Saying {

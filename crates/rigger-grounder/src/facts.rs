@@ -41,8 +41,9 @@ use crate::grounder::design::extract::{extract_concepts, extract_links};
 use crate::grounder::symbols::extract::{kind_str, lang_str};
 use crate::grounder::symbols::model::{self, Lang, SymRef, GRAMMAR_TAGS_VERSION};
 use crate::grounder::symbols::paths::{is_dev_only, module_candidates};
-use crate::grounder::symbols::{content_hash, extracted, registry};
+use crate::grounder::symbols::{extracted, registry};
 use crate::grounder::workflowdef;
+use rigger_domain::hash::content_hash;
 
 /// The generation of everything this module adds to the extractors it re-shapes: the design and
 /// workflow extractors, which carry no generation of their own, and the shape of the facts. Bump
@@ -916,7 +917,6 @@ pub(crate) mod tests {
         workflow_declaring_extractors, EXTRACTOR_REFUSALS, ROOT_KEYS_LISTED,
     };
     use crate::go_definition_sources::GO_DEFINITIONS_SOURCE;
-    use crate::grounder::symbols::content_hash;
     use crate::grounder::symbols::extract::tests::compiled;
     use crate::grounder::symbols::extract::{extract, CompiledTags};
     use crate::js_ts_definition_sources::{
@@ -932,6 +932,7 @@ pub(crate) mod tests {
         KIND_AGENT, KIND_DESIGN_DOC, KIND_GATE, KIND_RATIONALE, KIND_STAGE, REL_EXPLAINS, REL_RUNS,
         REL_SPECIFIES,
     };
+    use rigger_domain::hash::content_hash;
     use std::collections::BTreeMap;
 
     /// The entry of the file at `path`, its blob named for the path.

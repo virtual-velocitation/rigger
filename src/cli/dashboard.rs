@@ -1540,8 +1540,8 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 /// parallel one.
 ///
 /// The operator's surface also wakes an idle session (spec 226): where the session's host takes a push
-/// ([`ClaudePush`]), a [`Bell`] on a thread of its own pushes a [`notice`] of each message no session of the
-/// clone was given, those that wait as the session is ready first. A server bound to a spawn, and one inside a
+/// ([`ClaudePush`]), a [`Bell`] on a thread of its own pushes a [`notice`] of each message for the clone
+/// that the session was not given, those that wait as the session is ready first. A server bound to a spawn, and one inside a
 /// run, push nothing.
 pub(crate) fn cmd_mcp(args: &[String]) -> Res {
     let spawn = parse_mcp_spawn_flag(args)?;
@@ -1606,7 +1606,8 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         }
         let begin = || {
             let push = |message: &_| ClaudePush.pushed(&notice(message)).to_string();
-            std::thread::spawn(move || Bell::default().ring("mcp", Bell::look_ungiven, push));
+            let session = rigger::claude_typed::TypedInSession::of_a_server;
+            std::thread::spawn(move || Bell::of(session).ring("mcp", Bell::look_ungiven, push));
         };
         match spawn {
             Some(id) => server = server.with_spawn(id).with_run(run.as_deref()),

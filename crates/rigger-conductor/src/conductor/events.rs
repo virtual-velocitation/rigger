@@ -169,7 +169,7 @@ impl RunCtx<'_> {
         let stamps = [(contextgraph::META_ACTOR, actor), (META_SPAWN, spawn)];
         let mut ev = event_with_meta(type_, payload, &stamps)?;
         let (line, head) = (self.line_in(dir), || self.head_in(dir));
-        (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &line, &head)
+        (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &*line, &head)
             .map_err(|refusal| Error(format!("{EMIT_REFUSED_MARKER}{refusal}")))?;
         self.append_and_fold(ev)
             .map(|_| ())

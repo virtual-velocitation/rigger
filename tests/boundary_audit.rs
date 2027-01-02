@@ -21,8 +21,8 @@
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
-//!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
-//!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
+//!    whose code names `scratch_root_of` (a call, a value or a `use`), which only its home in
+//!    `conductor/build_env.rs` holds, or `scratch_root_from_env`, which none does. THE RUN-BRANCH NAMING AUDIT lists
 //!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
@@ -517,7 +517,6 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
     (
         "crates/rigger-conductor/src/conductor/faults.rs",
         &[
-            "is_parked",
             "is_interrupted",
             "is_store_fault",
             "carries_marker",
@@ -835,49 +834,7 @@ const DEFERRED_ADAPTER_ITEMS: &[(&str, &str, &str)] = &[];
 /// something an adapter must not know (the conductor, a driver, the dash, the CLI),
 /// `(file, item, what it reaches for, lesson)`. The lesson records the move that removes the
 /// reach; the entry goes when the item stops declaring it at that location.
-const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "a_blast_radius_computed_event_folds_to_nothing_idempotently",
-        "metrics' TYPE_BLAST_RADIUS_COMPUTED, named through the conductor, through a \
-         dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-blast-radius-type",
-    ),
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "consumers_read_the_log_not_the_dropped_machinery_nodes",
-        "metrics::project, through a dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-metrics-project",
-    ),
-    (
-        "crates/rigger-agent-host/src/driver/replay.rs",
-        "tests",
-        "the conductor's run loop, Deps, park recognition and meta/event keys, the root Config and \
-         the gate runner, through a dev-dependency on the root crate",
-        "lesson-split-driver-replay-tests-drive-the-conductor",
-    ),
-    (
-        "crates/rigger-agent-host/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor and config fixtures' conductor, Config and gate vocabulary, through a \
-         dev-dependency on the root crate",
-        "lesson-split-driver-fixtures-name-the-conductor",
-    ),
-    (
-        "crates/rigger-worktree/src/worktree.rs",
-        "tests",
-        "the conductor's run STREAM and the SQLite store it reads the run log from, through a \
-         dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-    (
-        "crates/rigger-worktree/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor, config, store and registry fixtures' conductor, Config, gate, \
-         ingest and registry vocabulary, through a dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-];
+const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
 
 // ---------------------------------------------------------------------------------------------
 // Rule 2: adapters are wired only in the composition root
@@ -1147,12 +1104,13 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
+    "crates/rigger-domain/src/message_store.rs:enter",
+    "crates/rigger-domain/src/message_store.rs:say",
+    "crates/rigger-domain/src/run_store.rs:append_at_head",
+    "crates/rigger-domain/src/run_store.rs:record_rebase",
+    "crates/rigger-domain/src/run_store.rs:tell",
+    "crates/rigger-domain/src/spawn_store.rs:one_position",
     "crates/rigger-persistence/src/listening_store.rs:record",
-    "crates/rigger-persistence/src/message_store.rs:say",
-    "crates/rigger-persistence/src/run_store.rs:append_at_head",
-    "crates/rigger-persistence/src/run_store.rs:record_rebase",
-    "crates/rigger-persistence/src/run_store.rs:tell",
-    "crates/rigger-persistence/src/spawn_store.rs:one_position",
     "src/cli/graph.rs:cmd_emit",
     "src/cli/hygiene.rs:close_landed_units",
     "src/cli/mod.rs:cmd_replay",
@@ -1712,18 +1670,14 @@ fn sites_under(
     })
 }
 
-/// Spec 155, THE SITES READ THE HOME: the conductor names the scratch root's precedence,
-/// `scratch_root_from_env`, only in `scratch_root_of`, and `scratch_root_of` only in the run's
-/// method and the shared build cache's resolver, so a change to what keys the root has one
-/// place to change.
+/// Spec 155, THE SITES READ THE HOME: the conductor asks for the scratch root through its `Trees`
+/// interface, so it names `scratch_root_from_env` nowhere, and `scratch_root_of`, which asks, only in the
+/// run's method and the shared build cache's resolver.
 #[test]
 fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
     let root = repo_root();
     let cases: [(&str, &[&str]); 2] = [
-        (
-            "scratch_root_from_env",
-            &["crates/rigger-conductor/src/conductor/build_env.rs:scratch_root_of"],
-        ),
+        ("scratch_root_from_env", &[]),
         (
             "scratch_root_of",
             &[
