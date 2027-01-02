@@ -30,6 +30,7 @@ use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
 use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
+use rigger_domain::prompt_surface::{fill, PEERS_RUN_EMPTY};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::accounts::{is_a_path, PartKind};
@@ -604,7 +605,8 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
-    /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
+    /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]), as is a run's label that names no one
+    /// run by its id or the start of it ([`Sidecar::resolved`]); absent
     /// or empty, every one does, what the owner says a part of the project is for among them, an obligation or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
@@ -624,6 +626,7 @@ impl<'a> Server<'a> {
         let asked = About::asked(&files).map_err(refused)?;
         let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone, self.line)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
+        let asked = peers.resolved(asked).map_err(refused)?;
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
 
@@ -1273,7 +1276,7 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings that meet one of `asked`, the files and labels asked for
-/// ([`About::asked`], empty = all), ranked for the spawn
+/// ([`About::asked`], each run by its whole id, [`Sidecar::resolved`]; empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: the messages that meet one first, ceremony last, the caller's own unit first, then LIVE records
 /// before HISTORICAL ones, then this run's records, those of the runs live beside it and every lesson,
 /// then those meeting more of `asked`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
@@ -1283,13 +1286,25 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 /// [`within_budget`](rigger_domain::reply::within_budget) rule. When records are left out, a
 /// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
-/// and the budget holds with that object in the reply.
+/// and the budget holds with that object in the reply. So it does with `nothing_to_list`, which holds a line
+/// for each run asked for that no record meets ([`Sidecar::runs_with_nothing`]), and is there only with one.
 pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>) -> Value {
     let ranked = peers.ranked(asked, caller);
     let totals = kind_counts(&ranked);
+    let empty: Vec<String> = (peers.runs_with_nothing(asked).into_iter())
+        .map(|run| fill(PEERS_RUN_EMPTY, &[("run", run)]))
+        .collect();
+    let with_empty = |mut reply: Value| {
+        if !empty.is_empty() {
+            reply["nothing_to_list"] = json!(empty);
+        }
+        reply
+    };
     // The reply's size with no record kept and every record counted out: the most the envelope
     // and the `left_out` object can take, since a count never has more digits than its total.
-    let reserve = peers_reply(Vec::new(), totals).to_string().len();
+    let reserve = with_empty(peers_reply(Vec::new(), totals))
+        .to_string()
+        .len();
     let kept = rigger_domain::reply::within_budget(
         ranked.iter(),
         usize::MAX,
@@ -1298,7 +1313,7 @@ pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>
     );
     let kept_counts = kind_counts(kept.iter().copied());
     let out = totals.map(|(noun, total)| (noun, total - count_of(&kept_counts, noun)));
-    peers_reply(kept.into_iter().map(peer_line).collect(), out)
+    with_empty(peers_reply(kept.into_iter().map(peer_line).collect(), out))
 }
 
 /// The kinds a peers reply counts, in the order its `left_out` note names them.
@@ -1497,7 +1512,6 @@ mod tests {
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, registry_test, GroupPicks};
     use crate::test_support::{no_head, stemmed_texts};
-    use rigger_domain::prompt_surface::{fill, PEERS_RUN_EMPTY};
     use rigger_worktree::worktree::InRepo;
     use std::io::Cursor;
 

@@ -13,9 +13,11 @@ use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{supersedes, Superseders};
 use crate::eventstore::{self, Event, EventStore, Position};
+use crate::prompt_surface::{fill, PEERS_RUN_SHARED, PEERS_RUN_UNREAD};
 use crate::run::{
     self,
     accounts::correction_of,
+    live::run_of_each,
     part_accounts::{self, Ending, MainLine},
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
@@ -225,7 +227,8 @@ pub enum Label {
 /// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): every
 /// DecisionMade whose `supersedes` names an id ([`Peer::SUPERSEDES`]); for each
 /// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
-/// the latest one ([`run::current_run_start`]), `None` when the read holds none; the ids of the
+/// the latest one ([`run::current_run_start`]), `None` when the read holds none; the ids of the runs its
+/// records are of ([`run_of_each`]), by which a run is asked for ([`Sidecar::resolved`]); the ids of the
 /// runs live on the record, none until a caller names them ([`Sidecar::beside`]); and what ended each of the
 /// owner's corrections, none until a caller says where the main line is ([`Sidecar::read_beside_live_runs`]).
 #[derive(Default)]
@@ -233,6 +236,7 @@ struct Evidence {
     superseders: Superseders,
     carriers: HashMap<String, Position>,
     run_started: Option<Event>,
+    runs: BTreeSet<String>,
     live_runs: HashSet<String>,
     corrections: HashMap<String, Option<Ending>>,
 }
@@ -243,6 +247,7 @@ impl Evidence {
     fn gather(read: &[Event]) -> Self {
         let mut evidence = Evidence {
             run_started: run::current_run_start(read).cloned(),
+            runs: run_of_each(read).flatten().collect(),
             ..Evidence::default()
         };
         for e in read {
@@ -422,6 +427,16 @@ fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
     files.chain(specs).chain(run).collect()
 }
 
+/// The ids among `runs` that `asked` names: the one it is, else each that starts with it.
+fn runs_named<'r>(runs: &'r BTreeSet<String>, asked: &str) -> Vec<&'r str> {
+    match runs.get(asked) {
+        Some(run) => vec![run],
+        None => (runs.iter().map(String::as_str))
+            .filter(|run| run.starts_with(asked))
+            .collect(),
+    }
+}
+
 /// One peer record of any kind, as [`Sidecar::ranked`] and [`Sidecar::memory`] hand it back: what a
 /// reader needs to name it on one line and read the whole of it by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -545,7 +560,7 @@ impl Sidecar {
     /// account among them. One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
-    /// and the read's latest `RunStarted`; every before and after it compares is an
+    /// the read's latest `RunStarted` and the runs its records are of, one of which may have no peer record; every before and after it compares is an
     /// [`Event::position`], never an index into the read, which leaving records out makes shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
         let mut seen = run::read::read_run(store, stream)?;
@@ -662,8 +677,59 @@ impl Sidecar {
         Ok(with_question(site, &seen))
     }
 
+    /// `asked` with the label of each run in it naming that run by its whole id, as [`Self::ranked`] reads it
+    /// (spec 250): the one a peers read is asked for by its id or by the start of it ([`runs_named`]), looked for
+    /// among the runs the records read are of, and among those a message's label names only where none of the
+    /// first fits. An id that fits several runs, or none, is refused with why.
+    pub fn resolved(
+        &self,
+        asked: BTreeSet<labels::Label>,
+    ) -> Result<BTreeSet<labels::Label>, String> {
+        let whole = |label: labels::Label| match label.kind() {
+            labels::Kind::Run => self.run_asked(label.value()),
+            _ => Ok(label),
+        };
+        asked.into_iter().map(whole).collect()
+    }
+
+    /// The label of the one run `asked` names, as [`Self::resolved`] looks for it.
+    fn run_asked(&self, asked: &str) -> Result<labels::Label, String> {
+        let of_messages: BTreeSet<String>;
+        let mut named = runs_named(&self.evidence.runs, asked);
+        if named.is_empty() {
+            let messages = self.seen.iter().filter_map(messages::message);
+            let about = messages.flat_map(|message| message.about);
+            let runs = about.filter(|label| label.kind() == labels::Kind::Run);
+            of_messages = runs.map(|run| run.value().to_string()).collect();
+            named = runs_named(&of_messages, asked);
+        }
+        match named[..] {
+            [run] => Ok(labels::Label::new(labels::Kind::Run, run)),
+            [] => Err(fill(PEERS_RUN_UNREAD, &[("asked", asked)])),
+            _ => {
+                let slots = [("asked", asked), ("runs", &named.join(", "))];
+                Err(fill(PEERS_RUN_SHARED, &slots))
+            }
+        }
+    }
+
+    /// The id of each run whose label is in `asked`, as [`Self::resolved`] answers it, that no record
+    /// [`Self::ranked`] lists meets.
+    pub fn runs_with_nothing<'a>(&self, asked: &'a BTreeSet<labels::Label>) -> Vec<&'a str> {
+        let has_none = |run: &&labels::Label| {
+            let alone = BTreeSet::from([(*run).clone()]);
+            self.ranked(&alone, None).is_empty()
+        };
+        (asked.iter())
+            .filter(|label| label.kind() == labels::Kind::Run)
+            .filter(has_none)
+            .map(labels::Label::value)
+            .collect()
+    }
+
     /// Every decision, lesson and finding that meets one of `asked` ([`labels::Label::meets`]), the
-    /// labels and files a caller names ([`labels::Label::asked`]), what a record is about read by
+    /// labels and files a caller names ([`labels::Label::asked`]), a run by its whole id
+    /// ([`Self::resolved`]), what a record is about read by
     /// [`about_labels`]; every record when `asked` is empty. Nothing a clone listens to is read. They come
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): the messages that
     /// meet one of `asked` before every other record, so a reply's bound leaves none out for one of those, ceremony
