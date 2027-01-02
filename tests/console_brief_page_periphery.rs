@@ -748,9 +748,10 @@ fn a_saved_copy_says_nothing_of_handing_the_work_over() {
 }
 
 /// A RUN READ AGAIN IS NOT HANDED OVER BY THE ONE BEFORE: given the current run's brief with the commands
-/// of its "ready to merge" matter, WHEN the dash refuses to go on with the stream and the page reads a run
-/// started since, whose start no stream told it of, THEN that run's brief offers none of those commands
-/// and does not say it is ready; and WHEN its own matter is streamed, THEN that one's commands stand.
+/// of its "ready to merge" matter, WHEN the dash refuses to go on with the stream and the page reads the
+/// same run again, THEN its commands still stand; WHEN it reads a run started since, whose start no stream
+/// told it of, THEN that run's brief offers none of those commands and does not say it is ready; and WHEN
+/// its own matter is streamed, THEN that one's commands stand.
 #[test]
 fn a_run_read_again_once_the_stream_was_refused_is_not_handed_over_by_the_one_before() {
     let of = |command: &str| {
@@ -767,9 +768,11 @@ fn a_run_read_again_once_the_stream_was_refused_is_not_handed_over_by_the_one_be
           return [drawn()[0][1][0], release ? release[1] : null]; }};
         const tell = async function(data){{ source.on.matters({{ data: data }}); await settle(); }};
         SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, BRIEF); await tell({first});
-        same(handedOver(), ["ready", ["command", "git merge first"]], "the first run's");
+        const FIRST = ["ready", ["command", "git merge first"]]; same(handedOver(), FIRST, "the first run's");
+        const refuse = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
+        await refuse(); await answer(true, BRIEF); same(handedOver(), FIRST, "kept while it is the current run");
 
-        SNAPSHOT.run_id = "r/2"; source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+        SNAPSHOT.run_id = "r/2"; await refuse();
         same(briefs().pop().url, "{BRIEF}?id=r%2F2", "premise: the run read again is asked for");
         await answer(true, BRIEF); same(handedOver(), ["headline", null], "nothing of the first run's");
         await tell({second}); same(handedOver(), ["ready", ["command", "git merge second"]], "its own");
