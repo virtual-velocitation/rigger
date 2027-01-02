@@ -375,7 +375,7 @@ fn reasons(unit: &Unit, contradiction: Option<&String>) -> (String, usize) {
 
 /// Whether `event` is a decision taken in its run: a `DecisionMade` listed among what was decided
 /// ([`telling::is_listed`]) but a message.
-pub(super) fn is_a_decision(event: &Event) -> bool {
+pub fn is_a_decision(event: &Event) -> bool {
     event.type_ == TYPE_DECISION_MADE
         && telling::is_listed(event)
         && messages::message(event).is_none()

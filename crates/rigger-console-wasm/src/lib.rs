@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use rigger_console::console;
-use rigger_console::console::figures::figures;
+use rigger_console::console::figures::{figures, META_DECISION};
 use rigger_console::console::next::next;
 use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
@@ -182,8 +182,8 @@ thread_local! {
 /// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
 /// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
-/// recorded, which `figures` answers (spec 325), and `nanos`, a decision's past its
-/// `recorded_at`, by which it says since when - never
+/// recorded, and `decision`, the dash's mark of a decision of its run, both of which `figures` answers (spec
+/// 325), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
@@ -236,6 +236,9 @@ struct WireEvent {
     // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
     #[serde(default)]
     base: Option<String>,
+    // The id of a decision, on the records the dash marks as one ([`META_DECISION`]).
+    #[serde(default)]
+    decision: Option<String>,
 }
 
 impl WireEvent {
@@ -260,6 +263,7 @@ impl WireEvent {
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
             (META_BASE, self.base),
+            (META_DECISION, self.decision),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
