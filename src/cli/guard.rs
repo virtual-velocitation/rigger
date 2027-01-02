@@ -678,7 +678,7 @@ fn awk_matches_a_pattern(program: &str) -> bool {
 }
 
 /// `rigger grep-guard`: the command the installed PreToolUse hook runs (see
-/// [`install_lookup_hook`]). Reads ONE Claude Code PreToolUse payload as JSON on stdin
+/// `setup::install_lookup_hook`). Reads ONE Claude Code PreToolUse payload as JSON on stdin
 /// (`{"tool_name", "tool_input"}`), writes a `hookSpecificOutput.permissionDecision`
 /// verdict to stdout only to deny (an allow is the empty object `{}` - no opinion, no
 /// rewrite: see [`GuardDecision`]), and always exits 0 - a hook's own exit code is a SEPARATE failure channel from its JSON decision, so this
@@ -1047,7 +1047,7 @@ pub(crate) fn cmd_hook(args: &[String]) -> Res {
 /// value here means a stale or hand-edited settings file, and this refuses loudly rather
 /// than silently recording a category [`conductor::AgentFailure::from_category`] would
 /// degrade to `unknown` at classification time anyway. Routed through [`require_store_dir`]
-/// like every other courier ([`cmd_progress`]'s own doc), so a worker running it from a
+/// like every other courier ([`cmd_progress`](super::observe::cmd_progress)'s own doc), so a worker running it from a
 /// nested worktree records into the project's real store, never a misfiled one. It says what it
 /// recorded on stderr, never stdout: the host reads a hook's stdout as JSON, so stdout carries
 /// nothing.

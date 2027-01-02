@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime};
 /// identity and `.rigger/events.db` path, then delegate to [`stats_lines`], which opens
 /// the db via [`Store`], wraps it in the per-project [`Namespaced`] decorator, reads the
 /// conductor's run stream ([`conductor::STREAM`]) forward - merged with the episode archive beside
-/// the db ([`with_archived_episodes`]) where `rigger reset --runs` may have moved what it folds -
+/// the db ([`with_archived_episodes`](super::with_archived_episodes)) where `rigger reset --runs` may have moved what it folds -
 /// and folds it through the pure [`metrics::project`] read-model.
 ///
 /// Both no-run edges (absent db, empty namespaced run stream) come back from
@@ -984,7 +984,7 @@ pub(crate) fn cmd_owed() -> Res {
 }
 
 /// The one read of what is owed, which `rigger owed` ([`cmd_owed`]) prints and the console's list
-/// ([`dash_read_owed`]) shows, counting its open questions: the project's run, the clock's now it
+/// (`dashboard::dash_read_owed`) shows, counting its open questions: the project's run, the clock's now it
 /// is judged at, and the age bound with the line that says it.
 pub(super) struct OwedRead {
     events: Vec<Event>,

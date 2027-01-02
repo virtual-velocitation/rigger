@@ -9,7 +9,7 @@
 //! Where the markers are and when each was touched is an adapter's to read.
 //!
 //! A hung spawn is recorded as a no-attempt-charged liveness fault
-//! ([`SpawnResult::liveness_fault`], classified infra) and re-parked by the replay driver,
+//! ([`SpawnResult::liveness_fault`](crate::spawn::SpawnResult::liveness_fault), classified infra) and re-parked by the replay driver,
 //! because a hung agent PROCESS is infrastructure: charging a unit's remediation counter for
 //! its agent hanging would be exactly the misclassification the infra class exists to
 //! prevent. Recovery is uniform: an operator records a real result (last-write-wins) and

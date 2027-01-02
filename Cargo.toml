@@ -69,6 +69,10 @@ unused_result_ok = "deny"
 # A count is no measure of simplicity.
 too_many_arguments = "allow"
 
+[workspace.lints.rustdoc]
+# Every sentence about the code is true at head: a link names an item that stands.
+broken_intra_doc_links = "deny"
+
 [lints]
 workspace = true
 

@@ -52,7 +52,7 @@ use count::{FileLine, Since};
 /// as where it fails or this clone lacks the base.
 pub trait MainLine {
     /// Each piece of the run whose records are `run` whose work stands on that run's branch
-    /// ([`landed_pieces`]) and that the run's base holds, with the commit of the base that brought it. One
+    /// ([`landed_pieces`](super::landing::landed_pieces)) and that the run's base holds, with the commit of the base that brought it. One
     /// whose commit this clone lacks is left out, as one is that git does not show there.
     fn brought(&self, run: &[Event]) -> Option<Vec<Brought>>;
     /// Whether `commit` is, or has in its history, `earlier`.

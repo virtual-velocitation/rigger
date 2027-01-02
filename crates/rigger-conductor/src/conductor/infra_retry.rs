@@ -10,7 +10,7 @@ impl RunCtx<'_> {
     /// ordinal (F3): never charged - no `remediate`, no `UnitFailed` - but marked
     /// [`STATUS_INFRA_RETRY`] with its `cause` and `evidence`, and, when an author's `missed`
     /// handover caused it, its spawn ([`META_SPAWN`]) and what it lacked, which the rerun reads back to
-    /// continue that session and tell it so ([`missed_handover`]). Returns the state the stage reruns under (the next
+    /// continue that session and tell it so ([`missed_handover`](super::missed_handover)). Returns the state the stage reruns under (the next
     /// retry ordinal) while the taxonomy's infra limit allows another run; past it, marks
     /// [`STATUS_INFRA_HALT`] and returns the error that halts the step: [`handover_halt`] after
     /// a missed handover, [`infra_halt`] after any other outage.
@@ -91,7 +91,7 @@ impl RunCtx<'_> {
     }
 
     /// Land `st` at `attempts` under `approval` ([`Self::land`]), rerunning the merge uncharged on a
-    /// [`spawn_crash`] its conflict resolver returned (a store fault before a round's launch):
+    /// [`spawn_crash`](super::faults::spawn_crash) its conflict resolver returned (a store fault before a round's launch):
     /// each crash records an infra-retry mark under `infra`'s ordinal ([`CAUSE_INFRA_SPAWN`]),
     /// spends no resolver round and blocks nothing, and past the taxonomy's infra limit the
     /// [`infra_halt`] error halts the step. An outage of the landed merge's gates counts on the same

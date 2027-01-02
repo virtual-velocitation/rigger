@@ -109,7 +109,7 @@ pub(crate) fn extract(workflow: &Workflow) -> (Vec<ConceptTuple>, Vec<LinkTuple>
 /// The reviewer agent ids a review panel's OPT-IN `tiers.light` reduced roster names, if
 /// configured - the roster a LOW-risk unit routes to INSTEAD of [`ReviewPanel::full_roster`]'s roster,
 /// never alongside it. Empty when the panel names no depth policy (the shipped default),
-/// mirroring [`config::ReviewPanel::depth`].
+/// mirroring [`ReviewPanel::tiers`](ReviewPanel::tiers).
 fn light_reviewers_of(panel: &ReviewPanel) -> Vec<String> {
     panel
         .depth()

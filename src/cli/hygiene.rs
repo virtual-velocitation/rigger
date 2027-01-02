@@ -246,7 +246,7 @@ impl ResetEnv {
 /// prunable accumulation `--runs` / `--derived` would act on, each with a MEASURED count and the
 /// flag that acts on it, then exits 0. Read-only by construction - every number here comes from a
 /// `SELECT`, never from running a prune, so invoking the bare command is always safe to do "just
-/// to look". The `--derived` line reads [`Store::count_derived`] over the project's run stream,
+/// to look". The `--derived` line reads [`Store::count_derived`](rigger::eventstore::sqlite::Store::count_derived) over the project's run stream,
 /// the predicate the delete itself acts on, so what it names never drifts from what `--derived`
 /// deletes.
 ///
@@ -258,7 +258,7 @@ impl ResetEnv {
 /// There is no honest byte figure to preview BEFORE that rewrite runs - printing one here would
 /// be exactly the fabricated number this whole command's design otherwise refuses to print. A
 /// COUNT of what would be removed is the real, read-only measurement the preview CAN make
-/// ([`contextgraph::sqlite::Projector::count_prunable`] / [`Store::count_derived`], each the
+/// ([`contextgraph::sqlite::Projector::count_prunable`] / [`Store::count_derived`](rigger::eventstore::sqlite::Store::count_derived), each the
 /// read-only twin of what its flag removes), so that is what this menu reports.
 fn reset_menu(loc: &StoreLocation, selection: &StoreSelection) -> Res {
     // --runs: works over ANY backend, exactly like a real `--runs` does (the context graph is
@@ -306,7 +306,7 @@ fn runs_menu_line(stats: &PruneStats) -> String {
 /// `rigger reset --derived` itself.
 const NO_DERIVED_EVENT_TO_DELETE: &str = "no derived event to delete";
 
-/// THE ONE READING of a count of derived events ([`Store::count_derived`]): `None` for none, and
+/// THE ONE READING of a count of derived events ([`Store::count_derived`](rigger::eventstore::sqlite::Store::count_derived)): `None` for none, and
 /// otherwise how the operator is told of them. The menu's `--derived` line and `rigger
 /// validate`'s log-bloat advisory each ask this whether the store holds a derived event.
 pub(crate) fn derived_events_held(counted: usize) -> Option<String> {
@@ -605,8 +605,8 @@ fn reset_derived(loc: &StoreLocation) -> Res {
     Ok(())
 }
 
-/// Delete every derived event `stream` holds in one transaction ([`Store::delete_derived`]),
-/// then reclaim the space the log's file holds free ([`Store::reclaim_space`]) against the size
+/// Delete every derived event `stream` holds in one transaction ([`Store::delete_derived`](rigger::eventstore::sqlite::Store::delete_derived)),
+/// then reclaim the space the log's file holds free ([`Store::reclaim_space`](rigger::eventstore::sqlite::Store::reclaim_space)) against the size
 /// the log had on disk before the transaction, and answer the lines that say what each did
 /// ([`reclamation_lines`]), so a rerun after a reclamation that failed reclaims what it left. The
 /// one body of `rigger reset --derived` and of the delete `rigger setup` runs after a migration;
@@ -852,7 +852,7 @@ pub(super) enum DriversOf {
 /// its probe took, still held, for the caller to hold while it acts ([`LiveWriterProbe`]).
 ///
 /// The registry directory, the marker root and the instant are INJECTED through `env` (mirrors
-/// [`dash_resolve_attach`]'s existing DI shape) rather than read ambiently in here: each
+/// `dashboard::dash_resolve_attach`'s existing DI shape) rather than read ambiently in here: each
 /// composition root (`cmd_reset`, `reset_onto` and setup's `rebuild_owed_graph`) resolves them once
 /// ([`ResetEnv::resolve`], the marker root fail-closed), exactly as every other
 /// ambient-environment read in this crate is pushed to a caller rather than repeated inside a

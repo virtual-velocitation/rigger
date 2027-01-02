@@ -13,7 +13,7 @@
 //! whatever shows a decision by its summary shows them. An agent of a run sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
-//! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
+//! in ([`line()`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
 //! an agent at work, which [`crate::telling`] picks them for), how much of what is unread one call hands a
 //! reader ([`hand_over`], spec 245), the [`notice`] that names one without them,
 //! what a push of one needs of a session's host ([`HostPush`]), every message of the record a page at a time,
@@ -708,7 +708,7 @@ pub fn line(message: &Message) -> String {
     told(message, &asks, &about, &one_line(&message.text))
 }
 
-/// `message` as an agent of a run is told it (spec 225): as [`line`] tells it, but its labels and its words
+/// `message` as an agent of a run is told it (spec 225): as [`line()`] tells it, but its labels and its words
 /// whole, their line breaks kept, and an ask as one it does not answer ([`MESSAGE_ASKS_OTHERS`]). Rigger's own
 /// notice, whose files the record holds, is told as that line (spec 245).
 pub fn whole(message: &Message) -> String {
@@ -740,7 +740,7 @@ fn told(message: &Message, asks: &str, about: &str, text: &str) -> String {
 }
 
 /// What a session is told of `messages`: the owner's words under [`OWNERS_WORDS`], each whole after its mark
-/// ([`opening`]), then the others under [`MESSAGES`], each on a row of its own ([`line`]), as [`in_parts`] lays
+/// ([`opening`]), then the others under [`MESSAGES`], each on a row of its own ([`line()`]), as [`in_parts`] lays
 /// them out.
 pub fn words(messages: &[Message]) -> String {
     let (owners, peers): (Vec<_>, Vec<_>) = messages.iter().partition(|m| m.is_the_owners());

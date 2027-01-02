@@ -1,17 +1,16 @@
 //! The design-intent extraction pass (spec 29b): classify a doc into design-intent concepts and
 //! scan source files for `# WHY:` / `# NOTE:` rationale. It lowers raw doc bytes into the
-//! parser-free [`DesignConcept`] model that [`super::events`] serializes into
-//! `DocConceptExtracted` events.
+//! parser-free [`DesignConcept`] model the code graph makes its design-intent nodes from.
 //!
 //! Criterion 1 owns the four design-intent node KINDS and the baseline kind-classification that
 //! maps a design-intent doc to one of them ([`extract_concepts`]). Criterion 2 extends the same
 //! per-file pass with the design-intent LINKS ([`extract_links`]): a doc's inline-code code-path
 //! mentions and markdown citations, and a source file's rationale sites, lowered into the
-//! [`DesignLink`]s that [`super::events`] serializes into `DocLinkExtracted` events. Criterion 3 adds
+//! [`DesignLink`]s the code graph makes its design-intent edges from. Criterion 3 adds
 //! the design-vs-usage SCOPE gate ([`is_usage_doc`]): a markdown doc written for END USERS - how to
-//! DRIVE the tool - is out of scope and yields neither concepts nor links, so no event ever emits and
-//! no node or edge ever folds for it, while a design/architecture doc is ingested. The gate is the
-//! ONE scope authority, consulted by BOTH public entry points on the emit side; a source file's
+//! DRIVE the tool - is out of scope and yields neither concepts nor links, so the graph holds no node and
+//! no edge from it, while a design/architecture doc yields its own. The gate is the
+//! ONE scope authority, consulted by BOTH public entry points; a source file's
 //! inline `# WHY:` rationale is design intent wherever the code lives and is never gated.
 //! (These "criteria" are spec 29b's own three, unrelated to spec 86's below.)
 //!
@@ -22,7 +21,7 @@
 //! ([`crate::grounder::symbols::paths::is_dev_only`], spec 116 criterion 1, reused here rather
 //! than re-derived, and read over the path the mention names, [`named_path`]: the mention
 //! without its `#anchor` or its `:line` suffix, which the link target keeps). Without this, the
-//! always-compiled fold would still mint a bare `KIND_ARTIFACT` node for the mention that
+//! code graph would still mint a bare `KIND_ARTIFACT` node for the mention that
 //! `concepts::intent_layer` walks (its own filter only requires the
 //! OTHER endpoint be a doc), so test-scoped code would re-enter the intent layer through this
 //! link-carried back door even though criterion 1's code-entity pass correctly keeps it out of the

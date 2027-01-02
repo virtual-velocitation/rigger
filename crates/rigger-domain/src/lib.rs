@@ -11,10 +11,10 @@ pub mod canary;
 pub mod code_facts;
 pub mod code_graph;
 pub mod code_view;
-/// Deterministic coupling-community detection (spec 53, the CODE lens): the offline pass that
-/// groups code entities and files by how densely they call and reference one another, regardless of
-/// directory, and records the result as `CommunityAssigned` events the always-compiled fold turns
-/// into `IN_COMMUNITY` membership edges. Always compiled and proven in both feature lanes.
+/// Deterministic coupling-community detection (spec 53, the CODE lens): the pass that groups code
+/// entities and files by how densely they call and reference one another, regardless of directory.
+/// The code store runs it at every advance and keeps the groupings with the tree's facts, so no
+/// event records one. Always compiled and proven in both feature lanes.
 pub mod community;
 pub mod composed;
 pub mod concepts;
@@ -25,8 +25,8 @@ pub mod cycle;
 pub mod docs;
 pub mod eventstore;
 pub mod failure;
-/// The gate model: what a gate is, the interface one runs through, and the environment and build
-/// budget it runs under.
+// The gate model: what a gate is, the interface one runs through, and the environment and build
+// budget it runs under.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod gate;
 /// The gate request interface: how `rigger gate` asks the run's driver to gate a unit's commit.
@@ -40,35 +40,35 @@ pub mod groupings;
 pub mod hash;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hold_probe;
-/// The ingest fold rules (spec 45): the replay-key vocabulary and the project-scoped suppression
-/// predicate the live run and the standalone `rigger graph build` both seed from.
+/// The replay keys of the derived index an older log holds (spec 45), and the store whose every
+/// append also folds what it appended into the graph.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod ingest;
-/// Instruction injection: the built-in engineering law, working discipline and communication
-/// discipline, each unless a same-named operator file replaces or switches it off, and every
-/// other `.rigger/instructions/*.md` file, layered into every spawned agent's system prompt; a
-/// same-named file is never layered itself. It also holds the seat's built-in list, resolved by
-/// the same rule, which reaches no spawn.
+// Instruction injection: the built-in engineering law, working discipline and communication
+// discipline, each unless a same-named operator file replaces or switches it off, and every
+// other `.rigger/instructions/*.md` file, layered into every spawned agent's system prompt; a
+// same-named file is never layered itself. It also holds the seat's built-in list, resolved by
+// the same rule, which reaches no spawn.
 pub mod instructions;
-/// What a message is about and what a clone listens to (spec 223): see that module's own doc.
+// What a message is about and what a clone listens to (spec 223): see that module's own doc.
 pub mod labels;
 pub mod ledger;
-/// What a clone chose to listen to (spec 223): see that module's own doc.
+// What a clone chose to listen to (spec 223): see that module's own doc.
 pub mod listening;
-/// When a spawn's silence is a fault: the rules over its records and its marker's times.
+// When a spawn's silence is a fault: the rules over its records and its marker's times.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod liveness;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
-/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
-/// becomes the owner's.
+// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+// becomes the owner's.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod matters;
-/// What is said and heard on the record (spec 216).
+// What is said and heard on the record (spec 216).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod message_store;
-/// What the orchestrators of a project's clones say to each other (spec 216).
+// What the orchestrators of a project's clones say to each other (spec 216).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod messages;
 pub mod metrics;
@@ -77,32 +77,32 @@ pub mod obligations;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod playbooks;
 pub mod progress;
-/// What a spawn says of its progress, kept on a store of its own.
+// What a spawn says of its progress, kept on a store of its own.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod progress_store;
-/// The prompt-surface registry (spec 121): the `Group` type, `fill`, and the domain's own prompt
-/// texts, each one const whose doc comment opens with its class.
+// The prompt-surface registry (spec 121): the `Group` type, `fill`, and the domain's own prompt
+// texts, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
 pub mod questions;
 pub mod quoting;
 pub mod reply;
 pub mod resolve;
-/// The classes of event (spec 107): the perception and episodic type lists and the ledger entry
-/// of perception. Under `ingest`'s gate, whose derived index it cites.
+// The classes of event (spec 107): the perception and episodic type lists and the ledger entry
+// of perception. Under `ingest`'s gate, whose derived index it cites.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod review;
 pub mod run;
 pub mod run_at;
-/// A run started, adopted, re-pinned and held on the record.
+// A run started, adopted, re-pinned and held on the record.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod run_store;
 pub mod safety;
 /// What a run's agents decided, learned and found: read from the log, labelled and ranked.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod sidecar;
-/// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
+// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
 pub mod sleep_hold;
 pub mod spawn;
 /// A spawn's request and its result put on the record.
@@ -111,8 +111,8 @@ pub mod spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spec;
 pub mod spec_path;
-/// What an agent at work is told of what the operator records (spec 211) and of what others say and
-/// decide about its piece's files (spec 225).
+// What an agent at work is told of what the operator records (spec 211) and of what others say and
+// decide about its piece's files (spec 225).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod telling;
 pub mod test_view;
@@ -120,7 +120,7 @@ pub mod test_view;
 pub mod watch;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod wave;
-/// The worktree adapter's error value the agent interface's `Error` converts from.
+// The worktree adapter's error value the agent interface's `Error` converts from.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod worktree;
 

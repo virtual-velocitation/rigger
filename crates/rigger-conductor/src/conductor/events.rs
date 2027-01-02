@@ -27,20 +27,17 @@ impl RunCtx<'_> {
         self.emit_with_actor("", type_, payload)
     }
 
-    /// The conductor's event-mutation authority for every event but a ledger entry: append one
+    /// The conductor's event-mutation authority: append one
     /// already-built event to the run stream and fold it into the live graph (so later agents
     /// read it). Both emit paths - the actor-tagged [`emit_with_actor`](RunCtx::emit_with_actor)
     /// and the replay-keyed [`emit_keyed`](RunCtx::emit_keyed) - route through here, so the
     /// expected-revision handling, the position stamp, and the post-append graph fold
     /// live in ONE place and can never silently diverge (finding
-    /// arch-emit-keyed-dup-authority). The one other path is the ingest sink's
-    /// ([`emit_keyed_batch`](RunCtx::emit_keyed_batch)): a ledger entry folds only with its batch,
-    /// so the sink appends and folds it through the folding store's ledger form, stamped by the
-    /// same [`stamped`](RunCtx::stamped) and its lost fold said by the same folding store.
+    /// arch-emit-keyed-dup-authority).
     pub(super) fn append_and_fold(&self, ev: Event) -> Result<u64, Error> {
         // A single event is the one-event case of the batched authority, so run-id stamping, the
         // append, and the graph fold live in exactly ONE place (finding arch-emit-keyed-dup-authority
-        // stays closed - no event but a ledger entry has a second append+fold path to drift). The returned position is the
+        // stays closed - no event has a second append+fold path to drift). The returned position is the
         // appended log position a caller may CITE later (the content-address cache's green-verdict
         // provenance, spec 12 unit 1); the un-citing emit wrappers discard it.
         //
@@ -56,13 +53,11 @@ impl RunCtx<'_> {
 
     /// The conductor's batched event-mutation authority: append a whole slice of already-built
     /// events to the run stream in ONE append and fold them into the live graph in ONE batched
-    /// fold, at the transaction cadence [`RecordFold::apply_batch`] states - spec 49's batched
+    /// fold, at the transaction cadence [`RecordFold::apply_batch`](rigger_domain::contextgraph::RecordFold::apply_batch) states - spec 49's batched
     /// fold, rather than one fold per event, since the measured cold-build throughput was
     /// transaction-cadence bound. Run-id stamping is
-    /// [`stamped`](RunCtx::stamped) (spec 06, unit 1), which this and the ingest sink's ledger
-    /// entry both go through, and the batched append-and-fold + position assignment is
-    /// the shared [`crate::ingest::FoldingStore`]'s, whose fold is the one a cold `rigger graph
-    /// build` also uses, so a run's event and a cold build's batch can never fold differently.
+    /// [`stamped`](RunCtx::stamped) (spec 06, unit 1), and the batched append-and-fold + position assignment is
+    /// the shared [`crate::ingest::FoldingStore`]'s.
     /// [`append_and_fold`](RunCtx::append_and_fold) is the one-event case; returns the store's own
     /// report - one slot per event handed in, `None` where nothing was written (an empty batch, or
     /// a store that recognised every event as already recorded) - never a fabricated `0`. A start or a
@@ -72,7 +67,7 @@ impl RunCtx<'_> {
             return Ok(Appended::default());
         }
         // Stamp the run id on every event (spec 06, unit 1) through the one stamp every event this
-        // run appends takes - here and at the ingest sink's ledger entry - so
+        // run appends takes, so
         // unit/status/gate-verdict/spec-defect events are all attributable to their run. Skipped only when the run id is empty (the pure-helper test context, which
         // appends nothing meaningful).
         let stamped: Vec<Event> = events.iter().map(|e| self.stamped(e)).collect();
@@ -131,7 +126,7 @@ impl RunCtx<'_> {
     /// this appends UNCONDITIONALLY - it carries no replay key - so it is only for events
     /// that are already emitted at most once per reach (the review-reject `UnitFailed`,
     /// which the per-unit loop appends once per failing attempt). It exists so that
-    /// [`META_WORKTREE_SHA`] can ride an un-keyed lifecycle event without a second event
+    /// [`META_WORKTREE_SHA`](rigger_domain::metrics::META_WORKTREE_SHA) can ride an un-keyed lifecycle event without a second event
     /// type, the same way `emit_keyed_meta` rides the model stamps on the keyed ones.
     pub(super) fn emit_meta(
         &self,
@@ -146,13 +141,13 @@ impl RunCtx<'_> {
     /// THE AGENT EMIT: an event an agent's spawn emits through the driver's in-process emit
     /// callback - built like [`emit_meta`](RunCtx::emit_meta), stamped with who acts, `actor`
     /// ([`contextgraph::META_ACTOR`]), and its `spawn` id ([`META_SPAWN`]), then judged by the one
-    /// emit guard every emit surface runs ([`Deps::check_emit`]) before it is appended, which
+    /// emit guard every emit surface runs ([`Deps::check_emit`](super::Deps::check_emit)) before it is appended, which
     /// records with each answer it gives about a file, and each account of a part of the project, which
     /// account of that existed for a writer in the tree at `dir`, the spawn's own, and the members the part
     /// has in that tree's graph. A record
     /// the guard refuses lands nothing, and the refusal is the callback's error, so it is the
     /// spawn's, marked with [`EMIT_REFUSED_MARKER`]: the implementer's attempt is charged with it,
-    /// and every other author's spawn re-runs once told why ([`rerun_once_on_refusal`]); neither is
+    /// and every other author's spawn re-runs once told why ([`rerun_once_on_refusal`](super::faults::rerun_once_on_refusal)); neither is
     /// rerun as infra. A store fault appending it reaches the spawn as its text alone, its
     /// [`infra_fault`] marker stripped: the agent and the driver read the store's words, and the
     /// spawn's failure is handled as the driver's own error. The callback has no word for what a
@@ -194,8 +189,8 @@ impl RunCtx<'_> {
     /// [`emit_keyed`](RunCtx::emit_keyed) plus arbitrary EXTRA metadata stamped alongside
     /// the replay key (each `(key, value)` pair with a non-empty value; empties are
     /// omitted so the wire stays clean, exactly as [`emit_with_actor`](RunCtx::emit_with_actor)
-    /// omits an empty actor). This is how a spawn's requested [`META_MODEL_ALIAS`] and
-    /// worker-reported [`META_MODEL_RESOLVED`] ride the unit-lifecycle events the conductor
+    /// omits an empty actor). This is how a spawn's requested [`META_MODEL_ALIAS`](rigger_domain::metrics::META_MODEL_ALIAS) and
+    /// worker-reported [`META_MODEL_RESOLVED`](rigger_domain::metrics::META_MODEL_RESOLVED) ride the unit-lifecycle events the conductor
     /// emits for that spawn (spec 05 line 52) without a second event type: the model is
     /// audit metadata on an event that already exists, so folds/projections ignore it.
     /// The dedup guarantee is unchanged - a replayed key still appends

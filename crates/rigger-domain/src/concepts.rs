@@ -36,7 +36,7 @@ use crate::contextgraph::{
 /// default can never drift between the lenses.
 pub use community::DEFAULT_RESOLUTION;
 
-/// What every concept id begins with: `concept/<resolution>/<number>`, minted by [`derive`].
+/// What every concept id begins with: `concept/<resolution>/<number>`, minted by [`derive()`].
 pub const CONCEPT_ID_PREFIX: &str = "concept/";
 
 /// The node kinds that make up the INTENT layer's document side (spec 29b): a design / RA doc, a
@@ -102,7 +102,7 @@ pub fn intent_layer(g: &Graph) -> Coupling {
     Coupling::from_edges(edges)
 }
 
-/// A deterministic concept derivation produced by [`derive`]: the derived concepts (each an id +
+/// A deterministic concept derivation produced by [`derive()`]: the derived concepts (each an id +
 /// label) and every member's `(node_id, concept_id)` mapping, plus the pass `resolution` and content
 /// `hash`. `concepts` is in group-number order (`concept/<res>/0`, `/1`, ...); `members` is sorted by
 /// node id, so the first entry is the lexicographically-smallest member. Byte-identical for the same

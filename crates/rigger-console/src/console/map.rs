@@ -162,7 +162,7 @@ pub struct District {
 /// BOTH endpoints are actually drawn that frame). Scoped to the code lens's default grain, the ONLY
 /// grain spec 84 addresses; entities with no live community membership at that grain are excluded
 /// entirely (mirrors
-/// [`crate::contextgraph::query::whole_graph_lens_key`]'s own `Lens::Code` arm: a membership-less
+/// `rigger_domain::contextgraph::query::whole_graph_lens_key`'s own `Lens::Code` arm: a membership-less
 /// code entity gets no bucket there either).
 pub struct MapModel {
     /// Every entity, sorted by (rank ascending, district, community, id) - the ONE fixed

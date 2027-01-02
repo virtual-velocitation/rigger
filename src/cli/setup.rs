@@ -1719,7 +1719,7 @@ fn install_status_line(root: &Path) -> Result<InstallOutcome, Box<dyn std::error
 }
 
 /// Install the operator's own MCP surface (spec 92, criterion 4): merges a
-/// `rigger` entry (`rigger mcp`, see [`cmd_mcp`]) into `.mcp.json`'s `mcpServers`, so the
+/// `rigger` entry (`rigger mcp`, see [`cmd_mcp`](super::dashboard::cmd_mcp)) into `.mcp.json`'s `mcpServers`, so the
 /// interactive session gets `rigger_peers`/`rigger_ground`/`rigger_graph` as tools -  the
 /// same three lookups a loop agent has - instead of a shell, and `rigger_say`/`rigger_listen`/
 /// `rigger_messages` to talk with the project's other orchestrators by (spec 223). Drift-aware like every other

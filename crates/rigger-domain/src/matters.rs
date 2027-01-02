@@ -51,7 +51,7 @@ pub struct Reading<'a> {
     /// What each piece that waits for its questions waits on, as `questions::waiting` answers.
     pub waiting: &'a BTreeMap<String, Waiting>,
     pub now: SystemTime,
-    /// When the marker of each spawn was last touched, by spawn id ([`spawn_files::marker_touches`]).
+    /// When the marker of each spawn was last touched, by spawn id (`rigger_os::spawn_files::marker_touches`).
     pub touched: &'a BTreeMap<String, SystemTime>,
     /// The run's progress, whose launch records say which agent was launched again after a silence stop
     /// ([`progress::requests_at_work`]).

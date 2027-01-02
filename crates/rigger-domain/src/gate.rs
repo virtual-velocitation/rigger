@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The scratch-dir naming suffix [`ExecRunner::run`] appends to `target_dir` to derive the
+/// The scratch-dir naming suffix `rigger_gates::gate::ExecRunner::run` appends to `target_dir` to derive the
 /// store fence's own sibling scratch dir (`{target_dir}{STORE_FENCE_SUFFIX}`). Shared with
 /// `worktree::reclaim_cache_sibling` (the ONE reclaim authority for a unit's
 /// `cargo-target-<slug>` cache sibling) so it reclaims the fence's sibling by the exact

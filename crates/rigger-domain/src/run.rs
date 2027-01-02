@@ -23,13 +23,13 @@ use serde::{Deserialize, Serialize};
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 
-/// The run reads a one-shot command folds (spec 101): the run from its boundary, with the
-/// carried-over knowledge by type for a fold that takes it (spec 190), through the store
-/// interface. Gated with [`crate::retention`], whose perception types they refuse.
+// The run reads a one-shot command folds (spec 101): the run from its boundary, with the
+// carried-over knowledge by type for a fold that takes it (spec 190), through the store
+// interface. Gated with `crate::retention`, whose perception types they refuse.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod read;
 
-/// The runs list the console shows (spec 212). Gated as [`read`] is, for the plan types it folds.
+// The runs list the console shows (spec 212). Gated as `read` is, for the plan types it folds.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod list;
 pub mod opened;
@@ -37,26 +37,24 @@ pub mod opened;
 /// The workflows a run records and the one read of them (spec 220).
 pub mod workflow;
 
-/// Whose a record is (spec 215): its run, its clone and its orchestrator.
+// Whose a record is (spec 215): its run, its clone and its orchestrator.
 pub mod stamp;
 
-/// The run a record belongs to, a clone's own run and the live runs (spec 215).
+// The run a record belongs to, a clone's own run and the live runs (spec 215).
 pub mod live;
 
-/// What a run says of itself: the account each piece's writer records and its closing account (spec
-/// 218).
+// What a run says of itself: the account each piece's writer records and its closing account (spec
+// 218).
 pub mod accounts;
 
-/// Where a run's work landed: the record of it and the one read (spec 218).
+// Where a run's work landed: the record of it and the one read (spec 218).
 pub mod landing;
 
-/// What a file is for: the one read of the accounts every run told of it (spec 221).
+// What a file is for: the one read of the accounts every run told of it (spec 221).
 pub mod part_accounts;
 
-/// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
-/// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
-/// `store`-gated orchestration use case excluded from `core`, and this module needs the
-/// constant for [`current_run`] and friends.
+/// The run's event stream name, which `rigger_conductor::conductor` re-exports: this module needs
+/// the constant for [`current_run`] and friends.
 pub const STREAM: &str = "run";
 
 /// EVERY DECISION OF THE LOG: each `DecisionMade` on `stream`, whichever run recorded it, in log
@@ -383,7 +381,7 @@ pub fn current_run_spec_path(events: &[Event]) -> String {
 /// This is the SINGLE persisted-base authority: `rigger status`, `rigger dash`, and the
 /// end-of-run summary all read the run's actual base from here, so they name ONE base even
 /// though status/dash run without the run's `--base` flag on their argv. A caller falls back
-/// to the live env/default resolution ([`crate::resolve_run_base`] in `main`) only when this
+/// to the live env/default resolution (`resolve_run_base` in the `rigger` binary) only when this
 /// returns `None`, preserving legacy behavior for a run that never persisted its base.
 pub fn current_run_base(events: &[Event]) -> Option<String> {
     current_run_start(events)
@@ -398,7 +396,7 @@ pub fn current_run_base(events: &[Event]) -> Option<String> {
 /// decodes an empty `base_tip`) or ran without a real repo (an empty tip is never stamped).
 ///
 /// This is the SINGLE authority this value is exported to every gate command and every agent
-/// spawn through, as `$RIGGER_RUN_BASE` (see [`crate::conductor`]'s build environment): the run
+/// spawn through, as `$RIGGER_RUN_BASE` (see `rigger_conductor::conductor`'s build environment): the run
 /// branch's tip AT THE MOMENT the run started, never a live re-resolution and never a `git
 /// merge-base` with the run branch (which has already moved past this point by the time the
 /// checkin stage's own worktree exists). `None` here is exactly the "this run has nothing to

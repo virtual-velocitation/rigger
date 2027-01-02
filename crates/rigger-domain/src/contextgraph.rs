@@ -19,7 +19,7 @@ use crate::eventstore::{Event, Position};
 pub mod groups;
 pub mod query;
 
-/// One part of the project's code as its page shows it (spec 303).
+// One part of the project's code as its page shows it (spec 303).
 pub mod part;
 
 // Node kinds. Rigger's own vocabulary, never a consuming project's domain.

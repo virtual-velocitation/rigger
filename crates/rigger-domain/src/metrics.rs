@@ -10,10 +10,10 @@
 //! Like the other projections it is a pure replay: [`project`] mirrors
 //! [`crate::ledger::project`], applies each event in order, and ignores unknown or
 //! malformed events so the same shared log can feed all three read-models. It
-//! single-sources the event-type *vocabulary* (it imports [`ledger::TYPE_*`] and
-//! [`contextgraph::TYPE_GATE_VERDICT`] rather than re-declaring them); the wire
+//! single-sources the event-type *vocabulary* (it imports the `TYPE_*` constants of [`crate::ledger`] and
+//! [`crate::contextgraph::TYPE_GATE_VERDICT`] rather than re-declaring them); the wire
 //! *payload* structs in those modules are private, so the few fields this fold
-//! needs are decoded locally with [`field_str`] / [`gate_verdict`].
+//! needs are decoded locally with [`field_str`] / [`GateVerdictView`].
 //!
 //! # Review approve/reject classification
 //!
@@ -154,7 +154,7 @@ pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 /// UnitStarted and the green/verified/reviewed statuses - so every spawn's events name the
 /// model that was asked for, not only the request event. Stamped as metadata (never a new
 /// event type, per spec 05's Global constraints); folds and projections ignore it, exactly
-/// like [`contextgraph::META_ACTOR`].
+/// like [`contextgraph::META_ACTOR`](crate::contextgraph::META_ACTOR).
 pub const META_MODEL_ALIAS: &str = "model_alias";
 
 /// The metadata key carrying the RESOLVED model id a spawn's session started on (spec 05
@@ -170,7 +170,7 @@ pub const META_MODEL_RESOLVED: &str = "model_resolved";
 /// The metadata key carrying the WORKTREE HEAD sha the review tiers judged (spec 11,
 /// unit 1). Stamped on the review-boundary events - the `verified` status, the
 /// review-reject `UnitFailed`, and the `reviewed` status - mirroring the commit sha
-/// [`ledger::TYPE_UNIT_INTEGRATED`] already carries, so the metrics fold can tell a
+/// [`ledger::TYPE_UNIT_INTEGRATED`](crate::ledger::TYPE_UNIT_INTEGRATED) already carries, so the metrics fold can tell a
 /// genuine reject-then-approve-on-NEW-code from a flip-flop (two verdicts on the SAME
 /// sha = reviewer noise). Like [`META_MODEL_ALIAS`] it is audit metadata on events that
 /// already exist - no new event type (spec 11's Global constraints) - so folds and
@@ -178,7 +178,7 @@ pub const META_MODEL_RESOLVED: &str = "model_resolved";
 pub const META_WORKTREE_SHA: &str = "worktree_sha";
 
 /// The `UnitStatus.status` token a REVIEW-REJECTED speculation candidate carries (spec 13,
-/// unit 3). Like `STATUS_SPECULATION_CANCELLED` it is deliberately NOT a [`ledger::Status`]
+/// unit 3). Like `STATUS_SPECULATION_CANCELLED` it is deliberately NOT a [`ledger::Status`](crate::ledger::Status)
 /// variant, so the LEDGER fold leaves the shared unit's real status untouched - driven by the
 /// WINNER's lifecycle, or the group's escalation. A rejected candidate must never fold the
 /// unit out of `Fresh`, which would mis-route a resume of the still-racing group onto the
@@ -1464,7 +1464,7 @@ pub struct CanaryMetrics {
     pub corpus_hash: String,
     /// Every review tier's ACTUALLY-resolved model id this run (`lens`, `adversary`,
     /// [`crate::spawn::ROLE_ADJUDICATOR`]), sourced from
-    /// [`crate::conductor::AgentResult::resolved_model`] - never a configured alias, never
+    /// [`crate::agent::AgentResult::resolved_model`] - never a configured alias, never
     /// fabricated. Seeded empty ("unmeasured") for every known tier so the header always
     /// names all three; a tier the header event did not report stays empty rather than
     /// omitted.

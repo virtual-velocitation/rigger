@@ -2835,8 +2835,8 @@ pub const REPROJECT_FILES_UNRESOLVED: &str = "no member resolves to a file";
 /// DEFINING FILES those members resolve to. The two controls compose freely; a single entity is its
 /// own member set, so the instrument composes rather than modes.
 ///
-/// The MEMBER SET is read at the subject's grain from its OWN node kind: a [`KIND_CONCEPT`] resolves
-/// to the nodes that `REALIZES` it; a [`KIND_COMMUNITY`] to the nodes `IN_COMMUNITY` it; a
+/// The MEMBER SET is read at the subject's grain from its OWN node kind: a [`KIND_CONCEPT`](rigger_domain::contextgraph::KIND_CONCEPT) resolves
+/// to the nodes that `REALIZES` it; a [`KIND_COMMUNITY`](rigger_domain::contextgraph::KIND_COMMUNITY) to the nodes `IN_COMMUNITY` it; a
 /// [`KIND_FILE`] to its members, the named code entities `query::member_file` gives it; any other node (a single code entity / doc) is its own
 /// singleton set; an unknown subject is the empty set (the documented empty cell, spec 55 c2). The
 /// RE-BUCKET is the shared [`fold_buckets`] authority: coupling community under [`Lens::Code`],
@@ -2899,15 +2899,15 @@ fn cap_clusters(clusters: &mut Vec<Cluster>, edges: &mut Vec<ClusterEdge>) -> Op
 
 /// The RE-PROJECTION lens fold key for one node (spec 63 c1/c4, CODE-LENS and CONCEPTS-LENS PURITY,
 /// the subjects-only rule, carried onto the [`reproject_derived`] surface - a DIFFERENT code path
-/// from [`clustered_overview`] / [`cluster_detail`], which [`whole_graph_lens_key`] already gates):
+/// from [`clustered_overview`] / [`cluster_detail`], which `whole_graph_lens_key` already gates):
 /// under [`Lens::Code`] a node OUTSIDE [`KIND_CODE_ENTITY`] (a decision, a design-doc, ...) is
 /// excluded outright (`None`) - a storage-schema kind name must never become a re-projected cluster
-/// key either, exactly as it never becomes a whole-graph one. UNLIKE [`whole_graph_lens_key`], a
+/// key either, exactly as it never becomes a whole-graph one. UNLIKE `whole_graph_lens_key`, a
 /// membership-less CODE entity keeps [`Buckets::key`]'s own kind-bucket fallback here: spec 55 c2's
 /// nothing-dropped re-projection contract (a lone code-entity subject re-grained under the code lens
 /// still renders its one `code-entity` bucket) is a distinct, already-settled requirement this purity
 /// gate must not regress. Under [`Lens::Concepts`], by contrast, the gate is TOTAL - the same as
-/// [`whole_graph_lens_key`]'s Concepts arm, and with NO own-kind fallback at all: a node folds ONLY
+/// `whole_graph_lens_key`'s Concepts arm, and with NO own-kind fallback at all: a node folds ONLY
 /// through genuine [`Buckets::membership`], regardless of its own kind, because kind is never a
 /// filtering axis for concept membership (any kind may realize a concept), so there is no "own kind"
 /// for Concepts to grandfather the way Code's code-entity fallback does. A membership-less node under
@@ -2989,7 +2989,7 @@ fn reproject_derived(graph: &Graph, subject: &str, lens: &Lens, members: &[&Node
 /// honestly (spec 55 c1). Each member is resolved to a file key, or surfaced as marked-unresolved -
 /// NEVER folded to a raw storage-schema name (spec 63 c3, FILES-LENS PURITY):
 ///
-/// - a member that IS a definition (a non-empty `name` attr, [`node_name`]) or a doc / file
+/// - a member that IS a definition (a non-empty `name` attr, [`node_name`](rigger_domain::contextgraph::query::node_name)) or a doc / file
 ///   node folds under its OWN file ([`node_file`], read by its kind);
 /// - a BARE cross-file code-entity placeholder (no `name` attr, or an empty one) resolves by its
 ///   leaf ([`node_leaf`](crate::contextgraph::query::node_leaf)) over the call-target DEFINITION
@@ -3002,7 +3002,7 @@ fn reproject_derived(graph: &Graph, subject: &str, lens: &Lens, members: &[&Node
 ///   entity) is marked unresolved too, with an EMPTY candidate frontier - the same honesty shape a
 ///   zero-candidate bare placeholder already carries - rather than falling back to its raw KIND as
 ///   a cluster/group label: no storage-schema name is ever a cluster key here, mirroring
-///   [`whole_graph_lens_key`]'s identical rule for the whole-graph fold. Nothing is silently
+///   `whole_graph_lens_key`'s identical rule for the whole-graph fold. Nothing is silently
 ///   DROPPED (`total` still counts it, and `unresolved` still names it), only never mis-labeled.
 ///
 /// The resolved keys feed the shared [`fold_buckets`] authority (no bucket label under files), so the
@@ -6346,7 +6346,7 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 }
 
 /// Serve ONE `/api/console/stream` connection until the client disconnects (spec 94,
-/// criterion 2: THE STREAM) - runs on its own thread ([`d-u94c2-stream-threading`],
+/// criterion 2: THE STREAM) - runs on its own thread (`d-u94c2-stream-threading`,
 /// [`handle_conn`]'s own doc), so it never holds up another request.
 ///
 /// Carries `text/event-stream` frames, re-consulting the SAME per-request `provider` every
@@ -9420,7 +9420,7 @@ mod tests {
 
     /// Spec 42 c2 (purified for [`Lens::Files`] by spec 63 c3): [`clustered_overview`] folds the
     /// WHOLE graph into cluster super-nodes. Under [`Lens::Files`], ONLY [`KIND_CODE_ENTITY`] nodes
-    /// fold, each by its OWN FILE ([`whole_graph_lens_key`]'s purity gate) - so a cluster IS a file,
+    /// fold, each by its OWN FILE (`whole_graph_lens_key`'s purity gate) - so a cluster IS a file,
     /// sized by its CONTAINED-ENTITY count, and the file's OWN [`KIND_FILE`] node, a design-doc, and
     /// a dev-loop node all carry NO cluster at all. Every currently-valid edge whose endpoints fall
     /// in two DIFFERENT file clusters adds weight to a symmetric [`ClusterEdge`] (an edge touching a

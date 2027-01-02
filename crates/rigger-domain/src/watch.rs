@@ -425,7 +425,7 @@ pub struct WatchInputs<'a> {
     /// run's stale breadcrumb as a false anomaly, since neither breadcrumb file
     /// carries a run identity to tell the two apart. Per
     /// adv2-u69c1-r5-root-cause-marker-lacks-run-identity, reshaping
-    /// [`crate::dash::DashMarker`] to add one risks regressing spec 39's own
+    /// `rigger_servers::dash::DashMarker` to add one risks regressing spec 39's own
     /// documented cross-run-persistent-singleton idempotency contract (the marker
     /// is DELIBERATELY meant to survive across runs), so this pairs with
     /// [`Self::run_started_at`] instead: a SEPARATE per-run fact, derived from the
