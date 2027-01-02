@@ -425,6 +425,25 @@ pub const ACCOUNT_REFUSED_ACCEPTING: &str = "refusing to emit DecisionMade \"{id
      and its `supersedes` names \"{correction}\", by which the owner corrected what a part of the project \
      is for: he alone accepts the account beside it or corrects that again";
 
+/// FRAMING: the emit guard's refusal of an account that says something of a file or a part without naming what
+/// exists of it for its writer (spec 249): the decision's id in `{id}` as [`ACCOUNT_REFUSED_SHAPE`]'s, and each
+/// such entry in `{entries}`, one [`ACCOUNT_UNSEEN`] or [`ACCOUNT_NOT_IT`] on lines of its own.
+pub const ACCOUNT_REFUSED_UNSEEN: &str = "refusing to emit DecisionMade \"{id}\": nothing of it is \
+     recorded, since what its `account` says of what is listed here is not said of what exists for you. \
+     Put each of these entries right and emit the whole account again:\n{entries}";
+
+/// FRAMING: an entry of [`ACCOUNT_REFUSED_UNSEEN`] that does not name the owner's correction which exists for its
+/// writer: the file or the part in `{part}`, that correction's id in `{correction}` and what is told of it, his
+/// words among it, in `{told}`, line by line.
+pub const ACCOUNT_UNSEEN: &str = "- {part}: the owner corrected what it is for, and the entry does not \
+     name his correction. Answer for his words, and add \"correction\":\"{correction}\" to the entry:\n{told}";
+
+/// FRAMING: an entry of [`ACCOUNT_REFUSED_UNSEEN`] that names a correction where none exists for its writer: the
+/// file or the part in `{part}`, what it names in `{correction}`, as its `Debug` form prints that between its
+/// quotes, and what does exist in `{told}`, line by line, [`PART_NOT_RECORDED`] where nothing does.
+pub const ACCOUNT_NOT_IT: &str = "- {part}: the entry names the correction \"{correction}\", and that is \
+     not what exists for you. Answer for what does, and leave `correction` out of the entry:\n{told}";
+
 /// FRAMING: what the decision is listed as by which the owner corrects what a part is for (spec 249): that
 /// part in `{part}` and his words in `{words}`.
 pub const CORRECTION_SUMMARY: &str = "what {part} is for, in the owner's words: {words}";
@@ -615,6 +634,10 @@ pub const PART_CORRECTED_AGAIN: &str = "  the owner corrected it again at {at}, 
 /// FRAMING: how a correction ended whose neighbour the owner accepted (spec 249), its slots as
 /// [`PART_CORRECTED_AGAIN`]'s.
 pub const PART_ACCEPTED: &str = "  the owner accepted the account beside it at {at}, decision {id}";
+
+/// FRAMING: how a correction ended that an account written over it replaced (spec 249), its slots as
+/// [`PART_WRITTEN`]'s, which say who wrote that account.
+pub const PART_REPLACED_BY: &str = "  replaced by the account {by} wrote in run {run} at {at}";
 
 /// FRAMING: how the owner's correction of a part that is no more is called, in `{account}` of
 /// [`PART_BEFORE`], whose `{address}` is the id of its record (spec 249).
@@ -1381,6 +1404,11 @@ pub fn prompt_groups() -> &'static [Group] {
             ACCOUNT_REFUSED_OWNERS,
             ACCOUNT_REFUSED_ACCEPTING,
         ],
+        "run::part_accounts::refuse_unseen" => [
+            ACCOUNT_REFUSED_UNSEEN,
+            ACCOUNT_UNSEEN,
+            ACCOUNT_NOT_IT,
+        ],
         "run::accounts::correction" => [CORRECTION_SUMMARY, CORRECTION_ACCEPTED],
         "run::part_accounts::lines" => [
             PART_NOT_RECORDED,
@@ -1415,6 +1443,7 @@ pub fn prompt_groups() -> &'static [Group] {
             PART_UNSEEN_CORRECTION,
             PART_CORRECTED_AGAIN,
             PART_ACCEPTED,
+            PART_REPLACED_BY,
         ],
         "run::part_accounts::parts::lines" => [
             PART_NAMED,

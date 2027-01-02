@@ -773,6 +773,83 @@ mod tests {
         }
     }
 
+    /// AN ACCOUNT OF A GROUP THE OWNER CORRECTED that does not name his correction is refused and left as it was
+    /// given (spec 249); where the graph cannot say which group it is of, it is taken, named or not, and says that
+    /// what existed could not be told.
+    #[test]
+    fn an_account_of_a_corrected_group_is_refused_only_where_the_graph_says_which_it_is() {
+        use crate::test_support::{
+            matching_head, of_run, run_started, view_of_parts, HandBuiltLog, LineSeen,
+        };
+        use rigger_domain::prompt_surface::{
+            fill, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_WITH,
+        };
+        use serde_json::{json, Value};
+        let members: &[&str] = &["src/a.rs", "src/a.rs::f"];
+        let record = |id: &str, account: Value| {
+            let body = json!({"id": id, "summary": "s", "account": account}).to_string();
+            Event::new(TYPE_DECISION_MADE, body.into_bytes())
+        };
+        let entry =
+            json!({"of": "group", "member": "src/a.rs", "account": "x", "members": members});
+        let correction = json!({"of": "correction", "parts": [entry]});
+        let start = of_run(run_started("b-1", &[]), "b-1", "/b");
+        let log = HandBuiltLog::new("run", vec![start, record("his", correction)]);
+        let line = LineSeen::default();
+        let accounts = parts::PartAccounts::read(&log, "run", &line)
+            .unwrap()
+            .unwrap();
+        let readable = || matching_head(view_of_parts(&[members], &[], &[], &[]));
+        let head = readable();
+        let tree = parts::Tree::of(&head);
+        let another = run::part_accounts::Writer::of(&line, &[]);
+        let (_, mut told) = accounts
+            .known(tree.as_ref(), &another, &["src/a.rs"])
+            .remove(0);
+        // How many of the members it was written for are in it, which a writer is given at its launch.
+        told.pop();
+        let part = fill(PART_WITH, &[("of", "group"), ("member", "src/a.rs")]);
+        let slots = [
+            ("part", &*part),
+            ("correction", "his"),
+            ("told", &told.join("\n")),
+        ];
+        let entry = fill(ACCOUNT_UNSEEN, &slots);
+        let refusal = fill(ACCOUNT_REFUSED_UNSEEN, &[("id", "b"), ("entries", &entry)]);
+        // (whether the graph can be read, what the entry names, what is recorded as what existed, none where it is
+        // refused)
+        let cases = [
+            (true, None, None),
+            (true, Some("his"), Some(json!({"correction": "his"}))),
+            (true, Some("hers"), None),
+            (false, None, Some(json!("could not be told"))),
+            (false, Some("his"), Some(json!("could not be told"))),
+        ];
+        for (can_be_read, named, over) in cases {
+            let mut part = json!({"of": "group", "member": "src/a.rs", "account": "x"});
+            if let Some(named) = named {
+                part["correction"] = json!(named);
+            }
+            let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": [part]});
+            let given = record("b", account).with_meta(META_SPAWN, "u/implementer#0");
+            let given = of_run(given, "b-1", "/b");
+            let head = || match can_be_read {
+                true => Ok(readable()),
+                false => Err("no graph".to_string()),
+            };
+            let case = format!("{can_be_read}: {named:?}");
+            let mut event = given.clone();
+            let said = check_emit(&log, "run", &mut event, &line, &head);
+            let Some(over) = over else {
+                assert_eq!((said, event), (Err(refusal.clone()), given), "{case}");
+                continue;
+            };
+            assert_eq!(said, Ok(()), "{case}");
+            let body: Value = event.decode().unwrap();
+            assert_eq!(body["account"]["parts"][0]["over"], over, "{case}");
+        }
+    }
+
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose
     /// mark is any other value is refused naming the field, so no mistyped mark lands a finding
     /// the peers read cannot decode.

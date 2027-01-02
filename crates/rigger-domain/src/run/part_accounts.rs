@@ -1606,6 +1606,7 @@ mod tests {
             Standing::NotRecorded => Err(Vec::new()),
             Standing::CannotTell(each) => Err(named_each(each)),
             Standing::Stands(stands) => Ok(named(&stands.account.told.whose)),
+            Standing::Corrected(of) => panic!("what would stand without {}", of.correction.id),
         }
     }
 
@@ -2262,8 +2263,8 @@ mod tests {
     /// the account holds or holds no longer, one of which an account existed; what was known of it, and that
     /// it is left without one, one that was there before and of which none did. Which existed is what was
     /// recorded with the answer, and what is read now only where that could not be told; of two with no
-    /// order there is none to confirm and none wanting, and of one that may be there either is taken. A file
-    /// that reads `generated` wants no answer.
+    /// order there is none to confirm and none wanting, and of one that may be there either is taken. The owner's
+    /// correction counts as an account does. A file that reads `generated` wants no answer.
     #[test]
     fn a_changed_file_is_silent_without_an_answer_that_fits() {
         let whose = || Whose {
@@ -2289,6 +2290,16 @@ mod tests {
             })
         };
         let several = |n: usize| Standing::CannotTell(vec![account(Form::Whole); n]);
+        let corrected = || {
+            let correction = correction_of(&corrects("1", FILE, "")).unwrap();
+            Standing::Corrected(StandingCorrection {
+                correction,
+                confirmed: vec![],
+                disputed: vec![],
+                written_over: vec![],
+            })
+        };
+        let over_it = || Existed::Correction("1".to_string());
         let words = || "w".to_string();
         // An answer of each kind, and the letter a row below names it by.
         let kinds = [
@@ -2374,6 +2385,28 @@ mod tests {
                 Standing::NotRecorded,
                 "aong",
             ),
+            ("a correction", true, over_it(), corrected(), "ahlg"),
+            (
+                "a correction that ended since",
+                true,
+                over_it(),
+                Standing::NotRecorded,
+                "ahlg",
+            ),
+            (
+                "one recorded since",
+                true,
+                Existed::None,
+                corrected(),
+                "aong",
+            ),
+            (
+                "untold, and a correction stands",
+                true,
+                Existed::Untold,
+                corrected(),
+                "ahlg",
+            ),
         ];
         for (case, was_there, over, exists, fitting) in cases {
             let changed = Changed {
@@ -2385,6 +2418,7 @@ mod tests {
                     path: path.to_string(),
                     says: says.clone(),
                     over: over.clone(),
+                    correction: None,
                 };
                 changed.is_silent(&[answer], &exists)
             };
@@ -2462,16 +2496,72 @@ mod tests {
                 path: path.to_string(),
                 says,
                 over,
+                correction: None,
             };
             let given = answered(&log, STREAM, &line, &writer, &[answer]).unwrap();
             let [given] = &given[..] else {
                 panic!("{case}: one for the one answer");
             };
-            let whose_words = given.as_ref().map(|stands| {
-                assert_eq!(stands.account.words, named(&stands.account.told.whose));
-                named(&stands.account.told.whose)
+            let whose_words = given.as_ref().map(|standing| {
+                let Standing::Stands(Stands { account, .. }) = standing else {
+                    panic!("{case}: an account");
+                };
+                assert_eq!(account.words, named(&account.told.whose));
+                named(&account.told.whose)
             });
             assert_eq!(whose_words.as_deref(), whose, "{case}");
+        }
+    }
+
+    /// WHAT A REVIEWER IS GIVEN BESIDE ANY ANSWER GIVEN OVER THE OWNER'S CORRECTION is that correction, whatever
+    /// became of it since; and beside one that says an account holds or holds no longer, where which could not be
+    /// told, the correction that stands now.
+    #[test]
+    fn an_answer_over_a_correction_is_read_with_the_owners_words() {
+        let line = LineSeen {
+            brought: vec![("a", "m1")],
+            history: vec!["m0", "a", "m1"],
+            ..LineSeen::default()
+        };
+        let c = |id: &str| corrects(id, FILE, "m0");
+        let one = || Existed::Correction("1".to_string());
+        let words = || "w".to_string();
+        // (what the owner did, what the answer says and over which, the correction beside it)
+        let cases = [
+            (vec![c("1")], Says::Holds, one(), Some("1")),
+            (vec![c("1")], Says::NoLonger(words()), one(), Some("1")),
+            (vec![c("1")], Says::Account(words()), one(), Some("1")),
+            (vec![c("1")], Says::Generated(words()), one(), Some("1")),
+            (vec![c("1")], Says::Holds, Existed::Untold, Some("1")),
+            (vec![c("1")], Says::Account(words()), Existed::Untold, None),
+            (
+                vec![c("1"), accepts("a", "1")],
+                Says::Holds,
+                one(),
+                Some("1"),
+            ),
+            (
+                vec![c("1"), ending(c("2"), "1")],
+                Says::Account(words()),
+                one(),
+                Some("1"),
+            ),
+        ];
+        for (at, (did, says, over, given)) in cases.into_iter().enumerate() {
+            let events = [starts(&["q", "r"]), tells("q/x", "a"), did].concat();
+            let writer = Writer::of(&line, &events);
+            let answer = Answer {
+                path: FILE.to_string(),
+                says,
+                over,
+                correction: None,
+            };
+            let told = answered(&log(events), STREAM, &line, &writer, &[answer]).unwrap();
+            let beside = told.iter().flatten().map(|standing| match standing {
+                Standing::Corrected(of) => &*of.correction.id,
+                other => panic!("{at}: {other:?}"),
+            });
+            assert_eq!(beside.collect::<Vec<_>>(), Vec::from_iter(given), "{at}");
         }
     }
 
@@ -2506,10 +2596,14 @@ mod tests {
                 path: path.to_string(),
                 says: Says::Holds,
                 over: theirs(),
+                correction: None,
             };
             let writer = Writer::of(&line, &events).once_landed(unit);
             let given = answered(&log, STREAM, &line, &writer, &[answer]).unwrap();
-            let words = given.iter().map(|of| Some(&*of.as_ref()?.account.words));
+            let words = given.iter().map(|of| match of.as_ref()? {
+                Standing::Stands(stands) => Some(&*stands.account.words),
+                other => panic!("{unit}: {path}: {other:?}"),
+            });
             let read = is_read.then_some("before/x");
             assert_eq!(words.collect::<Vec<_>>(), [read], "{unit}: {path}");
         }
@@ -3250,7 +3344,7 @@ mod tests {
             for (path, stands) in ["f", "g"].into_iter().zip(stand) {
                 let told = Accounts::show(&log, STREAM, &line, path).unwrap();
                 let told = told.and_then(|told| told.correction);
-                let told = told.as_ref().map(|one| &*one.id);
+                let told = told.as_ref().map(|one| &*one.correction.id);
                 assert_eq!(told, stands, "{case}: {path}");
             }
             let says = |act| {
@@ -3275,8 +3369,8 @@ mod tests {
     }
 
     /// The account beside a correction says that it is the one the owner corrected, or that it was written
-    /// without sight of his words, whichever of these may be the latest; and a writer is given it and not the
-    /// correction.
+    /// without sight of his words, whichever of these may be the latest, and neither where it was written over
+    /// them and git cannot tell that it is on the main line; and a writer is given the correction and not it.
     #[test]
     fn the_account_beside_a_correction_says_what_it_is_to_it() {
         let events = [starts(&["r", "s"]), tells("r/u", "a"), tells("s/w", "c")].concat();
@@ -3326,11 +3420,502 @@ mod tests {
                 renamed: Some(Vec::new()),
             };
             let exists = existing(&log, STREAM, &line(history), &another, &[FILE]).unwrap();
-            let existed = match &beside[..] {
-                [(named, _)] => serde_json::from_value(super::tests::over(named)).unwrap(),
-                _ => Existed::Untold,
-            };
+            let existed = Existed::Correction("1".to_string());
             assert_eq!(exists[0].existed(), existed, "{named}");
         }
+
+        let over_it = json!({"correction": "1"});
+        let lost = piece("lost/w", ("account", json!("x")), over_it, Some("c"));
+        let events = [starts(&["lost"]), vec![corrects("1", FILE, "m0")], lost].concat();
+        let line = LineSeen {
+            fails_on: vec!["lost"],
+            ..line(&in_order)
+        };
+        let told = Accounts::show(&log(events), STREAM, &line, FILE).unwrap();
+        let lines = told.unwrap().lines();
+        assert!(
+            lines.contains(&PART_BENEATH_UNTOLD.to_string()),
+            "{lines:?}"
+        );
+        let is_said = |line: &String| [PART_CORRECTED, PART_UNSEEN_CORRECTION].contains(&&**line);
+        assert!(!lines.iter().any(is_said), "{lines:?}");
+    }
+
+    /// AN ACCOUNT WRITTEN OVER A CORRECTION, or over one that was, is what its run's later writers are given once
+    /// it landed there, and is what ends that correction once it is on the main line, the first of them; but for a
+    /// decision of the owner's that did before. One written over an earlier correction, or over none of them, is
+    /// neither. Who confirmed or disputed the correction is told of it. What no such account reached is told as it
+    /// was.
+    #[test]
+    fn an_account_written_over_a_correction_takes_its_place() {
+        let wrote = |named: &str, over: Value, tip: Option<&str>| {
+            piece(named, ("account", json!(named)), over, tip)
+        };
+        let over_one = |id: &str| json!({"correction": id});
+        let c = |id: &str| vec![corrects(id, FILE, "m0")];
+        let again = |id: &str, ended: &str| vec![ending(corrects(id, FILE, "m0"), ended)];
+        let accepted = || vec![accepts("a", "1")];
+        let holds = |named: &str| piece(named, ("holds", json!(true)), over_one("1"), Some("b"));
+        let with = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: [&[("a", "m1")], brought].concat(),
+            history: vec!["m0", "a", "m1", "b", "c", "d", "m2", "m3"],
+            ..LineSeen::default()
+        };
+        let whose = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        let his = |id: &str| Existed::Correction(id.to_string());
+        let (off, clear) = (|| with(&[]), || Sight::Clear);
+        let unseen = |named: &str| match whose(named) {
+            Existed::Account(whose) => Sight::Without(vec![whose]),
+            other => panic!("{other:?}"),
+        };
+        /// What is told of the file: the correction that stands, whose account is there or beside it and what its
+        /// writer saw, each correction that ended and how.
+        type Told<'t> = (Option<&'t str>, &'t str, Sight, &'t [(&'t str, &'t str)]);
+        // (the case, what was recorded since the account of `q/x` landed, git, what exists for a writer of the run
+        // `r` and for one of another, what is told)
+        let cases: Vec<(&str, Vec<Event>, LineSeen, [Existed; 2], Told)> = vec![
+            (
+                "none over it",
+                c("1"),
+                off(),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "landed in its run alone",
+                [c("1"), wrote("r/u", over_one("1"), Some("b"))].concat(),
+                off(),
+                [whose("r/u"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "not landed",
+                [c("1"), wrote("r/u", over_one("1"), None)].concat(),
+                off(),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "landed in its run before the correction",
+                [wrote("r/u", json!("none"), Some("b")), c("1")].concat(),
+                off(),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "landed in its run without sight of the correction",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    wrote("r/v", over("q/x"), Some("c")),
+                ]
+                .concat(),
+                off(),
+                [whose("r/u"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "over the one before",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    again("2", "1"),
+                ]
+                .concat(),
+                off(),
+                [his("2"), his("2")],
+                (Some("2"), "q/x", clear(), &[("1", "again 2")]),
+            ),
+            (
+                "through another",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    wrote("r/v", over("r/u"), Some("c")),
+                ]
+                .concat(),
+                off(),
+                [whose("r/v"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "on the main line",
+                [c("1"), wrote("r/u", over_one("1"), Some("b"))].concat(),
+                with(&[("b", "m2")]),
+                [whose("r/u"), whose("r/u")],
+                (None, "r/u", clear(), &[("1", "by r/u")]),
+            ),
+            (
+                "through another, on the main line",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    wrote("r/v", over("r/u"), Some("c")),
+                ]
+                .concat(),
+                with(&[("b", "m2"), ("c", "m2")]),
+                [whose("r/v"), whose("r/v")],
+                (None, "r/v", clear(), &[("1", "by r/u")]),
+            ),
+            (
+                "through one that is not there",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), None),
+                    wrote("r/v", over("r/u"), Some("c")),
+                ]
+                .concat(),
+                with(&[("c", "m2")]),
+                [whose("r/v"), whose("r/v")],
+                (None, "r/v", clear(), &[("1", "by r/v")]),
+            ),
+            (
+                "on the main line once he had corrected it again",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    again("2", "1"),
+                ]
+                .concat(),
+                with(&[("b", "m2")]),
+                [his("2"), his("2")],
+                (Some("2"), "r/u", unseen("q/x"), &[("1", "again 2")]),
+            ),
+            (
+                "on the main line before he corrected it again",
+                [c("1"), wrote("r/u", over_one("1"), Some("b")), c("2")].concat(),
+                with(&[("b", "m2")]),
+                [his("2"), his("2")],
+                (Some("2"), "r/u", clear(), &[("1", "by r/u")]),
+            ),
+            (
+                "on the main line once he had accepted",
+                [c("1"), wrote("r/u", over_one("1"), Some("b")), accepted()].concat(),
+                with(&[("b", "m2")]),
+                [whose("r/u"), whose("r/u")],
+                (None, "r/u", unseen("q/x"), &[("1", "accepted a")]),
+            ),
+            (
+                "of two runs",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    wrote("s/w", over_one("1"), Some("d")),
+                ]
+                .concat(),
+                with(&[("b", "m2"), ("d", "m3")]),
+                [whose("r/u"), whose("s/w")],
+                (None, "s/w", unseen("r/u"), &[("1", "by r/u")]),
+            ),
+            (
+                "after one without sight",
+                [
+                    c("1"),
+                    wrote("r/u", over_one("1"), Some("b")),
+                    wrote("s/w", over("q/x"), Some("d")),
+                ]
+                .concat(),
+                with(&[("b", "m3"), ("d", "m2")]),
+                [whose("r/u"), whose("s/w")],
+                (None, "r/u", clear(), &[("1", "by r/u")]),
+            ),
+            (
+                "what its writer knew of the file, which is no answer over it",
+                [
+                    c("1"),
+                    piece("r/u", ("only", json!("x")), over_one("1"), Some("b")),
+                ]
+                .concat(),
+                with(&[("b", "m2")]),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "a confirmation",
+                [c("1"), holds("r/u")].concat(),
+                with(&[("b", "m2")]),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+            (
+                "two that are each over the other",
+                [
+                    c("1"),
+                    wrote("r/u", over("r/v"), Some("b")),
+                    wrote("r/v", over("r/u"), Some("c")),
+                ]
+                .concat(),
+                off(),
+                [his("1"), his("1")],
+                (Some("1"), "q/x", clear(), &[]),
+            ),
+        ];
+        for (case, records, line, [in_run, elsewhere], told) in cases {
+            let events = [starts(&["q", "r", "s"]), tells("q/x", "a"), records].concat();
+            let log = log(events);
+            for (run, existed) in [("r", in_run), ("another", elsewhere)] {
+                let writer = Writer {
+                    run: run.to_string(),
+                    renamed: Some(Vec::new()),
+                };
+                let found = existing(&log, STREAM, &line, &writer, &[FILE]).unwrap();
+                assert_eq!(found[0].existed(), existed, "{case}: for a writer of {run}");
+            }
+            let read = Accounts::read(&log, STREAM, &line, &[FILE]).unwrap();
+            let read = read.unwrap().of(FILE);
+            let (stands, whose, sight, ended) = told;
+            let correction = read.correction.as_ref().map(|one| &*one.correction.id);
+            assert_eq!(correction, stands, "{case}");
+            let Standing::Stands(account) = &read.standing else {
+                panic!("{case}: {:?}", read.standing);
+            };
+            assert_eq!(named(&account.account.told.whose), whose, "{case}");
+            assert_eq!(account.sight, sight, "{case}");
+            let how = |(one, ending): &(Correction, Ending)| {
+                let how = match ending {
+                    Ending::Again { id, .. } => format!("again {id}"),
+                    Ending::Accepted { id, .. } => format!("accepted {id}"),
+                    Ending::Replaced(told) => format!("by {}", named(&told.whose)),
+                };
+                (one.id.clone(), how)
+            };
+            let ended = ended.iter();
+            let ended: Vec<_> = ended
+                .map(|(id, how)| (id.to_string(), how.to_string()))
+                .collect();
+            assert_eq!(
+                read.ended.iter().map(how).collect::<Vec<_>>(),
+                ended,
+                "{case}"
+            );
+        }
+    }
+
+    /// WHO SAYS THAT A CORRECTION HOLDS, and who that a part of it does not, is told of it where that is on the
+    /// main line, and to a writer where it landed in its own run too.
+    #[test]
+    fn who_confirmed_and_who_disputed_a_correction_is_told_of_it() {
+        let says = |named: &str, says: (&str, Value), tip: &str| {
+            piece(named, says, json!({"correction": "1"}), Some(tip))
+        };
+        let events = [
+            starts(&["r", "s"]),
+            vec![corrects("1", FILE, "m0")],
+            says("r/u", ("holds", json!(true)), "b"),
+            says("r/v", ("no_longer", json!("it went")), "c"),
+            says("s/w", ("no_longer", json!("it moved")), "d"),
+        ]
+        .concat();
+        let line = LineSeen {
+            brought: vec![("d", "m1")],
+            history: vec!["m0", "b", "c", "d", "m1"],
+            ..LineSeen::default()
+        };
+        let log = log(events);
+        let told = |of: &StandingCorrection| {
+            let confirmed = of.confirmed.iter().map(|told| named(&told.whose));
+            let disputed =
+                (of.disputed.iter()).map(|(told, why)| (named(&told.whose), why.clone()));
+            (confirmed.collect::<Vec<_>>(), disputed.collect::<Vec<_>>())
+        };
+        let (went, moved) = (
+            || ("r/v".to_string(), "it went".to_string()),
+            || ("s/w".to_string(), "it moved".to_string()),
+        );
+        let read = Accounts::show(&log, STREAM, &line, FILE).unwrap().unwrap();
+        let on_main = (vec![], vec![moved()]);
+        assert_eq!(told(read.correction.as_ref().unwrap()), on_main);
+        let in_run = (vec!["r/u".to_string()], vec![moved(), went()]);
+        for (run, expected) in [("r", in_run), ("another", on_main)] {
+            let writer = Writer {
+                run: run.to_string(),
+                renamed: Some(Vec::new()),
+            };
+            let found = existing(&log, STREAM, &line, &writer, &[FILE]).unwrap();
+            let Standing::Corrected(of) = &found[0] else {
+                panic!("{run}: {:?}", found[0]);
+            };
+            assert_eq!(told(of), expected, "{run}");
+            let lines = found[0].lines();
+            assert_eq!(
+                lines.len(),
+                3 + expected.0.len() + expected.1.len(),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// WHICH CORRECTION A WRITER'S FILE HAS: one of a name it had on the main line, or has in the writer's tree and
+    /// another file did not have there before; and the account written over it ends it by whatever name the main
+    /// line has given the file since.
+    #[test]
+    fn a_writer_is_given_the_correction_of_a_file_by_any_name_that_is_its_own() {
+        let c = |path: &str| corrects("1", path, "m0");
+        let to_new = || vec![("new", FILE)];
+        // (the case, the path corrected, what each step to the writer's tree renamed, the latest first, whether the
+        // writer of `new` is given it)
+        let cases = [
+            (
+                "before its own work",
+                FILE,
+                vec![("", to_new()), ("", vec![])],
+                true,
+            ),
+            (
+                "since its own work",
+                "new",
+                vec![("", to_new()), ("", vec![])],
+                true,
+            ),
+            (
+                "as its run began",
+                "new",
+                vec![("", vec![]), ("", to_new())],
+                true,
+            ),
+            (
+                "between two renames",
+                "middle",
+                vec![("", vec![("new", "middle")]), ("", vec![("middle", FILE)])],
+                true,
+            ),
+            (
+                "of another file",
+                "other",
+                vec![("", to_new()), ("", vec![])],
+                false,
+            ),
+            (
+                "of one renamed away from there before",
+                "new",
+                vec![("", to_new()), ("", vec![("gone", "new")])],
+                false,
+            ),
+            (
+                "of one renamed away as it came",
+                "new",
+                vec![("", vec![("new", FILE), ("gone", "new")]), ("", vec![])],
+                false,
+            ),
+        ];
+        for (case, path, in_tree, is_given) in cases {
+            let line = LineSeen {
+                history: vec!["m0"],
+                in_tree,
+                ..LineSeen::default()
+            };
+            let found = exists([starts(&["r"]), vec![c(path)]].concat(), &line, "new");
+            let existed = match is_given {
+                true => Existed::Correction("1".to_string()),
+                false => Existed::None,
+            };
+            assert_eq!(found.existed(), existed, "{case}");
+        }
+
+        // The main line renamed the file once the run `r` had begun, and an account of its new name ended the
+        // correction there.
+        let mut wrote = piece(
+            "s/w",
+            ("account", json!("x")),
+            json!({"correction": "1"}),
+            Some("a"),
+        );
+        let mut told: Value = wrote[0].decode().unwrap();
+        told["account"]["files"][0]["path"] = json!("new");
+        wrote[0].data = told.to_string().into_bytes();
+        let events = [starts(&["s", "r"]), vec![c(FILE)], wrote].concat();
+        let line = LineSeen {
+            brought: vec![("a", "m2")],
+            history: vec!["m0", "a", "m1", "m2"],
+            touched: vec![("m1", vec![(FILE, "new")])],
+            renamed: vec![vec![("new", Some("m1")), (FILE, None)]],
+            held: vec![(FILE, "m0")],
+            ..LineSeen::default()
+        };
+        let log = log(events.clone());
+        for path in [FILE, "new"] {
+            let told = Accounts::show(&log, STREAM, &line, path).unwrap().unwrap();
+            assert_eq!(told.correction, None, "{path}");
+            assert_eq!(told.ended.len(), 1, "{path}");
+        }
+        assert_eq!(exists(events, &line, FILE).existed(), Existed::None);
+    }
+
+    /// WHAT A WRITER SAYS IS REFUSED WHERE IT DOES NOT NAME WHAT EXISTS FOR IT: where that is the owner's
+    /// correction, its id and no other; where it is anything else, or nothing, none; and where nothing of what
+    /// exists could be told, whatever it names is taken. Each entry that is not right is told in the one refusal,
+    /// with what exists.
+    #[test]
+    fn an_entry_is_taken_only_where_it_names_the_correction_that_exists_or_none_does() {
+        let (events, line) = (
+            [
+                starts(&["r"]),
+                tells("r/u", "a"),
+                vec![corrects("1", FILE, "m0")],
+            ]
+            .concat(),
+            LineSeen {
+                brought: vec![("a", "m1")],
+                history: vec!["m0", "a", "m1"],
+                ..LineSeen::default()
+            },
+        );
+        let corrected = exists([events.clone(), starts(&["s"])].concat(), &line, FILE);
+        let stands = read(events, &line).standing;
+        let Standing::Stands(Stands { account, .. }) = &stands else {
+            panic!("premise: {stands:?}");
+        };
+        let several = Standing::CannotTell(vec![account.clone(); 2]);
+        let told = |standing: &Standing| standing.lines().join("\n");
+        let unseen = |part: &str| {
+            let told = told(&corrected);
+            fill(
+                ACCOUNT_UNSEEN,
+                &[("part", part), ("correction", "1"), ("told", &told)],
+            )
+        };
+        let not_it = |part: &str, named: &str, standing: &Standing| {
+            let slots = [
+                ("part", part),
+                ("correction", named),
+                ("told", &told(standing)),
+            ];
+            fill(ACCOUNT_NOT_IT, &slots)
+        };
+        let event = &tells("r/u", "a")[0];
+        let refused = |entries: &[String]| {
+            let slots = [("id", "d"), ("entries", &*entries.join("\n"))];
+            Err(fill(ACCOUNT_REFUSED_UNSEEN, &slots))
+        };
+        let (none, untold) = (Standing::NotRecorded, Standing::CannotTell(vec![]));
+        // (what exists, what the entry names, what is wrong with it)
+        let cases = [
+            (&corrected, None, Some(unseen("f"))),
+            (&corrected, Some("1"), None),
+            (&corrected, Some("2"), Some(unseen("f"))),
+            (&corrected, Some(""), Some(unseen("f"))),
+            (&stands, None, None),
+            (&stands, Some("1"), Some(not_it("f", "1", &stands))),
+            (&none, None, None),
+            (&none, Some("1"), Some(not_it("f", "1", &none))),
+            (&none, Some(""), Some(not_it("f", "", &none))),
+            (&several, None, None),
+            (&several, Some("\"1"), Some(not_it("f", "\\\"1", &several))),
+            (&untold, None, None),
+            (&untold, Some("1"), None),
+        ];
+        for (at, (exists, named, wrong)) in cases.into_iter().enumerate() {
+            let entry = ("f".to_string(), named, exists);
+            let expected = wrong.map_or(Ok(()), |wrong| refused(&[wrong]));
+            assert_eq!(refuse_unseen(event, [entry]), expected, "{at}");
+        }
+        let entries = [
+            ("f".to_string(), None, &corrected),
+            ("g".to_string(), None, &none),
+            ("h".to_string(), Some("1"), &none),
+        ];
+        let each = [unseen("f"), not_it("h", "1", &none)];
+        assert_eq!(refuse_unseen(event, entries), refused(&each));
+        assert_eq!(refuse_unseen(event, []), Ok(()));
     }
 }

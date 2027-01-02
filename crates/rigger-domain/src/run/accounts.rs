@@ -1649,6 +1649,7 @@ mod tests {
             path: "a".to_string(),
             says: Says::Holds,
             over: Existed::None,
+            correction: None,
         }];
         let start = RunStarted {
             run: "r".to_string(),
@@ -1772,6 +1773,11 @@ mod tests {
                 over(json!("could not be told")),
                 holds(Existed::Untold),
             ),
+            (
+                "over the owner's correction",
+                over(json!({"correction": "c"})),
+                holds(Existed::Correction("c".to_string())),
+            ),
             ("over nonsense", over(json!(7)), holds(Existed::Untold)),
         ];
         for (case, files, said) in taken {
@@ -1848,6 +1854,7 @@ mod tests {
         let existed = |path: &str| match path {
             "a" => Existed::None,
             "b" => Existed::Untold,
+            "d" => Existed::Correction("his".to_string()),
             _ => Existed::Account(Whose {
                 run: "r-1".to_string(),
                 unit: path.to_string(),
@@ -1857,12 +1864,14 @@ mod tests {
             {"path": "a", "holds": true, "over": "could not be told"},
             {"path": "b", "only": "x"},
             {"path": "c", "account": "y", "more": [1]},
+            {"path": "d", "holds": true, "correction": "his"},
         ]));
         let over = json!({"account": {"run": "r-1", "unit": "c"}});
         let expected = answering(json!([
             {"path": "a", "holds": true, "over": "none"},
             {"path": "b", "only": "x", "over": "could not be told"},
             {"path": "c", "account": "y", "more": [1], "over": over},
+            {"path": "d", "holds": true, "correction": "his", "over": {"correction": "his"}},
         ]));
         say_what_existed(&mut event, existed);
         let body = |event: &Event| event.decode::<Value>().unwrap();
@@ -1894,6 +1903,7 @@ mod tests {
             member: member.to_string(),
             says: Says::Account(words.to_string()),
             over,
+            correction: None,
             members: members.map(|each| each.iter().map(|id| id.to_string()).collect()),
         }
     }
@@ -1902,6 +1912,45 @@ mod tests {
     fn telling(parts: Value) -> Event {
         let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": parts});
         carrying("u/implementer#0", "s", account)
+    }
+
+    /// An answer about a file and an account of a part each name the correction their writer was shown, or none;
+    /// what is no id refuses the account that carries it.
+    #[test]
+    fn an_entry_names_the_correction_its_writer_was_shown() {
+        let file = |named: Value| json!([{"path": "a", "holds": true, "correction": named}]);
+        let part = |named: Value| json!([{"of": "system", "account": "w", "correction": named}]);
+        let cases = [
+            (Value::Null, None),
+            (json!("c"), Some("c".to_string())),
+            (json!(""), Some(String::new())),
+        ];
+        for (named, read) in cases {
+            let (of_file, of_part) = (answering(file(named.clone())), telling(part(named)));
+            for event in [&of_file, &of_part] {
+                assert_eq!(refuse_emit(event, None), Ok(()), "{read:?}");
+            }
+            assert_eq!(answers_of(&of_file)[0].correction, read);
+            assert_eq!(parts_of(&of_part)[0].correction, read);
+        }
+        let why = "`correction`: invalid type: integer `7`, expected a string";
+        let refused = [
+            (
+                answering(file(json!(7))),
+                ACCOUNT_REFUSED_FILES,
+                ACCOUNT_REFUSED_FILE,
+            ),
+            (
+                telling(part(json!(7))),
+                ACCOUNT_REFUSED_PARTS,
+                ACCOUNT_REFUSED_PART,
+            ),
+        ];
+        for (event, refusal, entry) in refused {
+            let why = fill(entry, &[("at", "0"), ("why", why)]);
+            let refusal = fill(refusal, &[("id", "d"), ("why", &why)]);
+            assert_eq!(refuse_emit(&event, None), Err(refusal));
+        }
     }
 
     /// WHAT AN ACCOUNT SAYS OF A PART names a group or a concept by one member, or the system, which has

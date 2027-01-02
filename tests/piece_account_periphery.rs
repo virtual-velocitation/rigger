@@ -4,7 +4,8 @@
 //! status`; one whose writer never records any, which is not integrated; one whose writer leaves one of the
 //! files it changed unanswered (spec 221), and is told which; one sent back, whose next attempt is held to
 //! its own answers; one a second driver goes on with; one whose writer starts from a file with a disputed
-//! account; and one lanes race for, which is told in the winner's words, and as not landed where its stage
+//! account, or from one the owner corrected (spec 249), and one whose writer changes such a file unasked; and one
+//! lanes race for, which is told in the winner's words, and as not landed where its stage
 //! merges nothing, which a lane that leaves its file unanswered loses, and which is handed over saying so
 //! where every lane loses. `rigger emit`
 //! and a session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
@@ -14,10 +15,10 @@
 
 use crate::common;
 use common::cli::{
-    answer_given, append_whole_events, courier_project, emit_answers, fake_claude_env,
-    init_event_log, install_fake_claude, project_of_agents, read_run_events, run_on_arms,
-    run_rigger_envs, run_rigger_ok, run_until_refused, started_run, told_silent, writers_ask,
-    LiveCall,
+    answer_given, append_whole_events, courier_project, emit_answers, emit_answers_and_parts,
+    fake_claude_env, init_event_log, install_fake_claude, project_of_agents, read_run_events,
+    run_on_arms, run_rigger_envs, run_rigger_ok, run_until_refused, squash, started_run,
+    told_silent, writers_ask, LiveCall, NO_SPEC_ITEM,
 };
 use common::fixtures::{
     ev_value, git_ok_with_identity, lacked, piece_account, read_text, recorded_task,
@@ -33,9 +34,13 @@ use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use rigger_conductor::prompt_surface::{
-    FILE_ANSWERED_BEFORE, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ANSWER,
+    FILE_ANSWERED_BEFORE, FILE_ON_RECORD, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ANSWER,
+    REVIEW_PART,
 };
-use rigger_domain::prompt_surface::fill;
+use rigger_domain::prompt_surface::{
+    fill, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_PENDING, PART_REPLACED, PART_STANDS,
+    PART_SYSTEM, PART_WHOLE,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -656,6 +661,208 @@ fn a_writer_is_given_the_disputed_account_of_a_file_it_starts_from_and_of_one_it
     // (what the writer is told of files, the account and the dispute it is given there, in order)
     for (given, words) in [(launched, &known[..2]), (refused, &known[2..])] {
         assert_eq!(words_in(given, &known), words, "{given}");
+    }
+}
+
+/// GIVEN two files the owner corrected, of which the project's grounder grounds one piece on the first alone,
+/// WHEN the writer of that piece is launched, THEN it is given his words; WHEN that of another piece changes the
+/// second file and records what that is for, THEN it is refused with his words and the id of his correction and,
+/// once it names that, lands with no attempt charged, each account given to its reviewers with his words beneath
+/// it. So for what the system is for, which he corrected and the first piece wrote over. A later piece of the run
+/// is given the account the first wrote, and not his words, while `--show` still reads those; and once the run is
+/// on the main line that reads the account, and his words as replaced.
+#[test]
+fn a_writer_answers_for_a_corrected_file_with_the_owners_words_in_front_of_it() {
+    let (starts, strays, later) = ("starts", "strays", "later");
+    let stage = |name: &str, needs: &str| {
+        format!(
+            "  {name}:\n    needs: [{needs}]\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n    \
+             review: {{ lenses: [lens], adjudicator: judge }}\n"
+        )
+    };
+    let stages = [(starts, ""), (strays, starts), (later, strays)];
+    let workflow = format!(
+        "defaults:\n  grounder: grep\ngates:\n  ok: {{ run: \"true\", kind: core }}\nstages:\n{}",
+        stages.map(|(name, needs)| stage(name, needs)).concat()
+    );
+    let project = reviewed_piece_project(&workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    for (file, holds) in [("near.rs", "// starts later\n"), ("far.rs", "// apart\n")] {
+        std::fs::write(root.join(file), holds).unwrap();
+    }
+    git_ok_with_identity(root, &["add", "near.rs", "far.rs"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    init_event_log(root);
+
+    // What is read of the file `path`, line by line.
+    let read = |path: &str| -> Vec<String> {
+        let shown = run_rigger_ok(root, &["graph", "--show", path]);
+        let account = shown
+            .lines()
+            .skip_while(|line| !line.starts_with(PART_STANDS));
+        account.map(str::to_string).collect()
+    };
+    // The owner corrects `path`: what it then reads as, and the id of his correction.
+    let corrects = |path: &str, words: &str| {
+        run_rigger_ok(root, &["correct", path, words]);
+        let record: Value = read_run_events(root).pop().unwrap().decode().unwrap();
+        (read(path), record["id"].as_str().unwrap().to_string())
+    };
+    let (of_near, near) = corrects("near.rs", "It counts sheep.");
+    let (of_far, far) = corrects("far.rs", "It sums prices.");
+    let (of_system, system) = corrects(".", "It is for farmers.");
+
+    let named = |path: &str, words: &str, correction: &str| json!([{"path": path, "account": words, "correction": correction}]);
+    let unnamed = json!([{"path": "far.rs", "account": "It halves prices."}]);
+    let for_shepherds =
+        json!([{"of": "system", "account": "It is for shepherds.", "correction": system}]);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    unit=${{RIGGER_SPAWN%%/*}}
+    echo launched >> "$here/launches-$unit"
+    printf '%s\n' "$first" > "$here/worker-$unit"
+    case "$unit" in
+    starts) echo more >> near.rs; {starts} ;;
+    strays)
+        echo more >> far.rs
+        {unnamed} 2> "$here/refused"
+        {strays} ;;
+    *) echo later > later.rs; {later} ;;
+    esac
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens-${{RIGGER_SPAWN%%/*}}"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge-${{RIGGER_SPAWN%%/*}}"
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        starts = emit_answers_and_parts(
+            starts,
+            &named("near.rs", "It counts sheep twice.", &near),
+            &for_shepherds,
+        ),
+        unnamed = emit_answers(strays, &unnamed),
+        strays = emit_answers(strays, &named("far.rs", "It halves prices.", &far)),
+        later = emit_answers(later, &json!([{"path": "later.rs", "account": "Its own."}])),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the pieces land: {out}\n{err}");
+    let bin = fake.path().join("bin");
+    let task = |launch: &str| recorded_task(&bin.join(launch));
+
+    let set_in =
+        |lines: &[String]| -> String { lines.iter().map(|line| format!("  {line}\n")).collect() };
+    let on_record = |path: &str, told: &[String]| {
+        fill(FILE_ON_RECORD, &[("path", path), ("told", &set_in(told))])
+    };
+    let launched = task("worker-starts");
+    for (path, owners) in [("near.rs", &of_near), (PART_SYSTEM, &of_system)] {
+        assert!(
+            launched.contains(&on_record(path, owners)),
+            "{path}: {launched}"
+        );
+    }
+    let strayed = task("worker-strays");
+    assert!(!strayed.contains("It sums prices."), "premise: {strayed}");
+
+    let slots = [
+        ("part", "far.rs"),
+        ("correction", &*far),
+        ("told", &of_far.join("\n")),
+    ];
+    let entry = fill(ACCOUNT_UNSEEN, &slots);
+    let slots = [("id", "account-strays"), ("entries", &*entry)];
+    let (refused, refusal) = (
+        read_text(&bin.join("refused")),
+        fill(ACCOUNT_REFUSED_UNSEEN, &slots),
+    );
+    assert!(refused.contains(&refusal), "{refusal}\nin\n{refused}");
+    let events = read_run_events(root);
+    let of_type = |type_: &str| events.iter().filter(|e| e.type_ == type_).count();
+    assert_eq!(
+        [TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED].map(of_type),
+        [3, 0]
+    );
+    assert!(lacked(&events, "infra-retry").is_empty());
+    for (unit, _) in stages {
+        let launches = read_text(&bin.join(format!("launches-{unit}")));
+        assert_eq!(launches, "launched\n", "{unit}");
+    }
+
+    let of_part = [
+        ("unit", starts),
+        ("part", PART_SYSTEM),
+        ("words", "It is for shepherds."),
+    ];
+    let reviewed = [
+        (
+            starts,
+            answer_given("near.rs", "It counts sheep twice."),
+            &of_near,
+        ),
+        (starts, fill(REVIEW_PART, &of_part), &of_system),
+        (strays, answer_given("far.rs", "It halves prices."), &of_far),
+    ];
+    for (unit, answer, owners) in reviewed {
+        let given = answer + &set_in(owners);
+        for reviewer in ["lens", "judge"] {
+            let told = task(&format!("{reviewer}-{unit}"));
+            assert!(
+                told.contains(&given),
+                "{reviewer} of {unit}: {given}\nin\n{told}"
+            );
+        }
+    }
+
+    let head =
+        |called: &str, words: &str| fill(PART_WHOLE, &[("account", called), ("words", words)]);
+    let last = task("worker-later");
+    // (what the owner corrected, by its name and by what it is asked for, the account the first piece wrote over
+    // his words, those)
+    let replaced = [
+        (
+            "near.rs",
+            "near.rs",
+            "It counts sheep twice.",
+            "It counts sheep.",
+        ),
+        (
+            PART_SYSTEM,
+            ".",
+            "It is for shepherds.",
+            "It is for farmers.",
+        ),
+    ];
+    for (path, _, wrote, owners) in replaced {
+        let given = on_record(path, &[]) + &format!("  {}\n", head(PART_STANDS, wrote));
+        assert!(last.contains(&given), "{given}\nin\n{last}");
+        assert!(!last.contains(&head(PART_STANDS, owners)), "{last}");
+    }
+
+    let heads = |path: &str| {
+        let mut lines = read(path);
+        let called = [PART_STANDS, PART_PENDING, PART_REPLACED];
+        lines.retain(|line| {
+            called
+                .iter()
+                .any(|called| line.starts_with(&head(called, "")))
+        });
+        lines
+    };
+    for (_, path, wrote, owners) in replaced {
+        let expected = [head(PART_STANDS, owners), head(PART_PENDING, wrote)];
+        assert_eq!(heads(path), expected, "{path}");
+    }
+    squash(root, NO_SPEC_ITEM);
+    for (_, path, wrote, owners) in replaced {
+        let expected = [head(PART_STANDS, wrote), head(PART_REPLACED, owners)];
+        assert_eq!(heads(path), expected, "{path}");
     }
 }
 

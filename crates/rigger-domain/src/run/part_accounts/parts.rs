@@ -1080,9 +1080,9 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
         PART_ACCEPTED, PART_BENEATH, PART_CALLED, PART_CANNOT_TELL, PART_CORRECTED_AGAIN,
-        PART_EARLIER_CORRECTION, PART_NOT_RECORDED, PART_REPLACED, PART_REVIEW_ENDED,
-        PART_REVIEW_OWNER, PART_REVIEW_TO_COME, PART_UNSEEN, PART_UNSEEN_CORRECTION, PART_WHOLE,
-        PART_WITH, PART_WRITTEN,
+        PART_EARLIER_CORRECTION, PART_NOT_RECORDED, PART_REPLACED, PART_REPLACED_BY,
+        PART_REVIEW_ENDED, PART_REVIEW_OWNER, PART_REVIEW_TO_COME, PART_UNSEEN,
+        PART_UNSEEN_CORRECTION, PART_WHOLE, PART_WITH, PART_WRITTEN,
     };
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
@@ -2248,8 +2248,8 @@ mod tests {
 
     /// WHAT IS RECORDED with each account of a part: the members the writer's graph has in the part that holds
     /// the member it names, by the name its tree has for that alone, and which account
-    /// of that part exists for it; where the graph cannot be read, that they could not be, and which existed
-    /// only where there is none of any part of that kind. One that names a member of none, or of several, and
+    /// of that part exists for it, or the owner's correction; where the graph cannot be read, that they could not
+    /// be, and which existed only where there is none of any part of that kind. One that names a member of none, or of several, and
     /// two of one part are refused.
     #[test]
     fn the_members_and_the_account_that_existed_are_told_for_each_part_named() {
@@ -2263,6 +2263,7 @@ mod tests {
             member: member.to_string(),
             says: Says::Account("x".to_string()),
             over: Existed::Untold,
+            correction: None,
             members: None,
         };
         let group = |member: &str| said(PartKind::Group, member);
@@ -2273,6 +2274,7 @@ mod tests {
             (Some(ids), over)
         };
         let of = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        let his = |id: &str| Existed::Correction(id.to_string());
         let earlier = [
             vec![began("r", "m0")],
             telling(
@@ -2372,6 +2374,37 @@ mod tests {
                 ]),
             ),
             (
+                "each, where the owner corrected a group and the system",
+                [
+                    earlier.clone(),
+                    vec![
+                        corrects("one", "group", groups[0], "m1"),
+                        corrects("two", "system", &[], "m1"),
+                    ],
+                ]
+                .concat(),
+                another(),
+                true,
+                vec![group("src/a.rs::f"), group("src/b.rs"), system()],
+                Ok(vec![
+                    told(groups[0], his("one")),
+                    told(groups[1], Existed::None),
+                    (None, his("two")),
+                ]),
+            ),
+            (
+                "the graph cannot be read, where the owner corrected a group",
+                vec![corrects("one", "group", groups[0], "m1")],
+                another(),
+                false,
+                vec![group("src/a.rs"), concept("anything"), system()],
+                Ok(vec![
+                    (None, Existed::Untold),
+                    (None, Existed::None),
+                    (None, Existed::None),
+                ]),
+            ),
+            (
                 "a member of no group",
                 none(),
                 another(),
@@ -2408,6 +2441,11 @@ mod tests {
             let log = log(before);
             let graph = can_be_read.then_some(&graph);
             let told = recorded(&log, STREAM, &line(), &writer, graph, &tells).unwrap();
+            let told = told.map(|each| -> Vec<(Option<Vec<String>>, Existed)> {
+                let each = each.into_iter();
+                each.map(|(members, exists)| (members, exists.existed()))
+                    .collect()
+            });
             assert_eq!(told, expected, "{case}");
         }
     }
@@ -2867,8 +2905,8 @@ mod tests {
     }
 
     /// The account beside the correction of a part says how it fits that part, as one that stands does; a later
-    /// correction and an acceptance end the one before as they do a file's; and a writer is given the account
-    /// and not the correction.
+    /// correction and an acceptance end the one before as they do a file's; and a writer is given the correction
+    /// and not the account.
     #[test]
     fn the_account_beside_the_correction_of_a_part_reads_as_one_that_stands() {
         let members = ["src/a", "src/a::f"];
@@ -2937,7 +2975,206 @@ mod tests {
         let parts = Parts::of(&graph);
         let part = parts.part("community/1/0").unwrap();
         let (existed, _) = accounts.exists(Some(&parts), part, &writer);
-        let of_r: Existed = serde_json::from_value(over("r/u")).unwrap();
-        assert_eq!(existed.existed(), of_r);
+        let of_two = Existed::Correction("two".to_string());
+        assert_eq!(existed.existed(), of_two);
+    }
+
+    /// WHAT A WRITER IS GIVEN OF A PART THE OWNER CORRECTED is his words, with how many members he wrote them for,
+    /// by the names the writer's tree and the main line gave them, once whichever of its tree and the graph have
+    /// the part, and of a file neither holds; until a piece of its own run that landed wrote over them, whose
+    /// account that run is given then.
+    #[test]
+    fn a_writer_is_given_the_correction_of_a_part_until_its_run_wrote_over_it() {
+        let had: &[&str] = &["src/a.rs", "src/a.rs::f", "src/a.rs::g", "src/a.rs::h"];
+        let moved: &[&str] = &["src/n.rs", "src/n.rs::f", "src/n.rs::g", "src/n.rs::h"];
+        let gone = [had, &["src/gone.rs"]].concat();
+        let grown = [had, &["src/a.rs::i"]].concat();
+        let over = |id: &str, of: &str, named: &str, members: &[&str]| {
+            let mut entry = entry(of, named, members);
+            entry["over"] = json!({"correction": id});
+            entry
+        };
+        let run = |more: Vec<Event>| {
+            let starts = vec![began("r", "m0"), began("s", "m0")];
+            [starts, tells_of("group", "r/u", had, Some("a")), more].concat()
+        };
+        let both = || {
+            vec![
+                corrects("one", "group", had, "m1"),
+                corrects("two", "system", &[], "m1"),
+            ]
+        };
+        let wrote = |over: Value| telling("s/v", ("parts", json!([over])), Some("b"));
+        let his = |id: &str, members: Option<[usize; 3]>| {
+            let owners = [account(PART_STANDS, id), PART_REVIEW_OWNER.to_string()];
+            owners
+                .into_iter()
+                .chain(members.map(fits))
+                .collect::<Vec<_>>()
+        };
+        let by_it = vec![account(PART_STANDS, "s/v"), fits([4, 4, 0])];
+        let line = || LineSeen {
+            touched: vec![("m2", vec![("src/a.rs", "src/n.rs")])],
+            ..line()
+        };
+        let still = || LineSeen::default();
+        let group_over = || wrote(over("one", "group", "s/v", had));
+        // (the case, what was recorded, git, the members the graph has, those the writer's tree has where it is
+        // another, the writer, its file, what it is given of the system and of the group)
+        type Given<'g> = [Option<&'g Vec<String>>; 2];
+        let (system, group) = (his("two", None), his("one", Some([4, 4, 0])));
+        let (grew, left) = (his("one", Some([4, 4, 1])), his("one", Some([5, 4, 0])));
+        let alone = |id: &str, members: &[&str]| vec![corrects(id, "group", members, "")];
+        let cases: Vec<(
+            &str,
+            Vec<Event>,
+            LineSeen,
+            &[&str],
+            Option<&[&str]>,
+            Writer,
+            &str,
+            Given,
+        )> = vec![
+            (
+                "another run's",
+                run([both(), group_over()].concat()),
+                still(),
+                had,
+                None,
+                writer("another", &[]),
+                "src/a.rs",
+                [Some(&system), Some(&group)],
+            ),
+            (
+                "the run whose piece wrote over it",
+                run([both(), group_over()].concat()),
+                still(),
+                had,
+                None,
+                writer("s", &[]),
+                "src/a.rs",
+                [Some(&system), Some(&by_it)],
+            ),
+            (
+                "by the name its own work gave the file",
+                alone("one", had),
+                still(),
+                moved,
+                None,
+                writer("another", &[("src/a.rs", "src/n.rs")]),
+                "src/n.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by the name its own work gave it, which the main line gave it too",
+                vec![corrects("one", "group", had, "m1")],
+                line(),
+                moved,
+                None,
+                writer("another", &[("src/a.rs", "src/n.rs")]),
+                "src/n.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by the name it had, which the main line has given another since",
+                vec![corrects("one", "group", had, "m1")],
+                line(),
+                had,
+                None,
+                writer("another", &[]),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "once, where its tree has more in the group than the graph",
+                alone("one", had),
+                still(),
+                had,
+                Some(&grown),
+                writer("another", &[]),
+                "src/a.rs",
+                [None, Some(&grew)],
+            ),
+            (
+                "of a file neither holds",
+                alone("one", &gone),
+                still(),
+                had,
+                None,
+                writer("another", &[]),
+                "src/gone.rs",
+                [None, Some(&left)],
+            ),
+        ];
+        for (case, events, line, graph, tree, writer, file, expected) in cases {
+            let view = |members: &[&str]| view_of_parts(&[members], &[], &[], &[]);
+            let over = tree.map(|tree| Over {
+                stamped: view(graph),
+                now: view(tree),
+            });
+            let (graph, log) = (view(graph), log(events));
+            let tree = match &over {
+                Some(over) => Tree {
+                    view: over,
+                    own: Some(over.now.groupings().clone()),
+                },
+                None => Tree::of_view(&graph),
+            };
+            let accounts = PartAccounts::read(&log, STREAM, &line).unwrap().unwrap();
+            let given = accounts.known(Some(&tree), &writer, &[file]).into_iter();
+            let given: Vec<Vec<String>> = given.map(|(_, lines)| brief(lines)).collect();
+            let expected: Vec<Vec<String>> = expected.into_iter().flatten().cloned().collect();
+            assert_eq!(given, expected, "{case}");
+        }
+    }
+
+    /// AN ACCOUNT OF A PART WRITTEN OVER THE OWNER'S CORRECTION ends that once it is on the main line, whether or
+    /// not that account is still the part's own; and the correction reads as replaced by it.
+    #[test]
+    fn an_account_over_the_correction_of_a_part_ends_it() {
+        let members: &[&str] = &["src/a.rs", "src/a.rs::f"];
+        let other: &[&str] = &["src/b.rs", "src/b.rs::g"];
+        let graph = view_of_parts(&[members, other], &[], &[], &[]);
+        let over = |of: &str, members: &[&str]| {
+            let mut entry = entry(of, "r/u", members);
+            entry["over"] = json!({"correction": "one"});
+            telling("r/u", ("parts", json!([entry])), Some("a"))
+        };
+        let is_there = || vec![account(PART_STANDS, "r/u")];
+        let none = || vec![PART_NOT_RECORDED.to_string()];
+        // (what was corrected and its members, those the account was written for, what is asked for, what it then
+        // reads as but for how the correction ended)
+        let cases = [
+            (
+                ("group", members),
+                members,
+                "community/1/0",
+                [is_there(), vec![fits([2, 2, 0]), changed([0, 1])]].concat(),
+            ),
+            (("group", members), other, "community/1/0", none()),
+            (
+                ("system", &[][..]),
+                &[],
+                ".",
+                [is_there(), vec![changed([0, 2])]].concat(),
+            ),
+        ];
+        for ((of, corrected), wrote, asked, stands) in cases {
+            let events = [
+                vec![began("r", "m0"), corrects("one", of, corrected, "m0")],
+                over(of, wrote),
+            ]
+            .concat();
+            let told = read(events, &line(), Some(&graph), asked).unwrap();
+            let (by, _) = PART_REPLACED_BY.split_once('{').unwrap();
+            let (ends, rest): (Vec<_>, Vec<_>) =
+                told.into_iter().partition(|line| line.starts_with(by));
+            assert!(
+                ends.len() == 1 && ends[0].starts_with(&format!("{by}u/implementer#0 ")),
+                "{of}: {ends:?}"
+            );
+            let was = [account(PART_REPLACED, "one"), PART_REVIEW_OWNER.to_string()];
+            assert_eq!(rest, [stands, was.to_vec()].concat(), "{of}: {wrote:?}");
+        }
     }
 }
