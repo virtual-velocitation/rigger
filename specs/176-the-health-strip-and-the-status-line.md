@@ -1,5 +1,7 @@
 # 176 - The health strip and the status line
 
+Spec 325 builds the health strip with its budget chip.
+
 ## Goal
 
 The console's health strip is two grey dots, and the status line `console::statusline`

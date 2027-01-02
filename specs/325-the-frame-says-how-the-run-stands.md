@@ -48,7 +48,7 @@ Line numbers are of main at `dfa54d552`.
 
 | Row | What it says |
 |---|---|
-| spec | the spec's short form, by `ledger::spec_stem`; its whole path under the pointer |
+| spec | the spec's number where its file name begins with one, else its short form by `ledger::spec_stem`; its whole path under the pointer |
 | base | the base on the run's start record |
 | agents asked for | `Metrics::spawns_requested` |
 | agents at work | how many `requests_at_work` answers, none in a done run |
@@ -66,7 +66,7 @@ Line numbers are of main at `dfa54d552`.
 | Chip | Text | Colour |
 |---|---|---|
 | heartbeats | `heartbeats <N> of <M>` | red exactly while a "No sign of life" matter stands, else grey while the run is held, else green |
-| frontier | `frontier <age> ago` | amber exactly while a "Nothing moving" matter stands, else green |
+| frontier | `frontier <age> ago` | amber exactly while a "Nothing moving" matter stands, else grey on a done run, else green |
 | churn | `churn <N> awaiting audit` | amber at one or more, else green |
 | dash | `dash` | green while the page is being updated, amber once it has stopped |
 | store | `store` | green while the record is read, red with the reason while a read of it is known to have failed |
@@ -81,7 +81,8 @@ Line numbers are of main at `dfa54d552`.
   is looked for, so the chip is grey with no number and says that the run is held. A matter that
   stands comes first: the chip is red under a hold too.
 - The frontier's age is the time since the newest record that `matters` takes for a sign that the
-  run moved. It is written as the drawing writes it (`5m`, `1h 05m`).
+  run moved. It is written as the drawing writes it (`5m`, `1h 05m`). Nothing moves a done run, so on
+  one the chip is grey with no count and says that the run is done.
 - The churn count is the pieces `awaits_finding_audit` holds of.
 - The pill takes the three forms of spec 324's run figure: the sum; "at least" the sum, with how
   many of the agents that ended reported it; and "no tokens recorded". It has no state. The
@@ -227,8 +228,8 @@ criterion holds the rows or chips that criterion owns, not that no other stands.
     the start, while the page has stopped updating and while store is red, each grey with no number.
 - [ ] **5. The frontier chip says how long ago the run last moved.** It shows the age of the newest
   sign record at the slider's position and is amber exactly while the page holds a `NothingMoving`
-  matter at the present. This criterion OWNS that chip, second in the strip, and the one home of the
-  list `SIGNS` that `matters` and the core both read.
+  matter at the present; on a done run it is grey with no count. This criterion OWNS that
+  chip, second in the strip, and the one home of the list `SIGNS` that `matters` and the core both read.
   - A test at the core's seam holds the time of the last move for a run whose newest record is a
     sign, for one whose newest records are a hold and a decision, at an earlier position, and for
     a second run started after one that moved later in its own time.

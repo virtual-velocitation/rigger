@@ -765,6 +765,15 @@ pub fn spec_stem(spec_path: &str) -> String {
     out.trim_matches(|c: char| c == '-' || c == '.').to_string()
 }
 
+/// The number of the spec at `spec_path`: the digits its stem ([`spec_stem`]) begins with, where a `-`
+/// follows them or they are all of it.
+pub fn spec_number(spec_path: &str) -> Option<String> {
+    let stem = spec_stem(spec_path);
+    let first = stem.split('-').next()?;
+    let is_number = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| first.to_string())
+}
+
 /// The item branch of the spec whose stem ([`spec_stem`]) is `stem`: `rigger/item/<stem>`
 /// ([`ITEM_BRANCHES`]), and `rigger/item/-no-spec` for an empty stem (a run with no spec), a name
 /// no spec's stem gives, since a stem never starts with `-`.
@@ -2373,6 +2382,21 @@ mod tests {
             spec_stem("specs/ leading and trailing .md"),
             "leading-and-trailing"
         );
+    }
+
+    #[test]
+    fn spec_number_is_the_digits_a_spec_file_name_begins_with() {
+        let rows = [
+            ("specs/325-x.md", Some("325")),
+            ("83-a-b", Some("83")),
+            ("specs/83.md", Some("83")),
+            ("notes", None),
+            ("3d-model", None),
+            ("", None),
+        ];
+        for (path, number) in rows {
+            assert_eq!(spec_number(path).as_deref(), number, "{path}");
+        }
     }
 
     #[test]

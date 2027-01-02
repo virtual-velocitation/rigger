@@ -195,7 +195,7 @@ pub(super) fn of(
 }
 
 /// What holds of the run `read` as a whole.
-fn states_of(read: &RunRead) -> Vec<State> {
+pub(super) fn states_of(read: &RunRead) -> Vec<State> {
     let RunRead { events, run, .. } = read;
     let stopped = progress::is_stopped_on_a_spec_defect(events, run);
     if run.done() && !stopped {

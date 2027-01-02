@@ -207,7 +207,8 @@ fn page_elements(page: &str) -> Value {
 /// for the meetings on specs and pieces in `askedRoom` with its `url`, each for the project's messages in
 /// `askedMessages` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url` and each for the
-/// run's state in `askedState`, until the driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
+/// run's state in `askedState` and each for whether the record can be read in `askedLiveness`, until the
+/// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. A click on a fold's summary opens the fold or closes it, which is told after the click is.
 /// An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
@@ -219,7 +220,7 @@ fn page_elements(page: &str) -> Value {
 /// an element whose size the page watches, by its `resized`, that it has another.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
-/// is what each later request for the snapshot is refused with. `fetched` is the address of every
+/// is what each later request for the snapshot is refused with, under the status `snapshotStatus`. `fetched` is the address of every
 /// request the page made, in order. A dialog is `open` from `showModal` to `close`, which Escape calls in a
 /// browser, and `downloads` is each file a link handed over, as its name and the file itself. What a page
 /// decompresses with is node's own, which takes turns of the event loop to answer.
@@ -318,10 +319,10 @@ const WebAssembly = { instantiate: function(){
       return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-let snapshotRefused = null;
+let snapshotRefused = null, snapshotStatus = 500;
 const asked = [], askedOwed = [], askedAgents = [], askedAgent = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [], askedState = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [], askedState = [], askedLiveness = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -338,6 +339,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (url.startsWith("/api/console/agent?")) askedAgent.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (url === "/api/state") askedState.push(answer);
+  else if (url === "/liveness") askedLiveness.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (url === "/api/console/workflow") askedWorkflow.push(answer);
   else if (url.startsWith("/api/console/words?")) askedWords.push(answer);
@@ -350,7 +352,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (/^\/api\/console\/room(\?|$)/.test(url)) askedRoom.push(answer);
   else if (/^\/api\/console\/messages(\?|$)/.test(url)) askedMessages.push(answer);
   else if (!BOOTS) reject(new Error("down"));
-  else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
+  else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused, snapshotStatus);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
 }); };
 [globalThis.Response, globalThis.DecompressionStream] =
@@ -368,7 +370,9 @@ EventSource.CLOSED = 2;
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, `until`, which waits through turns of the event loop for what `holds` to say so,
 /// `settle`, which lets all that is under way be done, a saved copy's opening, which ends in a view
-/// that shows, included, and `same`, which fails the harness naming what differed.
+/// that shows, included, `same`, which fails the harness naming what differed, and `chip`, the state, text
+/// and words of the strip's chip of a name, which fails unless the chip says one thing under the pointer and
+/// to assistive technology and shows one state for each thing it says.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -396,6 +400,13 @@ const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
 const elapse = function(){ const due = __waits.splice(0);
   due.forEach(function(wait){ wait.f(); }); return due.map(function(wait){ return wait.ms; }); };
+const SAID = new Map();
+const chip = function(name){ const e = document.getElementById(name + "Chip"), said = e.getAttribute("aria-label");
+  same([e.within, e.getAttribute("title")], [null, said], name + " says one thing under the pointer and to assistive technology");
+  const state = e.className, before = SAID.get(name + said);
+  if (!said || (before && before !== state)) throw new Error(name + " says " + state + " as it says " + before + ": " + said);
+  SAID.set(name + said, state);
+  return { state: state, text: e.textContent, said: said }; };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;

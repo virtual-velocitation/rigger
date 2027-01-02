@@ -830,9 +830,19 @@ pub struct Frame {
     pub data: String,
 }
 
+/// The names of the frames in which a stream tells of itself: how often it says that it is open, and
+/// how its read of the run went.
+const OF_THE_STREAM: [&str; 2] = ["period", "read"];
+
+/// The next SSE frame off `r` that tells of the run or says that the stream is open, whatever the
+/// stream tells of itself before it ([`OF_THE_STREAM`]), or `None` on EOF.
+pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
+    std::iter::from_fn(|| read_any_frame(r)).find(|f| !OF_THE_STREAM.contains(&&f.event[..]))
+}
+
 /// Read exactly one SSE frame (`event: <name>\nid: <id>\ndata: <json>\n\n`, the `id:` line
 /// optional) off `r`, or `None` on EOF.
-pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
+pub fn read_any_frame(r: &mut impl BufRead) -> Option<Frame> {
     let mut event = None;
     let mut id = None;
     let mut data = None;
@@ -865,9 +875,12 @@ pub fn next_record(stream: &mut impl BufRead) -> Frame {
     next_frame(stream, "event")
 }
 
-/// The next frame named `event` the dash sends on `stream`, whatever it says between.
+/// The next frame named `event` the dash sends on `stream`, whatever it says between, waited for no longer
+/// than half a minute.
 pub fn next_frame(stream: &mut impl BufRead, event: &str) -> Frame {
-    let mut frames = std::iter::from_fn(|| read_frame(stream));
+    let waited = Instant::now() + Duration::from_secs(30);
+    let frames = std::iter::from_fn(|| read_any_frame(stream));
+    let mut frames = frames.take_while(|_| Instant::now() < waited);
     let found = frames.find(|frame| frame.event == event);
     found.unwrap_or_else(|| panic!("the dash streams a frame named {event}"))
 }

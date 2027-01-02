@@ -25,20 +25,24 @@
 //! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
 //! work in it: its open requests ([`open_requests`], spec 324), which a launch record can open again,
 //! its requests at work ([`requests_at_work`], spec 322), whether it is stopped on a spec defect
-//! ([`is_stopped_on_a_spec_defect`]), and the units paused until an agent is asked
-//! for again ([`paused`]).
+//! ([`is_stopped_on_a_spec_defect`]), the units paused until an agent is asked
+//! for again ([`paused`]), and the record that last showed the run move ([`last_sign`], spec 322).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{self, Direction, Error, Event, EventStore, Revision};
 use crate::ledger::{
     self, RunState, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::META_RUN_ID;
-use crate::spawn::{self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED};
+use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
+use crate::spawn::{
+    self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 
 /// The stream the progress store's events live on WITHIN its own db file. Its file already
 /// isolates it from the run stream; the dedicated stream name keeps the store
@@ -805,20 +809,41 @@ fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> boo
 /// records are among `progress_events`, by spawn id: each open request ([`open_requests`]), but one a
 /// later request replaced, one from before its unit last failed, landed or escalated, and one of a unit
 /// the latest plan does not name. A request whose driver died before its answer may never have a result,
-/// so without these it would be at work for good. None in a run stopped on a spec defect
-/// ([`is_stopped_on_a_spec_defect`]).
+/// so without these it would be at work for good. None in a run that is done ([`RunState::done`]) or
+/// stopped on a spec defect ([`is_stopped_on_a_spec_defect`]).
 pub fn requests_at_work(
     run_events: &[Event],
     progress_events: &[Event],
     run: &RunState,
 ) -> Result<Vec<WaveItem>, serde_json::Error> {
-    if is_stopped_on_a_spec_defect(run_events, run) {
+    if run.done() || is_stopped_on_a_spec_defect(run_events, run) {
         return Ok(Vec::new());
     }
     let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);
     let mut at_work = open_requests(run_events, progress_events)?;
     at_work.retain(|agent| is_planned(&agent.unit) && !is_over(run_events, agent));
     Ok(at_work)
+}
+
+/// The SIGN RECORDS: those a driver leaves as it moves a run. No other record moves when a run is
+/// said to have stopped, a hold, its release and a decision made at a terminal among them.
+const SIGNS: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
+    TYPE_GATE_VERDICT,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_ESCALATED,
+];
+
+/// The newest record among `run_events` that is a sign that the run moved ([`SIGNS`]), which says when it
+/// last did.
+pub fn last_sign(run_events: &[Event]) -> Option<&Event> {
+    let is_sign = |event: &&Event| SIGNS.contains(&event.type_.as_str());
+    run_events.iter().rfind(is_sign)
 }
 
 /// Whether the run whose records are `run_events`, which fold to `run`, is stopped on a spec defect: until
@@ -1182,10 +1207,10 @@ mod tests {
 
     /// WHICH REQUESTS ARE AT WORK (spec 324): the open ones, an agent launched again among them, but one
     /// a later request replaced, one from before its unit last failed and one of a unit the latest plan
-    /// does not name; and none while the run is stopped on a spec defect, until an agent is asked for
-    /// again.
+    /// does not name; and none once the run is done, nor while it is stopped on a spec defect, until an
+    /// agent is asked for again.
     #[test]
-    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_stopped() {
+    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_done_or_stopped() {
         use crate::test_support::{
             dated, ev_value, launched_again, of_unit, requested_spawn, stopped_for_silence,
         };
@@ -1254,7 +1279,28 @@ mod tests {
                 &[AGENT, OTHER],
             ),
             (
-                "the same two, the run stopped on a spec defect",
+                "asked for since its unit landed, and the run done",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[],
+            ),
+            (
+                "asked for since its unit landed, with another still to land",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    of_unit(ledger::TYPE_UNIT_STARTED, "v"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[RETRY],
+            ),
+            (
+                "one with no result beside the agent launched again, the run stopped on a spec defect",
                 silent(vec![requested_spawn(OTHER), defect()]),
                 open,
                 &[AGENT, OTHER],

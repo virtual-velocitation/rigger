@@ -582,7 +582,7 @@ view("brief", function (page) {
         ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
       );
     }
-    figures.push(tokensFigure(answer.tokens));
+    figures.push(page.tokensSaid(answer.tokens, "tokens"));
     if (!mayLack && answer.tally) {
       var tally = answer.tally;
       figures.push(["landed", [page.fact(tally.landed), " of ", page.fact(tally.planned), " pieces landed"]]);
@@ -595,15 +595,6 @@ view("brief", function (page) {
       })
     );
     return block("figures", [line]);
-  }
-
-  // What the run's agents spent in tokens, as far as their results report it.
-  function tokensFigure(tokens) {
-    if (!tokens.reported) return ["tokens-unrecorded", ["no tokens were recorded"]];
-    var sum = [page.fact(page.tokensText(tokens.sum)), " tokens"];
-    if (tokens.reported === tokens.results) return ["tokens", sum];
-    var from = [", from ", page.fact(tokens.reported), " of the ", page.fact(tokens.results), " agents that ended"];
-    return ["tokens-at-least", ["at least "].concat(sum, from)];
   }
 
   // What `draw` makes of each of `list`, with the words `between` two of them.
