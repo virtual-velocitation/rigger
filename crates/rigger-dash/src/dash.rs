@@ -1893,13 +1893,16 @@ pub struct MeetingView {
 }
 
 /// One [`Entry`] of a meeting, `at` its place on the record, which names it in an address, `when` in Unix
-/// seconds, and whether it `decides` something ([`EntryOf::decides`]), and so is in the list beside.
+/// seconds, whether it `decides` something ([`EntryOf::decides`]), and so is in the list beside, and the place
+/// `made_in` of the turn it leads to ([`Entry::made_in`]), sent where it has one.
 #[derive(Debug, Serialize)]
 pub struct EntryView {
     pub at: Position,
     pub when: u64,
     pub by: Option<String>,
     pub decides: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_in: Option<Position>,
     #[serde(flatten)]
     pub of: EntryOf,
 }
@@ -1965,6 +1968,7 @@ impl From<Entry> for EntryView {
             when: unix_seconds(entry.when),
             by: entry.by,
             decides: entry.of.decides(),
+            made_in: entry.made_in,
             of: entry.of,
         }
     }

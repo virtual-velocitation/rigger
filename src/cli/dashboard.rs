@@ -7,7 +7,7 @@ use rigger::messages::{notice, Conversation, HostPush, Sought};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
-use rigger_domain::review::{MeetingShown, Meetings, MetOn, PieceMeetings};
+use rigger_domain::review::{Meetings, MetOn, PieceMeetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
@@ -932,23 +932,24 @@ impl HeldMeetings {
     }
 }
 
-/// Every meeting held on a spec of the project at `root`, read from the critique's own stream and the project's
-/// record under `identity`, both in `backend`, as far as `held` does not hold them yet ([`Meetings::read`]).
-fn read_meetings<'a>(
-    held: &'a mut Meetings,
+/// Have `held` hold every meeting held on a spec of the project at `root`, read from the critique's own stream
+/// and the project's record under `identity`, both in `backend`, as far as it does not yet ([`Meetings::read`]).
+fn read_meetings(
+    held: &mut Meetings,
     backend: &dyn EventStore,
     identity: &str,
     root: &Path,
-) -> Result<&'a [MeetingShown], rigger::eventstore::Error> {
+) -> Result<(), rigger::eventstore::Error> {
     let critiques = critique_store(backend, identity);
     let project = Namespaced::new(backend, identity);
-    held.read(&critiques, &project, root)
+    held.read(&critiques, &project, root)?;
+    Ok(())
 }
 
 /// Every meeting held on a spec of the project at `root` (spec 236) and on a piece of each clone's newest run
 /// (spec 239), whichever clone's, open at the one `on` names and as they stood at the place `at` of the log,
-/// where either is given ([`read_meetings`], [`PieceMeetings::read`]), of the log at `events_db`. An absent
-/// log holds none ([`HeldMeetings::store_at`]).
+/// where either is given ([`read_meetings`], and [`PieceMeetings::read`] with the decisions that read, none
+/// twice), of the log at `events_db`. An absent log holds none ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
     identity: &str,
@@ -960,12 +961,13 @@ fn dash_read_room(
     let Some(backend) = held.store_at(events_db)? else {
         return Ok(dash::RoomView::of(&[], &[], on));
     };
-    let specs = read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
     let project = Namespaced::new(backend.as_ref(), identity);
-    let runs = held.runs.read(&project, clone_is_gone)?;
+    let (specs, heard) = (held.meetings.shown(), held.meetings.heard());
+    let runs = held.runs.read(&project, heard, clone_is_gone)?;
     Ok(match at {
         None => dash::RoomView::of(specs, runs, on),
-        Some(at) => dash::RoomView::of(&held.meetings.at(at), &held.runs.at(at), on),
+        Some(at) => dash::RoomView::of(&held.meetings.at(at), &held.runs.at(heard, at), on),
     })
 }
 

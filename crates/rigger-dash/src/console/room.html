@@ -69,7 +69,8 @@ view("room", function (page) {
 
   // THE CONFERENCE ROOM (specs 236 and 239): the meetings on specs and on the pieces of each clone's newest
   // run, as the server reads each from the record, and beside the transcript of one the decisions made in
-  // it, each leading to the message that made it. What a meeting is on names it: its `spec`, or its `run`,
+  // it, each leading to the message that made it, or where a seat of a piece's meeting made it in a turn, to
+  // that turn. What a meeting is on names it: its `spec`, or its `run`,
   // `piece` and `attempt`, which a person reads by another number, `reads_as`. The address of a spec's is
   // `meeting/<spec>` and of a message of it `message/<its place>/<spec>`, the spec's path last, since it
   // holds slashes; that of a piece's is `piece/<run>/<piece>/<attempt>` and of a message of it that and its
@@ -348,10 +349,11 @@ view("room", function (page) {
     return "Run of " + specOf(run) + ", " + startOf(run) + "; " + attemptText(met);
   }
 
-  // One entry of the list of decisions, which leads to its message in the meeting on `on`.
+  // One entry of the list of decisions, which leads to its message in the meeting on `on`, or to the turn it
+  // was made in.
   function decided(entry, on, links) {
     var li = document.createElement("li");
-    var link = li.appendChild(leadToMessage(links, textEl("a", "", ""), entry.at, on));
+    var link = li.appendChild(leadToMessage(links, textEl("a", "", ""), entry.made_in || entry.at, on));
     link.appendChild(textEl("span", "kind", kindText(entry)));
     link.appendChild(textEl("span", "summary", words(entry)[0] || ""));
     li.appendChild(textEl("div", "hint", page.byText(entry.by) + ", " + page.whenText(entry.when)));
@@ -364,7 +366,7 @@ view("room", function (page) {
   }
 
   // One entry of the meeting on `on`: who, what it is and when, which leads to its own address, over
-  // what else is recorded of it and its words.
+  // what else is recorded of it, its words and the turn it was made in.
   function drawn(entry, on, links) {
     var li = textEl("li", isMessage(entry) ? "" : "mark", "");
     var head = li.appendChild(document.createElement("div"));
@@ -377,14 +379,22 @@ view("room", function (page) {
     head.appendChild(textEl("b", "", page.byText(entry.by)));
     head.appendChild(textEl("span", "kind", kindText(entry)));
     head.appendChild(leadToMessage(links, textEl("a", "hint", when), entry.at, on));
-    notes(entry).forEach(function (note) {
+    notes(entry, on).forEach(function (note) {
       li.appendChild(textEl("p", "hint", note));
     });
     words(entry).forEach(function (said) {
       li.appendChild(textEl("p", "said", said));
     });
     if (entry.open && entry.open.length) li.appendChild(openThen(entry.open, on, links));
+    if (entry.made_in) li.appendChild(madeIn(entry, on, links));
     return li;
+  }
+
+  // The turn `entry` was made in, which it leads to in the meeting on `on`.
+  function madeIn(entry, on, links) {
+    var said = textEl("p", "hint", "");
+    said.appendChild(leadToMessage(links, textEl("a", "", "The turn this was recorded in"), entry.made_in, on));
+    return said;
   }
 
   // The seats whose last word was `open` when a decision was made, each leading to those words in the
@@ -426,6 +436,8 @@ view("room", function (page) {
         return to;
       case "question":
         return "question " + entry.id;
+      case "account":
+        return "account of the piece";
       case "message":
         return "orchestrator's " + entry.id + (entry.reply_to ? ", answering " + entry.reply_to : "");
       default:
@@ -434,11 +446,13 @@ view("room", function (page) {
     }
   }
 
-  function notes(entry) {
+  // What is said of `entry` of the meeting on `on` over its words. No seat of a spec's meeting is given a
+  // message; an agent at work on a piece may be.
+  function notes(entry, on) {
     return [
       entry.earlier_text && "Made on an earlier text, " + entry.earlier_text + ".",
       entry.after_the_end && "Asked for before the meeting ended and recorded after.",
-      entry.kind === "message" && "The seats were not given this.",
+      entry.kind === "message" && on.piece === undefined && "The seats were not given this.",
       entry.kind === "change" && "Commit " + entry.commit,
     ].filter(Boolean);
   }
