@@ -1248,7 +1248,8 @@ mod tests {
     fn fill(status: &mut File, room: usize) -> io::Result<usize> {
         // SAFETY: one `fcntl` query on the descriptor `status` holds open, passing no memory.
         let capacity = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        let filled = usize::try_from(capacity).map_err(|_negative| io::Error::last_os_error())? - room;
+        let filled =
+            usize::try_from(capacity).map_err(|_negative| io::Error::last_os_error())? - room;
         status.write_all(&vec![0; filled])?;
         Ok(filled)
     }
