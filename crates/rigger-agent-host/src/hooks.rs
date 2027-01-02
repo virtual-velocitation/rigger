@@ -28,7 +28,7 @@ use rigger_domain::review::EDITING_TOOLS;
 use rigger_os::file_absence::is_absent;
 use serde_json::{json, Map, Value};
 
-use crate::agent::{AgentFailure, HelperCopy, SpawnHost, TreeDuty};
+use crate::agent::{AgentFailure, HelperCopy, SpawnHost, TreeDuty, MCP_SERVER_NAME};
 use crate::claude_version::HostVersion;
 
 #[derive(Debug, thiserror::Error)]
@@ -69,9 +69,6 @@ fn write_guard_matcher() -> String {
 /// The editor's status line command (spec 94, criterion 5): the same one-line summary
 /// `rigger status` prints first.
 pub const STATUS_LINE_COMMAND: &str = "rigger status --line";
-
-/// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
-pub const MCP_SERVER_NAME: &str = "rigger";
 
 /// The fan-out helpers every persona dispatches (the built-in working discipline names them):
 /// `lookup`, one Haiku instance per graph node, and `verify`, one Sonnet instance for builds

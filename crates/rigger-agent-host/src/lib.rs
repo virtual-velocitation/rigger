@@ -1,7 +1,6 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
-//! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), a
-//! run's matters, the peers side-car, the installed Claude Code hooks and the supervised child
-//! guard. They know `std::process`, the filesystem, the stores and the domain;
+//! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
+//! installed Claude Code hooks and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 /// The session host, which binary it is and how it is started, and the one reader of `claude
@@ -27,25 +26,19 @@ pub mod claude_version;
 pub mod driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks;
-/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
-/// becomes the owner's.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub mod matters;
 /// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
 /// note, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub mod sidecar;
 
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(all(not(test), any(feature = "store", not(feature = "core"))))]
 use rigger_domain::config;
 #[cfg(all(not(test), any(feature = "store", not(feature = "core"))))]
 use rigger_domain::contextgraph;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_domain::retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{agent, failure, hold_probe, ledger, liveness, progress, run};
+use rigger_domain::{agent, failure, hold_probe, liveness, progress, run};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_domain::{ledger, retention};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_os::{child_tree, reap, spawn_files, subprocess};
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -107,10 +100,6 @@ mod progress_frame_fixtures;
 mod prompt_surface_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/questions.rs"]
-mod questions_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
 // The config, git and spawn fixtures the conductor fixtures name through `super::`.
@@ -125,6 +114,5 @@ mod test_support {
     pub use crate::conductor_fixtures::*;
     pub use crate::event_fixtures::*;
     pub use crate::progress_frame_fixtures::*;
-    pub use crate::questions_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

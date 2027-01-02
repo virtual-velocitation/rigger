@@ -129,6 +129,7 @@ pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks {
     pub use rigger_agent_host::hooks::*;
+    pub use rigger_domain::agent::MCP_SERVER_NAME;
     pub use rigger_os::file_absence::is_absent;
 }
 /// A spawn's liveness: the domain's rules over records, and the markers read from disk.
@@ -142,9 +143,7 @@ pub mod liveness {
     };
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::matters;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::sidecar;
+pub use rigger_domain::matters;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::retention;
@@ -154,6 +153,8 @@ pub use rigger_domain::retention;
 pub use rigger_domain::review;
 pub use rigger_domain::run;
 pub use rigger_domain::safety;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::sidecar;
 pub use rigger_domain::sleep_hold;
 pub use rigger_domain::spec_path;
 #[cfg(any(feature = "store", not(feature = "core")))]

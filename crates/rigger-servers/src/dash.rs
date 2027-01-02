@@ -81,7 +81,6 @@ use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_agent_host::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
@@ -99,6 +98,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-os` under its

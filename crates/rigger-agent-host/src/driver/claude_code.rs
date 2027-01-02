@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::agent::{
     classify_failure, launch_interrupted, no_result_error, store_fault, task_of, AgentDriver,
     AgentFailure, AgentResult, Disposition, Error, Next, Room, SpawnOpts, API_UNSTABLE,
-    SPAWN_BOUND_TOOLS, SPAWN_PROGRESS_TOOL,
+    MCP_SERVER_NAME, SPAWN_BOUND_TOOLS, SPAWN_PROGRESS_TOOL,
 };
 use crate::claude_auth::SessionHost;
 use crate::config::AgentDef;
@@ -1546,8 +1546,7 @@ impl Driver<'_> {
             "claude_code driver: {:?}: its {} MCP server reported status {status:?} at init, \
              not connected - the session was stopped so its task never runs without the rigger \
              tools (class {class})",
-            opts.id,
-            hooks::MCP_SERVER_NAME
+            opts.id, MCP_SERVER_NAME
         );
         self.record_progress(opts, &format!("stream: {message}"));
         self.stop_session(reaper, pipes, opts, std::time::Duration::ZERO);
@@ -2384,7 +2383,7 @@ fn spawn_result_from(
     SpawnResult::ok(opts.id.clone(), output).with_meta(meta)
 }
 
-/// The status the spawn's own MCP server ([`hooks::MCP_SERVER_NAME`], the one server
+/// The status the spawn's own MCP server ([`MCP_SERVER_NAME`], the one server
 /// [`spawn_config_args`] configures) reported in a `system/init` message, when that status is
 /// anything but `connected` - a LAUNCH FAULT (spec 104 THE STREAM: "a `rigger` server that did
 /// not connect fails the launch as a fault"). `None` when it connected, or when init lists no
@@ -2396,7 +2395,7 @@ fn rigger_server_fault(init: &Value) -> Option<String> {
         .get("mcp_servers")?
         .as_array()?
         .iter()
-        .find(|s| s.get("name").and_then(Value::as_str) == Some(hooks::MCP_SERVER_NAME))?;
+        .find(|s| s.get("name").and_then(Value::as_str) == Some(MCP_SERVER_NAME))?;
     let status = server
         .get("status")
         .and_then(Value::as_str)
@@ -3074,7 +3073,7 @@ mod tests {
         .unwrap();
         let i = args.iter().position(|x| x == "--mcp-config").unwrap();
         let cfg: serde_json::Value = serde_json::from_str(&args[i + 1]).unwrap();
-        let server = &cfg["mcpServers"][hooks::MCP_SERVER_NAME];
+        let server = &cfg["mcpServers"][MCP_SERVER_NAME];
         let arguments: Vec<String> = std::iter::once(&server["command"])
             .chain(server["args"].as_array().unwrap())
             .map(|word| word.as_str().unwrap().to_string())

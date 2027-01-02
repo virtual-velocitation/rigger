@@ -12,10 +12,10 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use rigger_domain::config::AllowedTimes;
-use rigger_domain::questions::Waiting;
-use rigger_domain::run::accounts;
-use rigger_domain::run::landing::Shown;
+use crate::config::AllowedTimes;
+use crate::questions::Waiting;
+use crate::run::accounts;
+use crate::run::landing::Shown;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -412,6 +412,7 @@ fn in_hand(since: SystemTime, driver: Option<SystemTime>) -> (Who, Length, Syste
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AllowedTime;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::ledger::{
         HandOver, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START,
@@ -419,14 +420,13 @@ mod tests {
         TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
         TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
+    use crate::questions;
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult};
     use crate::test_support::{
         self, answering, asking_about, at, dated, ended_unmerged, ev_value, requested_spawn,
         run_started, unit_status, verdict_at_the_end,
     };
-    use rigger_domain::config::AllowedTime;
-    use rigger_domain::questions;
     use serde_json::json;
     use std::time::Duration;
 

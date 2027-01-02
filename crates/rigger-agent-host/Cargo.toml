@@ -3,7 +3,7 @@ name = "rigger-agent-host"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Rigger's agent-host adapters: the drivers behind the AgentDriver interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the peers side-car, the installed hooks and the supervised child guard."
+description = "Rigger's agent-host adapters: the drivers behind the AgentDriver interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the installed hooks and the supervised child guard."
 
 [lib]
 name = "rigger_agent_host"

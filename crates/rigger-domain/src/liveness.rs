@@ -23,7 +23,7 @@
 //! those spans, computed from records alone. [`hold_intervals`], [`retry_delays`] and
 //! [`beat_times`] read those records. The host's stream-silence stop weighs all three;
 //! `rigger status --json`'s `liveness_age_s`, and the console's Agents view, which shows what it
-//! does, weigh the holds alone, as a run's matters do to leave the time a run was held out of an
+//! does, weigh the holds alone, as [`crate::matters`] does to leave the time a run was held out of an
 //! allowed time. Every other marker-age reader stays on wall-clock age: an
 //! age with an open hold subtracted never reaches the bound `rigger watch` needs to see a dead
 //! supervisor.
@@ -212,7 +212,7 @@ fn unsupervised(last_line: SystemTime, now: SystemTime, beats: &[SystemTime]) ->
 /// Whether no supervisor watched the stretch from the beat at `from` to `to`: it runs past
 /// [`SUPERVISED_BEAT_GAP`]. A `to` a clock set backwards dates before `from` is no such stretch.
 /// [`unsupervised`] reads each gap by it, `rigger status` the stretch since a run's latest beat, and
-/// a run's matters both, and the stretch since a run last moved.
+/// [`crate::matters`] both, and the stretch since a run last moved.
 pub fn unwatched(from: SystemTime, to: SystemTime) -> bool {
     to.duration_since(from)
         .is_ok_and(|gap| gap > SUPERVISED_BEAT_GAP)

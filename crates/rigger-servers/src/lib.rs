@@ -14,8 +14,6 @@ pub mod prompt_surface;
 
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::{matters, sidecar};
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_conductor::conductor;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_console::console;
@@ -26,7 +24,7 @@ use rigger_domain::retention;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::test_cases;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{blocker, ledger, metrics, progress, run};
+use rigger_domain::{blocker, ledger, matters, metrics, progress, run, sidecar};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::grounder;
 #[cfg(any(feature = "store", not(feature = "core")))]
