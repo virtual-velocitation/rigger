@@ -4123,7 +4123,8 @@ fn is_console_event(e: &Event) -> bool {
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
 /// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
-/// terminal, by which it says whose the question is (spec 241), and a decision's `nanos`, those past its
+/// terminal, by which it says whose the question is (spec 241), and `base`, the one a run's start
+/// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
 /// handing over as `rigger status` does. The verdict of a gate at the run's end
 /// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
@@ -4163,6 +4164,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("host", run::stamp::META_HOST),
         ("actor", crate::contextgraph::META_ACTOR),
         ("to_the_owner", questions::META_TO_THE_OWNER),
+        ("base", run::META_BASE),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);

@@ -197,7 +197,8 @@ fn rows(spec: &str, base: &str, [asked, at_work, findings]: [u64; 3]) -> Value {
 /// stepped back it shows those of that moment, and before the start that it had not started. WHEN another
 /// run starts while the page is stepped back, THEN that moment is one before the start, and live the card
 /// shows the new run's own base and figures as they come; AND a run whose start records neither spec nor
-/// base says so of each, though the dash has a base of its own to name.
+/// base says so of each, though the dash has a base of its own to name. Once the page reads the run again, the
+/// card is that run's at the moment the slider is at.
 #[test]
 fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
     let project = temp_store_project();
@@ -269,6 +270,10 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
         comes(ASKED); shows({second_asked}, "as its first agent is asked for");
         REST.forEach(comes); shows({second_found}, "as its finding comes");
         comes(BARE); shows({bare_start}, "a start with no spec and no base");
+
+        slide({asked_once}); says("stepped back to before that run");
+        source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+        shows({at_first}, "the run read again, as the dash first sent it, while the page is stepped back");
         "#,
         second = json!(second),
         bare = json!(bare),
@@ -289,11 +294,14 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
 
 /// EACH FORM OF THE ANSWER reads as itself on the card: a run, whose words that hold markup show as text and
 /// whose spec has no short form, and, each in words of its own in the place of the rows, no run, one that
-/// had not started and one that could not be read, with why.
+/// had not started and one that could not be read, with why. A launch, which makes no record of the run,
+/// has the card read again.
 #[test]
 fn the_card_says_each_form_of_the_answer() {
     let started = json!({"run": "started", "spec": "specs/<b>.md", "name": "", "base": "<i>b</i>",
         "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3});
+    let mut launched = started.clone();
+    launched["at_work"] = json!(["v/implementer#0"]);
     // (the case, the core's answer, the rows, what the note in their place holds, null with none)
     let cases = json!([
         ["a run", started, rows("specs/<b>.md", "<i>b</i>", [12, 2, 3]), null],
@@ -316,7 +324,13 @@ fn the_card_says_each_form_of_the_answer() {
           notes.push(note);
         }}
         same(new Set(notes).size, notes.length, "each note says another thing");
-        "#
+
+        CORE.launch_push = function(){{ return {{ is_new: true }}; }};
+        CORE.view = function(){{ return {launched}; }};
+        source.on.launch({{ data: "{{}}" }});
+        shows({at_work}, "an agent is launched again, which makes no record of the run");
+        "#,
+        at_work = rows("specs/<b>.md", "<i>b</i>", [12, 1, 3]),
     );
     drive_page(
         "",

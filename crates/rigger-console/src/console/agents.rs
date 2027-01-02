@@ -30,6 +30,7 @@ pub enum State {
     Failed,
     /// It has any other result.
     Done,
+    /// It has none, and is not at work: one left open in a run that is done among them.
     NoResult,
 }
 

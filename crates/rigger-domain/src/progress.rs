@@ -805,14 +805,14 @@ fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> boo
 /// records are among `progress_events`, by spawn id: each open request ([`open_requests`]), but one a
 /// later request replaced, one from before its unit last failed, landed or escalated, and one of a unit
 /// the latest plan does not name. A request whose driver died before its answer may never have a result,
-/// so without these it would be at work for good. None in a run stopped on a spec defect
-/// ([`is_stopped_on_a_spec_defect`]).
+/// so without these it would be at work for good. None in a run that is done ([`RunState::done`]) or
+/// stopped on a spec defect ([`is_stopped_on_a_spec_defect`]).
 pub fn requests_at_work(
     run_events: &[Event],
     progress_events: &[Event],
     run: &RunState,
 ) -> Result<Vec<WaveItem>, serde_json::Error> {
-    if is_stopped_on_a_spec_defect(run_events, run) {
+    if run.done() || is_stopped_on_a_spec_defect(run_events, run) {
         return Ok(Vec::new());
     }
     let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);

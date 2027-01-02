@@ -118,13 +118,16 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
 .dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .dock pre{margin:4px 0;font:12.5px/1.45 var(--mono);white-space:pre-wrap;font-variant-ligatures:none}
-.dock #mattersHead,.dock #nextHead{margin-top:18px}
+.dock #mattersHead,.dock #nextHead,.dock #runHead{margin-top:18px}
 #next{font-size:13.5px}
 .next{list-style:none;margin:0;padding:0}
 .next li{display:grid;grid-template-columns:22px 1fr;gap:8px}
 .dock .next li{padding:4px 0;border-top:0}
 .next i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:10px var(--mono);color:var(--muted)}
 .next li[aria-current] i{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;font-size:13px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;font-family:var(--mono);font-size:12.5px;text-align:right;overflow-wrap:anywhere}
 #needsStopped{color:var(--crit);font-size:12.5px}
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
@@ -256,7 +259,7 @@ function view(name, start) {
   </div>
 
   <main class="body">
-__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now and what is next">
+__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now, what is next and how big the run is">
       <h2>Needs you now</h2>
       <p id="needsStopped" hidden></p>
       <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
@@ -266,6 +269,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       <h2 id="nextHead">Next</h2>
       <p class="hint" id="nextNone">Cannot tell yet what is next: the page is loading</p>
       <div id="next"></div>
+      <h2 id="runHead">Run</h2>
+      <p class="hint" id="runNone">Cannot tell yet which run it is: the page is loading</p>
+      <dl class="kv" id="runCard"></dl>
     </aside>
   </main>
 
@@ -778,10 +784,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // What the core says in its view `name` of the run at the moment the slider is at, in the stages of
-  // that workflow, or why it says nothing.
+  // that workflow, none until it is read, or why it says nothing.
   function runNow(name) {
+    var stages = WORKFLOW.answer ? WORKFLOW.answer.stages : [];
     try {
-      return callOp("view", { name: name, position: STATE.cursor, stages: WORKFLOW.answer.stages });
+      return callOp("view", { name: name, position: STATE.cursor, stages: stages });
     } catch (err) {
       return { error: err.message };
     }
@@ -896,6 +903,47 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return drawn.length ? drawn : [textEl("p", "hint", "Nothing is recorded yet of what comes next.")];
   }
 
+  // WHICH RUN IT IS AND HOW BIG IT IS (spec 325), beside every view, at the moment the slider is at: the
+  // core's figures as the rows of the Run card, or why there are none in their place. They wait for the
+  // run alone, since no stage of the workflow changes them.
+  function sayFigures() {
+    var now = runNow("figures");
+    if (now.run === "started") {
+      return drawFigures("", [
+        figureRow("spec", now.name || now.spec || NO_SPEC, now.spec),
+        figureRow("base", now.base || "not recorded"),
+        figureRow("agents asked for", now.spawns),
+        figureRow("agents at work", now.at_work.length),
+        figureRow("findings", now.findings),
+      ]);
+    }
+    if (now.run === "none") return drawFigures(sentence(NO_RUN + RUN_COMMAND), []);
+    if (now.run === "not-started") return drawFigures(NOT_STARTED, []);
+    drawFigures(CANNOT_TELL_RUN + now.error, []);
+  }
+
+  var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
+
+  // `said` stands over the `rows` of the Run card.
+  function drawFigures(said, rows) {
+    sayAt("runNone", said);
+    var card = document.getElementById("runCard");
+    card.replaceChildren.apply(card, rows.flat());
+  }
+
+  // A row of that card: its name and what it says, with `whole`, where given, under the pointer.
+  function figureRow(name, says, whole) {
+    var value = textEl("dd", "", String(says));
+    if (whole) value.title = whole;
+    return [textEl("dt", "", name), value];
+  }
+
+  // What the rail says of the run at the moment the slider is at.
+  function sayRunNow() {
+    sayNext();
+    sayFigures();
+  }
+
   function sayStopped(words) {
     NEEDS.stopped = words;
     sayAt("needsStopped", words);
@@ -915,7 +963,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     sayStatusLine();
     if (!state.error) RUN.shown = state.run;
     sayRun();
-    sayNext();
+    sayRunNow();
     renderCursor();
     renderTrack();
   }
@@ -1893,7 +1941,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       } else {
         // A record that comes makes the newest one before it an earlier moment, at which only the
         // launches made by then count.
-        sayNext();
+        sayRunNow();
         renderTrack();
       }
       if (wire.type === "RunStarted") {
@@ -1909,7 +1957,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // one, and the core says which it did not hold.
     source.addEventListener("launch", function (evt) {
       if (!callOp("launch_push", JSON.parse(evt.data)).is_new) return;
-      sayNext();
+      sayRunNow();
       tell("launched");
     });
     source.addEventListener("matters", function (evt) {
@@ -1950,6 +1998,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         .then(function () {
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
+          else sayRunNow();
           connectStream(STATE.head);
           askWorkflow(); // the start of a run may have been missed
           tell("shown");
@@ -2411,6 +2460,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       .catch(function (err) {
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
+        drawFigures(CANNOT_TELL_RUN + err.message, []);
         tell("unread");
         var statusEl = document.getElementById("statusline");
         if (statusEl) {

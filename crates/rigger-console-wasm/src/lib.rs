@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use rigger_console::console;
+use rigger_console::console::figures::figures;
 use rigger_console::console::next::next;
 use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
@@ -34,7 +35,7 @@ use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
 use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
-use rigger_domain::run::{current_run_id, current_run_start, META_RUN_ID};
+use rigger_domain::run::{current_run_id, current_run_start, META_BASE, META_RUN_ID};
 use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
@@ -71,7 +72,7 @@ struct ConsoleSession {
     /// it too.
     asked_before: Vec<Event>,
     /// The launch records of the current run in the order of their own store, whose positions are apart
-    /// from those of `events` (spec 324). What is next alone reads them
+    /// from those of `events` (spec 324). What is next and the figures alone read them
     /// ([`ConsoleSession::launches_at`]).
     launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
@@ -180,7 +181,8 @@ thread_local! {
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) and
 /// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
-/// `to_the_owner`, by which it says whose a question is (spec 241), and `nanos`, a decision's past its
+/// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
+/// recorded, which `figures` answers (spec 325), and `nanos`, a decision's past its
 /// `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
@@ -231,6 +233,9 @@ struct WireEvent {
     // The record's `META_TO_THE_OWNER` mark, on a question raised at a terminal alone.
     #[serde(default)]
     to_the_owner: Option<String>,
+    // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
+    #[serde(default)]
+    base: Option<String>,
 }
 
 impl WireEvent {
@@ -254,6 +259,7 @@ impl WireEvent {
             (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
+            (META_BASE, self.base),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
@@ -499,7 +505,7 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater` and `next` are no facets of that fold: each is read at the
+/// `console::fold` computes. `theater`, `next` and `figures` are no facets of that fold: each is read at the
 /// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
 /// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -516,6 +522,9 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
             theater(read, max_retries, stages)
         }),
         "next" => op_of_the_run(session, input, next),
+        "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
+            figures(read, launches, max_retries)
+        }),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
@@ -544,8 +553,9 @@ enum OfTheRunReply<T> {
 /// ([`ConsoleSession::launches_at`]), the configured remediation bound and the stages.
 type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
-/// `view("theater")` (spec 302) and `view("next")` (spec 323): what `read` answers of the run at the
-/// position asked of in the stages asked with, or an error saying why the session holds none to read.
+/// `view("theater")` (spec 302), `view("next")` (spec 323) and `view("figures")` (spec 325), which no stage
+/// changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
+/// saying why the session holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,
     input: &[u8],
