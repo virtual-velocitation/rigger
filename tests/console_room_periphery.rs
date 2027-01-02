@@ -8,7 +8,10 @@
 //! of what is recorded meanwhile, of a read that fails and of an earlier moment.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
+use crate::console_page::{
+    dash_over, drive_page, escaped, json_at, over_the_palette, over_the_room, room_of, told, turn,
+    ROOM, WHEN,
+};
 
 use common::cli::spec_meeting::{
     critique, deciding, edit_spec, live_critique, scaffold, seats_stub, stub, CRITIC_WORKFLOW,
@@ -29,8 +32,6 @@ use common::repo::{
 };
 use common::served::{body_of, http_probe};
 use common::workflow_probe::write_workflow;
-use rigger::eventstore::sqlite::Store;
-use rigger::eventstore::{Direction, EventStore, Filter};
 use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::review::{close_decision, turn_spawn_id};
 use rigger::run::live::Piece;
@@ -39,59 +40,7 @@ use rigger::spawn::{SpawnResult, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// The route the page asks for the specs' meetings.
-const ROOM: &str = "/api/console/room";
-
-/// What the built dash over `root` answers of the meetings, and of the one on `spec` where one is named.
-fn room_of(root: &Path, spec: Option<&str>) -> Value {
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let asked = spec.map(|spec| format!("{ROOM}?spec={}", escaped(spec)));
-    json_at(&served, asked.as_deref().unwrap_or(ROOM))
-}
-
-/// The messages and marks of the meeting `room` holds, each without its place and its time, which are
-/// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
-/// a decision leads to stands as its seat and what that seat's turn, at the place named, says. Each is held
-/// to say that it decides something where it is a decision or an answer that says something, and no other.
-fn told(root: &Path, room: &Value) -> Vec<Value> {
-    let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
-    let all = log.read_all(0, Direction::Forward, &Filter::default());
-    let secs = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let recorded: BTreeMap<u64, u64> = (all.unwrap().iter())
-        .map(|e| (e.position, secs(e.recorded_at)))
-        .collect();
-    let entries = room["meeting"]["entries"].as_array().unwrap();
-    let places: Vec<u64> = entries.iter().map(|e| e["at"].as_u64().unwrap()).collect();
-    assert!(places.is_sorted(), "in the order of the log: {places:?}");
-    (entries.iter())
-        .map(|entry| {
-            let mut entry = entry.clone();
-            let decides = entry["kind"] == "decision" || entry["answers"]["says"].is_string();
-            let row = entry.as_object_mut().unwrap();
-            assert_eq!(row.remove("decides"), Some(json!(decides)), "{row:?}");
-            let at = row.remove("at").unwrap().as_u64().unwrap();
-            let when = row.remove("when").unwrap().as_u64().unwrap();
-            assert_eq!(when, recorded[&at], "when the record at {at} was made");
-            let open = row.get_mut("open").and_then(Value::as_array_mut);
-            for word in open.into_iter().flatten() {
-                let mut turns = entries.iter().filter(|e| e["kind"] == "turn");
-                let turn = turns.find(|turn| turn["at"] == word["at"]).unwrap();
-                assert_eq!(turn["by"], word["seat"], "whose words are led to");
-                *word = json!([word["seat"], turn["words"]]);
-            }
-            entry
-        })
-        .collect()
-}
-
-/// A seat's turn that says `words`, which make it `says`, as the room is told it.
-fn turn(seat: &str, says: &str, words: &str) -> Value {
-    json!({"by": seat, "kind": "turn", "says": says, "words": words, "earlier_text": null,
-        "after_the_end": false})
-}
+use std::time::UNIX_EPOCH;
 
 /// A seat's turn that adds nothing.
 fn nothing(seat: &str) -> Value {
@@ -976,22 +925,6 @@ fn a_record_that_is_a_decision_and_an_answer_is_told_once() {
             "request": null, "answers": {"question": "q-1", "says": "go on"}, "closes": false,
             "open": [["critic", ASKS_THE_AUTHOR]]})
     );
-}
-
-/// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, and `meetings`,
-/// the list beside it as each one's texts, the one shown after a `>`.
-fn over_the_room(drive: &str) -> String {
-    format!(
-        r##"
-        const list = function(id){{ return document.getElementById(id).kids; }};
-        const drawn = function(){{ return list("roomTranscript").map(texts); }};
-        const meetings = function(){{ return list("roomList").map(function(li){{
-          const shown = li.kids[0].getAttribute("aria-current") === "true";
-          return (shown ? [">"] : []).concat(texts(li)); }}); }};
-        await settle();
-        same(askedRoom.length, 2, "asked at its showing and once the stream is open");
-        {drive}"##
-    )
 }
 
 /// A room of three meetings and one of them whole, `entries` its messages, at [`WHEN`].
