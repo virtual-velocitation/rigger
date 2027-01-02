@@ -121,28 +121,6 @@ pub fn latest_generation(
         .map(|(_, generation)| generation.to_string()))
 }
 
-/// The graph's side of [`batch_is_current`] (spec 107): what the graph answers for an identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphSide<'a> {
-    /// The graph owes its rebuild, so its answer is not asked.
-    Owed,
-    /// The identity's current generation in the graph, none when it holds none.
-    Holds(Option<&'a str>),
-}
-
-/// Whether a batch is CURRENT (spec 107): a pure predicate over the log's latest generation of
-/// the batch's identity (`logged`), the graph's side (`graph`) and the batch's own `generation`,
-/// true only when both sides hold that generation. A graph that owes its rebuild is answered
-/// from the log side alone. Nothing records a batch, so no write waits on it.
-pub fn batch_is_current(logged: Option<&str>, graph: GraphSide, generation: &str) -> bool {
-    let holds = |side: Option<&str>| side == Some(generation);
-    holds(logged)
-        && match graph {
-            GraphSide::Owed => true,
-            GraphSide::Holds(current) => holds(current),
-        }
-}
-
 /// The derived index's CONTENT-IDENTITY POLICY as one value: the metadata key a derived event
 /// carries its content key under, the four types that carry content identity, and WHICH of those
 /// types re-assert a fact in place rather than superseding the subject's prior recording.
@@ -473,40 +451,6 @@ where
 pub struct AppendedAndFolded {
     pub appended: Appended,
     pub fold: Fold,
-}
-
-#[cfg(test)]
-mod current_tests {
-    use super::{batch_is_current, GraphSide};
-
-    #[test]
-    fn a_batch_is_current_only_when_the_log_and_the_graph_both_hold_its_generation() {
-        let cases = [
-            (Some("g1"), GraphSide::Holds(Some("g1")), true),
-            (Some("g0"), GraphSide::Holds(Some("g1")), false),
-            (Some("g1"), GraphSide::Holds(Some("g0")), false),
-            (Some("g0"), GraphSide::Holds(Some("g0")), false),
-            (None, GraphSide::Holds(Some("g1")), false),
-            (Some("g1"), GraphSide::Holds(None), false),
-            (None, GraphSide::Holds(None), false),
-        ];
-        assert_eq!(
-            cases.map(|(logged, graph, _)| batch_is_current(logged, graph, "g1")),
-            cases.map(|(_, _, current)| current)
-        );
-    }
-
-    #[test]
-    fn an_owed_graph_is_answered_from_the_log_side_alone() {
-        assert_eq!(
-            [Some("g1"), Some("g0"), None].map(|logged| batch_is_current(
-                logged,
-                GraphSide::Owed,
-                "g1"
-            )),
-            [true, false, false]
-        );
-    }
 }
 
 /// The key readers' OWN contract, at the unit level: which recorded keys and generations they name,
