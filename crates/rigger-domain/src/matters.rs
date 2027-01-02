@@ -19,36 +19,18 @@ use crate::run::landing::Shown;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{utc, Event};
 use crate::hold_probe;
 use crate::ledger::{
     self, HandOver, Hold, ReleaseReady, RunState, Status, STATUS_CHECKS_START,
-    STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    STATUS_DOOR_CHECKS_START, STATUS_FIRST_CHECKS_START, TYPE_UNIT_INTEGRATED,
 };
 use crate::liveness;
 use crate::progress;
-use crate::run::TYPE_RUN_STARTED;
-use crate::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 
 /// What is said beside the command that merges finished work git does not find on its base.
 pub const MERGED_IN_ALTERED_FORM: &str =
     "it may have been merged in altered form, which git does not show";
-
-/// The SIGN RECORDS: those a driver leaves as it moves a run. No other record moves when a run is
-/// said to have stopped, a hold, its release and a decision made at a terminal among them.
-const SIGNS: [&str; 9] = [
-    TYPE_RUN_STARTED,
-    TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
-    TYPE_SPAWN_REQUESTED,
-    TYPE_SPAWN_RESULT,
-    TYPE_GATE_VERDICT,
-    TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_ESCALATED,
-];
 
 /// The marks that start a run of a piece's checks. A gate at the run's end leaves none.
 const CHECKS_START: [&str; 3] = [
@@ -272,8 +254,7 @@ impl Reading<'_> {
         let holds = |hold: &Hold| {
             driver.is_some() || hold.latest.needs_person || !hold_probe::is_probed(hold)
         };
-        let is_sign = |event: &&Event| SIGNS.contains(&event.type_.as_str());
-        let Some(sign) = self.events.iter().rfind(is_sign) else {
+        let Some(sign) = progress::last_sign(self.events) else {
             return Ok(None);
         };
         if state.done() || state.hold.as_ref().is_some_and(holds) {

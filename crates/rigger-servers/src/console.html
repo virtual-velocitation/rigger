@@ -248,6 +248,7 @@ function view(name, start) {
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
     <div class="health" id="health">
+      <span class="sig stale" id="frontierChip" role="img"><i></i>frontier</span>
       <span class="sig stale" id="dashChip" role="img"><i></i>dash</span>
       <span class="sig stale" id="storeChip" role="img"><i></i>store</span>
     </div>
@@ -741,6 +742,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     RUN.id = id;
   }
 
+  // The matter of `kind` among those the rail draws, undefined where none stands or none was sent yet.
+  function matterOf(kind) {
+    return (NEEDS.matters || []).find(function (matter) {
+      return matter.kind === kind;
+    });
+  }
+
   // Draw the run's matters as the dash sent them in `data`. What cannot be read leaves the last ones.
   function keepMatters(data) {
     try {
@@ -751,6 +759,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
     NEEDS.matters = matters;
     keepNeeds(NEEDS.fold);
+    sayFrontier();
     tell("matters");
   }
 
@@ -917,7 +926,17 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // core's figures as the rows of the Run card, or why there are none in their place. They wait for the
   // run alone, since no stage of the workflow changes them.
   function sayFigures() {
-    var now = runNow("figures");
+    keepFigures(runNow("figures"));
+  }
+
+  // What the core last answered of the run, which the strip's chips are drawn from as the card is: its
+  // `figures`, null before the first answer.
+  var NOW = { figures: null };
+
+  // Keep `now`, an answer of the run's figures, and draw the card and what the strip shows of it.
+  function keepFigures(now) {
+    NOW.figures = now;
+    sayFrontier();
     var untold = whyUntold(now, CANNOT_TELL_RUN);
     if (untold) return drawFigures(untold, []);
     drawFigures("", [
@@ -1010,6 +1029,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // What the word of each chip of the strip means.
   var CHIP_MEANS = {
+    frontier: "The frontier is how far the run has come, and each record its driver leaves as it works moves it.",
     dash: "The dash is the dashboard, which sends this page what changes.",
     store: "The store is where the record of the project's runs is kept, which the dashboard reads.",
   };
@@ -1033,6 +1053,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // The strip's dots for the page and the record, which tell the present at every position. The store is
   // told by the last word of each read of it before all else, and of a page that is not updated is not known.
+  // Whatever changes either comes here, so the frontier, which stands still by them, is drawn here too.
   function sayDots() {
     var isLoading = ["stale", "Not known yet: the page is loading."];
     var dash = isLoading;
@@ -1048,6 +1069,47 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (storeFailure() !== null) store = ["crit", "A read of the record failed: " + storeFailure() + "."];
     sayChip("dash", dash[0], "dash", dash[1]);
     sayChip("store", store[0], "store", store[1]);
+    sayFrontier();
+  }
+
+  // Whether the slider is at the newest record the page holds, followed live or stepped to.
+  function isAtPresent() {
+    return STATE.cursor === STATE.head;
+  }
+
+  // When the page was last drawn with nothing known to keep it from what changes, in milliseconds after the
+  // epoch: the present that the run's age is measured to, which stands still while the page has stopped
+  // updating or a read of the record has failed.
+  var updatedAt = Date.now();
+
+  // `minutes` as hours and minutes, or as minutes alone under an hour.
+  function minutesText(minutes) {
+    if (minutes < 60) return minutes + "m";
+    return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  }
+
+  // HOW LONG AGO THE RUN LAST MOVED (spec 325), at the moment the slider is at: an earlier one is as old as
+  // its own record, and whether nothing moved then is not told. It is drawn again at each heartbeat, so the
+  // age grows with no record.
+  function sayFrontier() {
+    if (!NEEDS.stopped && storeFailure() === null) updatedAt = Date.now();
+    var now = NOW.figures;
+    var untold = now ? whyUntold(now, "Cannot tell when the run last moved: ") : "Not known yet: the page is loading.";
+    if (untold) return sayChip("frontier", "stale", "frontier", untold);
+    var state = ["good", "It is not reported that nothing moves."];
+    var until = updatedAt / 1000;
+    if (!isAtPresent()) {
+      state = ["stale", "The slider shows an earlier moment, and whether nothing moved then is not recorded."];
+      until = now.newest;
+    } else if (!NEEDS.matters) {
+      state = ["stale", "Whether nothing moves is not read yet."];
+    } else if (matterOf("nothing_moving")) {
+      state = ["warn", "It is reported that nothing moves."];
+    }
+    // The store's clock may be ahead of the page's.
+    var age = minutesText(Math.max(0, Math.floor((until - now.moved) / 60)));
+    var words = "The run last moved " + whenText(now.moved) + ". " + state[1];
+    sayChip("frontier", state[0], "frontier " + age + " ago", words);
   }
 
   // `words` show in the element `id`, or with "" it is hidden.
@@ -2078,7 +2140,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // Nothing here draws what these two tell.
     on("progress", function () {});
     on("liveness", function () {});
-    on("heartbeat", askStore);
+    on("heartbeat", function () {
+      askStore();
+      sayFrontier();
+    });
     // How the stream's own read of the run went.
     on("read", function (evt) {
       STORE.stream = JSON.parse(evt.data).failed;
@@ -2596,7 +2661,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         }
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
-        drawFigures(CANNOT_TELL_RUN + err.message, []);
+        keepFigures({ error: err.message });
         tell("unread");
         var statusEl = document.getElementById("statusline");
         if (statusEl) {
