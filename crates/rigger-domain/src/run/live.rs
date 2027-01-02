@@ -1,14 +1,13 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
 //! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on and what it
-//! listens to there (spec 225), and the runs that ended, each a pure fold of the run stream and each answered here alone.
+//! listens to there (spec 225), every run on record with whether it stands (spec 239) and the runs that
+//! ended, each a pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use serde::{Deserialize, Serialize};
 
 use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
@@ -155,7 +154,7 @@ fn named_by_criteria(records: &[Event]) -> BTreeMap<String, Vec<String>> {
     named
 }
 
-/// The types of a run's records [`heard_by`] reads, with that of its start, which a read of the run is
+/// The types of a run's records [`heard_by`] reads, after that of its start, which a read of the run is
 /// told by.
 pub const PIECE_TYPES: [&str; 4] = [
     TYPE_RUN_STARTED,
@@ -195,29 +194,28 @@ pub fn piece_of<'s>(records: &[Event], spawn: &'s str) -> Option<&'s str> {
     unit_of(spawn).filter(|unit| is_piece(&state, unit))
 }
 
-/// A piece of a live run, beside the orchestrator its run's start names.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Piece {
+/// A live run, beside the orchestrator its start names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiveRun {
     pub run: String,
-    pub unit: String,
     pub orchestrator: String,
 }
 
-/// Two started pieces of two live runs whose criteria name the same files, listed ones aside.
+/// Two live runs with started pieces whose criteria name the same files, listed ones aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
-    /// In the order of their runs' ids, so the two runs name one pair alike.
-    pub pieces: [Piece; 2],
-    /// Those both name and no glob lists, in path order.
+    /// In the order of their ids, so the two name one pair alike.
+    pub runs: [LiveRun; 2],
+    /// Those a piece of each names and no glob lists, in path order.
     pub files: BTreeSet<String>,
 }
 
-/// WHERE A RUN MEETS THE OTHERS (spec 222), by `events`, which hold every live run's records: each pair of
-/// a started piece of the own run ([`own_run`]) of whoever `whose` names and one of another live run
-/// ([`live_runs`], a clone `gone` asked by its path and host) whose criteria name the same file
-/// ([`named_by_criteria`]), whether or not either has landed. A file a glob of `list_files`
-/// matches is none of them (spec 314). A run whose start names no clone is every clone's own, so
-/// it meets none.
+/// WHERE A RUN MEETS THE OTHERS (specs 222 and 245), by `events`, which hold every live run's records: each
+/// other live run ([`live_runs`], a clone `gone` asked by its path and host) than the own run ([`own_run`]) of
+/// whoever `whose` names, one of whose started pieces names in its criteria a file that one of the own run's
+/// names ([`named_by_criteria`]), whether or not either has landed: one meeting for each, of all those files. A
+/// file a glob of `list_files` matches is none of them (spec 314). A run whose start names no clone is every
+/// clone's own, so it meets none.
 pub fn meetings(
     events: &[Event],
     whose: &Stamp,
@@ -230,35 +228,30 @@ pub fn meetings(
     let Some(own) = live.iter().position(|start| Some(*start) == own) else {
         return Vec::new();
     };
-    let ours = pieces_of(live.remove(own), events);
-    let theirs = live.into_iter().flat_map(|start| pieces_of(start, events));
-    let meets = |(theirs, named): (Piece, Vec<String>)| {
-        let of_each = ours.iter().filter_map(move |(ours, files)| {
-            let shared = files
-                .iter()
-                .filter(|file| named.contains(file) && !any_glob_matches(list_files, file));
-            let files: BTreeSet<String> = shared.cloned().collect();
-            let mut pieces = [ours.clone(), theirs.clone()];
-            pieces.sort();
-            (!files.is_empty()).then_some(Meeting { pieces, files })
-        });
-        of_each.collect::<Vec<_>>()
-    };
-    theirs.flat_map(meets).collect()
-}
-
-/// Each piece the run `start` starts has started for a criterion, with the files it names.
-fn pieces_of(start: &Event, events: &[Event]) -> Vec<(Piece, Vec<String>)> {
-    let Some(run) = started_run(start) else {
+    let Some((ours, mut files)) = with_its_files(live.remove(own), events) else {
         return Vec::new();
     };
-    let piece = |unit| Piece {
-        run: run.clone(),
-        unit,
+    files.retain(|file| !any_glob_matches(list_files, file));
+    let meets = |start: &Event| {
+        let (theirs, named) = with_its_files(start, events)?;
+        let files: BTreeSet<String> = files.intersection(&named).cloned().collect();
+        let mut runs = [ours.clone(), theirs];
+        runs.sort();
+        (!files.is_empty()).then_some(Meeting { runs, files })
+    };
+    live.into_iter().filter_map(meets).collect()
+}
+
+/// The run `start` starts, with each file a piece it has started for a criterion names; `None` for a start that
+/// does not decode.
+fn with_its_files(start: &Event, events: &[Event]) -> Option<(LiveRun, BTreeSet<String>)> {
+    let run = started_run(start)?;
+    let named = named_by_criteria(&records_of(events, &run));
+    let live = LiveRun {
+        run,
         orchestrator: orchestrator_of(start),
     };
-    let named = named_by_criteria(&records_of(events, &run)).into_iter();
-    named.map(|(unit, files)| (piece(unit), files)).collect()
+    Some((live, named.into_values().flatten().collect()))
 }
 
 /// WHAT A LIVE RUN MAKES ITS CLONE LISTEN TO (spec 223), by `records`, its own ([`records_of`]): the run
@@ -332,15 +325,69 @@ pub(super) fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> boo
     starts
 }
 
-/// The starts no later start ends, in log order: a start ends the run before it of its own clone, and
-/// one that names no clone, as the newest run on the record always has.
+/// One run on record ([`runs_on_record`]).
+#[cfg(any(feature = "store", not(feature = "core")))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OnRecord {
+    pub(crate) started: RunStarted,
+    /// Its first start: one driven on from its record starts again under its id.
+    pub(crate) start: Event,
+    /// Where the start that ended it stands, `None` while none has.
+    pub(crate) followed: Option<Position>,
+    /// Whether its clone is gone today; never said of a start that names no clone.
+    pub(crate) is_gone: bool,
+}
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+impl OnRecord {
+    /// Whether it stood once what was recorded at `at` was, as [`standing_starts`] has it: no start had ended it by
+    /// then, and its clone is there today.
+    pub(crate) fn stood_at(&self, at: Position) -> bool {
+        !self.is_gone && self.followed.is_none_or(|by| by > at)
+    }
+}
+
+/// EVERY RUN ON RECORD, by its starts among `events`, in the order of its first, a clone `gone` asked by its path
+/// and host. A start that does not decode ends a run as any does and begins none here.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn runs_on_record(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<OnRecord> {
+    let mut runs: Vec<OnRecord> = Vec::new();
+    for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
+        let started = start.decode::<RunStarted>();
+        let mut is_again = false;
+        for run in &mut runs {
+            if started.as_ref().is_some_and(|it| it.run == run.started.run) {
+                (run.followed, is_again) = (None, true);
+            } else if run.followed.is_none() && ends(start, &run.start) {
+                run.followed = Some(start.position);
+            }
+        }
+        if let Some(started) = started.filter(|_| !is_again) {
+            runs.push(OnRecord {
+                started,
+                start: start.clone(),
+                followed: None,
+                is_gone: clone_of(start).is_some_and(|(path, host)| gone(path, host)),
+            });
+        }
+    }
+    runs
+}
+
+/// The starts no later start ends ([`ends`]), in log order.
 fn last_starts(events: &[Event]) -> Vec<&Event> {
     let mut last: Vec<&Event> = Vec::new();
     for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
-        last.retain(|one| clone_of(one).is_some_and(|clone| clone_of(start) != Some(clone)));
+        last.retain(|one| !ends(start, one));
         last.push(start);
     }
     last
+}
+
+/// Whether `start` ends the run that `one`, a start before it, began: one of its own clone, or one that names no
+/// clone, as the newest run on the record always has.
+fn ends(start: &Event, one: &Event) -> bool {
+    clone_of(one).is_none_or(|clone| clone_of(start) == Some(clone))
 }
 
 /// The id of the run `start` starts, `None` for a start that does not decode.
@@ -781,14 +828,14 @@ mod tests {
         }
     }
 
-    /// WHERE TWO LIVE RUNS MEET (spec 222): given run `a-1` of the clone at [`A`] and `b-1` of that at [`B`],
-    /// then each pair of their pieces, started and landed or not, whose criteria name one file by the latest
-    /// recorded is a meeting, with the files both name; one that shares files of the wider sets alone, names
-    /// none, was started for no criterion or is planned in is in none; and either clone finds the same.
-    /// A file a glob of the reader's list matches is none of a meeting's, and a pair left with none is
+    /// WHERE TWO LIVE RUNS MEET (specs 222 and 245): given run `a-1` of the clone at [`A`] and `b-1` of that at
+    /// [`B`], then they have one meeting, of each file that the criteria of a piece of either name by the latest
+    /// recorded, whichever pieces and however many, started and landed or not; a piece that names files of the
+    /// wider set alone or none, was started for no criterion or is planned in adds none; and either clone finds
+    /// the same. A file a glob of the reader's list matches is none of a meeting's, and runs left with none have
     /// no meeting (spec 314).
     #[test]
-    fn pieces_of_two_live_runs_meet_in_the_files_both_their_criteria_name() {
+    fn two_live_runs_meet_once_in_every_file_the_criteria_of_a_piece_of_each_name() {
         let run = |clone: &str| if clone == A { "a-1" } else { "b-1" };
         let begins = |clone: &str, unit: &str| {
             let data = serde_json::json!({"id": unit, "spec_criterion": "it works"});
@@ -815,7 +862,7 @@ mod tests {
                 names(B, "u1", theirs),
             ]
         };
-        let one = &["a-1/u1 b-1/u1: a.rs"][..];
+        let one = &["a-1 b-1: a.rs"][..];
         // (the case, what the two runs record, each meeting)
         let rows: [(&str, Vec<Event>, &[&str]); 18] = [
             ("nothing recorded", vec![], &[]),
@@ -823,7 +870,7 @@ mod tests {
             (
                 "both name two of three",
                 both(&["c.rs", "a.rs", "b.rs"], &["c.rs", "d.rs", "a.rs"]),
-                &["a-1/u1 b-1/u1: a.rs c.rs"],
+                &["a-1 b-1: a.rs c.rs"],
             ),
             ("each names its own", both(&["a.rs"], &["b.rs"]), &[]),
             (
@@ -918,11 +965,7 @@ mod tests {
                     begins(B, "u2"),
                     names(B, "u2", &["b.rs", "a.rs"]),
                 ],
-                &[
-                    "a-1/u1 b-1/u2: a.rs",
-                    "a-1/u2 b-1/u1: b.rs",
-                    "a-1/u2 b-1/u2: a.rs b.rs",
-                ],
+                &["a-1 b-1: a.rs b.rs"],
             ),
             (
                 "a record no fold reads",
@@ -981,22 +1024,22 @@ mod tests {
             let list: Vec<String> = list.iter().map(|glob| glob.to_string()).collect();
             let whose = at(A).of_run(run(A), &[]);
             let met: Vec<String> = met
-                .map(|files| format!("a-1/u1 b-1/u1: {files}"))
+                .map(|files| format!("a-1 b-1: {files}"))
                 .into_iter()
                 .collect();
             assert_eq!(met_by(&log, &whose, &list, |_, _| false), met, "{case}");
         }
     }
 
-    /// Each meeting `whose` has by `log`, as `run/unit run/unit: file file`, in order.
+    /// Each meeting `whose` has by `log`, as `run run: file file`, in order.
     fn met_by(
         log: &[Event],
         whose: &Stamp,
         list_files: &[String],
         gone: impl Fn(&str, &str) -> bool,
     ) -> Vec<String> {
-        let told = |Meeting { pieces, files }: Meeting| {
-            let [one, other] = pieces.map(|piece| format!("{}/{}", piece.run, piece.unit));
+        let told = |Meeting { runs, files }: Meeting| {
+            let [one, other] = runs.map(|one| one.run);
             let files: Vec<String> = files.into_iter().collect();
             format!("{one} {other}: {}", files.join(" "))
         };
@@ -1008,7 +1051,7 @@ mod tests {
 
     /// WHOSE RUNS MEET (spec 222): a run is told of its own meetings alone, with each other clone's live
     /// run; one that names no clone, one another of its clone's followed, one of a clone that is gone and
-    /// one asked for by a clone with no run meet none; and each piece says its run's orchestrator.
+    /// one asked for by a clone with no run meet none; and each run is beside its orchestrator.
     #[test]
     fn a_run_meets_only_the_live_runs_of_other_clones() {
         const C: &str = "/work/c";
@@ -1035,21 +1078,21 @@ mod tests {
                 three.clone(),
                 &a,
                 "",
-                &["a-1/u1 b-1/u1: a.rs", "a-1/u1 c-1/u1: a.rs"],
+                &["a-1 b-1: a.rs", "a-1 c-1: a.rs"],
             ),
             (
                 "three runs, by the second",
                 three.clone(),
                 &b,
                 "",
-                &["a-1/u1 b-1/u1: a.rs", "b-1/u1 c-1/u1: a.rs"],
+                &["a-1 b-1: a.rs", "b-1 c-1: a.rs"],
             ),
             (
                 "another's clone gone",
                 three.clone(),
                 &a,
                 B,
-                &["a-1/u1 c-1/u1: a.rs"],
+                &["a-1 c-1: a.rs"],
             ),
             ("its own clone gone", three.clone(), &a, A, &[]),
             ("a clone with no run", three, &at("/work/d"), "", &[]),
@@ -1085,13 +1128,12 @@ mod tests {
             at_work(start, run, Some(clone))
         };
         let log = [named("b-1", B, "docs"), named("a-1", A, "engine")].concat();
-        let piece = |run: &str, orchestrator: &str| Piece {
+        let live = |run: &str, orchestrator: &str| LiveRun {
             run: run.to_string(),
-            unit: "u1".to_string(),
             orchestrator: orchestrator.to_string(),
         };
         let meeting = Meeting {
-            pieces: [piece("a-1", "engine"), piece("b-1", "docs")],
+            runs: [live("a-1", "engine"), live("b-1", "docs")],
             files: ["a.rs".to_string()].into(),
         };
         assert_eq!(meetings(&log, &b, &[], |_, _| false), [meeting]);
@@ -1313,5 +1355,44 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// EVERY RUN ON RECORD, and where it was followed (spec 239): by the next start of its own clone, or, where it
+    /// names none, by any, one that does not decode among them; not by its own second start, nor by another
+    /// clone's. It stood at each place before that one and not there, and at none where its clone is gone today.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    #[test]
+    fn every_run_is_on_record_with_where_it_was_followed() {
+        let events = vec![
+            old_start("old"),                                 // 1
+            start("a-1", A),                                  // 2
+            start("b-1", B),                                  // 3
+            start("a-1", A),                                  // 4, started again
+            u1("UnitStarted"),                                // 5
+            start("a-2", A),                                  // 6
+            from(ev("RunStarted", "not a start"), A, "host"), // 7
+            start("gone-1", "/work/gone"),                    // 8
+        ];
+        let events = crate::test_support::positioned(events);
+        let gone = |path: &str, host: &str| (path, host) == ("/work/gone", "host");
+        let runs = runs_on_record(&events, gone);
+        let told = runs.iter().map(|run| {
+            let (id, began) = (&*run.started.run, run.start.position);
+            let stood = (1..=8).filter(|at| run.stood_at(*at)).max();
+            (id, began, run.followed, stood)
+        });
+        let expected = [
+            ("old", 1, Some(2), Some(1)),
+            ("a-1", 2, Some(6), Some(5)),
+            ("b-1", 3, None, Some(8)),
+            ("a-2", 6, Some(7), Some(6)),
+            ("gone-1", 8, None, None),
+        ];
+        assert_eq!(told.collect::<Vec<_>>(), expected);
+        let standing = runs.iter().filter(|run| run.stood_at(Position::MAX));
+        let standing: Vec<String> = standing.map(|run| run.started.run.clone()).collect();
+        let kept = standing_starts(&events, gone).into_iter();
+        let kept: Vec<String> = kept.filter_map(started_run).collect();
+        assert_eq!(standing, kept, "those a reset keeps");
     }
 }

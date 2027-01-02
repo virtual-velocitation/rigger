@@ -46,7 +46,6 @@ pub use rigger_conductor::hold_controller;
 /// The driver's per-run verdict key: a gate verdict counts only when it verifies under it.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_conductor::verdict_mac;
-pub use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_config::config_store;
 /// The console's view models and ONE FOLD (spec 93, criterion 4): the pure
@@ -62,6 +61,7 @@ pub use rigger_domain::code_view;
 pub use rigger_domain::community;
 pub use rigger_domain::composed;
 pub use rigger_domain::concepts;
+pub use rigger_domain::config;
 /// The machine-wide build concurrency budget (spec 65): a flock-based slot directory that
 /// caps how many actual compiler invocations run at once, across every rigger process on
 /// the machine. Wired at the gate-build call site ([`crate::gate::ExecRunner::run`]) only -
@@ -76,8 +76,19 @@ pub use rigger_os::child_tree;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod code_store;
 pub mod contextgraph;
+/// The drivers, and under [`driver::replay`] where a spawn's scratch is and how it is reclaimed.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::driver;
+pub mod driver {
+    pub use rigger_agent_host::driver::*;
+    pub mod replay {
+        pub use rigger_agent_host::driver::replay::*;
+        pub use rigger_os::home::{cache_home_from, CACHE_HOME_ENV};
+        pub use rigger_os::spawn_files::{
+            reclaim_finished_spawn_scratch, reclaim_spawn_registered_scratch, spawn_scratch_path,
+            SPAWN_SCRATCH_SUBDIR,
+        };
+    }
+}
 /// The self-documenting discipline pipeline (spec 20, unit 1): a typed, code-derived
 /// context rendered into the `using-rigger` skill and the handbook discipline chapter,
 /// so the operating discipline stays in lock-step with the code the binary runs on.
@@ -116,13 +127,25 @@ pub use rigger_domain::questions;
 /// groups (spec 121, criterion 16): see that module's own doc.
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::hooks;
+pub mod hooks {
+    pub use rigger_agent_host::hooks::*;
+    pub use rigger_domain::agent::MCP_SERVER_NAME;
+    pub use rigger_os::file_absence::is_absent;
+}
+/// A spawn's liveness: the domain's rules over records, and the markers read from disk.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::liveness;
+pub mod liveness {
+    pub use rigger_domain::liveness::*;
+    pub use rigger_os::spawn_files::{
+        any_marker_fresh, decode_marker_filename, live_spawns, marker_ages, marker_filename,
+        marker_path, marker_touches, scratch_subpath, spawn_is_halted, touch_marker, MarkerRoots,
+        SpawnFiles, MARKER_SUBDIR,
+    };
+}
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::matters;
+pub use rigger_domain::ingest;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::sidecar;
+pub use rigger_domain::matters;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::retention;
@@ -132,10 +155,10 @@ pub use rigger_domain::retention;
 pub use rigger_domain::review;
 pub use rigger_domain::run;
 pub use rigger_domain::safety;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::sidecar;
 pub use rigger_domain::sleep_hold;
 pub use rigger_domain::spec_path;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_grounder::ingest;
 /// The combined lookup engine `rigger graph --lookup` and `rigger_graph`'s `lookup` answer through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_grounder::lookup;
@@ -159,8 +182,12 @@ pub use rigger_os::login_start;
 /// doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::os_process;
+/// A walk over several threads, and the width one takes where none is named.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_os::parallel;
+pub mod parallel {
+    pub use rigger_conductor::parallel::map_ordered;
+    pub use rigger_os::parallel::default_workers;
+}
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::reap;
 /// The whole-line writer for a stream other processes share: see that module's own doc.

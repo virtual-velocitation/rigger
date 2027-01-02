@@ -25,7 +25,7 @@ use super::{
     reviewed_key, settles_group, spawn, spawn_id, spawn_retry_id, speculation_lane_base,
     turns_of_the_meeting, verdict_approves, verified_key, worktree, BTreeMap, Error, Event,
     EventStore, GateVerdictData, HashSet, InfraRetries, Integration, IntegrationApproval,
-    LaneError, PriorFailure, RefusedRecord, RunCtx, Stage, Value, Worktree,
+    LaneError, PriorFailure, RefusedRecord, RunCtx, Stage, UnitTree, Value,
     CAUSE_INTEGRATE_CONFLICT, CONTENT_REFUSAL_MARKER, EMIT_REFUSED_MARKER, GROUP_REFUSED,
     META_CONTRADICTION, META_GATE_UNIT, META_REPLAY_KEY, META_SPEC_GROUP, ROLE_IMPLEMENTER,
     ROLE_SDET_AUTHOR, STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_MERGE_OUTCOME,
@@ -390,7 +390,7 @@ impl RunCtx<'_> {
     /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on, a piece its
     /// workflow pauses for manual review included: where an open question still holds a piece, the
     /// run holds itself for the orchestrator, naming what is left to have answered
-    /// ([`RunCtx::left_to_answer`], [`crate::run_store::hold_for_answers`]). Where none does, the hold
+    /// ([`RunCtx::left_to_answer`], [`rigger_domain::run_store::hold_for_answers`]). Where none does, the hold
     /// it took for them, if one stands, is ended and a run ends as it ends. Returns whether it is left
     /// waiting.
     pub(super) fn hold_for_answers(&self) -> Result<bool, Error> {
@@ -398,18 +398,20 @@ impl RunCtx<'_> {
             self.end_answers_hold()?;
             return Ok(false);
         };
-        crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)?;
+        rigger_domain::run_store::hold_for_answers(&self.deps.folding(), &left)
+            .map_err(infra_fault)?;
         Ok(true)
     }
 
     /// End the hold the run took for its questions, where it stands
-    /// ([`crate::run_store::release_answers_hold`]): once a piece goes on, and once nothing is left to
+    /// ([`rigger_domain::run_store::release_answers_hold`]): once a piece goes on, and once nothing is left to
     /// have answered, whether or not a piece can go on, since one that needs a piece handed back may
     /// be answered and unable to start.
     pub(super) fn end_answers_hold(&self) -> Result<(), Error> {
         let now = std::time::SystemTime::now();
         let by = crate::run::HOLD_BY_CONDUCTOR;
-        crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
+        rigger_domain::run_store::release_answers_hold(&self.deps.folding(), by, now)
+            .map_err(infra_fault)
     }
 
     /// END `unit`'s stage at its attempt numbered `attempt` with its work unmerged and the unit not
@@ -480,7 +482,7 @@ impl RunCtx<'_> {
     pub(super) fn bring_back_kept(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
     ) -> Result<String, Error> {
         let stood = self.stood(&st.name, attempt)?;
@@ -604,7 +606,7 @@ impl RunCtx<'_> {
     /// outage of the merge's gates past the infra limit, counted on `infra`, is one.
     pub(super) fn land(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         st: &Stage,
         attempt: u32,
         approval: IntegrationApproval,
@@ -711,7 +713,7 @@ impl RunCtx<'_> {
     /// agent resolving a conflict in it that a stopped run cut off finishes first.
     fn end_with_the_resolver(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         st: &Stage,
         attempt: u32,
     ) -> Result<Integration, Error> {
@@ -745,7 +747,7 @@ impl RunCtx<'_> {
     /// git refuses to commit, stays in the tree, for the hand-back to keep aside.
     pub(super) fn stop_landing(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         unit: &str,
         attempt: u32,
     ) -> Result<Integration, Error> {
@@ -775,7 +777,7 @@ impl RunCtx<'_> {
     pub(super) fn hand_back(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
     ) -> Result<bool, Error> {
         // A spawn that ran last may have removed the tree as its side effect, as the charge of a

@@ -2,11 +2,11 @@ use super::{
     cached, classify_gate_failure, contextgraph, deferred_gate_verdict_key, failure, gate,
     gate_intersects_radius, gate_key, gate_key_attempt, gate_once, git_step, input_digest, json,
     last_mark, ledger, mark_key, probe_fault_halt, run_gate_with_taxonomy, settle_record,
-    unit_of_gate_key, verified_key, without_halt_markers, worktree, BTreeMap, Error, Event, Gate,
-    GateInputs, GateKey, GateOutcome, GateReply, GateRequest, GateSelection, GateStart,
-    InfraRetries, LiveUnit, Position, Recorded, RecordedVerdict, RunCtx, Stage, VerdictRow,
-    Worktree, META_CACHE_HIT, META_REPLAY_KEY, REVERIFY_INFIX, STATUS_CHECKS_START,
-    STATUS_DOOR_CHECKS_START, TYPE_DEFERRED_GATE_FAILED,
+    unit_of_gate_key, verified_key, without_halt_markers, BTreeMap, Error, Event, Gate, GateInputs,
+    GateKey, GateOutcome, GateReply, GateRequest, GateSelection, GateStart, InfraRetries, LiveUnit,
+    Position, Recorded, RecordedVerdict, RunCtx, Stage, UnitTree, VerdictRow, META_CACHE_HIT,
+    META_REPLAY_KEY, REVERIFY_INFIX, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START,
+    TYPE_DEFERRED_GATE_FAILED,
 };
 
 /// The replay-key infix of a verdict the driver records for a `rigger gate <id>` request:
@@ -137,7 +137,7 @@ impl RunCtx<'_> {
     pub(super) fn is_as_last_judged(
         &self,
         unit: &str,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
     ) -> Result<bool, Error> {
         let judged = self.last_judged(|key| {
             ledger::scope_of_gate_record(key) == Some(unit) && !key.contains(GATE_VERB_INFIX)
@@ -146,8 +146,12 @@ impl RunCtx<'_> {
             return Ok(false);
         };
         git_step(wt.ensure_present())?;
-        Ok(git_step(wt.changed_files())?.is_empty()
-            && wt.same_tree(&judged, "HEAD").unwrap_or(false))
+        Ok(git_step(self.deps.trees.uncommitted(wt.dir()))?.is_empty()
+            && self
+                .deps
+                .trees
+                .same_tree(wt.dir(), &judged, "HEAD")
+                .unwrap_or(false))
     }
 
     /// Run every gate of the check-in `st` on the merged tree at `dir`, before its writer (spec 310),
@@ -159,7 +163,7 @@ impl RunCtx<'_> {
     pub(super) fn run_first_gates(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         attempt: u32,
         infra: &mut InfraRetries,
@@ -173,7 +177,7 @@ impl RunCtx<'_> {
         let clear = || {
             wt.map_or(Ok(()), |w| {
                 git_step(w.ensure_present())?;
-                git_step(w.restore_reviewed_sha(&worktree::head_sha_of(dir)))
+                git_step(w.restore_reviewed_sha(&self.deps.trees.head(dir)))
             })
         };
         mark(ledger::STATUS_FIRST_CHECKS_START)?;
@@ -477,6 +481,7 @@ impl RunCtx<'_> {
                 ))
             })?;
         let run = gate_once(
+            self.deps.trees,
             self.cfg,
             self.deps.gates,
             &self.taxonomy,
@@ -485,6 +490,7 @@ impl RunCtx<'_> {
             &request.gate,
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         // The first verb key for this commit no verdict holds yet, claimed in the one lookup.
         let key = (0..)
@@ -562,12 +568,14 @@ impl RunCtx<'_> {
         let on_what_landed = matches!(selection, GateSelection::PostMerge | GateSelection::Tip(_));
         let postmerge_unit_dir = on_what_landed.then(|| self.postmerge_unit_dir(&st.name));
         let inputs = GateInputs::resolve(
+            self.deps.trees,
             self.cfg,
             &self.deps.repo,
             dir,
             postmerge_unit_dir.as_deref(),
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         let changed_at = self.changed_at(st, attempt)?;
         for gid in &st.gates {
@@ -621,7 +629,7 @@ impl RunCtx<'_> {
             };
             // The tree this gate begins on, after any earlier gate of the battery ran: the commit
             // its result addresses and the baseline it is judged against ([`GateStart`]).
-            let start = GateStart::read(dir);
+            let start = GateStart::read(self.deps.trees, dir);
             // REPLAY a recorded verdict (spec 04, criterion 4): this gate already ran in
             // a prior step, so reuse its recorded pass/evidence and re-run NOTHING - not
             // the command, not the GateVerdict emit. The recorded outcome is authoritative, so
@@ -755,7 +763,7 @@ impl RunCtx<'_> {
                     .map_err(probe_fault_halt)?;
             // A run that edited the tracked tree it began on addresses no commit: a non-pass with
             // no digest, so it answers no later gate.
-            let (pass, flaky, evidence, digest) = match start.refusal(dir, gid)? {
+            let (pass, flaky, evidence, digest) = match start.refusal(self.deps.trees, dir, gid)? {
                 Some(refusal) => (
                     false,
                     false,

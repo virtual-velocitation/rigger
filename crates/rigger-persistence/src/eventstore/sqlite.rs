@@ -427,6 +427,21 @@ impl Store {
             .map_err(be)
     }
 
+    /// Whether the log holds the event of this id at this position, or held it until `rigger reset --runs` moved
+    /// it: the log has issued that position, and no event stands there. Another event there is another log's, as
+    /// a log that has not come so far is.
+    pub fn has_held_event(&self, place: &Place) -> Result<bool, Error> {
+        if self.holds_event(place)? {
+            return Ok(true);
+        }
+        let conn = self.conn.lock().unwrap();
+        let another = "SELECT EXISTS(SELECT 1 FROM events WHERE position = ?1)";
+        let is_another: bool = conn
+            .query_row(another, params![place.0 as i64], |r| r.get(0))
+            .map_err(be)?;
+        Ok(!is_another && head_of(&conn)?.is_some_and(|head| head >= place.0))
+    }
+
     /// Whether any stream whose name starts with `prefix` holds an event. An EXACT
     /// prefix comparison (`substr(stream, 1, length(prefix)) = prefix`), never a `LIKE`
     /// pattern, so a prefix carrying SQL wildcards (`_` / `%` - e.g. a project namespace
@@ -2422,6 +2437,32 @@ mod tests {
         ] {
             let is_held = s.holds_event(&(position, id.clone())).unwrap();
             assert_eq!(is_held, held, "{id} at {position}");
+        }
+    }
+
+    /// AN EVENT A RESET MOVED was held, where nothing stands at its position and the log has issued it; not one in
+    /// whose place another stands, nor one past the log's end, as in a copy from before it was recorded.
+    #[test]
+    fn an_event_that_left_the_log_was_held_at_a_position_the_log_has_issued() {
+        let s = Store::open(":memory:").unwrap();
+        let another = Event::new("A", b"{}".to_vec()).id;
+        assert!(
+            !s.has_held_event(&(1, another.clone())).unwrap(),
+            "an empty log"
+        );
+        let events = ["A", "B", "C"].map(|type_| Event::new(type_, b"{}".to_vec()));
+        s.append("one", ExpectedRevision::Any, &events).unwrap();
+        let leaves = "DELETE FROM events WHERE position IN (2, 3)";
+        s.conn.lock().unwrap().execute(leaves, []).unwrap();
+        for (position, id, held) in [
+            (1, &events[0].id, true),
+            (1, &another, false),
+            (2, &events[1].id, true),
+            (3, &events[2].id, true),
+            (4, &events[2].id, false),
+        ] {
+            let was_held = s.has_held_event(&(position, id.clone())).unwrap();
+            assert_eq!(was_held, held, "{id} at {position}");
         }
     }
 

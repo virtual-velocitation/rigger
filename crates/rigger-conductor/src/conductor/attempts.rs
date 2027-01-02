@@ -1,7 +1,6 @@
 use super::{
-    git_step, json, ledger, marked, refusal_text, safety, worktree, Error, OpenAttempt,
-    PriorFailure, RunAtMap, RunCtx, Stage, Worktree, CAUSE_GIT_REFUSED, META_WORKTREE_SHA,
-    UNIT_RETRY_MARKER,
+    git_step, json, ledger, marked, refusal_text, safety, Error, OpenAttempt, PriorFailure,
+    RunAtMap, RunCtx, Stage, UnitTree, CAUSE_GIT_REFUSED, META_WORKTREE_SHA, UNIT_RETRY_MARKER,
 };
 
 impl RunCtx<'_> {
@@ -138,7 +137,7 @@ impl RunCtx<'_> {
     pub(super) fn charge_resumed_approve(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
         gate_evidence: Vec<String>,
         cause: &str,
@@ -169,7 +168,7 @@ impl RunCtx<'_> {
     pub(super) fn charge_failed_attempt(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
         failure: &PriorFailure,
         cause: &str,
@@ -191,7 +190,7 @@ impl RunCtx<'_> {
         // SAME sha. Harmless on any other failure (the fold only reads it for a detected review
         // reject); empty (omitted) on a repo-less unit.
         let failed_sha = wt
-            .map(|w| worktree::head_sha_of(&w.dir))
+            .map(|w| self.deps.trees.head(w.dir()))
             .unwrap_or_default();
         let mut body = failure.failed_body(&st.name, attempt, attempts, max_retries, cause);
         if !run_at.0.is_empty() {
@@ -249,7 +248,7 @@ impl RunCtx<'_> {
     pub(super) fn charge_refused_work(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         open: &OpenAttempt,
         e: &Error,
     ) -> Result<bool, Error> {
@@ -301,7 +300,7 @@ impl RunCtx<'_> {
     pub(super) fn kept_at_the_bound(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
         held: bool,
         what: &str,

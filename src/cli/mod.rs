@@ -1925,7 +1925,7 @@ impl StoreLocation {
 /// `cmd_dash`'s raw process cwd and `cmd_replay`'s [`git_repo`] - unchanged by this function;
 /// see each caller's own doc comment for why). Its read is [`workflow_defaults`], the binary's one
 /// call of [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
-/// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config::Config::validate`]
+/// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config_store::Validate::validate`]
 /// just to learn two string/int fields - a committed `.rigger/workflow.yml` may declare a gate
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
 /// so ANY environment invoking one of these commands without it on PATH would silently lose a
@@ -3918,6 +3918,10 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
             criteria,
             log: &stderr_line,
             check_emit: &rigger::contextgraph::check_emit,
+            clone_is_gone: rigger_os::host::clone_is_gone,
+            trees: &rigger_worktree::trees::GitTrees,
+            definition: &config_store::ProjectDefinition,
+            spawn_markers: &rigger::liveness::SpawnFiles,
             spawn_host,
             code_store: None,
             context: None,
@@ -6411,7 +6415,7 @@ fn read_docs_overlay(root: &Path) -> Result<DocsOverlay, Box<dyn std::error::Err
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DocsOverlay::default()),
         Err(e) => return Err(setup_read_error(&path, e)),
     };
-    serde_yaml::from_str(&raw)
+    yaml_serde::from_str(&raw)
         .map_err(|e| format!("{} is not a valid docs overlay: {e}", path.display()).into())
 }
 
@@ -6807,8 +6811,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
         let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
-        let (kept, opened) = kept_over_stand_ins(3);
-        let mut bell = Bell::default();
+        // A first look at a record makes three calls, two that find where its reader stands and one
+        // for the messages, and each look after it one: the fourth look is one call too many.
+        let (kept, opened) = kept_over_stand_ins(3 + 2);
+        // A host that names no session, whatever this suite was started in.
+        let mut bell =
+            Bell::of(|| rigger::claude_typed::TypedInSession::of_a_hook(&serde_json::Value::Null));
         bell.store = kept;
         // (the record looked at, whether the look succeeds, what is opened by then)
         for (look, (record, succeeds, opens)) in [
@@ -13756,7 +13764,7 @@ mod tests {
     /// width follows the build slot count.
     #[test]
     fn defaults_max_parallel_units_is_unset_when_the_key_is_absent() {
-        let wf: config::Workflow = serde_yaml::from_str("stages: {}\ngates: {}\n")
+        let wf: config::Workflow = yaml_serde::from_str("stages: {}\ngates: {}\n")
             .expect("a workflow with no defaults: block must still parse");
         assert_eq!(
             wf.defaults.max_parallel_units, 0,

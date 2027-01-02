@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # root forwards both features, so every lane compiles exactly the surface it did before.
 default = ["store"]
 store = ["rigger-domain/store", "rigger-persistence/store"]
-core = ["rigger-domain/core", "rigger-persistence/core", "rigger-os/core", "rigger-root/core"]
+core = ["rigger-domain/core", "rigger-persistence/core", "rigger-os/core"]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
@@ -29,7 +29,7 @@ serde_path_to_error = "0.1"
 # Target-gated exactly as in the root manifest: the `wasm32` core lane never builds it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # `backup`: a graph rebuild copies its finished shadow file into the live one in one transaction.
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -39,20 +39,12 @@ tempfile = "3"
 # forwards to it, so this crate's core-lane tests build it in the same lane as every other
 # dependency.
 rigger-os = { path = "../rigger-os", default-features = false }
-# Two fold tests name root-crate vocabulary that has no inner home yet: the
-# `TYPE_BLAST_RADIUS_COMPUTED` event type and `metrics::project` (recorded in
-# tests/boundary_audit.rs ADAPTER_VIOLATIONS). A test is its own composition root,
-# so it reaches them through the root package as a dev-dependency, renamed because the shared
-# fixtures already call this crate `rigger`. No default features, so the dev-dependency never
-# widens the root's lane when both crates are tested in one invocation; `core` above forwards to
-# it, so this crate's core-lane tests build the root in the same lane as every other dependency.
-rigger-root = { package = "rigger", path = "../..", default-features = false }
 
 # Target-gated as the production entry is. `trace`: the count test of proof settlement (spec 122)
 # counts the definition lookups a fold executes through a statement-trace callback; the
 # production entry never enables it.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rusqlite = { version = "0.32", features = ["trace"] }
+rusqlite = { version = "0.41", features = ["trace"] }
 
 [lints]
 workspace = true

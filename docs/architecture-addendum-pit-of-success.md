@@ -547,7 +547,7 @@ record outranks an earlier run's **live** decision. Grounding still includes cro
 decisions by default (§2.2); the label makes their standing legible instead of alarming.
 
 _Code:_ the label, the evidence it reads and the rank
-(`crates/rigger-agent-host/src/sidecar.rs`).
+(`crates/rigger-domain/src/sidecar.rs`).
 
 ---
 

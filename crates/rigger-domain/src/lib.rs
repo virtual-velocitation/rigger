@@ -25,7 +25,8 @@ pub mod cycle;
 pub mod docs;
 pub mod eventstore;
 pub mod failure;
-/// The gate vocabulary the gate runner and the worktree reclaimer share.
+/// The gate model: what a gate is, the interface one runs through, and the environment and build
+/// budget it runs under.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod gate;
 /// The gate request interface: how `rigger gate` asks the run's driver to gate a unit's commit.
@@ -54,9 +55,19 @@ pub mod labels;
 pub mod ledger;
 /// What a clone chose to listen to (spec 223): see that module's own doc.
 pub mod listening;
+/// When a spawn's silence is a fault: the rules over its records and its marker's times.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod liveness;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
+/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+/// becomes the owner's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod matters;
+/// What is said and heard on the record (spec 216).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod message_store;
 /// What the orchestrators of a project's clones say to each other (spec 216).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod messages;
@@ -66,6 +77,9 @@ pub mod obligations;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod playbooks;
 pub mod progress;
+/// What a spawn says of its progress, kept on a store of its own.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod progress_store;
 /// The prompt-surface registry (spec 121): the `Group` type, `fill`, and the domain's own prompt
 /// texts, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
@@ -81,10 +95,19 @@ pub mod retention;
 pub mod review;
 pub mod run;
 pub mod run_at;
+/// A run started, adopted, re-pinned and held on the record.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod run_store;
 pub mod safety;
+/// What a run's agents decided, learned and found: read from the log, labelled and ranked.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod sidecar;
 /// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
 pub mod sleep_hold;
 pub mod spawn;
+/// A spawn's request and its result put on the record.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spec;
 pub mod spec_path;
@@ -114,6 +137,9 @@ extern crate self as rigger;
 /// in every other crate that compiles them, which this alias makes resolve to this crate too.
 #[cfg(test)]
 extern crate self as rigger_domain;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/build_declarations.rs"]
+mod build_declarations;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/critique.rs"]
@@ -145,6 +171,10 @@ mod instructions_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/obligations.rs"]
 mod obligations_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../tests/common/fixtures/page.rs"]
+mod page_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/panic_message.rs"]
@@ -159,8 +189,8 @@ mod prompt_surface_fixtures;
 mod questions_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/spawn.rs"]
-mod spawn_fixtures;
+#[path = "../../../tests/common/fixtures/spawn_request.rs"]
+mod spawn_request_fixtures;
 #[cfg(test)]
 mod test_support {
     pub use crate::event_fixtures::*;
@@ -170,7 +200,9 @@ mod test_support {
     pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::obligations_fixtures::*;
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    pub use crate::page_fixtures::*;
     pub use crate::panic_message_fixtures::*;
     pub use crate::questions_fixtures::*;
-    pub use crate::spawn_fixtures::*;
+    pub use crate::spawn_request_fixtures::*;
 }

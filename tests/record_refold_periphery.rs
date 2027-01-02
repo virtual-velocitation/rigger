@@ -178,6 +178,13 @@ fn a_decision_governing_the_tree_file() -> Event {
 /// records fold to, the derived facts that rule kept beside them ([`RULE_6_DERIVED_ROWS`]), and
 /// then `plant` (`{P}` standing for the project), recorded at rule 6.
 fn a_rule_6_store(records: &[Event], plant: &str) -> tempfile::TempDir {
+    a_store_at_rule(6, records, &format!("{RULE_6_DERIVED_ROWS}{plant}"))
+}
+
+/// An operator store whose graph.db records the fold rule `rule`: its log holds `records` then one row
+/// of every derived type ([`derived_rows`]), and its graph.db holds what the records fold to and then
+/// `plant` (`{P}` standing for the project).
+fn a_store_at_rule(rule: i64, records: &[Event], plant: &str) -> tempfile::TempDir {
     use rigger::contextgraph::sqlite::Projector;
     let dir = temp_store_project();
     let root = dir.path();
@@ -201,12 +208,27 @@ fn a_rule_6_store(records: &[Event], plant: &str) -> tempfile::TempDir {
     rusqlite::Connection::open(&graph_db)
         .unwrap()
         .execute_batch(&format!(
-            "{}{}PRAGMA user_version = 6;",
-            RULE_6_DERIVED_ROWS.replace("{P}", &project),
+            "{}PRAGMA user_version = {rule};",
             plant.replace("{P}", &project)
         ))
         .unwrap();
     dir
+}
+
+/// A receipt of what an orchestrator's reader was given (spec 245), as the log holds it, and the rows a
+/// graph.db holds for it where a rule from before it folds to nothing folded it (`{P}` standing for the
+/// project): its decision node and the record identity's assertion of it.
+fn a_receipt_an_older_rule_folded() -> (Event, String) {
+    let given = [("m-1".to_string(), 1)];
+    let receipt = rigger_domain::telling::receipt("a-group", "s", &given, Vec::new());
+    let id = rigger_domain::run::graph_node_id(&receipt).unwrap();
+    let rows = format!(
+        "INSERT OR REPLACE INTO nodes (id, kind, attrs, project)
+           VALUES ('{id}', 'decision', '{{}}', '{{P}}');
+         INSERT OR REPLACE INTO node_assertions
+           VALUES ('{{P}}', '', '', '{id}', 'decision', '{{}}');"
+    );
+    (receipt, rows)
 }
 
 /// The graph.db of the store at `root`, its whole live projection rendered sorted.
@@ -330,6 +352,65 @@ fn migration_keeps_a_decision_governing_a_tree_file() {
         ),
         "the migrated file records the current rule and holds the records' graph alone; \
          stdout: {out}"
+    );
+}
+
+/// Given a graph.db a rule from before a receipt folds to nothing folded, holding a receipt as a decision
+/// beside a real one, when the operator runs `rigger setup`, then the graph swapped in holds the real
+/// decision and no receipt, at the current rule: from the rule whose refold is compared with the old
+/// file, which does not take the receipt for a lost record, and from the records-only rule.
+#[test]
+fn migration_leaves_out_a_receipt_an_older_rule_folded() {
+    use rigger::contextgraph::sqlite::PROJECTION_VERSION;
+    for rule in [6, 7] {
+        let (receipt, rows) = a_receipt_an_older_rule_folded();
+        let records = [a_decision_governing_the_tree_file(), receipt];
+        let store = match rule {
+            6 => a_rule_6_store(&records, &rows),
+            rule => a_store_at_rule(rule, &records, &rows),
+        };
+        let (out, err, ok) = run_rigger_envs(store.path(), &["setup"], &[]);
+        assert!(ok, "rule {rule}; stdout: {out} stderr: {err}");
+        assert_eq!(
+            (
+                user_version(&rigger_file(store.path(), "graph.db")),
+                rendered_graph(store.path())
+            ),
+            (
+                PROJECTION_VERSION,
+                vec![
+                    "edge d-keep -GOVERNS-> src/lib.rs".to_string(),
+                    "node d-keep decision".to_string(),
+                    "node src/lib.rs artifact".to_string(),
+                ]
+            ),
+            "rule {rule}; stdout: {out}"
+        );
+    }
+}
+
+/// Given such a graph.db at the rule whose refold is compared, holding beside the receipt a decision no
+/// event of the log folds, when the operator runs `rigger setup`, then the migration is still refused,
+/// naming that decision's facts and none of the receipt's.
+#[test]
+fn migration_still_refuses_a_lost_decision_beside_a_receipt_an_older_rule_folded() {
+    let (receipt, rows) = a_receipt_an_older_rule_folded();
+    let gone = "INSERT INTO nodes (id, kind, attrs, project)
+                  VALUES ('d-gone', 'decision', '{\"summary\":\"gone\"}', '{P}');
+                INSERT INTO node_assertions
+                  VALUES ('{P}', '', '', 'd-gone', 'decision', '{\"summary\":\"gone\"}');";
+    let records = [a_decision_governing_the_tree_file(), receipt];
+    let store = a_rule_6_store(&records, &format!("{rows}{gone}"));
+    let err = setup_refuses(store.path());
+    let lost: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("node ") || l.starts_with("assertion of "))
+        .collect();
+    assert_eq!(
+        lost,
+        ["node d-gone (decision)", "assertion of d-gone (decision)"],
+        "stderr: {err}"
     );
 }
 

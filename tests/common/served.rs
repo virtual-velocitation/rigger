@@ -20,6 +20,7 @@ use rigger::lookup::Parts;
 use rigger::matters::Matter;
 use rigger::messages::Sought;
 use rigger::questions::Waiting;
+use rigger::review::MetOn;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
@@ -99,8 +100,8 @@ pub fn memory_unread() -> Result<Sidecar, String> {
     panic!("only a request for its records reads the memory")
 }
 
-/// A provider of the specs' meetings that no request but the room's may consult.
-pub fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
+/// A provider of the meetings that no request but the room's may consult.
+pub fn room_unread(_: Option<&MetOn>, _: Option<Position>) -> Result<RoomView, String> {
     panic!("only the room's request reads the meetings")
 }
 

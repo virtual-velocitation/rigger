@@ -64,7 +64,7 @@
 //!
 //! The LAST two tests close a FOURTH gap this same round opened: the structural-tracker
 //! rewrite (commit 9bfb4a9) wires a genuinely NEW call site into the shared parser -
-//! `config::parse_agent`, previously a bare `serde_yaml::from_str` and explicitly OUT of
+//! `config::parse_agent`, previously a bare `yaml_serde::from_str` and explicitly OUT of
 //! every earlier round's scope ("not testing parse_agent ... untouched by this diff"). It
 //! is a real cross-module seam (`.rigger/agents/*.md` frontmatter, driven through
 //! `read_agents_dir` -> `config_store::load` -> `rigger validate`, exactly like the
@@ -81,7 +81,7 @@
 //! tracker itself on two bugs in HOW it recomposes `e.path()`'s segments back into text,
 //! not in where the path comes from. `expected_prefix` (the parent-path composition used
 //! to classify an unknown-field violation) joined segments unconditionally, putting a "."
-//! before a `Segment::Seq` index that `serde_yaml`'s own rendering never does - missing the
+//! before a `Segment::Seq` index that `yaml_serde`'s own rendering never does - missing the
 //! classification entirely for an unknown field inside a `Vec<T>` element, real
 //! pre-existing schema, no crafted input. Separately, the path REPORTED to the operator
 //! joined a `Segment::Map` key's raw text with the same "." the format uses as a separator,
@@ -249,7 +249,7 @@ rigger::test_cases! {
     ///
     /// A genuine type mismatch on a real config field (`max_retries: u32`) whose invalid
     /// string VALUE happens to echo the "unknown field `" marker wording must still surface
-    /// serde_yaml's real type-mismatch message unchanged - never be corrupted into a
+    /// yaml_serde's real type-mismatch message unchanged - never be corrupted into a
     /// fabricated "unknown key" report that hides the real defect.
     rigger_validate_passes_through_a_type_mismatch_whose_value_echoes_the_unknown_field_marker:
         both_keep_a_type_mismatch(
@@ -324,7 +324,7 @@ rigger::test_cases! {
     /// The other half of the same Design clause: "every other parse error is rendered with the
     /// same tracked path prefix and its message otherwise unchanged." `dotted_unknown_key`'s
     /// passthrough branch (the error is not an unknown-field violation at all) does nothing to
-    /// the message - it relies entirely on `serde_yaml` already having prefixed its own tracked
+    /// the message - it relies entirely on `yaml_serde` already having prefixed its own tracked
     /// path onto a nested violation. This pins that today, at two levels of real nesting
     /// (`stages.<name>.<field>`, not the one-level `defaults.<field>` the existing echoed-marker
     /// passthrough test above already covers), so a future structural-tracker rewrite that
@@ -346,7 +346,7 @@ rigger::test_cases! {
     /// (spec 10 unit 2, untouched by this diff) - an unknown key inside one of its elements is
     /// an ordinary typo, no crafted input at all. Round 4's `parent` computation joined
     /// segments with an unconditional "." that put a separator before the `[N]` sequence
-    /// index; `serde_yaml`'s own rendered message never does, so the classification's
+    /// index; `yaml_serde`'s own rendered message never does, so the classification's
     /// `starts_with` check silently missed a GENUINE unknown-key violation and fell through to
     /// the raw, un-reformatted message - criterion 3 ("AN UNKNOWN KEY IS NAMED ... at every
     /// config level") unmet for any Vec-nested field, through no fault of the operator's input.
@@ -442,14 +442,14 @@ rigger::test_cases! {
 /// real on-disk `.rigger/agents/*.md` file, or the compiled binary. This proves the SAME
 /// property end to end: a real `recurse: not-a-bool` type mismatch in a real agent
 /// frontmatter file, loaded by [`rigger::config_store::load`] and by `rigger validate`,
-/// must surface `serde_yaml`'s own message UNCHANGED (not merely a superstring of it,
+/// must surface `yaml_serde`'s own message UNCHANGED (not merely a superstring of it,
 /// exact byte-for-byte) - proving the shared parser's passthrough branch runs here with
 /// no divergence, and is never misclassified as an unknown-key violation.
 #[test]
 fn rigger_validate_and_config_store_load_preserve_an_agent_frontmatter_type_mismatch_unchanged() {
-    // The exact raw message a direct serde_yaml parse of the same frontmatter produces,
+    // The exact raw message a direct yaml_serde parse of the same frontmatter produces,
     // measured (not assumed) in this same test run, so "unchanged" is a real comparison.
-    let raw = serde_yaml::from_str::<rigger::config::AgentDef>("id: probe\nrecurse: not-a-bool\n")
+    let raw = yaml_serde::from_str::<rigger::config::AgentDef>("id: probe\nrecurse: not-a-bool\n")
         .expect_err("a bool field given a string must fail to parse")
         .to_string();
 
@@ -464,8 +464,8 @@ fn rigger_validate_and_config_store_load_preserve_an_agent_frontmatter_type_mism
 /// `#[serde(deny_unknown_fields)]` (`src/config.rs`'s own doc comment on the struct) so
 /// `rigger setup --agents` can import foreign frontmatter carrying fields Rigger does not
 /// model. Routing `parse_agent` through the shared structural parser is a genuine rewrite
-/// of ITS deserialization mechanism (`serde_yaml::from_str` directly, to
-/// `serde_path_to_error::deserialize` wrapping a `serde_yaml::Deserializer`) - a
+/// of ITS deserialization mechanism (`yaml_serde::from_str` directly, to
+/// `serde_path_to_error::deserialize` wrapping a `yaml_serde::Deserializer`) - a
 /// regression risk this criterion's own accounting must rule out, not assume: an unknown
 /// key in agent frontmatter must still parse cleanly, exactly as before this diff, through
 /// the real compiled binary.

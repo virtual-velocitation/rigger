@@ -3,31 +3,37 @@
 //! clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
 //! stands here as it does there. What came of it is told from records no archive takes from the log, but
 //! for two things its plan says: whether it ended, where it told no closing account, and, where its
-//! workflow is not on record either, which of its units plan and are no piece.
+//! workflow is not on record either, which of its units plan, and so are no piece and take the planner's
+//! decisions.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use super::next::{self, Next, Place, State, Tally};
 use super::theater::{DeclaredStage, Piece};
 use super::{unix_seconds, RunRead};
+use crate::config::Stage;
 use crate::contextgraph::{Superseders, TYPE_DECISION_MADE};
 use crate::eventstore::Event;
 use crate::ledger::{
-    self, RunState, Unit, UnitIntegrated, CAUSE_GATE_PREFIX, CAUSE_GIT_REFUSED, CAUSE_REJECT,
-    CAUSE_UNKNOWN, META_CONTRADICTION, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    self, RunState, Unit, UnitIntegrated, CAUSE_REJECT, META_CONTRADICTION, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
 };
 use crate::messages;
 use crate::metrics;
 use crate::obligations::Decision;
 use crate::progress;
 use crate::questions;
+use crate::reply::first_sentence;
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
 use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
-    SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    self, has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult, META_SPAWN,
+    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use crate::telling;
 
@@ -68,9 +74,9 @@ pub struct Brief {
     pub accounts: Option<Part<PieceAccount>>,
     /// Its pieces that landed, each at its last landing, in the order of those.
     pub landed: Part<Landed>,
-    /// Every attempt of a unit that failed, a stage's own among them, in log order.
-    pub failed: Part<Failed>,
-    /// Its decisions, in log order.
+    /// Every attempt of a unit that a review rejected, a stage's own among them, in log order.
+    pub rejected: Part<Rejected>,
+    /// The decisions of its planner and its operator, in log order.
     pub decisions: Part<Taken>,
 }
 
@@ -123,39 +129,52 @@ impl From<accounts::Closing> for Closing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Landed {
     pub unit: String,
-    /// The criterion it serves, empty where its start names none.
-    pub criterion: String,
-    /// The commit of its work ([`UnitIntegrated::branch_commit`]), an earlier run's where that run landed it
-    /// and empty where there is none.
+    /// The first sentence of its account ([`first_sentence`]), empty where it has none.
+    pub account: String,
+    /// What was asked of a piece with no account: the first sentence of its criterion. Empty where it has an
+    /// account, or its start names no criterion.
+    pub asked: String,
+    /// The first 7 characters of the commit of its work ([`UnitIntegrated::branch_commit`]), an earlier
+    /// run's where that run landed it and empty where there is none.
     pub commit: String,
     /// When, in Unix seconds, by the time the run's story gives it.
     pub at: u64,
-    /// How many of its attempts were rejected before.
+    /// How many of its attempts a review rejected before ([`Rejected`]).
     pub rejects: usize,
+    /// Whether its account says that something was not done.
+    pub left_undone: bool,
 }
 
-/// An attempt of a unit that failed.
+/// An attempt of a unit that a review rejected ([`is_a_reviews_reject`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Failed {
+pub struct Rejected {
     pub unit: String,
     /// Which attempt it was, from 1, as the Theater numbers them.
     pub attempt: u32,
-    pub cause: String,
-    /// Why, as its cause has it ([`reasons`]); none where the cause is all there is to say.
-    pub reasons: Vec<String>,
+    /// Why, in one sentence ([`reasons`]), empty where nothing says.
+    pub why: String,
+    /// How many findings there are beside that one, 0 too where it is none.
+    pub more: usize,
 }
 
-/// A decision taken in a run.
+/// A decision the planner or the operator of a run took.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Taken {
     pub id: String,
-    /// Who recorded it ([`questions::recorder_of`]), none where nothing says.
-    pub by: Option<String>,
+    pub by: Maker,
     /// Its summary, whole.
     pub words: String,
     /// The first record of the run made after it that replaces it ([`Superseders`]), which is none of these
     /// decisions where it is an obligation.
     pub replaced_by: Option<String>,
+}
+
+/// Which of the two whose decisions a brief lists made one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Maker {
+    Planner,
+    Operator,
 }
 
 /// The brief of the run whose records are `run`, every one of them in log order from its first start, in
@@ -194,14 +213,15 @@ pub fn brief(
     let (at, elapsed) = lasted(run);
     let metrics = metrics::project(&read.events);
 
-    let (mut landed, failed) = came(&read.events)?;
+    let accounts = accounts::pieces(run);
+    let (mut landed, rejected) = came(&read.events, accounts.as_deref().unwrap_or_default())?;
     landed.retain(|landed| {
         let is_it = |piece: Piece| piece.id == landed.unit;
         read.run.landed(&landed.unit) && units_at(Place::Piece).any(is_it)
     });
     let unread_of = |type_: &str| left_out.iter().filter(|e| e.type_ == type_).count();
-    let decisions = decisions(run);
-    let accounts = accounts::pieces(run).map(|entries| Part {
+    let decisions = decisions(run, &read.run.planning);
+    let accounts = accounts.map(|entries| Part {
         entries,
         unread: decisions.unread,
     });
@@ -225,8 +245,8 @@ pub fn brief(
             entries: landed,
             unread: unread_of(TYPE_UNIT_INTEGRATED),
         },
-        failed: Part {
-            entries: failed,
+        rejected: Part {
+            entries: rejected,
             unread: unread_of(TYPE_UNIT_FAILED),
         },
         decisions,
@@ -264,67 +284,99 @@ impl Brief {
 }
 
 /// The last landing of each unit of the run whose records are `events`, one taken back since included, and
-/// each of its failed attempts, both in log order.
-fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Error> {
+/// each of its attempts a review rejected, both in log order. `accounts` are those of its pieces.
+fn came(
+    events: &[Event],
+    accounts: &[PieceAccount],
+) -> Result<(Vec<Landed>, Vec<Rejected>), serde_json::Error> {
     let mut state = RunState::new();
-    let (mut landed, mut failed) = (Vec::<Landed>::new(), Vec::<Failed>::new());
+    let (mut landed, mut rejected) = (Vec::<Landed>::new(), Vec::<Rejected>::new());
+    // Each attempt whose adjudicator answered, by its unit and its number from 1.
+    let mut answered = BTreeSet::<(String, u32)>::new();
     for event in events {
         state.apply(event)?;
+        if event.type_ == TYPE_SPAWN_RESULT {
+            let result = SpawnResult::from_event(event)?;
+            if result.is_adjudicator() && !result.is_error() {
+                let unit = spawn::unit_of(&result.id).unwrap_or_default();
+                answered.insert((unit.to_string(), spawn::attempt_of(&result.id) + 1));
+            }
+        }
         if event.type_ == TYPE_UNIT_FAILED {
             let Some(unit) = graph_node_id(event).and_then(|id| state.units.get(&id)) else {
                 continue;
             };
-            failed.push(Failed {
-                unit: unit.id.clone(),
-                attempt: unit.at_attempt,
-                cause: match unit.cause.is_empty() {
-                    true => CAUSE_UNKNOWN.to_string(),
-                    false => unit.cause.clone(),
-                },
-                reasons: reasons(unit, event.meta.get(META_CONTRADICTION)),
-            });
+            let contradiction = event.meta.get(META_CONTRADICTION);
+            let has_answer = answered.contains(&(unit.id.clone(), unit.at_attempt));
+            if is_a_reviews_reject(unit, contradiction, has_answer) {
+                let (why, more) = reasons(unit, contradiction);
+                rejected.push(Rejected {
+                    unit: unit.id.clone(),
+                    attempt: unit.at_attempt,
+                    why,
+                    more,
+                });
+            }
         }
         if event.type_ != TYPE_UNIT_INTEGRATED {
             continue;
         }
         let landing: UnitIntegrated = serde_json::from_slice(&event.data)?;
         let unit = &state.units[&landing.id];
-        let rejected = |of: &&Failed| of.unit == unit.id && of.cause == CAUSE_REJECT;
+        let account = accounts.iter().find(|account| account.unit == unit.id);
+        let asked = match account {
+            Some(_) => "",
+            None => &unit.spec_criterion,
+        };
         landed.retain(|earlier| earlier.unit != unit.id);
         landed.push(Landed {
             unit: unit.id.clone(),
-            criterion: unit.spec_criterion.clone(),
-            commit: landing.branch_commit().to_string(),
+            account: account.map_or_else(String::new, |of| first_sentence(&of.summary)),
+            asked: first_sentence(asked),
+            commit: landing.branch_commit().chars().take(7).collect(),
             at: unix_seconds(event.valid_from),
-            rejects: failed.iter().filter(rejected).count(),
+            rejects: rejected.iter().filter(|of| of.unit == unit.id).count(),
+            left_undone: account.is_some_and(PieceAccount::leaves_undone),
         });
     }
-    Ok((landed, failed))
+    Ok((landed, rejected))
 }
 
-/// Why the last attempt of `unit` to fail did, chosen by its cause, since the record of one a gate failed
-/// still holds what an earlier review required: what a reject requires changed, or its words where it
-/// requires nothing, or, of a landing taken back, the `contradiction` its record carries; git's refusal; or
-/// the gate. None for any other cause, or where nothing is said.
-fn reasons(unit: &Unit, contradiction: Option<&String>) -> Vec<String> {
-    let said = |words: &String| (!words.trim().is_empty()).then(|| words.clone());
-    if let Some(gate) = unit.cause.strip_prefix(CAUSE_GATE_PREFIX) {
-        return vec![gate.to_string()];
-    }
-    match unit.cause.as_str() {
-        CAUSE_REJECT => {
-            let findings = unit.required.iter().filter_map(|item| said(&item.finding));
-            let findings: Vec<String> = findings.collect();
-            match findings.is_empty() {
-                true => (said(&unit.review_reason).or_else(|| said(contradiction?)))
-                    .into_iter()
-                    .collect(),
-                false => findings,
-            }
+/// Whether the last attempt of `unit` to fail is a review's reject, and not rigger's own refusal of what
+/// the attempt made, which is recorded with the same cause: its record holds a decider's verdict line, or
+/// the `contradiction` a later review took its landing back for, or its adjudicator `answered`.
+fn is_a_reviews_reject(unit: &Unit, contradiction: Option<&String>, answered: bool) -> bool {
+    unit.cause == CAUSE_REJECT
+        && (has_verdict_line(&unit.review_reason) || contradiction.is_some() || answered)
+}
+
+/// Why a review rejected the last attempt of `unit` to fail, in one sentence, and how many further
+/// findings the list that one is of holds. With a verdict line it is the first finding of what the record
+/// requires, else of what that line does, since a reject of the plan records none beside it. With no
+/// finding, or no verdict line, it is the decider's words, or, of a landing taken back, those of the
+/// `contradiction`: what the record requires may then be an earlier review's. Empty where nothing is said.
+fn reasons(unit: &Unit, contradiction: Option<&String>) -> (String, usize) {
+    let reason = &unit.review_reason;
+    if has_verdict_line(reason) {
+        let verdict = Adjudication::parse(reason).unwrap_or_default();
+        let found = [&unit.required, &verdict.required]
+            .into_iter()
+            .find_map(|list| {
+                let findings = list.iter().map(|item| first_sentence(&item.finding));
+                let mut findings = findings.filter(|finding| !finding.is_empty());
+                Some((findings.next()?, findings.count()))
+            });
+        if let Some(found) = found {
+            return found;
         }
-        CAUSE_GIT_REFUSED => said(&unit.refusal).into_iter().collect(),
-        _ => Vec::new(),
     }
+    let said = match reason.trim().is_empty() {
+        true => contradiction.map_or("", String::as_str),
+        false => reason,
+    };
+    let is_words = |line: &&str| serde_json::from_str::<Map<String, Value>>(line).is_err();
+    let words: Vec<&str> = said.lines().filter(is_words).collect();
+    (first_sentence(&words.join("\n")), 0)
 }
 
 /// Whether `event` is a decision taken in its run: a `DecisionMade` listed among what was decided
@@ -335,10 +387,12 @@ pub(super) fn is_a_decision(event: &Event) -> bool {
         && messages::message(event).is_none()
 }
 
-/// The decisions ([`is_a_decision`]) of the run whose records are `run`. What replaced one is looked for
+/// The decisions ([`is_a_decision`]) the planner and the operator took ([`maker_of`]) in the run whose
+/// records are `run` and whose plan says it plans in the units `planning`. What replaced one is looked for
 /// among every `DecisionMade`, as `rigger peers` looks for it, since what is not listed replaces it all the
 /// same.
-fn decisions(run: &[Event]) -> Part<Taken> {
+fn decisions(run: &[Event], planning: &BTreeSet<String>) -> Part<Taken> {
+    let stages = accounts::stages_of(run);
     let made = run.iter().filter(|event| event.type_ == TYPE_DECISION_MADE);
     let read = made.clone();
     let read: Vec<(&Event, Decision)> = read.filter_map(|e| Some((e, e.decode()?))).collect();
@@ -348,19 +402,35 @@ fn decisions(run: &[Event]) -> Part<Taken> {
     }
     let unread = made.count() - read.len();
     let taken = (read.into_iter()).filter(|(event, _)| is_a_decision(event));
-    let entries = taken.map(|(event, Decision { id, summary, .. })| {
+    let entries = taken.filter_map(|(event, Decision { id, summary, .. })| {
+        let by = maker_of(event, stages.as_ref(), planning)?;
         let replaced_by = superseders.after(&id, event.position).next();
-        Taken {
+        Some(Taken {
             replaced_by: replaced_by.map(|(_, by)| by.to_string()),
-            by: questions::recorder_of(event),
+            by,
             words: summary,
             id,
-        }
+        })
     });
     Part {
         entries: entries.collect(),
         unread,
     }
+}
+
+/// Which of the two made the decision `event`, by its stamps and never by the name its body gives: the
+/// planner where its spawn plans ([`accounts::is_the_planners`]), the operator where it is his
+/// ([`questions::is_the_operators`]), and `None` where anyone else did.
+fn maker_of(
+    event: &Event,
+    stages: Option<&BTreeMap<String, Stage>>,
+    planning: &BTreeSet<String>,
+) -> Option<Maker> {
+    let plans = |spawn: &String| accounts::is_the_planners(spawn, stages, planning);
+    if event.meta.get(META_SPAWN).is_some_and(plans) {
+        return Some(Maker::Planner);
+    }
+    questions::is_the_operators(event).then_some(Maker::Operator)
 }
 
 /// The records of `run` a fold of it can read, under the first of its starts that decodes, and those that

@@ -56,7 +56,7 @@ struct CanaryArgs {
 fn parse_canary_args(args: &[String]) -> Result<CanaryArgs, Box<dyn std::error::Error>> {
     let mut corpus_dir = "canaries".to_string();
     let mut if_model_changed = false;
-    let mut jobs = canary_store::default_jobs();
+    let mut jobs = canary_store::default_jobs(rigger::parallel::default_workers());
     let mut model_pins: canary_store::ModelPins = canary_store::ModelPins::new();
     let mut i = 0;
     while i < args.len() {
@@ -346,7 +346,7 @@ mod tests {
         );
         assert_eq!(
             a.jobs,
-            canary_store::default_jobs(),
+            canary_store::default_jobs(rigger::parallel::default_workers()),
             "an unflagged run uses the production default jobs budget"
         );
     }

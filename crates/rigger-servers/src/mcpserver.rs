@@ -36,7 +36,8 @@ use rigger_domain::run::accounts::{is_a_path, PartKind};
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{self, Asked as AskedOf, Part, Parts};
 use rigger_domain::run::part_accounts::{FileAccount, MainLine};
-use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
+use rigger_domain::run::read::read_session_run_id;
+use rigger_domain::run::stamp::{META_RIGGERS_OWN, STAMPS};
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
 /// failures are internal (`-32603`); a bad argument (e.g. an unknown spawn id)
@@ -579,7 +580,7 @@ impl<'a> Server<'a> {
 
     /// `rigger_scratch` (spec 104's spawn MCP server, addendum §4.3): the BOUND spawn's own
     /// rigger-assigned scratch container - the exact path
-    /// [`crate::driver::replay::spawn_scratch_path`] resolves and the per-spawn reclaim reaps
+    /// [`rigger_os::spawn_files::spawn_scratch_path`] resolves and the per-spawn reclaim reaps
     /// at its terminus, over the `scratch_root` [`with_progress`](Server::with_progress)
     /// wires. No argument at all: the
     /// spawn-bound server can name no OTHER spawn's scratch, by construction.
@@ -589,13 +590,13 @@ impl<'a> Server<'a> {
         }
         let bound = self.bound_spawn().to_string();
         let run_id = self.current_run_id()?;
-        let path = crate::driver::replay::spawn_scratch_path(&self.scratch_root, &run_id, &bound)
+        let path = rigger_os::spawn_files::spawn_scratch_path(&self.scratch_root, &run_id, &bound)
             .ok_or_else(|| {
-            ToolError::new(
-                INTERNAL_ERROR,
-                format!("rigger_scratch: {bound:?} does not name a usable scratch path"),
-            )
-        })?;
+                ToolError::new(
+                    INTERNAL_ERROR,
+                    format!("rigger_scratch: {bound:?} does not name a usable scratch path"),
+                )
+            })?;
         Ok(json!({"path": path.display().to_string()}))
     }
 
@@ -1228,9 +1229,11 @@ fn append_emit(
     let mut event = Event::new(typ, bytes);
     if let Some(meta) = args.get("meta").and_then(Value::as_object) {
         for (k, v) in meta {
-            // Whose a record is comes from the store it is appended through, and that a question is the
-            // owner's from where it was raised, never from its writer.
-            if STAMPS.iter().any(|(key, _)| key == k) || k == questions::META_TO_THE_OWNER {
+            // Whose a record is comes from the store it is appended through, that a question is the
+            // owner's from where it was raised, and that a record is rigger's own from rigger, never from
+            // its writer.
+            let is_riggers_to_say = k == questions::META_TO_THE_OWNER || k == META_RIGGERS_OWN;
+            if STAMPS.iter().any(|(key, _)| key == k) || is_riggers_to_say {
                 return Err(format!(
                     "rigger_emit: meta may not name {k:?}: rigger stamps whose each record is"
                 ));
@@ -1907,8 +1910,8 @@ mod tests {
     }
 
     /// WHOSE A RECORD IS IS NOT THE CALLER'S TO SAY (spec 215): an emit whose `meta` names its run,
-    /// its clone, its host or its orchestrator, or marks it as the owner's to answer (spec 241), even as
-    /// nothing, is refused by the shared emit core
+    /// its clone, its host or its orchestrator, marks it as the owner's to answer (spec 241) or as one
+    /// rigger itself made (spec 245), even as nothing, is refused by the shared emit core
     /// and lands nothing, while any other key still rides.
     #[test]
     fn emit_event_refuses_a_meta_that_says_whose_the_record_is() {
@@ -1922,7 +1925,15 @@ mod tests {
                 landed.into_iter().map(|e| e.meta).collect::<Vec<_>>(),
             )
         };
-        for key in ["run_id", "clone", "host", "orchestrator", "to_the_owner"] {
+        let keys = [
+            "run_id",
+            "clone",
+            "host",
+            "orchestrator",
+            "to_the_owner",
+            "riggers_own",
+        ];
+        for key in keys {
             let refused = format!(
                 "rigger_emit: meta may not name {key:?}: rigger stamps whose each record is"
             );
@@ -3901,7 +3912,7 @@ mod tests {
         );
         // Every tool a headless launch pre-approves as the bound server's is one this server
         // registers: the launch spells the names in `SPAWN_BOUND_TOOLS`, the server here.
-        let prefix = format!("mcp__{}__", rigger_agent_host::hooks::MCP_SERVER_NAME);
+        let prefix = format!("mcp__{}__", rigger_domain::agent::MCP_SERVER_NAME);
         let unregistered: Vec<&str> = rigger_domain::agent::SPAWN_BOUND_TOOLS
             .iter()
             .copied()
@@ -4071,7 +4082,7 @@ mod tests {
     }
 
     /// `rigger_scratch` answers with the BOUND spawn's own scratch container - the exact path
-    /// [`crate::driver::replay::spawn_scratch_path`] resolves - with no argument at all: the
+    /// [`rigger_os::spawn_files::spawn_scratch_path`] resolves - with no argument at all: the
     /// spawn-bound server can name no OTHER spawn's scratch, by construction.
     #[test]
     fn spawn_bound_scratch_answers_with_the_bound_spawns_own_path() {
@@ -4086,7 +4097,7 @@ mod tests {
         server.run(Cursor::new(input), &mut out).unwrap();
         let resp: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
 
-        let want = crate::driver::replay::spawn_scratch_path(
+        let want = rigger_os::spawn_files::spawn_scratch_path(
             "/scratch/root",
             "",
             "u104-spawn-mcp/implementer#0",

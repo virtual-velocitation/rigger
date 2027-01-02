@@ -231,9 +231,7 @@ impl RunStarted {
     /// resolved run-branch base stamped in [`META_BASE`] (only when non-empty) so status/dash
     /// can name the run's actual base (spec 38, criterion 3), and the workflow it started with in
     /// [`META_WORKFLOW`] likewise, and with [`accounts::META_ACCOUNTS`], which says the run records
-    /// its accounts (spec 218). `pub` because its one caller
-    /// outside this module, the impure mint path (`run_store::begin`), lives in the
-    /// `rigger-persistence` adapter crate.
+    /// its accounts (spec 218). Its one caller outside this module is `run_store::begin`.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
     pub fn to_event(&self) -> Result<Event, serde_json::Error> {
         let mut ev = Event::new(TYPE_RUN_STARTED, serde_json::to_vec(self)?)

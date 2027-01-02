@@ -8,8 +8,9 @@
 //! meets one of them, in any clone (criterion 3), and each act of saying, reading and listening has a
 //! `--json` form and a tool of `rigger mcp` that does the same (criterion 4). And for spec 222: an ask,
 //! sent with `--ask`, is owed in every clone until `--answers` answers or withdraws it (criterion 1), and
-//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), and for spec
-//! 314 names in it no file the sending run's workflow lists under `list_files`.
+//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), for spec
+//! 314 naming in it no file the sending run's workflow lists under `list_files`, and for spec 245 telling the
+//! two runs of each file once, whatever pieces name it (criterion 1).
 //! And for spec 227: `rigger say --owner`, and `rigger_say` with `owner`, post a line a person typed in the
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).
@@ -22,6 +23,11 @@
 //! And for spec 226: `rigger mcp` pushes a notice of each message into a session of a host that takes one, with
 //! no watch running (criterion 1), and `rigger watch --notices` prints the same notice in place of a message's
 //! words (criterion 2).
+//! And for spec 245: what an orchestrator's session was given is a receipt on the record under that session's
+//! id, so each session of a clone is given a message once, a later one what was left unread, and a terminal
+//! that names no session nothing a session was given (criterion 2); and where more is unread than the host
+//! shows beside a call, each call is given a page of it, behind how many stay unread, and none is refused
+//! (criterion 3).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the persistence crate's contract suite asks of it.
@@ -31,10 +37,11 @@ use common::cli::{
     answered_text, answers_by_his_line, clone_at, copy_record, decided_row, emit_decision,
     failure_line, handed, hook_adding, hook_handed, hook_printed, hours_ago, init_event_log,
     lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
-    refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok,
-    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_starts, setup_ok,
+    rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    say_with, seed_aged_decision, seed_on_the_run, session_in, session_starts, setup_ok,
     temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer, typed_now,
-    unsure_text, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
+    unsure_text, with_run_store, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR,
+    SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -43,7 +50,8 @@ use common::cli::{
 use common::fixtures::commit_definitions;
 use common::fixtures::{
     a_harm, answering, asking_about, claiming, ev_value, git_ok_with_identity, handing_over, named,
-    not_knowing, on_piece, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
+    not_knowing, on_piece, stamped, temp_git_project_with_commit, too_long_to_tell, units,
+    with_kurrentdb, with_unread, OwnedChild,
 };
 use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
@@ -59,9 +67,11 @@ use std::time::{Duration, Instant, SystemTime};
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::utc;
 use rigger::mcpserver::OWNER_BESIDE_ANOTHER;
+use rigger::messages::Saying;
 use rigger::operator_lines::{
     answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
 };
+use rigger::run::live::{LiveRun, Meeting};
 use rigger_domain::prompt_surface::{
     fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, QUESTION_THE_ORCHESTRATORS,
     QUESTION_WAITED_ON,
@@ -326,12 +336,14 @@ fn a_session_in_a_folder_or_a_worktree_of_a_clone_is_a_session_of_that_clone() {
     for (first, text) in [(folder, "one"), (worktree, "two")] {
         let id = say(from, "engine", text);
         for place in &places[0] {
-            assert_eq!(call(place), json!({}), "{text}, the sender's {place:?}");
+            let called = call_of(place, "the sender's");
+            assert_eq!(called, json!({}), "{text}, the sender's {place:?}");
         }
         let line = two.line(0, "engine", &id, text);
-        assert_eq!(call(first), given(&[line]), "{text}");
+        assert_eq!(call_of(first, "the other's"), given(&[line]), "{text}");
         for place in [root, folder, worktree] {
-            assert_eq!(call(place), json!({}), "{text}, then {place:?}");
+            let called = call_of(place, "the other's");
+            assert_eq!(called, json!({}), "{text}, then {place:?}");
         }
     }
 }
@@ -386,8 +398,7 @@ fn of_two_tool_calls_at_once_one_is_given_the_message() {
 
 /// ONE LINE EACH, THE WHOLE BY ID: given a message of several lines, longer than a line runs, when it
 /// is given, then it is one line whose words are cut at 480 bytes and end in `...`, and in the clone it
-/// was given to `rigger graph --show <id>` holds all of it. And where more is due than the host adds
-/// whole beside a call's result, the call is refused with every line of it, their ids beside that.
+/// was given to `rigger graph --show <id>` holds all of it.
 #[test]
 fn a_long_message_is_given_as_one_line_and_read_whole_by_its_id() {
     let two = Clones::on_one_record(2, 2);
@@ -401,22 +412,163 @@ fn a_long_message_is_given_as_one_line_and_read_whole_by_its_id() {
         shown.contains(&format!("{}end", "x".repeat(500))),
         "{shown}"
     );
+}
 
-    let full = "y".repeat(480);
-    let (ids, lines): (Vec<String>, Vec<String>) = (0..20)
-        .map(|_| {
-            let id = say(two.root(0), "engine", &full);
-            let line = two.line(0, "engine", &id, &full);
-            (id, line)
-        })
-        .unzip();
-    let expected = refused_to_give(
-        "other orchestrators, or agents of runs, have said",
-        &ids.join(", "),
-        &heard(&lines),
+/// Have the engine say, from the first of `two`, messages that come to `total` units as the second is given
+/// them all at once: their lines.
+fn says_in_all(two: &Clones, total: usize) -> Vec<String> {
+    let says = |length: usize| {
+        let text = "y".repeat(length);
+        let id = say(two.root(0), "engine", &text);
+        two.line(0, "engine", &id, &text)
+    };
+    let mut lines = vec![says(400)];
+    let taken = units(&heard(&lines));
+    let less_its_words = taken - units(HEARD) - 400;
+    let left = total - taken;
+    let count = left.div_ceil(less_its_words + 480);
+    let words = left - count * less_its_words;
+    lines.extend((0..count).map(|n| says(words / count + usize::from(n < words % count))));
+    assert_eq!(units(&heard(&lines)), total);
+    lines
+}
+
+/// What `rigger say --read` prints in `root`, run by the session `session`.
+fn read_by(root: &Path, session: &str) -> String {
+    let envs = [(rigger::claude_typed::SESSION_ENV, session)];
+    run_rigger_envs_ok(root, &["say", "--read"], &envs)
+}
+
+/// A PAGE A CALL (spec 245): given messages for a clone that come to what the host shows beside a call, exactly,
+/// when a session there makes a call, then it is given them all, with no count. Given one unit more, then the
+/// first call is given all but the last, in no more than the host shows, behind how many stay unread, and the
+/// next the last with one said since, or `rigger say --read` prints that in the same words; and the call after
+/// that is given nothing.
+#[test]
+fn a_call_is_given_what_the_host_shows_and_the_next_the_rest() {
+    for (total, by_command) in [(10_000, false), (10_001, false), (10_001, true)] {
+        let case = format!("{total}, the command {by_command}");
+        let two = Clones::on_one_record(2, 2);
+        let to = two.root(1);
+        let lines = says_in_all(&two, total);
+        if total == 10_000 {
+            assert_eq!(call_of(to, "s"), given(&lines), "{case}");
+        } else {
+            let (last, before) = lines.split_last().unwrap();
+            let first = with_unread(1, &heard(before));
+            assert!(units(&first) <= 10_000, "{case}");
+            assert_eq!(call_of(to, "s"), hook_adding(&first), "{case}");
+            let id = say(two.root(0), "engine", "one more");
+            let rest = [last.clone(), two.line(0, "engine", &id, "one more")];
+            match by_command {
+                true => assert_eq!(read_by(to, "s"), format!("{}\n", heard(&rest))),
+                false => assert_eq!(call_of(to, "s"), given(&rest), "{case}"),
+            }
+        }
+        assert_eq!(call_of(to, "s"), json!({}), "{case}: nothing is left");
+    }
+}
+
+/// TWO CALLS AT ONCE WITH MORE THAN A PAGE UNREAD (spec 245): given messages that come to one unit more than the
+/// host shows, when two calls of one session run their hooks at the same moment, then one is given the first
+/// page and the other the rest, no message in both and none missed.
+#[test]
+fn of_two_calls_at_once_each_is_given_a_page_of_its_own() {
+    let two = Clones::on_one_record(2, 2);
+    let lines = says_in_all(&two, 10_001);
+    let (last, before) = lines.split_last().unwrap();
+    let mut told = two_at_once(|_| call(two.root(1)));
+    let rest = given(std::slice::from_ref(last));
+    told.sort_by_key(|told| *told == rest);
+    assert_eq!(told, [hook_adding(&with_unread(1, &heard(before))), rest]);
+    assert_eq!(call(two.root(1)), json!({}));
+}
+
+/// A MESSAGE WHOSE LABELS ARE LONGER THAN A CALL SHOWS IS ONE LINE (spec 245): given an orchestrator and a builder at
+/// work in each of two clones, when a peer says something about labels that come to more than the host shows
+/// beside a call, then the orchestrator it is for is given it on one line, its labels cut to the whole ones
+/// within 480 bytes and how many more there are, and `rigger say --read --json` holds them all; and when the two runs come to share as many files, then
+/// each orchestrator and each builder is given rigger's own notice on one such line, and
+/// `rigger graph --show` holds the last of its files.
+#[test]
+fn a_message_of_more_labels_than_a_call_shows_is_given_as_one_line() {
+    use rigger::eventstore::namespace::Namespaced;
+    use rigger::eventstore::sqlite::Store;
+    use rigger::run::stamp::Stamp;
+
+    let (two, whose) = builders_at_work();
+    let whose = whose.each_ref().map(|of| of.each_ref().map(|part| &**part));
+    let builders = whose.map(|of| handed(of, BUILDER));
+    // Each label is 40 bytes long, so eleven of them, with what stands between, are 460, and twelve are 502.
+    let tags: Vec<String> = (0..300)
+        .map(|n| format!("tag:{n:03}{}", "x".repeat(33)))
+        .collect();
+    let about = tags.iter().map(String::as_str).chain(["to:console"]);
+    let about: Vec<&str> = about.collect();
+    assert_eq!(call_of(two.root(1), "s"), json!({}), "its first look");
+    let id = say_about(two.root(0), "engine", &about, "hi");
+    let cut =
+        |labels: &[String], more: usize| format!("about {}, {more} not shown", labels.join(", "));
+    let line = two.line(0, "engine", &id, &format!("{} | hi", cut(&tags[..11], 290)));
+    assert_eq!(call(two.root(1)), given(&[line]));
+    let envs = [(rigger::claude_typed::SESSION_ENV, "s")];
+    let printed = run_rigger_envs_ok(two.root(1), &["say", "--read", "--json"], &envs);
+    let read: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(read[0]["about"], json!(about), "a program's");
+    assert_eq!(read.as_array().map(Vec::len), Some(1));
+
+    let files: Vec<String> = (0..300)
+        .map(|n| format!("src/{n:03}{}.rs", "x".repeat(25)))
+        .collect();
+    for (at, run, who) in [(0, "r-0", "engine"), (1, "r-1", "console")] {
+        let named = files.iter().map(String::as_str).chain(["src/a.rs"]);
+        let radius = json!({"id": "u", "precise": named.collect::<Vec<_>>(), "safe": []});
+        two.run_records(at, run, who, &[("BlastRadiusComputed", radius)]);
+    }
+    let backend = Store::open(
+        rigger_file(two.shared.path(), "events.db")
+            .to_str()
+            .unwrap(),
     );
-    assert_eq!(call(two.root(1)), expected);
-    assert_eq!(call(two.root(1)), json!({}), "given once");
+    let backend = backend.unwrap();
+    let [run, clone, host, who] = whose[0];
+    let driver = Stamp::of_clone(clone, host, Some(who.to_string())).of_run(run, &[]);
+    let store = Namespaced::new(&backend, "one-project").stamped(Some(driver));
+    rigger::message_store::tell_of_meetings(&store, &[]).unwrap();
+
+    let sent = messages_on(two.shared.path());
+    let notice = sent.last().unwrap();
+    let id = notice["id"].as_str().unwrap();
+    let shared = files.iter().map(String::as_str).chain(["src/a.rs"]);
+    let whole = they_meet(
+        [("r-0", "engine"), ("r-1", "console")],
+        0,
+        &shared.collect::<Vec<_>>(),
+    );
+    assert_eq!(notice["summary"], whole);
+    assert!(units(&whole) > 20_000, "its labels and its words");
+    let text = whole.split_once(" | ").unwrap().1;
+    let labels = files[..11].iter().map(|file| format!("file:{file}"));
+    let labels = cut(&labels.collect::<Vec<_>>(), 292);
+    let line = two.line(
+        0,
+        "rigger itself",
+        id,
+        &format!("{labels} | {}...", &text[..477]),
+    );
+    for (at, builder) in builders.iter().enumerate() {
+        let root = two.root(at);
+        assert_eq!(
+            call(root),
+            given(std::slice::from_ref(&line)),
+            "orchestrator {at}"
+        );
+        let told = call_with(root, builder, json!({}));
+        let expected = hook_adding(&format!("{SAID_AT_WORK}\n- {line}"));
+        assert_eq!(told, expected, "builder {at}");
+        let shown = run_rigger_ok(root, &["graph", "--show", id]);
+        assert!(shown.contains(&files[299]), "clone {at}");
+    }
 }
 
 /// A HOST WITH NO HOOK: given a message for a clone, when `rigger say --read` is run there, then it
@@ -716,12 +868,16 @@ fn an_agent_posts_to_each_clone_that_listened_its_own_runs_among_them() {
             let summary = format!("  summary {shown}");
             assert!(whole.lines().any(|line| line == summary), "{case}: {whole}");
             let events = read_run_events(three.shared.path());
-            let last = events.last().unwrap();
-            let marks = ["spawn", "run_id", "clone", "host"].map(|key| &*last.meta[key]);
+            let sent = common::cli::recorded(&events, id);
+            let marks = ["spawn", "run_id", "clone", "host"].map(|key| &*sent.meta[key]);
             assert_eq!(marks, [spawn, "r-1", &path, &host], "{case}");
 
             let id = posts(spawn, &["topic:release"], text)["id"].take();
-            let printed = run_rigger_ok(three.root(2), &["say", "--read", "--json"]);
+            // Read in the session whose calls the hook tells, so its next call is given none of it.
+            let session = session_in(three.root(2));
+            let in_its_session = [(rigger::claude_typed::SESSION_ENV, &*session)];
+            let read = ["say", "--read", "--json"];
+            let printed = run_rigger_envs_ok(three.root(2), &read, &in_its_session);
             let messages = json!([{
                 "id": id, "orchestrator": "motor",
                 "agent": {"run": "r-1", "role": role, "piece": piece},
@@ -1418,12 +1574,25 @@ fn run_of(shared: &Path, root: &Path) -> String {
     started.expect("the clone started a run").meta["run_id"].clone()
 }
 
-/// TWO RUNS IN ONE FILE ARE TOLD (spec 222): given a live run of the docs whose pieces name the file that
-/// defines `work_on` once started and landed, only might touch it, name no file, or name it and have not
-/// started, when the engine drives a run whose piece's criterion names `work_on`, then once its builder
+/// How rigger itself says, its labels ahead, that `runs`, each beside its orchestrator, meet in `files`, `told`
+/// others having been told before.
+fn they_meet(runs: [(&str, &str); 2], told: usize, files: &[&str]) -> String {
+    let mut runs = runs.map(|(run, orchestrator)| LiveRun {
+        run: run.to_string(),
+        orchestrator: orchestrator.to_string(),
+    });
+    runs.sort();
+    let files = files.iter().map(|file| file.to_string()).collect();
+    let saying = Saying::of(Meeting { runs, files }, told);
+    let about: Vec<String> = saying.about.iter().map(ToString::to_string).collect();
+    format!("about {} | {}", about.join(", "), saying.text)
+}
+
+/// TWO RUNS IN ONE FILE ARE TOLD (specs 222 and 245): given a live run of the docs whose pieces name the file that
+/// defines `work_on` once started, one landed and one at work, only might touch it, name no file, or name it
+/// and have not started, when the engine drives a run whose piece's criterion names `work_on`, then once its builder
 /// is at work the hook gives each of the two clones, and the console's, which listens to that file, one
-/// message from rigger itself that names both runs, both orchestrators, the piece of each that names the
-/// file, and the file alone; a clone that listens to none of it is given nothing; and the engine's
+/// message from rigger itself that names both runs, both orchestrators and the file alone; a clone that listens to none of it is given nothing; and the engine's
 /// run lands, no clone told again.
 #[test]
 fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
@@ -1443,6 +1612,8 @@ fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
         starts("landed"),
         names("landed", &["src/apart.rs", "src/named.rs"]),
         ("UnitIntegrated", json!({"id": "landed"})),
+        starts("works"),
+        names("works", &["src/named.rs"]),
         starts("wide"),
         names("wide", &["src/apart.rs"]),
         starts("none"),
@@ -1471,10 +1642,7 @@ fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
         panic!("one message is sent: {sent:?}");
     };
     let run = run_of(shared, engine);
-    let words = format!(
-        "about file:src/named.rs, run:{run}, run:r-docs | two live runs meet: the criteria of piece \
-         solo of run {run} (engine) and of piece landed of run r-docs (docs) both name src/named.rs"
-    );
+    let words = they_meet([(&run, "engine"), ("r-docs", "docs")], 0, &["src/named.rs"]);
     let id = notice["id"].as_str().unwrap();
     let line = [four.line(0, "rigger itself", id, &words)];
     let of_each = [&line[..], &line, &line, &[]].map(given);
@@ -1539,6 +1707,13 @@ fn write_a_piece_that_waits(root: &Path, spec: &str) {
     commit_definitions(root);
 }
 
+/// The code of [`write_a_piece_that_waits`] at `root` defines `work_on` in `src/apart.rs` too, committed, so its
+/// piece names both files.
+fn defines_it_twice(root: &Path) {
+    std::fs::write(root.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
+    git_ok_with_identity(root, &["commit", "-q", "-am", "a second file of work_on"]);
+}
+
 /// The workflow of the clone at `root` lists `glob` under `list_files`, committed.
 fn lists_files(root: &Path, glob: &str) {
     let workflow = rigger_file(root, "workflow.yml");
@@ -1550,8 +1725,13 @@ fn lists_files(root: &Path, glob: &str) {
 
 /// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
 fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
-    let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
-    let (out, err, ok, _fake) = run_on_arms_beside_with(root, &args, &envs, scratch, "", |_| {});
+    drives_by(root, who, &["run", spec], scratch);
+}
+
+/// [`drives_to_its_wait`], by the command `args`.
+fn drives_by(root: &Path, who: &str, args: &[&str], scratch: &Path) {
+    let envs = [(ORCHESTRATOR, who)];
+    let (out, err, ok, _fake) = run_on_arms_beside_with(root, args, &envs, scratch, "", |_| {});
     let waits = out.contains("incomplete: not every unit integrated");
     assert!(ok && waits, "stderr:\n{err}\nstdout:\n{out}");
 }
@@ -1561,9 +1741,10 @@ fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
 /// the engine's run starts that piece and waits for a person, then no message is sent; once the docs'
 /// piece names the engine's file too and the engine's run is taken up again, each watch prints one
 /// message, of the file both name and not the other, and neither clone owes anything for it; and it is
-/// the only one though the files are recorded again and the run taken up once more. And the same where
-/// the file they shared first is one the engine's workflow lists under `list_files` (spec 314): a pair
-/// that shares only listed files is told nothing, and the message it is told of once it shares another
+/// the only one though the files are recorded again and the run taken up once more, by a run of its spec and by
+/// `--adopt`, until the docs start their next run, which is told of the same file once (spec 245). And the same
+/// where the file they shared first is one the engine's workflow lists under `list_files` (spec 314): runs
+/// that share only listed files are told nothing, and the message it is told of once it shares another
 /// names that other alone, in its words and its labels.
 #[test]
 fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
@@ -1613,8 +1794,7 @@ fn tells_once_of_a_file_named_since(
     write_a_piece_that_waits(engine, "specs/x.md");
     if let Some(glob) = list {
         lists_files(engine, glob);
-        std::fs::write(engine.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
-        git_ok_with_identity(engine, &["commit", "-q", "-am", "a second file of work_on"]);
+        defines_it_twice(engine);
     }
     let scratch = tempfile::tempdir().unwrap();
     let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
@@ -1638,13 +1818,8 @@ fn tells_once_of_a_file_named_since(
     let sent = messages_on(shared);
     assert_eq!(sent.len(), 1, "{sent:?}");
     let run = run_of(shared, engine);
-    let mut runs = [(&*run, "solo", "engine"), ("r-docs", "u7", "docs")];
-    runs.sort();
-    let [(one, a, who), (other, b, whose)] = runs;
-    let words = format!(
-        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
-         {a} of run {one} ({who}) and of piece {b} of run {other} ({whose}) both name src/named.rs"
-    );
+    let meets = |docs: &str| they_meet([(&run, "engine"), (docs, "docs")], 0, &["src/named.rs"]);
+    let words = meets("r-docs");
     let id = sent[0]["id"].as_str().unwrap();
     let line = [two.line(0, "rigger itself", id, &words)];
     for (at, watch) in watches.iter().enumerate() {
@@ -1654,10 +1829,196 @@ fn tells_once_of_a_file_named_since(
 
     names(&["src/named.rs"]);
     drives();
+    let adopt = ["run", "--adopt", &run, "specs/x.md"];
+    let adopts = || drives_by(engine, "engine", &adopt, scratch.path());
+    adopts();
     assert_eq!(messages_on(shared), sent, "told once");
     for root in [engine, docs] {
         assert_eq!(call(root), given(&line), "{root:?}");
     }
+
+    let next = [
+        ("RunStarted", json!({"run": "r-next", "spec": "specs/y.md"})),
+        begun[1].clone(),
+        (
+            "BlastRadiusComputed",
+            json!({"id": "u7", "precise": ["src/named.rs"]}),
+        ),
+    ];
+    two.run_records(1, "r-next", "docs", &next);
+    adopts();
+    drives();
+    let sent = messages_on(shared);
+    let [_, notice] = &sent[..] else {
+        panic!("their next run is told of once: {sent:?}");
+    };
+    let id = notice["id"].as_str().unwrap();
+    let line = [two.line(0, "rigger itself", id, &meets("r-next"))];
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&line), "{root:?}");
+    }
+}
+
+/// TOLD AGAIN ONLY OF WHAT IS NEW (spec 245): given an engine whose piece names two files and a live run of the
+/// docs with two pieces that name the first, when the engine's run is driven to its wait, then one message names
+/// that file; when a later piece of the docs names it alone and the run is taken up again, then none is sent; and
+/// when another names both, then one is, with the second file alone in its words and its labels beside the count of
+/// those told, and each clone is given each message once.
+#[test]
+fn a_file_two_runs_come_to_share_later_is_told_alone_with_the_count_of_those_told() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    defines_it_twice(engine);
+    let start = json!({"run": "r-docs", "spec": "specs/y.md"});
+    two.run_records(1, "r-docs", "docs", &[("RunStarted", start)]);
+    let piece_starts = |unit: &str, named: &[&str]| {
+        let started = json!({"id": unit, "spec_criterion": "it works"});
+        let radius = json!({"id": unit, "precise": named});
+        let records = [("UnitStarted", started), ("BlastRadiusComputed", radius)];
+        two.run_records(1, "r-docs", "docs", &records);
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+
+    for unit in ["u1", "u2"] {
+        piece_starts(unit, &["src/apart.rs"]);
+    }
+    drives();
+    let first = messages_on(shared);
+    assert_eq!(first.len(), 1, "{first:?}");
+    piece_starts("u3", &["src/apart.rs"]);
+    drives();
+    assert_eq!(messages_on(shared), first, "a later piece of the same file");
+    piece_starts("u4", &["src/apart.rs", "src/named.rs"]);
+    for _ in 0..2 {
+        drives();
+    }
+
+    let sent = messages_on(shared);
+    let run = run_of(shared, engine);
+    let notices = [(0, "src/apart.rs"), (1, "src/named.rs")];
+    assert_eq!(sent.len(), notices.len(), "{sent:?}");
+    let told = sent.iter().zip(notices).map(|(sent, (told, file))| {
+        let words = they_meet([(&run, "engine"), ("r-docs", "docs")], told, &[file]);
+        two.line(0, "rigger itself", sent["id"].as_str().unwrap(), &words)
+    });
+    let told: Vec<String> = told.collect();
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&told), "{root:?}");
+        assert_eq!(call(root), json!({}), "{root:?}, again");
+    }
+}
+
+/// EACH PAIR BY THE RECORD, AN OLDER RIGGER'S NOTICES INCLUDED (spec 245): given an engine whose piece names two
+/// files, a live run of the docs that names the first and one of the console that names both, and on the record a
+/// notice that a piece of the engine's and one of the docs' share the first, as a rigger from before wrote it, when
+/// the engine's run is taken up again, then the console's run alone is told of, with both files; when the docs' piece
+/// comes to name the second file in place of the first, then the docs' run is told of that one alone, beside the
+/// count of the one before; and when it names the first again, of nothing. Each notice holds the two runs under the
+/// three names that older rigger reads a message by.
+#[test]
+fn each_pair_of_three_live_runs_is_told_what_no_notice_told_it_an_older_riggers_included() {
+    let three = Clones::on_one_record(3, 3);
+    let (engine, shared) = (three.root(0), three.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    defines_it_twice(engine);
+    let scratch = tempfile::tempdir().unwrap();
+    let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+    drives();
+    let run = run_of(shared, engine);
+
+    let names = |at: usize, run: &str, who: &str, files: &[&str]| {
+        let radius = json!({"id": "u7", "precise": files});
+        three.run_records(at, run, who, &[("BlastRadiusComputed", radius)]);
+    };
+    let (first, second) = ("src/apart.rs", "src/named.rs");
+    for (at, run, who, files) in [
+        (1, "r-docs", "docs", &[first][..]),
+        (2, "r-console", "console", &[first, second]),
+    ] {
+        let start = json!({"run": run, "spec": "specs/y.md"});
+        let piece = json!({"id": "u7", "spec_criterion": "it works"});
+        let begun = [("RunStarted", start), ("UnitStarted", piece)];
+        three.run_records(at, run, who, &begun);
+        names(at, run, who, files);
+    }
+    let clones = [0, 1, 2].map(|at| json!([clone_at(three.root(at)).0, this_host()]));
+    let text = format!(
+        "two live runs meet: the criteria of piece solo of run {run} (engine) and of piece u7 of run r-docs \
+         (docs) both name {first}"
+    );
+    let about = [
+        format!("file:{first}"),
+        format!("run:{run}"),
+        "run:r-docs".to_string(),
+    ];
+    let mut meets = [(&*run, "solo", "engine"), ("r-docs", "u7", "docs")];
+    meets.sort();
+    let before = json!({
+        "id": "message-before",
+        "summary": format!("about {} | {text}", about.join(", ")),
+        "message": {
+            "recorded": clones,
+            "named": [[clones[0], "engine"], [clones[1], "docs"], [clones[2], "console"]],
+            "labelled": {"about": about, "to": clones[..2], "text": text},
+            "meets": meets.map(|(run, unit, who)| json!({"run": run, "unit": unit, "orchestrator": who})),
+        },
+    });
+    let (path, host) = (clone_at(engine).0, this_host());
+    let before = stamped(
+        ev_value("DecisionMade", before),
+        [&run, &path, &host, "engine"],
+    )
+    .with_meta("group", "messages")
+    .with_meta("riggers_own", "true");
+    seed_on_the_run(shared, before);
+
+    // Each notice sent since: the runs as an older rigger reads them, and its labels and its words.
+    let sent = || -> Vec<Value> {
+        let messages = messages_on(shared).into_iter().skip(1);
+        messages
+            .map(|m| json!([m["message"]["meets"], m["summary"]]))
+            .collect()
+    };
+    let notice = |other: &str, who: &str, told: usize, files: &[&str]| {
+        let mut runs = [(&*run, "engine"), (other, who)];
+        let words = they_meet(runs, told, files);
+        runs.sort();
+        let meets = runs.map(|(run, who)| json!({"run": run, "unit": "", "orchestrator": who}));
+        json!([meets, words])
+    };
+    let of_console = notice("r-console", "console", 0, &[first, second]);
+    for _ in 0..2 {
+        drives();
+        assert_eq!(
+            sent(),
+            std::slice::from_ref(&of_console),
+            "the docs were told of theirs"
+        );
+    }
+    let of_docs = notice("r-docs", "docs", 1, &[second]);
+    for files in [&[second][..], &[first, second]] {
+        names(1, "r-docs", "docs", files);
+        drives();
+        assert_eq!(sent(), [of_console.clone(), of_docs.clone()], "{files:?}");
+    }
+
+    let given = |at: usize| -> Vec<Value> {
+        let read = printed_json(three.root(at), &["say", "--read", "--json"]);
+        let read = read.as_array().unwrap().iter();
+        read.map(|m| json!([m["orchestrator"], m["text"]]))
+            .collect()
+    };
+    let of = |text: &Value| json!(["rigger itself", text]);
+    let words = |notice: &Value| {
+        let (_, words) = notice[1].as_str().unwrap().split_once(" | ").unwrap();
+        of(&json!(words))
+    };
+    let all = [of(&json!(text)), words(&of_console), words(&of_docs)];
+    assert_eq!(given(0), all, "the engine is given all three");
+    assert_eq!(given(1), all, "the docs, whose piece names the first file");
+    assert_eq!(given(2), all[1..], "the console, whose piece names both");
 }
 
 /// A DRIVER GOES BY THE WORKFLOW OF ITS OWN CLONE (spec 314): given two clones whose pieces name one file,
@@ -1684,13 +2045,8 @@ fn a_file_one_clone_lists_is_still_told_of_by_the_driver_of_a_clone_that_does_no
     let [notice] = &sent[..] else {
         panic!("the docs do not list it: {sent:?}");
     };
-    let mut runs = [(engine, "engine"), (docs, "docs")].map(|(at, who)| (run_of(shared, at), who));
-    runs.sort();
-    let [(one, who), (other, whose)] = runs;
-    let words = format!(
-        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
-         solo of run {one} ({who}) and of piece solo of run {other} ({whose}) both name src/named.rs"
-    );
+    let [ours, theirs] = [engine, docs].map(|at| run_of(shared, at));
+    let words = they_meet([(&ours, "engine"), (&theirs, "docs")], 0, &["src/named.rs"]);
 
     engine_drives();
     assert_eq!(messages_on(shared), sent, "told once");
@@ -1726,13 +2082,14 @@ fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is
         let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let engine_drives =
             || drives_to_its_wait(engine, "engine", "specs/x.md", scratch[0].path());
-        // Each message given to the clone at `root`: who sent it, and the pieces of the docs it names.
+        // Each message given to the clone at `root`: who sent it, whether of the docs' first run, and of how
+        // many orchestrators and files.
         let told = |root: &Path| -> Vec<Value> {
             let read = printed_json(root, &["say", "--read", "--json"]);
             let of = |m: &Value| {
                 let text = m["text"].as_str().unwrap();
-                let pieces = ["piece solo", "piece u7", "(engine)", "(docs)"];
-                json!([m["orchestrator"], pieces.map(|p| text.matches(p).count())])
+                let named = ["run r-docs ", "(engine)", "(docs)", "src/named.rs"];
+                json!([m["orchestrator"], named.map(|n| text.matches(n).count())])
             };
             read.as_array().unwrap().iter().map(of).collect()
         };
@@ -1751,7 +2108,7 @@ fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is
         drives_to_its_wait(docs, "docs", "specs/y.md", scratch[1].path());
         engine_drives();
         for root in [engine, docs] {
-            let next = json!(["rigger itself", [2, 0, 1, 1]]);
+            let next = json!(["rigger itself", [0, 1, 1, 1]]);
             assert_eq!(told(root), [next], "{root:?}");
         }
     });
@@ -2175,7 +2532,7 @@ fn an_idle_session_of_a_host_that_takes_a_push_is_sent_a_notice_of_each_message(
 }
 
 /// ONLY WHAT THE HOOK WOULD STILL HAND, AND NO REPLY TORN (spec 226): given a session that takes pushes, when a
-/// message lands that its clone was given by the time it is looked for, then it is pushed no notice of that
+/// message lands that its reader was handed by the time it is looked for, then it is pushed no notice of that
 /// one and the next brings its own; and where the clone's record is out of reach for a while the server answers
 /// on, and what was sent meanwhile is pushed once the record is back. Each tool call made as the pushes come is
 /// answered whole, by its own id.
@@ -2190,7 +2547,8 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     let notice = |id: &str| push_of(&format!("message {id} | from engine"));
     assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&first));
 
-    // One the clone is marked given before it lands is given by whenever it is looked for.
+    // One that lands with the receipt of a terminal of the clone that was handed it is given by whenever
+    // it is looked for.
     let record = read_run_events(two.shared.path());
     let sent = |e: &&rigger::eventstore::Event| e.decode().is_some_and(|d: Value| d["id"] == first);
     let mut given_already = record.iter().find(sent).unwrap().clone();
@@ -2199,11 +2557,26 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     let meta = std::mem::take(&mut given_already.meta);
     given_already = ev_value(&given_already.type_, data);
     given_already.meta = meta;
-    let marks = |store: &dyn rigger::eventstore::EventStore| {
-        rigger::message_store::keep_given(store, vec!["message-given-already".to_string()])
+    let (path, host) = (clone_at(console).0, this_host());
+    let handed = rigger_domain::telling::ReadIn {
+        clone: (path.clone(), host.clone()),
+        started: None,
+        // Found by its id, wherever it lands.
+        at: Some((0, given_already.id.clone())),
     };
-    with_store_file(console, "progress.db", marks).unwrap();
-    seed_on_the_run(two.shared.path(), given_already);
+    let itself = (path.as_str(), host.as_str());
+    let groups = [
+        rigger_domain::telling::receipts_group(None, itself),
+        rigger_domain::telling::readers_group(itself),
+    ];
+    let receipts =
+        groups.map(|group| rigger_domain::telling::receipt(&group, "", &[], vec![handed.clone()]));
+    let landing = [vec![given_already], receipts.to_vec()].concat();
+    with_run_store(two.shared.path(), |store| {
+        let any = rigger::eventstore::ExpectedRevision::Any;
+        store.append(rigger::conductor::STREAM, any, &landing)
+    })
+    .unwrap();
     let second = say(engine, "engine", "second");
     assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&second));
 
@@ -4153,37 +4526,76 @@ fn each_other_clone_is_given_the_owners_word_once_as_his_own_words() {
     assert_eq!(read, json!(viewed));
 }
 
-/// THE OWNER'S WORD TOO LONG TO COME BESIDE A CALL (spec 227): given a line of his longer than the host adds
-/// whole, when a session of another clone makes a call, then the call is refused with his words whole, and
-/// what stands beside it says they are the owner's, or his and others' where a peer spoke too.
+/// THE OWNER'S WORD TOO LONG TO COME BESIDE A CALL (spec 245): given a line of his longer than the host shows, a
+/// peer's message before it and one behind it, when a session of another clone makes calls, then the first is
+/// given the peer's first message and how many stay unread, each after it is told how many are, that the next is
+/// too long and which command gives them, and given none, and no call is refused or enters a thing;
+/// `rigger say --read` prints his words whole and the message behind them, and the next call is given nothing.
 #[test]
-fn a_call_refused_to_give_the_owners_word_says_that_it_is_his() {
+fn a_word_of_the_owners_longer_than_a_call_shows_waits_for_the_command() {
     let two = Clones::on_one_record(2, 2);
-    let (seat, host) = (two.root(0), HostsRecord::new());
-    let text = "y\n".repeat(5_000);
-    for (at, said, peer_spoke) in [
-        ("2026-12-30T10:50:07Z", "the owner himself has said", false),
-        (
-            "2026-12-30T10:51:07Z",
-            "the owner himself and other orchestrators, or agents of runs, have said",
-            true,
-        ),
-    ] {
-        let peers = peer_spoke.then(|| say(seat, "engine", "hi"));
-        let id = passed_on(seat, &host, at, &text);
-        let mark = owners(seat, at);
-        let mut words = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{text}");
-        if let Some(peers) = &peers {
-            let line = two.line(0, "engine", peers, "hi");
-            words += &format!("\n\n{}", heard(&[line]));
-        }
-        let ids: Vec<String> = peers.into_iter().chain([id]).collect();
-        assert_eq!(
-            call(two.root(1)),
-            refused_to_give(said, &ids.join(", "), &words)
-        );
-        assert_eq!(call(two.root(1)), json!({}), "given once");
+    let (seat, to, host) = (two.root(0), two.root(1), HostsRecord::new());
+    let peers = |text| two.line(0, "engine", &say(seat, "engine", text), text);
+    let before = peers("before");
+    let (at, text) = ("2026-12-30T10:50:07Z", "y\n".repeat(5_000));
+    let id = passed_on(seat, &host, at, &text);
+    let behind = peers("behind");
+
+    let first = with_unread(2, &heard(&[before]));
+    assert_eq!(call_of(to, "s"), hook_adding(&first));
+    let entered = read_run_events(two.shared.path()).len();
+    for _ in 0..2 {
+        assert_eq!(call_of(to, "s"), hook_adding(&too_long_to_tell(2)));
     }
+    assert_eq!(read_run_events(two.shared.path()).len(), entered);
+    let mark = owners(seat, at);
+    let his = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{text}");
+    assert_eq!(read_by(to, "s"), format!("{his}\n\n{}\n", heard(&[behind])));
+    assert_eq!(call_of(to, "s"), json!({}), "once it was read");
+}
+
+/// THE OWNER'S WORD WAITS ITS TURN (spec 245): given lines of his and peers' messages that come to three pages, sent
+/// in turns, when a session of another clone makes calls, then each is given the next page by when it was sent,
+/// how many stay unread ahead of all, his words in it ahead of the peers', and the call after the last nothing;
+/// and another session, given the first page by its hook, is given all the rest, longer than a call shows, by one
+/// `rigger_messages`, with no count, and then nothing by its hook.
+#[test]
+fn the_owners_words_and_peers_come_a_page_a_call_in_the_order_sent_or_all_by_the_tool() {
+    let two = Clones::on_one_record(2, 2);
+    let (seat, to, host) = (two.root(0), two.root(1), HostsRecord::new());
+    for session in ["by hook", "by tool"] {
+        assert_eq!(call_of(to, session), json!({}), "{session}: it opens");
+    }
+    let peers = |text| two.line(0, "engine", &say(seat, "engine", text), text);
+    let his = |minute: usize| {
+        let at = format!("2026-12-30T10:5{minute}:07Z");
+        let text = minute.to_string().repeat(3_000);
+        let id = passed_on(seat, &host, &at, &text);
+        format!("\n- message {id} | {}{text}", owners(seat, &at))
+    };
+    let (one, a, b, two_) = (peers("one"), his(1), his(2), peers("two"));
+    let (c, three, d, e) = (his(3), peers("three"), his(4), his(5));
+
+    let first = format!("{HEARD_OF_THE_OWNER}{a}{b}\n\n{}", heard(&[one, two_]));
+    let first = with_unread(4, &first);
+    let three = heard(&[three]);
+    let second = with_unread(1, &format!("{HEARD_OF_THE_OWNER}{c}{d}\n\n{three}"));
+    let third = format!("{HEARD_OF_THE_OWNER}{e}");
+    for page in [&first, &second, &third] {
+        assert!(units(page) <= 10_000);
+        assert_eq!(call_of(to, "by hook"), hook_adding(page));
+    }
+    assert_eq!(call_of(to, "by hook"), json!({}), "nothing is left");
+
+    assert_eq!(call_of(to, "by tool"), hook_adding(&first), "its own pages");
+    host.is_in("by tool");
+    let config = host.0.path().to_str().unwrap();
+    let mut server = tools_of(to, "console", &[("CLAUDE_CONFIG_DIR", config)]);
+    let rest = format!("{HEARD_OF_THE_OWNER}{c}{d}{e}\n\n{three}");
+    assert!(units(&rest) > 10_000, "more than a call shows");
+    assert_eq!(messages_given(&mut server), as_text(&rest));
+    assert_eq!(call_of(to, "by tool"), json!({}), "once it was read");
+    server.finish_cleanly();
 }
 
 /// THE OWNER'S WORD REACHES A SEAT WHATEVER IT LISTENS TO, WHEREVER IT WORKS (spec 227): given the seat he
@@ -4305,4 +4717,597 @@ fn the_owners_word_is_handed_over_as_his_across_a_move_onto_a_server() {
         assert_eq!(call(other), hook_adding(&his));
         assert_eq!(call(other), json!({}), "given once");
     });
+}
+
+/// What the hook prints for a tool call of the session `session` of the orchestrator in `root`.
+fn call_of(root: &Path, session: &str) -> Value {
+    call_with(root, &[], json!({ "session_id": session }))
+}
+
+/// EACH SESSION FOR ITSELF (spec 245): given two sessions open in one clone, one of which made a tool call
+/// before anything was said, when a message is sent and the other is handed it, then the first is handed it
+/// too at its next call, and neither again, and a session that starts after both is handed nothing. And
+/// given sessions that end with messages unread, when a new one starts in the clone, then it is handed
+/// those and none before them, and a session still open is handed them too.
+#[test]
+fn each_session_of_a_clone_is_given_a_message_once_and_a_new_one_what_was_left_unread() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    assert_eq!(call_of(console, "early"), json!({}));
+    let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
+    let one = [said("one")];
+    assert_eq!(call_of(console, "other"), given(&one));
+    assert_eq!(call_of(console, "early"), given(&one));
+    for session in ["early", "other", "later"] {
+        assert_eq!(call_of(console, session), json!({}), "{session}");
+    }
+    let left = ["two", "three"].map(said);
+    assert_eq!(call_of(console, "next"), given(&left), "a new session");
+    assert_eq!(call_of(console, "next"), json!({}), "once");
+    assert_eq!(call_of(console, "early"), given(&left), "one still open");
+}
+
+/// A TERMINAL IS NO SESSION (spec 245): given a clone whose session was handed a message, when `rigger say
+/// --read` is run there with no session named, then it prints nothing that session was given and what was
+/// said since once; a session that starts after it is handed nothing it printed, and the first session
+/// still what it was not handed itself. Run where the host names a session, the command reads as that
+/// session, so the hook of the same session hands nothing it printed.
+#[test]
+fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_given_nothing_it_printed(
+) {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
+    let read = |envs: &[(&str, &str)]| run_rigger_envs_ok(console, &["say", "--read"], envs);
+    let printed = |line: &String| format!("{}\n", heard(std::slice::from_ref(line)));
+    let one = said("one");
+    assert_eq!(call_of(console, "s-1"), given(std::slice::from_ref(&one)));
+    assert_eq!(read(&[]), "", "what a session was given");
+    let two_ = said("two");
+    assert_eq!(read(&[]), printed(&two_));
+    assert_eq!(read(&[]), "", "once");
+    assert_eq!(call_of(console, "s-2"), json!({}), "a new session");
+    assert_eq!(call_of(console, "s-1"), given(&[two_]), "its own");
+
+    let three = said("three");
+    let in_a_session = [(rigger::claude_typed::SESSION_ENV, "s-2")];
+    assert_eq!(read(&in_a_session), printed(&three));
+    assert_eq!(call_of(console, "s-2"), json!({}), "the same session");
+    assert_eq!(read(&[]), "", "the terminal, after it");
+}
+
+/// ONE SESSION IN TWO CLONES (spec 245): given two clones on one host, a message for the second alone and a
+/// later one for every clone, when a session is handed the later one in the first clone and then makes a
+/// call from the second, then it is handed the one for that clone and not the later one again; and a
+/// session that starts in the second after it is handed neither. Its watch and its server in the second
+/// clone tell it of no more than that: the one for that clone, and not the one it was handed in the first.
+#[test]
+fn a_session_that_looks_from_a_second_clone_is_given_what_it_was_not_given_in_the_first() {
+    let (three, host) = (Clones::on_one_record(3, 2), HostsRecord::new());
+    three.records_as(2, "docs");
+    let (engine, console, docs) = (three.root(0), three.root(1), three.root(2));
+    let docs_id = say_about(engine, "engine", &["to:docs"], "for docs");
+    let for_all = say(engine, "engine", "for all");
+    let for_docs = three.line(0, "engine", &docs_id, "about to:docs | for docs");
+    let for_all = three.line(0, "engine", &for_all, "for all");
+    assert_eq!(call_of(console, "s"), given(&[for_all]));
+
+    host.is_in("s");
+    let config = host.0.path().to_str().unwrap();
+    let in_s = [
+        (rigger::claude_typed::SESSION_ENV, "s"),
+        ("CLAUDE_CONFIG_DIR", config),
+    ];
+    let watched = run_rigger_envs_ok(docs, &["watch", "--once"], &in_s);
+    assert_eq!(watched, format!("{for_docs}\n"), "its watch there");
+    let mut server = tools_of(docs, "docs", &in_s);
+    declared_to(&mut server, "claude-code");
+    server.initialized();
+    let noticed = |id: &str, about: &str| push_of(&format!("message {id} | {about}from engine"));
+    assert_eq!(
+        server.pushed_within(PUSHED_WITHIN),
+        noticed(&docs_id, "about to:docs | ")
+    );
+    let later = say_about(engine, "engine", &["to:docs"], "later");
+    assert_eq!(
+        server.pushed_within(PUSHED_WITHIN),
+        noticed(&later, "about to:docs | "),
+        "the next push, so none of the one it was handed in the first"
+    );
+    server.finish_within(PUSHED_WITHIN);
+    let later = three.line(0, "engine", &later, "about to:docs | later");
+    let for_docs = [for_docs, later];
+
+    assert_eq!(call_of(docs, "s"), given(&for_docs));
+    assert_eq!(call_of(docs, "new"), json!({}), "a new session there");
+    assert_eq!(call_of(console, "s"), json!({}), "back in the first");
+}
+
+/// A RECEIPT IS NO RECORD OF ITS CLONE'S (spec 245): given a clone that has recorded nothing, when a session
+/// of it makes a tool call, so that a receipt is its only record, and a message with no label is sent
+/// after, then that clone is not sent it, and one that had recorded is.
+#[test]
+fn a_clone_whose_only_record_is_a_receipt_is_sent_no_message_without_a_label() {
+    let three = Clones::on_one_record(3, 2);
+    let before = read_run_events(three.shared.path()).len();
+    assert_eq!(call(three.root(2)), json!({}));
+    let entered = &read_run_events(three.shared.path())[before..];
+    let receipts: Vec<bool> = entered
+        .iter()
+        .map(rigger_domain::telling::is_a_telling)
+        .collect();
+    assert_eq!(receipts, [true], "its look's receipt");
+    let stamped =
+        rigger_domain::run::stamp::clone_of(&entered[0]).map(|(path, _)| path.to_string());
+    assert_eq!(
+        stamped,
+        Some(clone_at(three.root(2)).0),
+        "with its clone's stamp"
+    );
+
+    let id = say(three.root(0), "engine", "hello");
+    assert_eq!(call(three.root(2)), json!({}), "the clone of the receipt");
+    let line = three.line(0, "engine", &id, "hello");
+    assert_eq!(call(three.root(1)), given(&[line]));
+}
+
+/// The entry by which a rigger from before the receipts marked, in a clone's own progress store, that the
+/// clone was given the messages `ids`.
+fn marked_given_before(root: &Path, ids: &[&str]) {
+    let given = json!({"record": "events.db", "last": null, "ids": ids});
+    let data = json!({"id": "rigger say", "activity": "gave a session", "given": given});
+    let mark = ev_value(rigger::progress::TYPE_AGENT_PROGRESS, data);
+    with_store_file(root, "progress.db", |store| {
+        let marked = store.append(
+            "messages-given",
+            rigger::eventstore::ExpectedRevision::Any,
+            &[mark],
+        );
+        marked.unwrap();
+    });
+}
+
+/// THE UPGRADE (spec 245): given a clone whose own progress store marks one message as given, as a rigger
+/// from before the receipts left it, and whose record holds no receipt, when its session makes its first
+/// tool call, then it is handed the message the marks do not name and nothing else; the session after it is
+/// handed nothing, and neither is a terminal.
+#[test]
+fn a_clone_whose_old_file_holds_marks_is_handed_what_they_do_not_name() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let given_before = say(engine, "engine", "given before");
+    let id = say(engine, "engine", "not yet");
+    let unread = [two.line(0, "engine", &id, "not yet")];
+    marked_given_before(console, &[&given_before]);
+    assert_eq!(call_of(console, "s-1"), given(&unread));
+    assert_eq!(call_of(console, "s-1"), json!({}), "once");
+    assert_eq!(call_of(console, "s-2"), json!({}), "the session after it");
+    assert_eq!(run_rigger_ok(console, &["say", "--read"]), "");
+}
+
+/// THE UPGRADE, ACROSS A MOVE (spec 245): given a clone whose own progress store marks one message as given
+/// and whose record holds no receipt, when its record is moved onto a server, which begins that store
+/// afresh, and its session then makes its first tool call, then it is handed the message the marks do not
+/// name and nothing else.
+#[test]
+fn a_move_onto_a_server_keeps_where_an_old_files_marks_say_a_clone_stands() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, console) = (two.root(0), two.root(1));
+        let given_before = say(engine, "engine", "given before");
+        let id = say(engine, "engine", "not yet");
+        let unread = [two.line(0, "engine", &id, "not yet")];
+        marked_given_before(console, &[&given_before]);
+        for root in [console, engine] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        assert_eq!(call_of(console, "s-1"), given(&unread));
+        assert_eq!(call_of(console, "s-1"), json!({}), "once");
+        assert_eq!(call_of(console, "s-2"), json!({}), "the session after it");
+    });
+}
+
+/// A RECEIPT IS LISTED NOWHERE, AND ONE BY `rigger emit` COUNTS FOR NOTHING (spec 245): given a message for
+/// a clone and a record of a receipt's shape that its orchestrator emitted, naming the session and that
+/// message as read, when the session makes a tool call, then it is handed the message all the same; and the
+/// receipt of that hand-over is in none of `rigger peers`, `rigger_peers` and `rigger prime`, whose listings
+/// stand as they were.
+#[test]
+fn a_receipt_is_in_no_list_of_decisions_and_an_emitted_one_counts_for_nothing() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let id = say(engine, "engine", "hello");
+    let events = read_run_events(two.shared.path());
+    let sent = events
+        .iter()
+        .find(|e| e.decode().is_some_and(|data: Value| data["id"] == id));
+    let sent = sent.expect("the message is on the record");
+    let (path, host) = (clone_at(console).0, this_host());
+    let place = json!([sent.position, sent.id]);
+    let read = json!([{"clone": [path, host], "started": null, "at": place}]);
+    let emitted = json!({
+        "id": "told-by-hand", "summary": "Told session s",
+        "told": {"session": "s", "records": [{"id": id, "position": sent.position}], "read": read},
+    });
+    run_rigger_ok(console, &["emit", "DecisionMade", &emitted.to_string()]);
+    let listed = || {
+        (
+            peer_surfaces(console, &[]),
+            run_rigger_ok(console, &["prime"]),
+        )
+    };
+    let before = listed();
+    let line = two.line(0, "engine", &id, "hello");
+    assert_eq!(
+        call(console),
+        given(&[line]),
+        "the emitted one counts for nothing"
+    );
+    assert_eq!(call(console), json!({}), "the true one does");
+    assert_eq!(listed(), before, "no receipt is listed");
+
+    // The graph takes records in as the next one is emitted, and its lookup ranks its decisions.
+    let later = json!({"id": "d-later", "summary": "a session of an orchestrator reads on"});
+    run_rigger_ok(console, &["emit", "DecisionMade", &later.to_string()]);
+    let looked = run_rigger_ok(console, &["graph", "--lookup", "session orchestrator"]);
+    // Whatever their rank: the two records that are decisions and hold the words, and no receipt.
+    let decisions: std::collections::BTreeSet<&str> = looked
+        .lines()
+        .filter_map(|line| line.strip_prefix("- prose:decision "))
+        .filter_map(|hit| hit.split(':').next())
+        .collect();
+    assert_eq!(
+        decisions,
+        std::collections::BTreeSet::from(["d-later", "told-by-hand"]),
+        "{looked}"
+    );
+}
+
+/// ON BOTH KINDS OF STORE (spec 245): the same looks, through a local file's store and through a server's,
+/// hand each reader the same: two sessions of a clone each a message once, a terminal nothing a session was
+/// given, a new session nothing the terminal was, and a session in a second clone what it was not given in
+/// the first. The server's half needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_reader_is_handed_the_same_on_a_local_record_and_on_a_server() {
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::eventstore::namespace::Namespaced;
+    use rigger::eventstore::sqlite::Store as Local;
+    use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+    use rigger::message_store::{say as send, take, Reader};
+    use rigger::messages::Saying;
+    use rigger::run::stamp::Stamp;
+
+    let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+    let looks = |backend: &dyn EventStore| -> Vec<Vec<String>> {
+        let of = |name: &str| {
+            let by = Stamp::of_clone(&clone(name).0, "host", None);
+            Namespaced::new(backend, "p").stamped(Some(by))
+        };
+        for name in ["b", "c"] {
+            let work = Event::new("Work", b"{}".to_vec());
+            let recorded =
+                of(name).append(rigger::conductor::STREAM, ExpectedRevision::Any, &[work]);
+            recorded.unwrap();
+        }
+        let say = |text: &str, about: &[&str]| {
+            let saying = Saying {
+                text: text.to_string(),
+                about: about.iter().map(|label| label.parse().unwrap()).collect(),
+                ..Saying::default()
+            };
+            send(&of("a"), &saying, None).unwrap();
+        };
+        let handed = |name: &str, session: Option<&str>| {
+            let reader = Reader::of(session.map(String::from), clone(name));
+            let given = take(&of(name), &reader, &|| Ok(Vec::new()), None);
+            let given = given.unwrap().given;
+            given.into_iter().map(|message| message.text).collect()
+        };
+        let mut handed_over = vec![handed("b", Some("s-1"))];
+        say("one", &[]);
+        handed_over.push(handed("b", Some("s-2")));
+        handed_over.push(handed("b", Some("s-1")));
+        handed_over.push(handed("b", None));
+        say("two", &[]);
+        handed_over.push(handed("b", None));
+        handed_over.push(handed("b", Some("new")));
+        say("for c", &["to:c"]);
+        say("three", &[]);
+        handed_over.push(handed("b", Some("s-1")));
+        handed_over.push(handed("c", Some("s-1")));
+        handed_over.push(handed("c", Some("s-1")));
+        handed_over
+    };
+    let expected: [&[&str]; 9] = [
+        &[],
+        &["one"],
+        &["one"],
+        &[],
+        &["two"],
+        &[],
+        &["two", "three"],
+        &["for c"],
+        &[],
+    ];
+    assert_eq!(looks(&Local::open(":memory:").unwrap()), expected, "a file");
+    with_kurrentdb(|conn| {
+        assert_eq!(looks(&Server::open(conn).unwrap()), expected, "a server");
+    });
+}
+
+/// ONE SESSION, WHICHEVER WAY IT ASKS (spec 245): given a session open in a clone and a message another
+/// session there was handed since, when a watch and a server of its own start, then each tells of that message,
+/// where a terminal's watch tells nothing; and what the session is then given by its server's tool neither its
+/// hook nor its command gives again. The server answers for the session its host is in now and not for the one
+/// it was started in: for a session new to the clone it gives what no session there was given, and back in the
+/// first one what that one was not. With nothing unread none of them enters anything.
+#[test]
+fn a_sessions_hook_command_and_server_share_its_receipts_as_its_host_changes_session() {
+    let (two, host) = (Clones::on_one_record(2, 2), HostsRecord::new());
+    let (engine, console) = (two.root(0), two.root(1));
+    let said = |text| {
+        let id = say(engine, "engine", text);
+        let line = two.line(0, "engine", &id, text);
+        (push_of(&format!("message {id} | from engine")), line)
+    };
+    let in_session = |id| [(rigger::claude_typed::SESSION_ENV, id)];
+    let run_in = |id, args: &[&str]| run_rigger_envs_ok(console, args, &in_session(id));
+    assert_eq!(call_of(console, "first"), json!({}), "it opens");
+    let (one_noticed, one) = said("one");
+    assert_eq!(call_of(console, "other"), given(std::slice::from_ref(&one)));
+
+    let watch = ["watch", "--once"];
+    assert_eq!(run_rigger_ok(console, &watch), "", "a terminal's");
+    assert_eq!(run_in("first", &watch), format!("{one}\n"), "its own");
+    host.is_in("first");
+    let config = host.0.path().to_str().unwrap();
+    // Its environment names the session it was started in, which its host has left since.
+    let handed = [in_session("other")[0], ("CLAUDE_CONFIG_DIR", config)];
+    let mut server = tools_of(console, "console", &handed);
+    declared_to(&mut server, "claude-code");
+    server.initialized();
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), one_noticed);
+
+    host.is_in("new");
+    let nothing = as_text(NOTHING_NEW);
+    assert_eq!(messages_given(&mut server), nothing, "a new session's");
+    let (two_noticed, second) = said("two");
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), two_noticed);
+    let given_new = as_text(&heard(std::slice::from_ref(&second)));
+    assert_eq!(messages_given(&mut server), given_new);
+    assert_eq!(call_of(console, "new"), json!({}), "its hook");
+    assert_eq!(run_in("new", &["say", "--read"]), "", "its command");
+
+    host.is_in("first");
+    let given_first = as_text(&heard(&[one, second.clone()]));
+    assert_eq!(messages_given(&mut server), given_first, "back in it");
+    assert_eq!(call_of(console, "other"), given(&[second]));
+
+    let before = read_run_events(two.shared.path()).len();
+    for session in ["first", "new", "other"] {
+        host.is_in(session);
+        assert_eq!(messages_given(&mut server), nothing, "{session}");
+        assert_eq!(call_of(console, session), json!({}), "{session}");
+        assert_eq!(run_in(session, &["say", "--read"]), "", "{session}");
+        assert_eq!(run_in(session, &watch), "", "{session}");
+    }
+    assert_eq!(run_rigger_ok(console, &["say", "--read"]), "", "a terminal");
+    assert_eq!(read_run_events(two.shared.path()).len(), before);
+    server.finish_within(PUSHED_WITHIN);
+}
+
+/// A SESSION THAT STARTS IS WOKEN FOR WHAT WAITS (spec 245): given a server that pushed its idle session a
+/// notice of a message no reader of the clone was handed, when its host goes on as another session, then
+/// that session is pushed the notice too, and is handed the message once.
+#[test]
+fn a_session_its_host_goes_on_as_is_pushed_what_the_one_before_it_was_not_handed() {
+    let (two, host) = (Clones::on_one_record(2, 2), HostsRecord::new());
+    let (engine, console) = (two.root(0), two.root(1));
+    host.is_in("first");
+    let config = host.0.path().to_str().unwrap();
+    let handed = [
+        (rigger::claude_typed::SESSION_ENV, "first"),
+        ("CLAUDE_CONFIG_DIR", config),
+    ];
+    let mut server = tools_of(console, "console", &handed);
+    declared_to(&mut server, "claude-code");
+    server.initialized();
+    let id = say(engine, "engine", "one");
+    let noticed = push_of(&format!("message {id} | from engine"));
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), noticed, "the first");
+
+    host.is_in("new");
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), noticed, "the new one");
+    let line = two.line(0, "engine", &id, "one");
+    assert_eq!(messages_given(&mut server), as_text(&heard(&[line])));
+    assert_eq!(messages_given(&mut server), as_text(NOTHING_NEW), "once");
+    server.finish_within(PUSHED_WITHIN);
+}
+
+/// A MOVE AFTER RECEIPTS WERE ENTERED (spec 245): given two clones whose own progress stores mark one message as
+/// given, one whose session then looked and was handed nothing, and one whose session was handed what came
+/// next, when each moves its record onto a server with more unread, then a session that starts in the first is
+/// handed all its marks do not name, and one that starts in the second only what no session there was; each
+/// session open before the move goes on from where it was; and nothing comes twice.
+#[test]
+fn a_move_onto_a_server_after_receipts_were_entered_leaves_each_reader_where_it_was() {
+    with_kurrentdb(|conn| {
+        let three = Clones::on_one_record(3, 3);
+        let (engine, console, docs) = (three.root(0), three.root(1), three.root(2));
+        let said = |text| three.line(0, "engine", &say(engine, "engine", text), text);
+        let marked = say(engine, "engine", "marked");
+        for root in [console, docs] {
+            marked_given_before(root, &[&marked]);
+        }
+        assert_eq!(call_of(console, "console-open"), json!({}));
+        let unread = ["two", "three"].map(said);
+        assert_eq!(call_of(docs, "docs-open"), given(&unread));
+        let later = said("four");
+        let console_unread = [&unread[..], std::slice::from_ref(&later)].concat();
+        for root in [docs, console, engine] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        for (root, session, unread) in [
+            (console, "console-new", &console_unread[..]),
+            (console, "console-open", &console_unread),
+            (console, "console-last", &[]),
+            (docs, "docs-new", std::slice::from_ref(&later)),
+            (docs, "docs-open", std::slice::from_ref(&later)),
+            (docs, "docs-last", &[]),
+        ] {
+            assert_eq!(call_of(root, session), given(unread), "{session}");
+            assert_eq!(call_of(root, session), json!({}), "{session}, again");
+        }
+        for root in [console, docs] {
+            assert_eq!(run_rigger_ok(root, &["say", "--read"]), "", "a terminal");
+        }
+    });
+}
+
+/// NO AGENT WRITES A RECEIPT (spec 245): given a message for a clone, when an agent emits by its tool, into the
+/// group of a session's receipts, of the clone's own and of the clone's furthest reader, a record that says the
+/// reader is past that message, then the session is handed it all the same, and the same records after that
+/// hand-over take nothing back and give nothing to a terminal. One that says it is rigger's own is refused and
+/// recorded nowhere.
+#[test]
+fn a_record_an_agent_emits_into_a_readers_group_moves_no_reader() {
+    use rigger_domain::telling::{readers_group, receipts_group};
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let id = say(engine, "engine", "hello");
+    let line = two.line(0, "engine", &id, "hello");
+    let (path, host) = (clone_at(console).0, this_host());
+    let itself = (path.as_str(), host.as_str());
+    let groups = [
+        receipts_group(Some("s"), itself),
+        receipts_group(None, itself),
+        readers_group(itself),
+    ];
+    let events = read_run_events(two.shared.path());
+    let sent = common::cli::recorded(&events, &id);
+    let past_it = json!([sent.position, sent.id]);
+    let mut agent = McpSession::start_with(console, &["mcp", "--spawn", "u/worker#0"]);
+    let mut emits = |named: &str, at: &Value, meta: Value| {
+        let read = json!([{"clone": [path, host], "started": null, "at": at}]);
+        let data = json!({
+            "id": named, "summary": "s", "told": {"session": "s", "records": [], "read": read},
+        });
+        let arguments = json!({"type": "DecisionMade", "data": data, "meta": meta});
+        agent.tool_call("rigger_emit", arguments)
+    };
+    for (at, group) in groups.iter().enumerate() {
+        let reply = emits(&format!("before-{at}"), &past_it, json!({"group": group}));
+        assert_eq!(reply["error"], Value::Null, "{group}");
+    }
+    let before = read_run_events(two.shared.path()).len();
+    let marked = json!({"group": groups[0], "riggers_own": "true"});
+    let refused = emits("marked", &past_it, marked);
+    let why = "rigger_emit: meta may not name \"riggers_own\": rigger stamps whose each record is";
+    assert_eq!(refused["error"]["message"], why);
+    assert_eq!(read_run_events(two.shared.path()).len(), before);
+
+    assert_eq!(call_of(console, "s"), given(&[line]));
+    for (at, group) in groups.iter().enumerate() {
+        let reply = emits(
+            &format!("after-{at}"),
+            &Value::Null,
+            json!({"group": group}),
+        );
+        assert_eq!(reply["error"], Value::Null, "{group}");
+    }
+    assert_eq!(call_of(console, "s"), json!({}), "it was handed it");
+    assert_eq!(run_rigger_ok(console, &["say", "--read"]), "", "a terminal");
+    agent.finish_cleanly();
+}
+
+/// WHAT A LOOK COSTS, ON BOTH KINDS OF STORE (spec 245): given a session that was handed a message and a terminal
+/// of its clone, when each looks with nothing unread, then nothing is appended, and the look is handed as many
+/// records where a thousand receipts are on the record as where one stands in each group it reads. The
+/// server's half needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_look_with_nothing_unread_costs_the_same_among_a_thousand_receipts_on_both_kinds_of_store() {
+    use common::fixtures::ReadCountingStore;
+    use rigger::conductor::STREAM;
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::eventstore::namespace::Namespaced;
+    use rigger::eventstore::sqlite::Store as Local;
+    use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
+    use rigger::message_store::{say as send, take, Reader};
+    use rigger::messages::Saying;
+    use rigger::run::stamp::Stamp;
+    use rigger_domain::telling::{readers_group, receipt, receipt_of, receipts_group};
+
+    let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+    let itself = ("/work/b", "host");
+    let readers = [Some("s".to_string()), None].map(|session| Reader::of(session, clone("b")));
+    fn of<'a>(backend: &'a dyn EventStore, project: &str, clone: &str) -> Namespaced<'a> {
+        Namespaced::new(backend, project).stamped(Some(Stamp::of_clone(clone, "host", None)))
+    }
+    let look = |backend: &dyn EventStore, project: &str, reader: &Reader| {
+        let given = take(
+            &of(backend, project, "/work/b"),
+            reader,
+            &|| Ok(Vec::new()),
+            None,
+        );
+        let texts = given.unwrap().given.into_iter().map(|message| message.text);
+        texts.collect::<Vec<_>>()
+    };
+    // The project `project` of `backend`, where the session was handed one message, with `count` receipts
+    // in each group a look of either reader reads.
+    let with_receipts = |backend: &dyn EventStore, project: &str, count: usize| {
+        let store = of(backend, project, "/work/b");
+        let append = |events: &[_]| store.append(STREAM, ExpectedRevision::Any, events).unwrap();
+        append(&[ev_value("Work", json!({}))]);
+        let hi = Saying {
+            text: "hi".to_string(),
+            ..Saying::default()
+        };
+        send(&of(backend, project, "/work/a"), &hi, None).unwrap();
+        assert_eq!(look(backend, project, &readers[0]), ["hi"]);
+        let own = receipts_group(Some("s"), itself);
+        let entered = store.read_group(STREAM, &own, 0).unwrap();
+        let places = receipt_of(&entered[0]).unwrap().read;
+        for (group, session, standing) in [
+            (own, "s", 1),
+            (receipts_group(None, itself), "", 0),
+            (readers_group(itself), "s", 1),
+        ] {
+            let more = |_| receipt(&group, session, &[], places.clone());
+            append(&(standing..count).map(more).collect::<Vec<_>>());
+            assert_eq!(store.read_group(STREAM, &group, 0).unwrap().len(), count);
+        }
+    };
+    // How many records each call of a look of each reader is handed, nothing appended.
+    let costs = |backend: &dyn EventStore, project: &str| {
+        readers.each_ref().map(|reader| {
+            let standing = || {
+                let log = Namespaced::new(backend, project);
+                log.read_stream(STREAM, 0, Direction::Forward)
+                    .unwrap()
+                    .len()
+            };
+            let before = standing();
+            let counted = ReadCountingStore::new(backend);
+            assert_eq!(look(&counted, project, reader), [""; 0], "{reader:?}");
+            assert_eq!(standing(), before, "{reader:?}: nothing is appended");
+            let reads = counted.reads();
+            let handed = reads.iter().map(|read| read.materialized());
+            handed.collect::<Vec<_>>()
+        })
+    };
+    // Each group's head, then that record; the last read is of the message its reader stands at.
+    let (session, terminal) = (vec![0, 1, 1], vec![0, 1, 0, 1, 0, 1, 1]);
+    let expected = [session, terminal];
+    let both = |backend: &dyn EventStore, kind: &str, many: usize| {
+        for (project, count) in [("one", 1), ("many", many)] {
+            with_receipts(backend, project, count);
+            assert_eq!(costs(backend, project), expected, "{kind}, {count}");
+        }
+    };
+    both(&Local::open(":memory:").unwrap(), "a file", 1000);
+    // A server links each receipt in its group by a write of its own, so the thousand are spread over the three.
+    with_kurrentdb(|conn| both(&Server::open(conn).unwrap(), "a server", 334));
 }

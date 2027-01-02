@@ -21,6 +21,7 @@ pub mod fixtures;
 pub mod git;
 pub mod lens;
 pub mod mcp;
+pub mod piece_meeting;
 pub mod product_binary;
 pub mod repo;
 pub mod served;

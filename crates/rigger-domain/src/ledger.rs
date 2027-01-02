@@ -15,6 +15,8 @@ use crate::run::{
     TYPE_RUN_STARTED,
 };
 use crate::run_at::RunAtMap;
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::spawn::attempt_of;
 
 /// Status of a unit of work, over its lifecycle
 /// pending -> grounding -> red -> green -> verified -> reviewed -> integrated.
@@ -204,6 +206,12 @@ impl Unit {
         let since = self.at_attempt..number;
         let free = self.free_attempt.is_some_and(|free| since.contains(&free));
         self.attempts + since.len() as u32 - u32::from(free)
+    }
+
+    /// The number a person reads the attempt this unit is at by: one more than those counted against it
+    /// before that attempt ([`Self::counted_before`]), 1 for the first.
+    pub fn reads_as(&self) -> u32 {
+        self.counted_before(self.at_attempt) + 1
     }
 
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
@@ -809,6 +817,13 @@ pub const STATUS_REVIEW_TIER: &str = "review-tier";
 /// The `cause` of a `UnitFailed` whose attempt a review rejected, or the emit guard refused a record
 /// of ([`Unit::cause`]).
 pub const CAUSE_REJECT: &str = "reject";
+/// The `cause` of a `UnitFailed` whose attempt's builder changed files in the unit's meeting and had no ask
+/// left to answer for them in (spec 221), so no gate and no reviewer judged them. A lane lost so ends on it
+/// too, as its mark says ([`MISSING`]).
+pub const CAUSE_UNANSWERED: &str = "unanswered";
+/// The field of a mark that says what a hand-back, or a lane nobody ruled on
+/// ([`STATUS_SPECULATION_UNJUDGED`]), lacked: its `files` are those left with no answer that fits.
+pub const MISSING: &str = "missing";
 /// The `cause` of a `UnitFailed` whose attempt git refused a step of ([`Unit::refusal`]).
 pub const CAUSE_GIT_REFUSED: &str = "git-refused";
 /// What the `cause` of a `UnitFailed` whose attempt failed a gate puts before that gate's id.
@@ -849,6 +864,19 @@ pub const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 /// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
 /// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
 pub const STATUS_CHECKS_START: &str = "checks-start";
+/// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103, criterion 6): the
+/// conductor stamps it the FIRST time it enters the review of a unit at an attempt, which of a speculation
+/// group is a lane's, with the commit the unit's tree holds THEN, before any tier has run. A LATER entry of the
+/// same review - a resumed step after a tier parked, or a sibling park in a concurrent chunk that leaves the
+/// whole round unresolved - reads the commit back from it and never derives it anew from the tree, which may
+/// by then carry an EARLIER tier's own committed residue: nothing restores that while ANY tier is still
+/// parked, so a live read would silently adopt the residue as the round's own baseline. Not a [`Status`]: it
+/// leaves the unit's as it was, and the metrics fold ignores it.
+///
+/// In a unit's meeting (spec 234) each turn of its builder's records one more, once every gate is green on
+/// what the turn left: from then on that commit is the one the round judges, so the attempt's LAST mark is
+/// the round's baseline, and the gates of a change are done ([`STATUS_CHECKS_START`]).
+pub const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 /// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
 /// before its landing. It is also the log's record that the attempt's review is over, approved,
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
@@ -856,7 +884,8 @@ pub const STATUS_CHECKS_START: &str = "checks-start";
 pub const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
 /// The `UnitStatus.status` token of the mark that a group counts the lane at its `attempt` lost with
 /// its meeting ended and nobody having ruled on it (spec 234): on a gate its builder had no ask left to
-/// mend, or on a change of its builder's that git refused. Its review is over for the claims made in it
+/// mend, on files it had none left to answer for, which the mark names ([`MISSING`]), or on a change of
+/// its builder's that git refused. Its review is over for the claims made in it
 /// ([`crate::questions::asked`]), and it is no reject, so no fold counts one. Not a [`Status`]: it leaves
 /// the unit's as it was.
 pub const STATUS_SPECULATION_UNJUDGED: &str = "speculation-unjudged";
@@ -1141,6 +1170,38 @@ pub fn scope_of_gate_record(key: &str) -> Option<&str> {
         let (scope, infix) = key[..at].rsplit_once('/')?;
         infix.contains("gate").then_some(scope)
     })
+}
+
+/// The unit a gate-run verdict's replay key (`{unit}/gate:{gate}#{attempt}`) is of: the one whose own gates
+/// gave it, on its own tree. A deferred key (`deferred/gate:{gate}`) yields `"deferred"`; a key with no
+/// `/gate:` marker, any other gate record's (a skip's, a post-merge re-gate's, an agent's own asking), yields
+/// `None`. Pure string parse; [`scope_of_gate_record`] reads the unit of every kind of gate record's key.
+///
+/// Also the one authority `rigger replay` reuses to re-scope the candidate "gate runs"
+/// column to the gates the re-drive actually reaches: it recovers the STAGE a seeded
+/// gate verdict ran under so the composition root can ask whether the candidate config
+/// still declares that gate (a post-merge or skip key carries no `/gate:` infix, so it
+/// yields `None` and is left as recorded).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn unit_of_gate_key(key: &str) -> Option<&str> {
+    key.split_once("/gate:").map(|(unit, _)| unit)
+}
+
+/// The ATTEMPT a gate-run key ran under, read from `{unit}/gate:{gate}#{attempt}~retry{n}`: distinct attempts
+/// are distinct gate runs. The run segment AFTER `/gate:` (never the whole key) is read by [`attempt_of`], the
+/// one owner of the `#{attempt}~retry{n}` tail, so neither a `#` in the unit portion nor an infra rerun's
+/// retry ordinal is mis-read as the attempt. A key with no `/gate:` infix (a skip or post-merge key) or no
+/// `#` yields `None`.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn gate_key_attempt(key: &str) -> Option<u32> {
+    let (_, run) = key.split_once("/gate:")?;
+    run.contains('#').then(|| attempt_of(run))
+}
+
+/// The cause a failure on the gate `gate` is told by.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn gate_cause(gate: &str) -> String {
+    format!("{CAUSE_GATE_PREFIX}{gate}")
 }
 
 /// The outcome a deferred gate's verdict carries, and the gate, by which a verdict of a unit named
@@ -1821,6 +1882,7 @@ mod tests {
                 left,
                 "{case}"
             );
+            assert_eq!(u.reads_as(), left.1 + 1, "{case}: what it reads as");
             assert!(!run.is_terminal("u"), "{case}");
         }
     }

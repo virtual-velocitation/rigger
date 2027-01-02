@@ -1,5 +1,6 @@
-use super::{budget, gate, BuildBudget, Config, Error, Event, Path, RunCtx, GATE_SOCKET_ENV};
-use rigger_worktree::discover::{discover, Location};
+use super::{gate, BuildBudget, Config, Error, Event, RunCtx, Trees, GATE_SOCKET_ENV};
+use rigger_domain::liveness::SpawnMarkers;
+use std::path::PathBuf;
 
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
 /// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
@@ -19,30 +20,27 @@ pub(super) fn build_env_of(
         .with_var(crate::spawn::RUN_BRANCH_ENV, run_branch))
 }
 
-/// The machine-wide build budget of `cfg` (spec 65): `build.max_concurrent` slots in the OS-wide
-/// [`budget::default_slot_dir`]. The one resolution [`RunCtx::build_budget`] and [`gate_once`]
+/// The machine-wide build budget of `cfg` (spec 65): `build.max_concurrent` slots in the
+/// directory every process of the machine shares, which its adapter names. The one resolution [`RunCtx::build_budget`] and [`gate_once`]
 /// share.
 pub(super) fn build_budget_of(cfg: &Config) -> BuildBudget {
-    BuildBudget::new(
-        cfg.workflow.build.max_concurrent,
-        budget::default_slot_dir(),
-    )
+    BuildBudget::new(cfg.workflow.build.max_concurrent, PathBuf::new())
 }
 
 /// The unit's review cache beside the worktree at `dir`, which holds every reviewer's own
 /// ([`reviewer_cache`]), or `None` when `dir` has no unit sibling - a review-only worktree,
 /// whoever runs in it, a canary's.
 fn review_cache(dir: &str) -> Option<String> {
-    crate::worktree::unit_sibling(dir, crate::worktree::UNIT_REVIEW_CACHE_PREFIX)
+    crate::spawn::unit_sibling(dir, crate::spawn::UNIT_REVIEW_CACHE_PREFIX)
 }
 
 /// The build cache of the reviewer at `dir` whose role token is `role`: a directory of its own
 /// inside the unit's [`review_cache`], so no two reviewers of a unit build into one, and whatever
 /// removes the review cache removes them all. Named by the injective
-/// [`marker_filename`](crate::liveness::marker_filename), so two role tokens never share one. A
+/// [`SpawnMarkers::file_name`], so two role tokens never share one. A
 /// role token stays the same over a respawn and a later round, and so does its cache.
-pub(super) fn reviewer_cache(dir: &str, role: &str) -> Option<String> {
-    let own = crate::liveness::marker_filename(role)?;
+pub(super) fn reviewer_cache(markers: &dyn SpawnMarkers, dir: &str, role: &str) -> Option<String> {
+    let own = markers.file_name(role)?;
     review_cache(dir).map(|shared| format!("{shared}/{own}"))
 }
 
@@ -58,44 +56,28 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
         .is_empty()
 }
 
-/// The path the scratch root of the project at `repo` is keyed on: the physical main checkout
-/// (`Repository::main_root`) when `repo` is the top of a worktree, the main checkout's own or a
-/// linked one, however spelled; `repo` as spelled when it lies in no repository (an empty `repo`
-/// names none) or below the top of a worktree. Where [`discover`] fails, as when git refuses the
-/// repository `repo` lies in, `Err` names `repo` and then that failure, whose text may hold git's
-/// stderr on lines of its own.
-pub(super) fn scratch_key(repo: &str) -> Result<String, String> {
-    match discover(Path::new(repo)) {
-        Ok(Some(found)) if found.answer(Location::Prefix).is_empty() => {
-            Ok(found.main_root().to_string_lossy().into_owned())
-        }
-        Ok(_) => Ok(repo.to_string()),
-        Err(why) => Err(format!(
-            "rigger: the scratch root of {repo} keys on that spelling, as git refuses it: {why}"
-        )),
-    }
-}
-
 /// The run's scratch root for the project at `repo` under `cfg`, keyed on [`scratch_key`]'s
 /// answer: the one resolution [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`]
 /// share.
-pub(super) fn scratch_root_of(cfg: &Config, repo: &str) -> String {
-    let key = match scratch_key(repo) {
-        Ok(key) => key,
-        // A repository that broke keys on the caller's spelling, as no repository does.
-        Err(line) => {
-            rigger_os::whole_line::say(format_args!("{line}"));
-            repo.to_string()
-        }
-    };
-    crate::worktree::scratch_root_from_env(&key, &cfg.workflow.defaults.workdir)
+pub(super) fn scratch_root_of(
+    trees: &dyn Trees,
+    cfg: &Config,
+    repo: &str,
+    log: &dyn Fn(&str),
+) -> String {
+    trees.scratch_root(repo, &cfg.workflow.defaults.workdir, log)
 }
 
 /// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
 /// criterion 5), both derived from one [`scratch_root_of`] call. The one resolution
 /// [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
-pub(super) fn shared_build_cache_paths_of(cfg: &Config, repo: &str) -> (String, String) {
-    let scratch = scratch_root_of(cfg, repo);
+pub(super) fn shared_build_cache_paths_of(
+    trees: &dyn Trees,
+    cfg: &Config,
+    repo: &str,
+    log: &dyn Fn(&str),
+) -> (String, String) {
+    let scratch = scratch_root_of(trees, cfg, repo, log);
     let dir = format!("{scratch}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME);
     let guard = crate::worktree::shared_build_cache_guard_path(&scratch);
     (dir, guard)
@@ -116,7 +98,7 @@ impl RunCtx<'_> {
     /// so a deferred gate ([`run_deferred_gates`](Self::run_deferred_gates)), an agent-spawn
     /// build (every `SpawnOpts.env`) and every other gate can never derive two disagreeing copies.
     ///
-    /// A refused declaration is caught by `Config::validate` at run start for the ordinary CLI
+    /// A refused declaration is caught by `Config::check` at run start for the ordinary CLI
     /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`] is a
     /// `pub` library entry point too: a caller that builds a `Config` by hand and passes it
     /// straight to [`run`] never goes through `config::load`. This function therefore
@@ -185,7 +167,7 @@ impl RunCtx<'_> {
     /// copy.
     ///
     /// Every spawn that builds the unit's tree (the implementer, the sdet-author, the planner)
-    /// passes its dir's [`worktree::unit_cache_sibling`], the SAME per-unit cache
+    /// passes its dir's [`crate::spawn::unit_cache_sibling`], the SAME per-unit cache
     /// [`run_gates`](Self::run_gates) points a gate's own build at, so an agent's own
     /// `cargo build` builds where the unit's gates do rather than inside its throwaway worktree. A
     /// reviewer passes its own [`reviewer_cache`]: its reproductions run in scratch worktrees at
@@ -214,7 +196,7 @@ impl RunCtx<'_> {
     /// (Self::build_env) - a single resolver, called from every gate-build call site
     /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)),
     /// so no site ever derives its own disagreeing slot count or directory. The slot
-    /// directory itself is [`budget::default_slot_dir`] - the OS temp dir, shared by every
+    /// directory is left unnamed, which its adapter reads as the one shared by every
     /// rigger process on the machine, never configurable per-project (the budget spans
     /// every project checked out on the machine, so it cannot live under any one
     /// project's own `.rigger/`).
@@ -248,11 +230,11 @@ impl RunCtx<'_> {
     /// declaring its build tool's target directory over `{build_cache}` builds into exactly the
     /// path the guard protects, wherever RIGGER_TMPDIR or `defaults.workdir` puts it.
     pub(super) fn shared_build_cache_paths(&self) -> (String, String) {
-        shared_build_cache_paths_of(self.cfg, &self.deps.repo)
+        shared_build_cache_paths_of(self.deps.trees, self.cfg, &self.deps.repo, self.deps.log)
     }
 
     /// The run's scratch root: [`scratch_root_of`] over this run's config and repo.
     pub(super) fn scratch_root(&self) -> String {
-        scratch_root_of(self.cfg, &self.deps.repo)
+        scratch_root_of(self.deps.trees, self.cfg, &self.deps.repo, self.deps.log)
     }
 }

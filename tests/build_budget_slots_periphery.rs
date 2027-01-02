@@ -16,7 +16,7 @@
 //! committed `build.max_concurrent` reaches `RunCtx::build_budget()` and constrains
 //! REAL concurrent gate builds inside a real `conductor::run` wave, nor that
 //! `build.max_concurrent` round-trips through the real on-disk `config::load` path
-//! (only a bare `serde_yaml::from_str` literal is unit-tested in `config.rs`).
+//! (only a bare `yaml_serde::from_str` literal is unit-tested in `config.rs`).
 //!
 //! This file closes those gaps, over the crate's PUBLIC surface only, using REAL
 //! production types and REAL subprocesses:
@@ -63,7 +63,7 @@ use std::time::Duration;
 use common::cli::write_workflow;
 use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
-use rigger::budget::BuildBudget;
+use rigger::budget::{AcquireSlot, BuildBudget};
 use rigger::conductor::{AgentDriver, Deps, SpawnOpts};
 use rigger::config::{self, AgentDef, BuildConfig, Config, Stage};
 use rigger::config_store;
@@ -205,7 +205,7 @@ fn an_exhausted_budget_gates_a_real_build_but_never_a_real_agent_spawn() {
 
 #[test]
 fn build_config_max_concurrent_round_trips_through_the_real_on_disk_loader() {
-    // config.rs's own unit test parses `BuildConfig` via a bare `serde_yaml::
+    // config.rs's own unit test parses `BuildConfig` via a bare `yaml_serde::
     // from_str` literal - it never goes through the real `.rigger/workflow.yml`-
     // on-disk loading path (`config::load`), which also reads the agents
     // directory and calls `Config::validate`.
@@ -359,6 +359,10 @@ fn configured_max_concurrent_serializes_two_real_concurrent_stage_gate_builds() 
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        clone_is_gone: rigger_os::host::clone_is_gone,
+        trees: &rigger_worktree::trees::GitTrees,
+        definition: &rigger_config::config_store::ProjectDefinition,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

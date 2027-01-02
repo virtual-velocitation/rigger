@@ -401,14 +401,16 @@ fit is refused, naming each, and so are a line passed on\n                      
 already (with --answers, for that question), an id that is\n                              \
 no question's, a line typed before the question was\n                              \
 raised, and a host that does not record who began a turn\n            \
-[--read [--json]]         instead print what the others said that no session\n                              \
-of this clone was given yet, the owner's word first,\n                              \
+[--read [--json]]         instead print what the others said that this session\n                              \
+was not given yet, or at a terminal that names none\n                              \
+what no reader of this clone was, the owner's word first,\n                              \
 whole and as his own, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \
 as by the `rigger_messages` tool of `rigger mcp`.\n                              \
 --json prints each message whole. In the session of an\n                              \
 agent at work, print instead what that agent was not\n                              \
-given yet: each message about its piece's files, whole,\n                              \
+given yet: each message about its piece's files, whole\n                              \
+but for rigger's own, which is one line,\n                              \
 each decision about them by an agent of another piece,\n                              \
 and what the operator recorded for its run's spec, all\n                              \
 since its session began\n  \

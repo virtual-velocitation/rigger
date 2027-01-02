@@ -16,11 +16,11 @@ use super::{
     safety, seats_of_the_meeting, spawn, spawn_crash, spawn_crash_of, spawn_failed, spawn_halt,
     spawn_id, spawn_request, spawn_retry_id, step_adjudicator, step_ordinal, step_roster,
     turn_mark_key, turns_of_the_meeting, unit_review_evidence, unstamped_round_authors,
-    verdict_approves, verdict_compensates, verdictless_reviewer, worktree, AgentResult, BTreeMap,
-    ChoiceTold, Error, Event, GateOutcome, GateSelection, Go, HashSet, InfraRetries, LaterRounds,
-    Ordering, PacketChange, PriorFailure, RefusedRecord, RequiredItem, ReviewKind, ReviewOutcome,
+    verdict_approves, verdict_compensates, verdictless_reviewer, AgentResult, BTreeMap, ChoiceTold,
+    Error, Event, GateOutcome, GateSelection, Go, HashSet, InfraRetries, LaterRounds, Ordering,
+    PacketChange, PriorFailure, RefusedRecord, RequiredItem, ReviewKind, ReviewOutcome,
     ReviewPacket, ReviewRound, ReviewStep, ReviewerOutput, RunAtMap, RunCtx, SpawnHalt, SpawnOpts,
-    Stage, Step, TierRouting, TreeDuty, Value, Worktree, CAUSE_INTEGRATE_CONFLICT, CAUSE_REJECT,
+    Stage, Step, TierRouting, TreeDuty, UnitTree, Value, CAUSE_INTEGRATE_CONFLICT, CAUSE_REJECT,
     META_MODEL_ALIAS, META_MODEL_RESOLVED, META_SPAWN, META_WORKTREE_SHA, REVIEW_ACCOUNT,
     REVIEW_ACCOUNT_ALL_DONE, REVIEW_CLOSING_ACCOUNT, REVIEW_ONLY_NO_ARTIFACT, ROLE_IMPLEMENTER,
     STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_MEETING_SETTLED,
@@ -81,7 +81,7 @@ struct UnitMeeting<'m, 'r> {
     st: &'m Stage,
     /// The unit's tree, where every seat works.
     dir: &'m str,
-    wt: Option<&'m Worktree>,
+    wt: Option<&'m dyn UnitTree>,
     room: &'m PieceRoom,
     /// The agent id of each reviewer, in the room's seat order.
     agents: &'m [String],
@@ -145,7 +145,7 @@ impl<'m> UnitMeeting<'m, '_> {
         if let Some(wt) = wt {
             git_step(wt.ensure_present())?;
             if is_committed {
-                git_step(wt.restore_reviewed_sha(&worktree::head_sha_of(dir)))?;
+                git_step(wt.restore_reviewed_sha(&self.run.deps.trees.head(dir)))?;
             }
         }
         if !is_committed {
@@ -164,7 +164,7 @@ impl<'m> UnitMeeting<'m, '_> {
                 return Ok(Some(Unmended::Silent(silent)));
             }
         }
-        let left = worktree::head_sha_of(dir);
+        let left = self.run.deps.trees.head(dir);
         let statuses = [STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START];
         let judged = last_mark(&marks, unit, attempt, &statuses);
         let sha = judged.and_then(|(_, mark)| mark.meta.get(META_WORKTREE_SHA));
@@ -185,7 +185,7 @@ impl<'m> UnitMeeting<'m, '_> {
             }
         }
         // Read again: a gate may commit what it writes, as the attempt's own checks may.
-        mark(STATUS_REVIEW_ROUND_START, &worktree::head_sha_of(dir))?;
+        mark(STATUS_REVIEW_ROUND_START, &self.run.deps.trees.head(dir))?;
         Ok(None)
     }
 
@@ -256,8 +256,11 @@ impl<'m> UnitMeeting<'m, '_> {
         let (id, attempt) = (self.room.turn_id(seat, turn), self.room.attempt);
         let of_the_seat = self.room.reviewers.iter().position(|role| role == seat);
         let (agent_id, cache) = match of_the_seat {
-            Some(at) => (&self.agents[at], reviewer_cache(dir, seat)),
-            None => (&st.agent, worktree::unit_cache_sibling(dir)),
+            Some(at) => (
+                &self.agents[at],
+                reviewer_cache(run.deps.spawn_markers, dir, seat),
+            ),
+            None => (&st.agent, crate::spawn::unit_cache_sibling(dir)),
         };
         let is_reviewer = of_the_seat.is_some();
         if !is_reviewer {
@@ -268,7 +271,7 @@ impl<'m> UnitMeeting<'m, '_> {
             verdict_follows: is_reviewer,
             isolation: builds_in.is_some(),
             tree_duty: builds_in.map_or(TreeDuty::None, |wt| TreeDuty::Checkpoint {
-                branch: wt.branch.clone(),
+                branch: wt.branch().to_string(),
             }),
             ..run.reviewer_spawn_opts(
                 &id,
@@ -665,7 +668,7 @@ impl RunCtx<'_> {
             let events = self.read_current_run()?;
             return Ok(recorded_review_round_start_sha(&events, unit, attempt).unwrap_or_default());
         }
-        let sha = worktree::head_sha_of(dir);
+        let sha = self.deps.trees.head(dir);
         self.mark_commit(&key, unit, STATUS_REVIEW_ROUND_START, attempt, &sha)?;
         Ok(sha)
     }
@@ -716,7 +719,7 @@ impl RunCtx<'_> {
     fn later_round(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
         required: &[RequiredItem],
     ) -> Option<ReviewRound> {
@@ -741,7 +744,7 @@ impl RunCtx<'_> {
     fn account_told(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         attempt: u32,
         is_lane: bool,
@@ -782,7 +785,7 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         dir: &str,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
         is_lane: bool,
         required: &[RequiredItem],
@@ -807,18 +810,23 @@ impl RunCtx<'_> {
     /// pre-gate commit, still sees the implementer's edits.
     pub(super) fn round_delta(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         unit: &str,
         attempt: u32,
     ) -> Option<(String, Vec<String>)> {
         let wt = wt?;
         let events = self.read_current_run().ok()?;
-        let base = round_delta_base(&events, unit, attempt)
-            .filter(|base| worktree::is_ancestor(&wt.dir, base, "HEAD"))?;
-        let mut paths = wt
-            .diff_names(&base, crate::worktree::DiffMode::Direct)
+        let base = round_delta_base(&events, unit, attempt).filter(|base| {
+            self.deps
+                .trees
+                .in_history(wt.dir(), base, "HEAD")
+                .unwrap_or(false)
+        })?;
+        let trees = self.deps.trees;
+        let mut paths = trees
+            .diff_names(wt.dir(), &base, crate::worktree::DiffMode::Direct)
             .ok()?;
-        paths.extend(wt.changed_files().ok()?);
+        paths.extend(trees.uncommitted(wt.dir()).ok()?);
         paths.sort();
         paths.dedup();
         Some((base, paths))
@@ -840,14 +848,18 @@ impl RunCtx<'_> {
         attempt: u32,
         round: &ReviewRound,
         tier: Option<&str>,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         round_start_sha: &str,
     ) -> Result<Option<ReviewOutcome>, Error> {
         let Ok(events) = self.read_current_run() else {
             return Ok(None);
         };
-        let same_tree =
-            wt.is_some_and(|w| w.same_tree(&round.base, round_start_sha).unwrap_or(false));
+        let same_tree = wt.is_some_and(|w| {
+            self.deps
+                .trees
+                .same_tree(w.dir(), &round.base, round_start_sha)
+                .unwrap_or(false)
+        });
         let Some((key, approve)) = reusable_approve(&events, unit, attempt, round, tier, same_tree)
         else {
             return Ok(None);
@@ -889,7 +901,7 @@ impl RunCtx<'_> {
     pub(super) fn review_packet(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         head: &str,
         round: Option<&ReviewRound>,
     ) -> String {
@@ -903,7 +915,7 @@ impl RunCtx<'_> {
     fn packet_from(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         head: &str,
         base: Option<String>,
         required: Vec<String>,
@@ -913,26 +925,37 @@ impl RunCtx<'_> {
         };
         let run_base = is_check_in(st, &self.cfg.workflow.stages)
             .then(|| self.run_base_env().to_string())
-            .filter(|base| !base.is_empty() && worktree::is_ancestor(&wt.dir, base, head));
+            .filter(|base| {
+                !base.is_empty()
+                    && self
+                        .deps
+                        .trees
+                        .in_history(wt.dir(), base, head)
+                        .unwrap_or(false)
+            });
         let fork = run_base.or_else(|| wt.fork_point(head).ok());
         let base = base
             .or_else(|| fork.clone())
             .unwrap_or_else(|| self.run_base_env().to_string());
         let base = if base.is_empty() {
-            worktree::empty_tree(&wt.dir)
+            self.deps.trees.nothing(wt.dir())
         } else {
             base
         };
         let read = || {
             let fork = fork.as_deref()?;
-            let files = wt.diff_files(fork, head).ok()?;
+            let files = self.deps.trees.diff_files(wt.dir(), fork, head).ok()?;
             let delta = if base == fork {
                 files.clone()
             } else {
-                wt.diff_files(&base, head).ok()?
+                self.deps.trees.diff_files(wt.dir(), &base, head).ok()?
             };
             Some(PacketChange {
-                commits: wt.commits_between(&base, head).ok()?,
+                commits: self
+                    .deps
+                    .trees
+                    .commits_between(wt.dir(), &base, head)
+                    .ok()?,
                 whole: format!("{fork}..{head}"),
                 files,
                 delta,
@@ -1057,7 +1080,7 @@ impl RunCtx<'_> {
         // helper below) so it can re-assert immediately before EVERY step's spawn, and
         // read again immediately before this function's own `reviewed`-sha stamp -
         // never inferred or reconstructed here.
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         prior_required: &[RequiredItem],
     ) -> Result<ReviewOutcome, Error> {
         // Risk-tiered review depth (spec 03 / spec 13 unit 4): route this unit to the
@@ -1333,7 +1356,7 @@ impl RunCtx<'_> {
                 // THE sha this round judged (spec 103, criterion 6) - carried on the
                 // outcome so the winning candidate's deferred `reviewed#{lane}` stamp
                 // (`emit_speculation_winner_status`) can use it in place of a live
-                // `worktree::head_sha_of(dir)` read after real wall-clock work (the
+                // `self.deps.trees.head(dir)` read after real wall-clock work (the
                 // exhaustive gate run, and on the merge path `integrate_and_emit`) has
                 // had a chance to move `dir`'s tip past it.
                 outcome.round_start_sha = round_start_sha;
@@ -1415,7 +1438,7 @@ impl RunCtx<'_> {
         st: &Stage,
         dir: &str,
         attempt: u32,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         (roles, agents): (&[String], &[String]),
         is_lane: bool,
         required: &[RequiredItem],
@@ -1468,9 +1491,8 @@ impl RunCtx<'_> {
     /// attempt, so what it ruled stands at whichever infra round or retry it ruled, and is read from the
     /// run's record: a host asked to answer for it could lose that answer to an outage, and the
     /// adjudicator asked anew would find the claim that called it decided and nothing open. A verdict that
-    /// blames infrastructure ruled on nothing ([`spawn::rejects_for_infra`]), and a spawn that failed or
-    /// ended with no verdict line gave none ([`spawn::SpawnResult::gives_a_verdict`]), so after either it
-    /// is asked anew.
+    /// blames infrastructure, a spawn that failed and one that ended with no verdict line ruled on nothing
+    /// ([`spawn::SpawnResult::gives_a_ruling`]), so after any of them it is asked anew.
     fn verdict_given(
         &self,
         unit: &str,
@@ -1482,8 +1504,7 @@ impl RunCtx<'_> {
         let given = results.find(|result| {
             spawn::unit_of(&result.id) == Some(unit)
                 && spawn::attempt_of(&result.id) == attempt
-                && result.gives_a_verdict()
-                && !spawn::rejects_for_infra(&result.output)
+                && result.gives_a_ruling()
         });
         Ok(given.map(|given| {
             let resolved_model = given.meta_str(spawn::META_RESOLVED_MODEL);
@@ -1584,7 +1605,7 @@ impl RunCtx<'_> {
     /// function.
     pub(super) fn guard_review_round_tree(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         st: &Stage,
         attempt: u32,
@@ -1604,8 +1625,8 @@ impl RunCtx<'_> {
             return Ok(());
         };
         git_step(w.ensure_present())?;
-        let dirty = git_step(w.changed_files())?;
-        let tip = worktree::head_sha_of(dir);
+        let dirty = git_step(self.deps.trees.uncommitted(w.dir()))?;
+        let tip = self.deps.trees.head(dir);
         let moved = !tip.is_empty() && tip != round_start_sha;
         if dirty.is_empty() && !moved {
             return Ok(());
@@ -1617,9 +1638,11 @@ impl RunCtx<'_> {
             // non-ancestor moved tip (residue that rewrote history rather than just
             // adding to it) must not have its named paths inflated by merge-base
             // anchoring (sdet-u103c6-committed-diff-names-triple-dot-non-ancestor).
-            residue.extend(git_step(
-                w.diff_names(&round_start_sha, crate::worktree::DiffMode::Direct),
-            )?);
+            residue.extend(git_step(self.deps.trees.diff_names(
+                w.dir(),
+                &round_start_sha,
+                crate::worktree::DiffMode::Direct,
+            ))?);
             residue.sort();
             residue.dedup();
         }
@@ -1671,7 +1694,7 @@ impl RunCtx<'_> {
     /// triggered the guard).
     pub(super) fn guard_review_round_tree_on_tier_err(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         dir: &str,
         st: &Stage,
         attempt: u32,
@@ -1713,7 +1736,7 @@ impl RunCtx<'_> {
         let base = self.run_base_env();
         let touched = match dir.is_empty() || base.is_empty() {
             true => HashSet::new(),
-            false => git_step(worktree::changed_between(dir, base, "HEAD"))?,
+            false => git_step(self.deps.trees.changed_between(dir, base, "HEAD"))?,
         };
         let parts = self.parts_block(&events, dir, &parts, &touched)?;
         Ok(account_block(&accounts) + &answers + &parts)
@@ -1891,7 +1914,7 @@ impl RunCtx<'_> {
                         // (spec 11, unit 1): a standalone review re-judging the SAME sha
                         // and flipping its verdict is reviewer noise the flip-flop fold
                         // surfaces.
-                        (META_WORKTREE_SHA, &worktree::head_sha_of(dir)),
+                        (META_WORKTREE_SHA, &self.deps.trees.head(dir)),
                     ],
                 )?;
                 self.emit(
@@ -1936,7 +1959,7 @@ impl RunCtx<'_> {
                 failure.failed_body(&st.name, attempts, counted, max_retries, &cause),
                 // The reviewed base-HEAD sha (spec 11, unit 1): a standalone-review reject
                 // pairs with a later approve on the SAME sha for the flip-flop fold.
-                &[(META_WORKTREE_SHA, &worktree::head_sha_of(dir))],
+                &[(META_WORKTREE_SHA, &self.deps.trees.head(dir))],
             )?;
             attempts += 1;
             if decision == safety::Decision::Escalate {
@@ -2011,7 +2034,7 @@ impl RunCtx<'_> {
         // token every lens of this step spawns under.
         k: u32,
         any_parked: &std::sync::atomic::AtomicBool,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         round: Option<&ReviewRound>,
         // The round's review packet ([`Self::review_packet`]), the caller's value.
         packet: &str,
@@ -2123,7 +2146,7 @@ impl RunCtx<'_> {
         attempt: u32,
         ordinal: u32,
         k: u32,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         round: Option<&ReviewRound>,
         packet: &str,
         roster: &[String],
@@ -2242,7 +2265,7 @@ impl RunCtx<'_> {
         // lifecycle, untouched here. `Some` when the caller ultimately traces back to a
         // unit's OWN durable worktree (`review_unit`, reached from both the single-lane
         // and speculation lifecycles).
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         reviews: &[String],
         verdict_follows: bool,
     ) -> Result<AgentResult, Error> {
@@ -2265,7 +2288,7 @@ impl RunCtx<'_> {
             let id = spawn_retry_id(&st.name, role, attempt, retry);
             // Named by `role`, not `tier`, the same for every lens, nor a role read back out of
             // `id`, which loses what an agent id holds before a `/` or after a `#`.
-            let cache = reviewer_cache(dir, role);
+            let cache = reviewer_cache(self.deps.spawn_markers, dir, role);
             let opts = SpawnOpts {
                 verdict_follows,
                 ..self.reviewer_spawn_opts(
@@ -2636,7 +2659,7 @@ impl RunCtx<'_> {
         dir: &str,
         attempt: u32,
         ordinal: u32,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         roster: &[String],
         round: Option<&ReviewRound>,
         packet: &str,
@@ -2733,9 +2756,9 @@ pub(super) fn account_block(accounts: &[accounts::PieceAccount]) -> String {
 
 /// What `account` says was asked and not done, on one line, or [`REVIEW_ACCOUNT_ALL_DONE`].
 pub(super) fn not_done(account: &accounts::PieceAccount) -> String {
-    match normalize_ws(&account.not_done) {
-        said if said.is_empty() => REVIEW_ACCOUNT_ALL_DONE.to_string(),
-        said => said,
+    match account.leaves_undone() {
+        true => normalize_ws(&account.not_done),
+        false => REVIEW_ACCOUNT_ALL_DONE.to_string(),
     }
 }
 

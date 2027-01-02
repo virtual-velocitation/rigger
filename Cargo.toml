@@ -235,7 +235,7 @@ rigger-servers = { path = "crates/rigger-servers", default-features = false }
 rigger-code-store = { path = "crates/rigger-code-store", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+yaml_serde = "0.10"
 thiserror = "2"
 
 # Native-only: `uuid`'s `getrandom` entropy source does not compile for
@@ -243,7 +243,7 @@ thiserror = "2"
 # resolves a target's table ahead of any feature, so this table, not the lane's features, keeps a
 # crate out of that build. A store
 # engine, its runtime and the OS's own calls are their adapter crates' dependencies, never the
-# root's (tests/boundary_audit.rs).
+# root's (deny.toml and tests/boundary_audit.rs).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uuid = { version = "1", features = ["v4"] }
 
@@ -264,7 +264,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 # reader and inspect what the public `Projector` API deliberately does not expose: the
 # names in `sqlite_master` and the `EXPLAIN QUERY PLAN` a query resolves to. Pinned to the
 # SAME spec as the persistence crate's own so Cargo unifies to one build (no second copy).
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # Serializes tests that share a process-global resource (the current working directory,
 # a fixed dashboard port) so `cargo test`'s default thread-per-test parallelism cannot
 # interleave them. In-process `#[serial(<key>)]` is sufficient - no cross-binary
@@ -274,7 +274,7 @@ serial_test = "3"
 # a container to run the backend-agnostic store contract against it. A test-only
 # concern, so it is a dev-dependency and never sits in the production dependency
 # tree, even though the adapter it exercises is now compiled into every build.
-testcontainers = { version = "0.27" }
+testcontainers = { version = "0.29" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # `O_NONBLOCK` for the test witness's FIFO read end (`tests/common/witness.rs`), opened before any

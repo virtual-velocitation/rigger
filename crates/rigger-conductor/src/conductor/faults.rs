@@ -1,15 +1,9 @@
 use super::{
-    fault_text, fill, gate, ledger, spawn, store_fault, strip_failure_marker, unit_status_marks,
-    worktree, Error, Event, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER, EMIT_REFUSED_MARKER,
-    INTERRUPTED_MARKER, META_SPAWN, PARKED_MARKER, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER, STREAM,
+    fault_text, fill, gate, is_parked, ledger, spawn, store_fault, strip_failure_marker,
+    unit_status_marks, worktree, Error, Event, History, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER,
+    EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, META_SPAWN, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER,
+    STREAM,
 };
-
-/// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
-/// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
-/// review spawn sites, since the marker survives as a substring.
-pub fn is_parked(e: &Error) -> bool {
-    carries_marker(e, PARKED_MARKER)
-}
 
 /// Whether `e` carries the host's [`INTERRUPTED_MARKER`]: a launch the host closed `interrupted`,
 /// which the held-run decorator relaunches on the mark alone.
@@ -287,11 +281,11 @@ pub(super) fn git_step<T, E: Into<worktree::StepError>>(step: Result<T, E>) -> R
 
 /// The branch the checkout at `repo` holds, `None` for a repo-less run or a detached HEAD; a
 /// HEAD git cannot read is a git step's halt ([`git_step`]).
-pub(super) fn checkout_branch(repo: &str) -> Result<Option<String>, Error> {
+pub(super) fn checkout_branch(trees: &dyn History, repo: &str) -> Result<Option<String>, Error> {
     if repo.is_empty() {
         return Ok(None);
     }
-    git_step(worktree::current_branch(repo))
+    git_step(trees.current_branch(repo))
 }
 
 /// The sentinel a CONTENT STEP'S REFUSAL embeds in its error ([`git_step`]): git refused a step
@@ -609,8 +603,8 @@ impl InfraRetries {
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
-/// - [`CAUSE_UNANSWERED`]: the builder changed files in the unit's meeting and had no ask left to answer
-///   for them in (spec 221), so no gate and no reviewer judged them.
+/// - [`CAUSE_UNANSWERED`]: files the builder changed in the unit's meeting and never answered for
+///   ([`ledger::CAUSE_UNANSWERED`]).
 pub(super) const CAUSE_REJECT: &str = ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
@@ -618,7 +612,7 @@ pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
 pub(super) const CAUSE_GIT_REFUSED: &str = ledger::CAUSE_GIT_REFUSED;
-pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
+pub(super) const CAUSE_UNANSWERED: &str = ledger::CAUSE_UNANSWERED;
 
 /// The most characters of a missed hand-over's last line its evidence records.
 pub(super) const HANDOVER_LAST_LINE_CHARS: usize = 200;
@@ -646,7 +640,7 @@ pub(super) fn review_failure_cause(reason: &str) -> String {
     }
 }
 
-/// The `gate:<name>` cause (spec 69, criterion 3) for a plain gate-suite failure: the
+/// The [`ledger::gate_cause`] (spec 69, criterion 3) for a plain gate-suite failure: the
 /// FIRST failing gate's id, parsed off the `"{gate}: {evidence}"` convention
 /// [`RunCtx::run_gates`] already formats every evidence string with. Falls back to
 /// `gate:unknown` on empty evidence - defensive; `run_gates` never returns a failing
@@ -657,5 +651,5 @@ pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
         .and_then(|e| e.split_once(": "))
         .map(|(name, _)| name)
         .unwrap_or("unknown");
-    format!("{}{name}", ledger::CAUSE_GATE_PREFIX)
+    ledger::gate_cause(name)
 }

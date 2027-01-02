@@ -1420,8 +1420,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     };
   }
 
-  // What an address selects in the Conference room for the message at the place `at` of the meeting on `spec`,
-  // whose path comes last, since it holds slashes.
+  // What an address selects in the Conference room for the message at the place `at` of the meeting on the spec
+  // `spec`, whose path comes last, since it holds slashes.
   function messageAt(at, spec) {
     return ["message", String(at)].concat(spec.split("/"));
   }
@@ -1519,11 +1519,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById(list + "Table").hidden = words !== "";
   }
 
-  // A time in the reader's own zone and format.
-  function whenText(seconds) {
+  // A time in the reader's own zone and format, to the minute, or to the second where `isExact`.
+  function whenText(seconds, isExact) {
     return new Date(seconds * 1000).toLocaleString(undefined, {
       dateStyle: "medium",
-      timeStyle: "short",
+      timeStyle: isExact ? "medium" : "short",
     });
   }
 

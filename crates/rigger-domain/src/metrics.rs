@@ -55,6 +55,7 @@
 //! A unit's **meeting** (spec 234) is read from the run's record too ([`MeetingCounts`]). An
 //! attempt that held one is a review reject only where its `UnitFailed` names the reject as its
 //! cause ([`CAUSE_REJECT`]): a change the builder left red there fails the attempt on a gate.
+//! How a meeting ended has one rule ([`meeting_ends`]), which gives each end to its own attempt's.
 //!
 //! Reject counts are reported in **aggregate only**. The spec allows splitting
 //! rejects by flagging tier *where the actor metadata makes it derivable*, but the
@@ -110,18 +111,20 @@ use serde_json::Value;
 
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
-use crate::eventstore::Event;
+use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    CAUSE_REJECT, STATUS_ANSWERED, STATUS_CHECKS_START, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    CAUSE_REJECT, CAUSE_UNANSWERED, MISSING, STATUS_ANSWERED, STATUS_CHECKS_START,
+    STATUS_SPECULATION_UNJUDGED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::run::accounts::settlers;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, review_step_of, spawn_role, tokens_of, turn_of, unit_of, ReviewKind, SpawnEvent,
-    SpawnRequest, SpawnResult, ROLE_ADJUDICATOR, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    attempt_of, latest_results_lenient, review_step_of, spawn_role, tokens_of, turn_of, unit_of,
+    verdict_approves, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_ADJUDICATOR,
+    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 
 // The following consts and the two partition functions below moved here from
@@ -195,8 +198,17 @@ pub const STATUS_SPECULATION_REJECTED: &str = "speculation-rejected";
 /// The `UnitStatus.status` token of the mark that a speculation lane's meeting settled (spec 234),
 /// which approves its work with no adjudicator's verdict on record: the lane's `reviewed` waits until it
 /// wins, and a lane brought back before that reads here that it was approved. The ledger fold ignores
-/// it; the metrics fold counts the meeting as settled by it.
+/// it; by it the meeting of the attempt its replay key names ended settled ([`meeting_ends`]).
 pub const STATUS_MEETING_SETTLED: &str = "meeting-settled";
+
+/// Whether `mark`, the data of a `UnitStatus`, counts the lane at its `attempt` lost in its review, which is
+/// then never run again: its adjudicator did not approve it ([`STATUS_SPECULATION_REJECTED`]), or nobody
+/// ruled on it ([`STATUS_SPECULATION_UNJUDGED`]).
+pub(crate) fn loses_a_lane(mark: &Value) -> bool {
+    [STATUS_SPECULATION_REJECTED, STATUS_SPECULATION_UNJUDGED]
+        .iter()
+        .any(|lost| mark["status"] == *lost)
+}
 
 /// Whether two units' safe-superset radii CONFLICT - the ONE co-scheduling rule (§3.2, §8): they
 /// share a file, or either is EMPTY. An empty radius is a TOTAL grounding miss, the worst
@@ -729,10 +741,99 @@ struct UnitFold {
     last_reject_cause: Option<String>,
 }
 
-/// What the record says of one meeting of a unit.
+/// How the meeting on a piece ended (spec 239).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MeetingEnd {
+    /// No reviewer had anything left, and nobody was called.
+    Settled,
+    /// The decider approved the piece.
+    Approved,
+    /// The decider sent the piece back.
+    SentBack,
+    /// The attempt failed with no ruling: on the cause its failure names, or, where a lane's mark
+    /// ([`loses_a_lane`]) ended it, on [`CAUSE_UNANSWERED`] if the mark names files left unanswered for and
+    /// else on none.
+    Failed(Option<String>),
+}
+
+/// How the meeting on each piece at each attempt ended, by the piece's id and the attempt's number, as
+/// `events`, the records of one run, say: THE one rule of it. An attempt that is not in it has not ended;
+/// one that held no meeting can be.
+///
+/// Each record ends the attempt it names, itself or by its replay key, and no other. An attempt whose
+/// reviewers settled, or whose decider ruled, ended so, whatever failed it later. Of more failures of one
+/// attempt the first stands: a lane's mark, which its group's failure follows.
+pub fn meeting_ends<'e>(
+    events: impl IntoIterator<Item = &'e Event>,
+) -> BTreeMap<(String, u32), MeetingEnd> {
+    let ends = ends_on_record(events).into_iter();
+    ends.map(|(attempt, (end, _))| (attempt, end)).collect()
+}
+
+/// [`meeting_ends`], each beside the record the meeting ended at: the first in the log that says so. A lane's
+/// settling, or a ruling, is said again by the approve that follows it.
+pub(crate) fn ends_on_record<'e>(
+    events: impl IntoIterator<Item = &'e Event>,
+) -> BTreeMap<(String, u32), (MeetingEnd, &'e Event)> {
+    let events: Vec<&Event> = events.into_iter().collect();
+    let results = latest_results_lenient(events.iter().copied());
+    let rulings = results.values().filter_map(|e| Some((ruling(e)?, *e)));
+    let recorded = events.iter().filter_map(|e| Some((recorded_end(e)?, *e)));
+    let (failures, approvals): (Vec<_>, Vec<_>) =
+        recorded.partition(|((_, end), _)| matches!(end, MeetingEnd::Failed(_)));
+    let mut ends: BTreeMap<_, (MeetingEnd, &Event)> = BTreeMap::new();
+    for ((attempt, end), at) in approvals.into_iter().chain(rulings) {
+        let (_, first) = ends.entry(attempt).or_insert((end, at));
+        if at.position < first.position {
+            *first = at;
+        }
+    }
+    for ((attempt, end), at) in failures {
+        ends.entry(attempt).or_insert((end, at));
+    }
+    ends
+}
+
+/// How one record says the meeting on a piece at an attempt ended.
+type Ended = ((String, u32), MeetingEnd);
+
+/// What `result` ruled, where it is a ruling of a decider ([`SpawnResult::gives_a_ruling`]).
+fn ruling(result: &Event) -> Option<Ended> {
+    let result = SpawnResult::from_event(result).ok();
+    let ruling = result.filter(SpawnResult::gives_a_ruling)?;
+    let end = match verdict_approves(&ruling.output) {
+        true => MeetingEnd::Approved,
+        false => MeetingEnd::SentBack,
+    };
+    let piece = unit_of(&ruling.id)?.to_string();
+    Some(((piece, attempt_of(&ruling.id)), end))
+}
+
+/// The end the lifecycle record `e` says: an approve, by the reviewers it names ([`settlers`]) or else by
+/// the decider, or the settling a lane's mark records, or a failure, an attempt's or a lane's.
+fn recorded_end(e: &Event) -> Option<Ended> {
+    let is_failure = e.type_ == TYPE_UNIT_FAILED;
+    let said = (is_failure || e.type_ == TYPE_UNIT_STATUS).then(|| e.decode::<Value>())??;
+    let end = match said["status"].as_str() {
+        _ if is_failure => MeetingEnd::Failed(said["cause"].as_str().map(str::to_string)),
+        Some(STATUS_MEETING_SETTLED) => MeetingEnd::Settled,
+        Some("reviewed") if settlers(&said).is_some() => MeetingEnd::Settled,
+        Some("reviewed") => MeetingEnd::Approved,
+        _ if loses_a_lane(&said) => {
+            let files = said[MISSING]["files"].as_array();
+            let unanswered = files.filter(|files| !files.is_empty());
+            MeetingEnd::Failed(unanswered.map(|_| CAUSE_UNANSWERED.to_string()))
+        }
+        _ => return None,
+    };
+    let keyed = || (e.meta.get(META_REPLAY_KEY)).map(|key| attempt_of(key));
+    let attempt = field_u32(e, "attempt").or_else(keyed)?;
+    Some(((said["id"].as_str()?.to_string(), attempt), end))
+}
+
+/// What the record says of one meeting of a unit, beside how it ended ([`meeting_ends`]).
 #[derive(Default)]
 struct MeetingFold {
-    settled: bool,
     /// The builder changed the code in it.
     changed: bool,
     /// The adjudicator was called on it.
@@ -748,10 +849,8 @@ pub fn project(events: &[Event]) -> Metrics {
     // The run a unit or a spawn is of, and its id within that run.
     type OfRun = (Option<String>, String);
     let mut units: BTreeMap<OfRun, UnitFold> = BTreeMap::new();
-    // Each meeting by its unit, in its own run, and attempt; and the attempt of each unit's latest,
-    // which a record that names no attempt is about.
+    // Each meeting by its unit, in its own run, and attempt.
     let mut meetings: BTreeMap<(OfRun, u32), MeetingFold> = BTreeMap::new();
-    let mut latest_meeting: BTreeMap<OfRun, u32> = BTreeMap::new();
     let mut metrics = Metrics::default();
 
     // Review-quality accumulators (spec 11, unit 1), resolved into `metrics.review_quality`
@@ -784,9 +883,10 @@ pub fn project(events: &[Event]) -> Metrics {
     // Value semantics per key: the request's FIRST sighting wins (the true request moment; a
     // re-park is an idempotency violation the replay driver prevents) and the result's LATEST
     // recorded time wins, read per run after the pass through spawn's one later-wins pick (a
-    // corrected re-record supersedes the earlier one). Paired by key after that.
+    // corrected re-record supersedes the earlier one). Paired by key after that. How each run's
+    // meetings ended is read after the pass too ([`meeting_ends`]).
     let mut spawn_requested_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
-    let mut spawn_results: BTreeMap<Option<String>, Vec<&Event>> = BTreeMap::new();
+    let mut of_each_run: BTreeMap<&Option<String>, Vec<&Event>> = BTreeMap::new();
     // A unit and a finding are keyed the same way where their run's start names a clone. The runs from
     // before the stamps share one count of each id, as they always have.
     let runs: Vec<Option<String>> = run_of_each(events).collect();
@@ -796,6 +896,7 @@ pub fn project(events: &[Event]) -> Metrics {
         .collect();
 
     for (e, run) in events.iter().zip(&runs) {
+        of_each_run.entry(run).or_default().push(e);
         let of_its_run =
             |id: String| -> OfRun { (run.clone().filter(|run| stamped.contains(run)), id) };
         match e.type_.as_str() {
@@ -824,7 +925,6 @@ pub fn project(events: &[Event]) -> Metrics {
                 };
                 let meeting_of = (run.clone(), id.clone());
                 let u = units.entry(of_its_run(id)).or_default();
-                let mut settles = status == STATUS_MEETING_SETTLED;
                 match status.as_str() {
                     // Per-unit review: `verified` means gates passed and the
                     // adjudicator is about to run; arm the reject detector so a
@@ -839,7 +939,6 @@ pub fn project(events: &[Event]) -> Metrics {
                     // a subset of units_started.
                     "reviewed" if u.started => {
                         metrics.review_approve += 1;
-                        settles = (e.decode::<Value>()).is_some_and(|v| settlers(&v).is_some());
                         // Flip-flop (spec 11): an approve on a sha this unit was already
                         // REJECTED on is a verdict reversal over unchanged code - reviewer
                         // noise. Matched by the worktree-sha meta stamped on both events.
@@ -874,15 +973,8 @@ pub fn project(events: &[Event]) -> Metrics {
                         if let Some(m) = at.and_then(|at| meetings.get_mut(&(meeting_of, at))) {
                             m.changed = true;
                         }
-                        continue;
                     }
                     _ => {}
-                }
-                if settles {
-                    let at = latest_meeting.get(&meeting_of).copied();
-                    if let Some(m) = at.and_then(|at| meetings.get_mut(&(meeting_of, at))) {
-                        m.settled = true;
-                    }
                 }
             }
             TYPE_UNIT_FAILED => {
@@ -1013,7 +1105,6 @@ pub fn project(events: &[Event]) -> Metrics {
                     let of_the_unit = (run.clone(), unit.to_string());
                     let at = attempt_of(&req.id);
                     if turn_of(&req.id).is_some() {
-                        latest_meeting.insert(of_the_unit.clone(), at);
                         meetings.entry((of_the_unit, at)).or_default();
                     } else if spawn_role(&req.id) == ROLE_ADJUDICATOR {
                         if let Some(m) = meetings.get_mut(&(of_the_unit, at)) {
@@ -1026,7 +1117,6 @@ pub fn project(events: &[Event]) -> Metrics {
                     .or_insert(e.recorded_at);
             }
             TYPE_SPAWN_RESULT => {
-                spawn_results.entry(run.clone()).or_default().push(e);
                 // A recorded review spawn: count it under its tier (cost side), and - for
                 // the adjudicator - parse the grown verdict JSON for the findings it upheld
                 // and the rejection cause (spec 11's already-durably-logged raw output).
@@ -1089,8 +1179,14 @@ pub fn project(events: &[Event]) -> Metrics {
     // implementer included, not just the review tiers), through spawn's one later-wins pick over
     // that run's own results.
     let mut spawn_result_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
-    for (run, results) in spawn_results {
-        for (id, e) in crate::spawn::latest_results_lenient(results) {
+    let mut settled: BTreeSet<(OfRun, u32)> = BTreeSet::new();
+    for (run, events) in of_each_run {
+        for ((unit, at), end) in meeting_ends(events.iter().copied()) {
+            if end == MeetingEnd::Settled {
+                settled.insert(((run.clone(), unit), at));
+            }
+        }
+        for (id, e) in latest_results_lenient(events) {
             let said = SpawnResult::from_event(e).ok();
             metrics.tokens.results += 1;
             if let Some(figure) = said.as_ref().and_then(tokens_of) {
@@ -1104,10 +1200,11 @@ pub fn project(events: &[Event]) -> Metrics {
         }
     }
 
-    for meeting in meetings.values() {
+    for (of, meeting) in &meetings {
+        let settled = settled.contains(of);
         metrics.meetings.held += 1;
-        metrics.meetings.settled += u64::from(meeting.settled);
-        metrics.meetings.changed += u64::from(meeting.settled && meeting.changed);
+        metrics.meetings.settled += u64::from(settled);
+        metrics.meetings.changed += u64::from(settled && meeting.changed);
         metrics.meetings.decided += u64::from(meeting.decided);
     }
 
@@ -1625,6 +1722,7 @@ mod tests {
     use super::*;
     use crate::test_support::at;
     use crate::test_support::ev;
+    use crate::test_support::positioned;
     use crate::test_support::reported_result;
     use crate::test_support::stamped;
 
@@ -2316,21 +2414,42 @@ mod tests {
         )
     }
 
-    fn settled_review(id: &str) -> Event {
+    /// The record `status` of `id`, which names its `attempt` by its replay key alone.
+    fn status_at(id: &str, status_val: &str, attempt: u32) -> Event {
+        let key = format!("{id}/{status_val}#{attempt}");
+        status(id, status_val).with_meta(META_REPLAY_KEY, &key)
+    }
+
+    fn settled_review(id: &str, attempt: u32) -> Event {
+        let mut reviewed = status_at(id, "reviewed", attempt);
+        reviewed.data = format!(
+            r#"{{"id":"{id}","status":"reviewed","evidence":{{"review":"approved","settled":"a, b"}}}}"#
+        )
+        .into_bytes();
+        reviewed
+    }
+
+    /// The mark `status` of `id`, which names its `attempt` itself.
+    fn mark_of(id: &str, status: &str, attempt: u32) -> Event {
         ev(
             TYPE_UNIT_STATUS,
-            &format!(
-                r#"{{"id":"{id}","status":"reviewed","evidence":{{"review":"approved","settled":"a, b"}}}}"#
-            ),
+            &format!(r#"{{"id":"{id}","status":"{status}","attempt":{attempt}}}"#),
         )
+    }
+
+    /// The mark that nobody ruled on the lane of `id` at `attempt`, whose builder's last turn left `files`
+    /// with no answer.
+    fn unanswered_at(id: &str, attempt: u32, files: &[&str]) -> Event {
+        let data = serde_json::json!({
+            "id": id, "status": STATUS_SPECULATION_UNJUDGED, "attempt": attempt,
+            "missing": {"line": false, "account": null, "files": files},
+        });
+        ev(TYPE_UNIT_STATUS, &data.to_string())
     }
 
     /// The builder's change in the meeting at `attempt`, as the gates started on it.
     fn changed_in_the_room(id: &str, attempt: u32) -> Event {
-        ev(
-            TYPE_UNIT_STATUS,
-            &format!(r#"{{"id":"{id}","status":"checks-start","attempt":{attempt}}}"#),
-        )
+        mark_of(id, "checks-start", attempt)
     }
 
     /// A piece whose meeting settled on the code as built, its reviewers speaking once each.
@@ -2338,7 +2457,7 @@ mod tests {
         let mut log = vec![started("same", "implementer"), status("same", "verified")];
         log.extend(turn("same", "lens:a", 0, 1));
         log.extend(turn("same", "lens:b", 0, 1));
-        log.extend([settled_review("same"), integrated("same")]);
+        log.extend([settled_review("same", 0), integrated("same")]);
         log
     }
 
@@ -2374,7 +2493,7 @@ mod tests {
         let lost = crate::spawn::spawn_turn_id("mended", "lens:a", 0, 2);
         log.push(SpawnResult::failed(lost, "lost").to_event().unwrap());
         log.extend(turn("mended", "lens:a", 0, 3));
-        log.extend([settled_review("mended"), integrated("mended")]);
+        log.extend([settled_review("mended", 0), integrated("mended")]);
 
         // To the decider twice: a reject charged, then an approve. A change in a meeting that
         // went to the decider is no settled meeting's change.
@@ -2394,8 +2513,8 @@ mod tests {
             integrated("ruled"),
         ]);
 
-        // Changed in a meeting that was rejected, then settled as it stood in the next: a settled
-        // record names no attempt and is the latest meeting's, in which nothing changed.
+        // Changed in a meeting that was rejected, then settled as it stood in the next, in which
+        // nothing changed.
         log.extend([started("again", "implementer"), status("again", "verified")]);
         log.extend(turn("again", "lens:a", 0, 1));
         log.extend(turn("again", "implementer", 0, 1));
@@ -2406,7 +2525,7 @@ mod tests {
             status("again", "verified"),
         ]);
         log.extend(turn("again", "lens:a", 1, 1));
-        log.extend([settled_review("again"), integrated("again")]);
+        log.extend([settled_review("again", 1), integrated("again")]);
 
         // A change left red: the attempt fails on the gate, which is no review's reject.
         log.extend([started("red", "implementer"), status("red", "verified")]);
@@ -2420,7 +2539,7 @@ mod tests {
         // A lane whose meeting settled and that did not land.
         log.push(started("raced", "implementer"));
         log.extend(turn("raced", "lens:a", 1, 1));
-        log.push(status("raced", "meeting-settled"));
+        log.push(status_at("raced", "meeting-settled", 1));
 
         let m = project(&log);
         let counted = MeetingCounts {
@@ -2436,6 +2555,289 @@ mod tests {
         let today = project(&reviewed_as_today());
         assert_eq!(today.meetings, MeetingCounts::default());
         assert_eq!((today.review_approve, today.review_reject), (1, 1));
+    }
+
+    /// What a decider answers that approves, that sends the piece back, and that blames infrastructure.
+    const APPROVE: &str = r#"{"verdict":"approve"}"#;
+    const REJECT: &str = r#"{"verdict":"reject"}"#;
+    const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+
+    /// How each attempt of the piece `p` ended, by the records after the first turn of its meetings, and how
+    /// many meetings `rigger stats` counts settled.
+    #[test]
+    fn a_meeting_ends_as_the_records_of_its_own_attempt_say() {
+        use MeetingEnd::{Approved, Failed, SentBack, Settled};
+        let (unjudged, rejected) = (STATUS_SPECULATION_UNJUDGED, STATUS_SPECULATION_REJECTED);
+        let settled = |attempt| status_at("p", STATUS_MEETING_SETTLED, attempt);
+        let on_a_gate = || Failed(Some("gate:test".to_string()));
+        let asked_again = SpawnResult::ok("p/adjudicator#0~retry1", APPROVE);
+        let rows = [
+            ("still open", 1, vec![], vec![], 0),
+            (
+                "settled",
+                1,
+                vec![settled_review("p", 0)],
+                vec![(0, Settled)],
+                1,
+            ),
+            (
+                "settled, then red at the door",
+                1,
+                vec![settled_review("p", 0), failed_at("p", 0, "gate:test")],
+                vec![(0, Settled)],
+                1,
+            ),
+            (
+                "settled, and its approve given to the next attempt, which held none",
+                1,
+                vec![settled_review("p", 0), settled_review("p", 1)],
+                vec![(0, Settled), (1, Settled)],
+                1,
+            ),
+            (
+                "settled by a record that names no attempt",
+                1,
+                vec![status("p", STATUS_MEETING_SETTLED)],
+                vec![],
+                0,
+            ),
+            (
+                "approved",
+                1,
+                vec![adjudication("p", 0, APPROVE)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "approved, then taken back by a later piece's review",
+                1,
+                vec![
+                    adjudication("p", 0, APPROVE),
+                    status_at("p", "reviewed", 0),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "approved by a verdict that is not on record",
+                1,
+                vec![status_at("p", "reviewed", 0)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "sent back",
+                1,
+                vec![
+                    adjudication("p", 0, REJECT),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, SentBack)],
+                0,
+            ),
+            (
+                "a verdict recorded again in place of the first",
+                1,
+                vec![adjudication("p", 0, REJECT), adjudication("p", 0, APPROVE)],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "a decider that blamed infrastructure",
+                1,
+                vec![adjudication("p", 0, INFRA)],
+                vec![],
+                0,
+            ),
+            (
+                "a decider that blamed infrastructure, then approved",
+                1,
+                vec![adjudication("p", 0, INFRA), asked_again.to_event().unwrap()],
+                vec![(0, Approved)],
+                0,
+            ),
+            (
+                "a decider that gave no verdict",
+                1,
+                vec![
+                    adjudication("p", 0, "I cannot tell."),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                vec![(0, Failed(Some(CAUSE_REJECT.to_string())))],
+                0,
+            ),
+            (
+                "failed on a gate",
+                1,
+                vec![failed_at("p", 0, "gate:test")],
+                vec![(0, on_a_gate())],
+                0,
+            ),
+            (
+                "failed at no attempt named",
+                1,
+                vec![failed("p")],
+                vec![],
+                0,
+            ),
+            (
+                "failed on a gate, then open in the next attempt",
+                2,
+                vec![failed_at("p", 0, "gate:test")],
+                vec![(0, on_a_gate())],
+                0,
+            ),
+            (
+                "two lanes that both settled, the second landed",
+                2,
+                vec![settled(0), settled(1), settled_review("p", 1)],
+                vec![(0, Settled), (1, Settled)],
+                2,
+            ),
+            (
+                "a lane nobody ruled on beside a later one that wins",
+                2,
+                vec![
+                    mark_of("p", unjudged, 0),
+                    settled(1),
+                    settled_review("p", 1),
+                ],
+                vec![(0, Failed(None)), (1, Settled)],
+                1,
+            ),
+            (
+                "two lanes nobody ruled on, and their group's failure",
+                2,
+                vec![
+                    mark_of("p", unjudged, 0),
+                    mark_of("p", unjudged, 1),
+                    failed_at("p", 1, "gate:test"),
+                ],
+                vec![(0, Failed(None)), (1, Failed(None))],
+                0,
+            ),
+            (
+                "two lanes nobody ruled on, the first over a file nobody answered for",
+                2,
+                vec![
+                    unanswered_at("p", 0, &["change.rs"]),
+                    unanswered_at("p", 1, &[]),
+                ],
+                vec![
+                    (0, Failed(Some("unanswered".to_string()))),
+                    (1, Failed(None)),
+                ],
+                0,
+            ),
+            (
+                "a lane sent back beside one whose decider blamed infrastructure",
+                2,
+                vec![
+                    adjudication("p", 0, REJECT),
+                    mark_of("p", rejected, 0),
+                    adjudication("p", 1, INFRA),
+                    mark_of("p", rejected, 1),
+                ],
+                vec![(0, SentBack), (1, Failed(None))],
+                0,
+            ),
+        ];
+        for (name, held, records, ends, settled) in rows {
+            let first_turns = (0..held).flat_map(|attempt| turn("p", "lens:a", attempt, 1));
+            let log: Vec<Event> = (std::iter::once(started("p", "implementer")))
+                .chain(first_turns)
+                .chain(records)
+                .collect();
+            let of_the_piece = |(attempt, end)| (("p".to_string(), attempt), end);
+            let ends: BTreeMap<_, _> = ends.into_iter().map(of_the_piece).collect();
+            assert_eq!(meeting_ends(&log), ends, "{name}");
+            let counted = project(&log).meetings;
+            assert_eq!(
+                (counted.held, counted.settled),
+                (held.into(), settled),
+                "{name}"
+            );
+        }
+    }
+
+    /// WHERE AN ATTEMPT OF THE PIECE `p` ENDED is the place of the first record that says so, however often
+    /// that is said again: a lane's settling its approve follows, a ruling its approve or its failure
+    /// follows, a lane's mark its group's failure follows. A record that failed the attempt before it was
+    /// approved after all is no end of it.
+    #[test]
+    fn an_end_stands_where_the_first_record_that_says_it_does() {
+        let (unjudged, rejected) = (STATUS_SPECULATION_UNJUDGED, STATUS_SPECULATION_REJECTED);
+        let settled = |attempt| status_at("p", STATUS_MEETING_SETTLED, attempt);
+        let on_a_gate = |attempt| failed_at("p", attempt, "gate:test");
+        // (the case, the records from place 1 on, where each attempt ended)
+        type Row<'a> = (&'a str, Vec<Event>, &'a [(u32, u64)]);
+        let rows: [Row; 9] = [
+            ("open", vec![adjudication("p", 0, INFRA)], &[]),
+            (
+                "settled, then red at the door",
+                vec![settled_review("p", 0), on_a_gate(0)],
+                &[(0, 1)],
+            ),
+            (
+                "a lane that settled, and then its approve",
+                vec![settled(0), settled_review("p", 0)],
+                &[(0, 1)],
+            ),
+            (
+                "ruled on, and then its approve",
+                vec![adjudication("p", 0, APPROVE), status_at("p", "reviewed", 0)],
+                &[(0, 1)],
+            ),
+            (
+                "sent back, and then its failure",
+                vec![
+                    adjudication("p", 0, REJECT),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                &[(0, 1)],
+            ),
+            (
+                "a verdict recorded again in place of the first",
+                vec![adjudication("p", 0, REJECT), adjudication("p", 0, APPROVE)],
+                &[(0, 2)],
+            ),
+            (
+                "failed, and approved after all",
+                vec![on_a_gate(0), status_at("p", "reviewed", 0)],
+                &[(0, 2)],
+            ),
+            (
+                "two lanes nobody ruled on, and their group's failure",
+                vec![
+                    mark_of("p", unjudged, 0),
+                    mark_of("p", unjudged, 1),
+                    on_a_gate(1),
+                ],
+                &[(0, 1), (1, 2)],
+            ),
+            (
+                "a lane sent back beside one that settled before it",
+                vec![
+                    settled(1),
+                    adjudication("p", 0, REJECT),
+                    mark_of("p", rejected, 0),
+                ],
+                &[(0, 2), (1, 1)],
+            ),
+        ];
+        for (name, records, places) in rows {
+            let log = positioned(records);
+            let ends = ends_on_record(&log).into_iter();
+            let (ends, at): (BTreeMap<_, _>, Vec<_>) = ends
+                .map(|((piece, attempt), (end, record))| {
+                    let at = (attempt, record.position);
+                    (((piece, attempt), end), at)
+                })
+                .unzip();
+            assert_eq!(at, places, "{name}");
+            assert_eq!(ends, meeting_ends(&log), "{name}: how each ended");
+        }
     }
 
     /// Two runs name their pieces alike, and each one's meeting is its own.

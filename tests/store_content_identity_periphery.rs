@@ -830,7 +830,7 @@ fn the_canary_records_nothing_it_cannot_find_afterwards() {
         &test_spawn_host(),
         &panel,
         &[],
-        rigger::canary_store::default_jobs(),
+        rigger::canary_store::default_jobs(rigger::parallel::default_workers()),
         &|_, _| {},
     );
     let message = match outcome {

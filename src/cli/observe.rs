@@ -649,8 +649,8 @@ fn piece_account_lines(events: &[Event], state: &ledger::RunState) -> Vec<String
         return vec!["what each piece changed: not recorded".to_string()];
     };
     let of_each = pieces.iter().flat_map(|piece| {
-        let not_done = normalize_ws(&piece.not_done);
-        let not_done = (!not_done.is_empty()).then(|| format!("      not done: {not_done}"));
+        let not_done = (piece.leaves_undone())
+            .then(|| format!("      not done: {}", normalize_ws(&piece.not_done)));
         let landed = state.landed(&piece.unit);
         let stands = if landed { "" } else { " (not landed)" };
         let said = format!("  {}{stands}: {}", piece.unit, normalize_ws(&piece.summary));
@@ -799,7 +799,8 @@ pub(crate) fn held_line(
 ///
 /// It is also the bell for what the orchestrators of the project's other clones say (spec 216): each
 /// message sent to this clone is printed as it arrives, by a [`Bell`] on a thread of its own, so neither
-/// `--interval` nor a slow poll holds one back, and those no session of the clone was given yet are
+/// `--interval` nor a slow poll holds one back, and those the session it runs in was not given yet, or at
+/// a terminal whose host names no session those no reader of the clone was, are
 /// printed first. With `--notices` (spec 226) a [`messages::notice`](rigger::messages::notice) of each is
 /// printed in place of its words, and everything else as without it.
 ///
@@ -833,7 +834,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
         true => rigger::messages::notice,
         false => rigger::messages::line,
     };
-    let mut bell = Bell::default();
+    let mut bell = Bell::of(rigger::claude_typed::TypedInSession::of_a_command);
     if once {
         for message in bell.look()? {
             println!("{}", told(&message));

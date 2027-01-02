@@ -48,10 +48,10 @@ use crate::eventstore::{age_at, utc, Event, Position};
 use crate::eventstore::{Error as StoreError, EventStore};
 use crate::ledger::{
     RunState, Status, Unit, UnitFailed, STATUS_ANSWERED, STATUS_ENDED_UNMERGED,
-    STATUS_SPECULATION_UNJUDGED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_RESUMED, TYPE_UNIT_STATUS,
+    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STATUS,
 };
-use crate::metrics::STATUS_SPECULATION_REJECTED;
+use crate::metrics::loses_a_lane;
 use crate::prompt_surface::{
     debug_escaped, fill, ANSWER_BRINGS_BACK, ANSWER_CLAIM, ANSWER_HANDED_LINE, ANSWER_LINE,
     ANSWER_OTHER_CLONE, ANSWER_OTHER_RUN, ANSWER_PART_FORM, ANSWER_PART_ID, ANSWER_PART_QUESTION,
@@ -785,16 +785,13 @@ enum Review {
 
 /// Whether `event` ends the review of the piece `piece` at its attempt `attempt`: it records the
 /// piece as failed and at a later one ([`UnitFailed::next_attempt`]), or that attempt as a lane its
-/// group counts lost ([`STATUS_SPECULATION_REJECTED`], [`STATUS_SPECULATION_UNJUDGED`]), whose review is
-/// never run again.
+/// group counts lost ([`loses_a_lane`]), whose review is never run again.
 fn ends_review(event: &Event, piece: &str, attempt: u32) -> bool {
     match event.type_.as_str() {
         TYPE_UNIT_FAILED => (event.decode::<UnitFailed>())
             .is_some_and(|failed| failed.id == piece && failed.next_attempt() > attempt),
-        TYPE_UNIT_STATUS => said_of(event, piece).is_some_and(|mark| {
-            let lost = [STATUS_SPECULATION_REJECTED, STATUS_SPECULATION_UNJUDGED];
-            lost.iter().any(|lost| mark["status"] == *lost) && mark["attempt"] == attempt
-        }),
+        TYPE_UNIT_STATUS => said_of(event, piece)
+            .is_some_and(|mark| loses_a_lane(&mark) && mark["attempt"] == attempt),
         _ => false,
     }
 }
@@ -1885,6 +1882,13 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     stamped_by(event).or(by).or_else(|| riggers_own(event))
+}
+
+/// Whether whoever drives a run made `event` at a terminal, its operator or an orchestrator: its stamps
+/// name no agent and it is not rigger's own. The name its body gives says nothing of it.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn is_the_operators(event: &Event) -> bool {
+    recorded_by(event, None).is_none()
 }
 
 /// Whose the decision `event` is: the owner's where it is an answer of his ([`read_answer`]), whoever passed it

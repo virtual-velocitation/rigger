@@ -3,7 +3,7 @@ name = "rigger-os"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Rigger's process adapters: the one process-spawn interface, the directory-rooted reaper, the machine-wide build-slot budget, the ordered parallel map, the keep-awake adapter, the detached start and the interrupt trigger."
+description = "Rigger's process adapters: the one process-spawn interface, the directory-rooted reaper, the machine-wide build-slot budget, the ordered parallel map, the keep-awake adapter, the detached start, the interrupt trigger and the files of a spawn."
 
 [lib]
 name = "rigger_os"
@@ -18,7 +18,8 @@ store = ["rigger-domain/store"]
 core = ["rigger-domain/core"]
 
 [dependencies]
-# The keep-awake adapter implements the domain's `SleepHold` interface (spec 105).
+# The keep-awake adapter implements the domain's `SleepHold` interface (spec 105), and a spawn's
+# markers are weighed by the domain's liveness rule.
 rigger-domain = { path = "../rigger-domain", default-features = false }
 
 # The native-only adapter dependencies, target-gated exactly as in the root manifest: the
@@ -44,11 +45,11 @@ ring = "0.17"
 # adapter adds no executor sized by core count. `tokio` is a direct edge to the tokio the store
 # already links.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.15", default-features = false, features = ["tokio"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time"] }
 
 # The Windows keep-awake adapter's power request (spec 105), at the 0.61 line the lock already
-# resolves for rustix, tempfile and zbus: `PowerCreateRequest` takes its `REASON_CONTEXT` from
+# resolves for rustix and tempfile: `PowerCreateRequest` takes its `REASON_CONTEXT` from
 # Threading and its context version from SystemServices. The detached start's creation flags come
 # from Threading too, and the interrupt trigger's console control handler from Console. The process
 # interface's Windows adapter (spec 125) reads the process snapshot from ToolHelp, each process's
@@ -79,10 +80,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 tempfile = "3"
 
-# The Linux keep-awake adapter's tests: the live test's own calls to logind, over zbus's blocking
-# API, and the fake logind and fake portal private buses serve, built as a bus implementation.
+# The Linux keep-awake adapter's tests: the live test's own calls to logind, and the
+# fake logind and fake portal private buses serve, built as a bus implementation.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "5.15", default-features = false, features = ["blocking-api", "bus-impl", "tokio"] }
+zbus = { version = "6.12", default-features = false, features = ["bus-impl", "tokio"] }
 
 [lints]
 workspace = true

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::agent::Error;
 use crate::blocker::stage_max_retries;
 use crate::config::{first_seen, ReviewPanel, ReviewStep, Stage, Workflow};
 pub use crate::config::{
@@ -601,6 +602,127 @@ pub fn ready_stages(
     ready
 }
 
+/// validate_acyclic checks that the stage DAG has no dependency cycle; a residual
+/// cycle is a hard error (the config is already validated acyclic, so this is
+/// defense in depth). It is a CYCLE CHECK, not a scheduler: the conductor schedules
+/// waves with [`ready_stages`] (which selects every stage whose `needs` are all
+/// integrated), so the Kahn-style topological order computed here is used ONLY to
+/// detect a cycle - if every node can be peeled off in dependency order the graph is
+/// acyclic, otherwise it is not. It therefore returns no order (item 10: the name
+/// now matches the behavior - it does not compute an order anyone consumes).
+pub fn validate_acyclic(stages: &BTreeMap<String, Stage>) -> Result<(), Error> {
+    let mut indeg: HashMap<String, usize> = HashMap::new();
+    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, st) in stages {
+        indeg.insert(name.clone(), st.needs.len());
+        for need in &st.needs {
+            dependents
+                .entry(need.clone())
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    let mut queue: Vec<String> = indeg
+        .iter()
+        .filter(|(_, d)| **d == 0)
+        .map(|(n, _)| n.clone())
+        .collect();
+    // The count of nodes successfully peeled off in dependency order: if it reaches
+    // the stage count the graph is acyclic, otherwise a cycle blocked some nodes.
+    let mut peeled = 0usize;
+    while let Some(n) = queue.pop() {
+        peeled += 1;
+        if let Some(deps) = dependents.get(&n) {
+            for dep in deps {
+                if let Some(d) = indeg.get_mut(dep) {
+                    *d -= 1;
+                    if *d == 0 {
+                        queue.push(dep.clone());
+                    }
+                }
+            }
+        }
+    }
+    if peeled != stages.len() {
+        return Err(Error("workflow has a dependency cycle".into()));
+    }
+    Ok(())
+}
+
+/// NO UNGATED FAN-OUT UNIT (spec 103, criterion 2): a conductor invariant, checked
+/// against exactly the units about to spawn in THIS wave (`ready`) before `run_wave`
+/// runs them. A unit whose `criterion_id` names a criterion `fanout_criteria` records
+/// as belonging to some fan-out template, and whose OWN `gates` list is empty, while
+/// that SAME template's captured `gates` (`fanout_template_gates`) is non-empty, is a
+/// defect a future edit introduced - never a normal outcome - so the step fails loudly,
+/// naming both the unit and the template, rather than letting the unit spawn ungated.
+/// The SAME check also catches a genuinely-new unmatched-proposal sub-unit
+/// (`st.unmatched_fanout_proposal`, spec 18 §3.3c): its `criterion_id` is always empty
+/// (it names no baseline criterion, by definition), so it can never match a
+/// `fanout_criteria` entry the loop above resolves against - it is checked separately,
+/// against whichever template `fanout_template_gates` tracks (a run tracks at most
+/// one, per [`first_stage_named`]'s single `.find`), so it is unambiguous which
+/// template's gates it was meant to inherit.
+///
+/// Criterion 1 owns gate INHERITANCE (`harvest_proposed`'s union of a proposal's gates
+/// with its template's), which is supposed to make this violation unreachable in
+/// practice; this guard is the backstop that keeps a future regression in that path
+/// loud instead of silent. A stage whose `criterion_id` names no tracked template AND
+/// is not an unmatched-proposal sub-unit (the plan/plan-critique infrastructure, or
+/// any other workflow-authored stage outside the fan-out mechanism entirely) is out of
+/// scope regardless of gates - it was never a fan-out unit to begin with, so it is
+/// never this guard's business. An unmatched-proposal sub-unit under a template that
+/// itself declares no gates is ALSO out of scope - an authored ungated workflow keeps
+/// running ungated (the Design's own carve-out) - which is exactly why the check below
+/// only ever fires against a template `fanout_template_gates` records NON-empty gates
+/// for.
+pub fn assert_no_ungated_fanout_unit(
+    stages: &BTreeMap<String, Stage>,
+    ready: &[String],
+    fanout_criteria: &HashMap<String, HashSet<String>>,
+    fanout_template_gates: &HashMap<String, Vec<String>>,
+) -> Result<(), Error> {
+    for name in ready {
+        let Some(st) = stages.get(name) else {
+            continue;
+        };
+        if !st.gates.is_empty() {
+            continue;
+        }
+        for (template_name, criteria) in fanout_criteria {
+            if !criteria.contains(&st.criterion_id) {
+                continue;
+            }
+            let Some(template_gates) = fanout_template_gates.get(template_name) else {
+                continue;
+            };
+            if template_gates.is_empty() {
+                continue;
+            }
+            return Err(Error(format!(
+                "conductor invariant violated: fan-out unit '{name}' has an empty gate \
+                 list but its template '{template_name}' declares gates ({}) - refusing \
+                 to spawn it ungated",
+                template_gates.join(", ")
+            )));
+        }
+        if st.unmatched_fanout_proposal {
+            if let Some((template_name, template_gates)) =
+                fanout_template_gates.iter().find(|(_, g)| !g.is_empty())
+            {
+                return Err(Error(format!(
+                    "conductor invariant violated: fan-out unit '{name}' (an unmatched-\
+                     proposal sub-unit) has an empty gate list but its template \
+                     '{template_name}' declares gates ({}) - refusing to spawn it \
+                     ungated",
+                    template_gates.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,7 +733,7 @@ mod tests {
 
     /// A workflow parsed from its YAML, as `workflow.yml` carries it.
     fn workflow(yaml: &str) -> Workflow {
-        serde_yaml::from_str(yaml).expect("a well-formed workflow")
+        yaml_serde::from_str(yaml).expect("a well-formed workflow")
     }
 
     const PLAN: &str = "  plan:\n    agent: planner\n    produces: dag\n";
@@ -678,7 +800,7 @@ mod tests {
             name: name.to_string(),
             stage: Stage {
                 name: name.to_string(),
-                ..serde_yaml::from_str(fields).expect("a well-formed stage")
+                ..yaml_serde::from_str(fields).expect("a well-formed stage")
             },
             test_author: test_author.to_string(),
         };
@@ -1180,5 +1302,227 @@ stages:
             };
             assert_eq!(carried, want, "a unit's `{field}` must be {which}");
         }
+    }
+
+    #[test]
+    fn validate_acyclic_detects_a_cycle() {
+        // Item 10: the function formerly named `topo_sort` computed an order nobody
+        // consumed; it is now `validate_acyclic`, a pure cycle check whose name matches
+        // its behavior. It returns Ok for an acyclic DAG and Err for a cycle.
+        let needing = |(name, need): (&str, &[&str])| {
+            let needs = need.iter().map(|n| n.to_string()).collect();
+            let stage = Stage {
+                needs,
+                ..Default::default()
+            };
+            (name.to_string(), stage)
+        };
+        let acyclic = [("a", &[][..]), ("b", &["a"])].map(needing).into();
+        assert!(
+            validate_acyclic(&acyclic).is_ok(),
+            "an acyclic DAG must validate"
+        );
+        let cyclic = [("x", &["y"][..]), ("y", &["x"])].map(needing).into();
+        assert!(
+            validate_acyclic(&cyclic).is_err(),
+            "a dependency cycle must be rejected"
+        );
+    }
+
+    // NO UNGATED FAN-OUT UNIT PASSES SILENTLY (spec 103, criterion 2). These test
+    // `assert_no_ungated_fanout_unit` DIRECTLY, with hand-built `stages`/
+    // `fanout_criteria`/`fanout_template_gates`, never through `harvest_proposed`:
+    // criterion 1 owns gate INHERITANCE (the union that is supposed to make an empty
+    // result unreachable from that path); this criterion owns only the runtime guard
+    // and must keep proving it independently of whatever inheritance does.
+
+    /// Shared harness for the six cases below: puts `stage` alone into a `stages` map
+    /// keyed by its own name, marks it the lone `ready` entry, and runs
+    /// `assert_no_ungated_fanout_unit` against it with `fanout_criteria` and
+    /// `fanout_template_gates`. Every case differs only in the stage shape, the
+    /// template map, and the expected outcome, so the repeated wiring lives here once
+    /// instead of six times over (the operator's strict-DRY convention).
+    fn run_ungated_fanout_guard(
+        stage: Stage,
+        fanout_criteria: HashMap<String, HashSet<String>>,
+        fanout_template_gates: HashMap<String, Vec<String>>,
+    ) -> Result<(), Error> {
+        let ready = vec![stage.name.clone()];
+        let mut stages = BTreeMap::new();
+        stages.insert(stage.name.clone(), stage);
+        assert_no_ungated_fanout_unit(&stages, &ready, &fanout_criteria, &fanout_template_gates)
+    }
+
+    #[test]
+    fn ungated_fanout_unit_under_a_gated_template_fails_the_step() {
+        let mut fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        fanout_criteria.insert("implement".into(), ["crit-1".into()].into_iter().collect());
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), vec!["fmt".into(), "test".into()]);
+
+        let err = run_ungated_fanout_guard(
+            Stage {
+                name: "u-a".into(),
+                agent: "worker".into(),
+                criterion_id: "crit-1".into(),
+                gates: Vec::new(),
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        )
+        .expect_err("an empty gate list under a gated template must fail the step");
+        assert!(
+            err.0.contains("u-a"),
+            "the failure must name the ungated unit; got {:?}",
+            err.0
+        );
+        assert!(
+            err.0.contains("implement"),
+            "the failure must name the template that declared gates; got {:?}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn ungated_fanout_unit_under_an_ungated_template_is_not_flagged() {
+        // Empty template gates is a legitimate, authored, ungated workflow (a Design
+        // constraint) - the guard must stay silent, not invent a violation.
+        let mut fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        fanout_criteria.insert("implement".into(), ["crit-1".into()].into_iter().collect());
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), Vec::new());
+
+        let outcome = run_ungated_fanout_guard(
+            Stage {
+                name: "u-a".into(),
+                agent: "worker".into(),
+                criterion_id: "crit-1".into(),
+                gates: Vec::new(),
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        );
+        assert!(
+            outcome.is_ok(),
+            "a template that itself declares no gates keeps running ungated"
+        );
+    }
+
+    #[test]
+    fn gated_fanout_unit_passes() {
+        let mut fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        fanout_criteria.insert("implement".into(), ["crit-1".into()].into_iter().collect());
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), vec!["fmt".into()]);
+
+        let outcome = run_ungated_fanout_guard(
+            Stage {
+                name: "u-a".into(),
+                agent: "worker".into(),
+                criterion_id: "crit-1".into(),
+                gates: vec!["fmt".into()],
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        );
+        assert!(
+            outcome.is_ok(),
+            "a unit that inherited its template's gates must spawn"
+        );
+    }
+
+    #[test]
+    fn non_fanout_stage_with_no_gates_is_never_flagged() {
+        // A stage that never came from a gated fan-out template at all (its
+        // criterion_id names no `fanout_criteria` entry) - e.g. the plan or
+        // plan-critique infrastructure stages - is out of this guard's scope
+        // entirely, gated or not.
+        let fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), vec!["fmt".into()]);
+
+        let outcome = run_ungated_fanout_guard(
+            Stage {
+                name: "plan".into(),
+                agent: "planner".into(),
+                produces: "dag".into(),
+                gates: Vec::new(),
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        );
+        assert!(
+            outcome.is_ok(),
+            "a stage outside every tracked fan-out template's criteria must never be flagged"
+        );
+    }
+
+    #[test]
+    fn unmatched_fanout_proposal_under_a_gated_template_fails_the_step() {
+        // adv-u103c2-guard-blind-to-unmatched-subunit: a genuinely-new sub-unit
+        // `harvest_proposed` adds resolves no baseline criterion, so its
+        // `criterion_id` is empty and it can never match a `fanout_criteria` entry -
+        // the loop above alone would silently pass it, gated template or not. The
+        // positive `unmatched_fanout_proposal` marker closes exactly that hole.
+        let fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), vec!["fmt".into(), "test".into()]);
+
+        let err = run_ungated_fanout_guard(
+            Stage {
+                name: "new-subunit".into(),
+                agent: "worker".into(),
+                gates: Vec::new(),
+                unmatched_fanout_proposal: true,
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        )
+        .expect_err(
+            "an unmatched-proposal sub-unit with an empty gate list under a gated \
+             template must fail the step",
+        );
+        assert!(
+            err.0.contains("new-subunit"),
+            "the failure must name the ungated unit; got {:?}",
+            err.0
+        );
+        assert!(
+            err.0.contains("implement"),
+            "the failure must name the template that declared gates; got {:?}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn unmatched_fanout_proposal_under_an_ungated_template_is_not_flagged() {
+        // The Design's own carve-out applies to an unmatched-proposal sub-unit exactly
+        // as it does to a matched one: a template that itself declares no gates keeps
+        // running ungated, so the check must never fire against it.
+        let fanout_criteria: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut fanout_template_gates: HashMap<String, Vec<String>> = HashMap::new();
+        fanout_template_gates.insert("implement".into(), Vec::new());
+
+        let outcome = run_ungated_fanout_guard(
+            Stage {
+                name: "new-subunit".into(),
+                agent: "worker".into(),
+                gates: Vec::new(),
+                unmatched_fanout_proposal: true,
+                ..Default::default()
+            },
+            fanout_criteria,
+            fanout_template_gates,
+        );
+        assert!(
+            outcome.is_ok(),
+            "an unmatched-proposal sub-unit under a template that itself declares no \
+             gates keeps running ungated"
+        );
     }
 }

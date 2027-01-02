@@ -4,7 +4,7 @@ use super::{
     speculation_key, step_adjudicator, unit_review_evidence, unit_worktree_dir, verified_evidence,
     verified_key, without_halt_markers, worktree, BTreeMap, Error, Event, HandoverMiss, LaneError,
     LostLanes, Missing, Position, PriorFailure, ResumePhase, ReviewOutcome, RunCtx, SpecCandidate,
-    Stage, Worktree, CAUSE_INTEGRATE_CONFLICT, GROUP_RUNNING, META_MODEL_ALIAS,
+    Stage, UnitTree, CAUSE_INTEGRATE_CONFLICT, GROUP_RUNNING, META_MODEL_ALIAS,
     META_MODEL_RESOLVED, META_SPEC_GROUP, META_SPEC_WINNER, META_WORKTREE_SHA, MISSING,
     ROLE_IMPLEMENTER, SPECULATION_BREAK, STATUS_LANE_HAND_BACK, STATUS_SPECULATION_CANCELLED,
     STATUS_SPECULATION_REJECTED,
@@ -28,7 +28,7 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         lane: u32,
-        w: &Worktree,
+        w: &dyn UnitTree,
         e: &Error,
         lost: &mut LostLanes,
     ) {
@@ -36,17 +36,17 @@ impl RunCtx<'_> {
             "wip({}): tree of speculation lane {lane}, which git refused",
             st.name
         ))) {
-            Ok(kept) => lost.refused(&w.branch, e, kept.into_iter().collect()),
+            Ok(kept) => lost.refused(w.branch(), e, kept.into_iter().collect()),
             Err(fault) => {
                 (self.deps.log)(&format!(
                     "rigger: left speculation lane {lane} of {} in its worktree at {} (branch {}): \
                      its keep failed, and the run holds on it if no other lane wins: {}",
                     st.name,
-                    w.dir,
-                    w.branch,
+                    w.dir(),
+                    w.branch(),
                     without_halt_markers(Error(fault.0.clone())).0
                 ));
-                lost.refused(&w.branch, e, Vec::new());
+                lost.refused(w.branch(), e, Vec::new());
                 lost.keep_fault.get_or_insert(fault);
             }
         }
@@ -93,7 +93,7 @@ impl RunCtx<'_> {
         let mut kept = Vec::new();
         for wt in lane_trees(candidates, &lost.left) {
             git_step(wt.ensure_present())?;
-            let lane = &wt.branch;
+            let lane = wt.branch();
             let committed = git_step(
                 wt.commit_checkpoint(&format!("rigger: {} speculation candidate", st.name)),
             );
@@ -118,9 +118,9 @@ impl RunCtx<'_> {
 
     /// Tear down a speculation lane's tree `w` ([`Self::remove_or_say`]) and its branch, once
     /// its group is done with the lane.
-    pub(super) fn remove_lane(&self, w: &Worktree) {
+    pub(super) fn remove_lane(&self, w: &dyn UnitTree) {
         self.remove_or_say(w);
-        let _ = Worktree::delete_branch(&self.deps.repo, &w.branch);
+        let _ = self.deps.trees.delete_branch(&self.deps.repo, w.branch());
     }
 
     /// Delete the branch of each lane of stage `st`'s unit that did not come back with its group,
@@ -130,7 +130,7 @@ impl RunCtx<'_> {
         for lane in 0..self.cfg.workflow.effective_speculation_width(st) {
             if !lanes.contains(&lane) {
                 let branch = lane_branch(&st.name, lane);
-                let _ = Worktree::delete_branch(&self.deps.repo, &branch);
+                let _ = self.deps.trees.delete_branch(&self.deps.repo, &branch);
             }
         }
     }
@@ -216,11 +216,15 @@ impl RunCtx<'_> {
         &self,
         st: &Stage,
         lane: u32,
-    ) -> Result<Worktree, Error> {
+    ) -> Result<Box<dyn UnitTree>, Error> {
         let scratch = self.scratch_root();
         let dir = worktree::lane_name(&unit_worktree_dir(&scratch, &st.name), lane);
         let branch = lane_branch(&st.name, lane);
-        git_step(Worktree::create(&self.deps.repo, &dir, &branch, &scratch))
+        git_step(
+            self.deps
+                .trees
+                .create(&self.deps.repo, &dir, &branch, &scratch),
+        )
     }
 
     /// Record, once a later lane of `st`'s speculation group won, each earlier lane whose merge
@@ -316,7 +320,7 @@ impl RunCtx<'_> {
         // `failed` stamps. Re-assert right before the read, never relying on an earlier
         // spawn-time re-assert to still be valid by the time this line runs.
         git_step(candidate.wt.ensure_present())?;
-        let winner_sha = worktree::head_sha_of(dir);
+        let winner_sha = self.deps.trees.head(dir);
         self.emit_keyed_meta(
             &verified_key(&st.name, attempt),
             ledger::TYPE_UNIT_STATUS,
@@ -406,7 +410,7 @@ impl RunCtx<'_> {
         // Ensure-on-park, defense in depth (spec 64 criterion 3, round 5): the candidate's
         // OWN worktree, so this can re-assert immediately before its own `head_sha_of`
         // read below - never inferred or reconstructed from `dir` alone.
-        wt: &Worktree,
+        wt: &dyn UnitTree,
     ) -> Result<(), Error> {
         // Ensure-on-park, defense in depth (spec 64 criterion 3, round 5,
         // arch-u3c3r4-speculation-reject-sha-unguarded, UPHELD): `review_unit` re-asserts
@@ -431,7 +435,7 @@ impl RunCtx<'_> {
             }),
             &[
                 (META_SPEC_GROUP, group),
-                (META_WORKTREE_SHA, &worktree::head_sha_of(dir)),
+                (META_WORKTREE_SHA, &self.deps.trees.head(dir)),
             ],
         )?;
         Ok(())
@@ -455,7 +459,7 @@ impl RunCtx<'_> {
         lost: &LostLanes,
     ) -> Result<(), Error> {
         for wt in &lost.left {
-            self.remove_lane(wt);
+            self.remove_lane(&**wt);
         }
         for c in candidates {
             // The winner is NOT cancelled and its worktree/branch is the caller's to clean up
@@ -479,7 +483,7 @@ impl RunCtx<'_> {
                 }),
                 &[(META_SPEC_GROUP, group)],
             )?;
-            self.remove_lane(&c.wt);
+            self.remove_lane(&*c.wt);
         }
         Ok(())
     }

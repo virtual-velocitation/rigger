@@ -16,10 +16,10 @@
 //!      the engine itself refuse the rewrite: the failure arrives as a named field beside an
 //!      unmeasured figure, the free pages stay in the file, and the same call made again once the
 //!      lock is gone reclaims them.
-//!   4. **Where the rewrite stages its copy, seen from the filesystem.** The engine is pointed at
-//!      a temporary directory of this test's own; a rewrite staged in a file writes there and a
-//!      rewrite staged in memory does not. The same log rewritten through a connection left on
-//!      the engine's default is the positive control that the directory is being watched at all.
+//!   4. **Where the rewrite stages its copy, seen from the files the engine opens.** The engine's
+//!      file layer is wrapped to count the temporary files it opens: a rewrite staged in a file
+//!      opens one and a rewrite staged in memory does not. The same log rewritten through a
+//!      connection left on the engine's default is the positive control that they are counted.
 //!   5. **What the rewrite takes on the log's own partition.** The shipped guidance tells an
 //!      operator the rewritten file passes through the write-ahead log beside the log, so that
 //!      partition needs about the compacted size free. A reader parked on the log until the
@@ -28,14 +28,17 @@
 //!      the checkpoint that folds the rewrite into the file: the report says the rewrite ran,
 //!      that nothing failed and that the bytes are unmeasured, over a file measured before it.
 //!
-//! Every test here takes [`serial`]: item 4 points the whole process's engine at one directory,
-//! so nothing else in this binary may stage a temporary file while it watches.
+//! Every test here takes [`serial`]: item 4 wraps the whole process's engine.
 
 use crate::common;
 
 use common::fixtures::{file_len, plant_free_pages, pragma_i64, DATABASE_IS_LOCKED};
 use rigger::eventstore::sqlite::{Reclamation, Store};
 use rigger::eventstore::{Direction, Error, Event, EventStore, ExpectedRevision};
+use rusqlite::ffi;
+use std::cell::Cell;
+use std::ffi::c_int;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -285,7 +288,7 @@ fn a_rewrite_the_engine_refuses_is_named_in_the_report_and_the_same_call_again_r
 }
 
 // ---------------------------------------------------------------------------------------
-// 4. Where the rewrite stages its copy, seen from the filesystem
+// 4. Where the rewrite stages its copy, seen from the files the engine opens
 // ---------------------------------------------------------------------------------------
 
 /// A log at `<dir>/<name>.db` whose LIVE rows outweigh the engine's page cache several times
@@ -318,53 +321,55 @@ fn reader_parked_on(db: &std::path::Path) -> rusqlite::Connection {
     reader
 }
 
-/// The whole process's engine pointed at one temporary directory for as long as this value
-/// lives. The setting is process-global, so it is cleared when the value drops, which a test
-/// that fails part way reaches as surely as one that passes.
-struct EngineStagingIn(rusqlite::Connection);
-
-impl EngineStagingIn {
-    fn point_at(dir: &std::path::Path) -> Self {
-        let engine = rusqlite::Connection::open_in_memory().unwrap();
-        engine
-            .execute_batch(&format!(
-                "PRAGMA temp_store_directory = '{}'",
-                dir.display()
-            ))
-            .unwrap();
-        Self(engine)
-    }
+thread_local! {
+    /// The temporary files the engine opened on this thread through [`watched_open`].
+    static TEMPORARY_FILES: Cell<usize> = const { Cell::new(0) };
 }
 
-impl Drop for EngineStagingIn {
-    fn drop(&mut self) {
-        // A failure to clear is not raised from a drop that may already be unwinding.
-        let _ = self.0.execute_batch("PRAGMA temp_store_directory = ''");
+/// The engine's own file layer, which [`watched_open`] hands every open on to.
+static ENGINE_FILES: AtomicPtr<ffi::sqlite3_vfs> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The engine's own open of a file, counting those that name none: that is how it asks for a temporary
+/// file, which an OS can make with no name in any directory, so that no directory shows it.
+unsafe extern "C" fn watched_open(
+    _files: *mut ffi::sqlite3_vfs,
+    name: ffi::sqlite3_filename,
+    file: *mut ffi::sqlite3_file,
+    flags: c_int,
+    flags_out: *mut c_int,
+) -> c_int {
+    if name.is_null() {
+        TEMPORARY_FILES.set(TEMPORARY_FILES.get() + 1);
+    }
+    let engine = ENGINE_FILES.load(Ordering::Acquire);
+    // SAFETY: `engine` is the file layer the engine registered, set before this one is registered and
+    // never freed, and the arguments are the engine's own.
+    unsafe { (*engine).xOpen.unwrap()(engine, name, file, flags, flags_out) }
+}
+
+/// Have every connection this process opens from here on open its files through [`watched_open`].
+fn watch_the_files_the_engine_opens() {
+    // SAFETY: the engine is initialized before its default file layer is read. The copy registered is never
+    // freed, and it differs from that one in its name and its open alone.
+    unsafe {
+        assert_eq!(ffi::sqlite3_initialize(), ffi::SQLITE_OK);
+        let engine = ffi::sqlite3_vfs_find(std::ptr::null());
+        ENGINE_FILES.store(engine, Ordering::Release);
+        let watched = Box::leak(Box::new(*engine));
+        watched.zName = c"watched".as_ptr();
+        watched.xOpen = Some(watched_open);
+        assert_eq!(ffi::sqlite3_vfs_register(watched, 1), ffi::SQLITE_OK);
     }
 }
 
 #[test]
-fn the_rewrite_writes_nothing_into_the_temporary_directory_the_engine_resolves() {
+fn the_rewrite_opens_no_temporary_file() {
     let _serial = serial();
+    watch_the_files_the_engine_opens();
     let logs = tempfile::tempdir().unwrap();
-    let staging = tempfile::tempdir().unwrap();
     let (subject, subject_db) = log_too_large_to_stage_in_the_page_cache(logs.path(), "subject");
     let (_control, control_db) = log_too_large_to_stage_in_the_page_cache(logs.path(), "control");
-
-    // THE WHOLE PROCESS'S ENGINE IS POINTED AT `staging`, the first place it looks for somewhere
-    // to put a temporary file. A file created there and unlinked again still moves the
-    // directory's modification time, which is what is read below.
-    let _engine = EngineStagingIn::point_at(staging.path());
-    let touched = || {
-        std::fs::metadata(staging.path())
-            .unwrap()
-            .modified()
-            .unwrap()
-    };
-    let untouched = touched();
-    // Longer than the coarsest clock a filesystem stamps a directory with, so a write that
-    // happens from here on cannot land on the stamp just read.
-    std::thread::sleep(Duration::from_millis(100));
+    TEMPORARY_FILES.set(0);
 
     // THE STORE'S OWN RECLAMATION.
     let subject_before = subject
@@ -383,19 +388,17 @@ fn the_rewrite_writes_nothing_into_the_temporary_directory_the_engine_resolves()
             on_disk_measured: true,
             compaction_error: None,
         },
-        "the rewrite must really have run, or an untouched directory proves nothing"
+        "the rewrite must really have run, or no temporary file proves nothing"
     );
     assert_eq!(pragma_i64(&subject_db, "freelist_count"), 0);
     assert_eq!(
-        touched(),
-        untouched,
-        "the reclamation staged its copy of the log in a file under the temporary directory"
+        TEMPORARY_FILES.get(),
+        0,
+        "the reclamation staged its copy of the log in a temporary file"
     );
 
-    assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
-
     // THE POSITIVE CONTROL: the same log rewritten through a connection left on the engine's
-    // default stages its copy in a file, and the directory shows it.
+    // default stages its copy in a file, and the count shows it.
     let file_staged = rusqlite::Connection::open(&control_db).unwrap();
     assert_eq!(
         file_staged
@@ -406,11 +409,11 @@ fn the_rewrite_writes_nothing_into_the_temporary_directory_the_engine_resolves()
     );
     file_staged.execute_batch("VACUUM").unwrap();
     assert_eq!(pragma_i64(&control_db, "freelist_count"), 0);
-    assert_ne!(
-        touched(),
-        untouched,
-        "a rewrite staged in a file must move the watched directory's modification time, or \
-         the two assertions above watched a directory nothing would ever have written to"
+    assert_eq!(
+        TEMPORARY_FILES.get(),
+        1,
+        "a rewrite staged in a file must be counted, or the assertion above counted nothing \
+         there could have been"
     );
 }
 

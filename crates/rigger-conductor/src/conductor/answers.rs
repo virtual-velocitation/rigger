@@ -9,14 +9,15 @@
 
 use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
+use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{PartAccounts, Tree};
 use rigger_domain::run::part_accounts::{self, Standing, Stands, Writer};
 
 use super::{
-    accounts, debug_escaped, fill, git_step, infra_fault, normalize_ws, was_asked, worktree,
-    AccountOf, Error, Event, HashSet, Path, RunCtx, Stage, Worktree, ACCOUNT_FILES, FILES_ASK,
-    FILES_KNOWN, FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE, FILE_ON_RECORD, PARTS_ASK,
-    PARTS_KNOWN, REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_PART, REVIEW_PARTS,
+    accounts, debug_escaped, fill, git_step, infra_fault, normalize_ws, was_asked, AccountOf,
+    Error, Event, HashSet, Path, RunCtx, Stage, UnitTree, ACCOUNT_FILES, FILES_ASK, FILES_KNOWN,
+    FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE, FILE_ON_RECORD, PARTS_ASK, PARTS_KNOWN,
+    REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_PART, REVIEW_PARTS,
     REVIEW_PARTS_NONE, STREAM,
 };
 
@@ -42,11 +43,8 @@ fn indented(lines: &[String]) -> String {
 
 impl RunCtx<'_> {
     /// What git shows of the run's repository and of the writer's tree at `dir`.
-    pub(super) fn line_in<'d>(&'d self, dir: &'d str) -> worktree::InTree<'d> {
-        worktree::InTree {
-            repo: &self.deps.repo,
-            tree: dir,
-        }
+    pub(super) fn line_in<'d>(&'d self, dir: &'d str) -> Box<dyn FileLine + 'd> {
+        self.deps.trees.main_line(&self.deps.repo, dir)
     }
 
     /// What is on record of each of `paths` for the writer at `dir`, a writer of the run whose records are
@@ -61,8 +59,9 @@ impl RunCtx<'_> {
             return Ok(Vec::new());
         }
         let line = self.line_in(dir);
-        let writer = Writer::of(&line, run);
-        part_accounts::existing(self.deps.store, STREAM, &line, &writer, paths).map_err(infra_fault)
+        let writer = Writer::of(&*line, run);
+        part_accounts::existing(self.deps.store, STREAM, &*line, &writer, paths)
+            .map_err(infra_fault)
     }
 
     /// What is on record of the system, and of each group and concept that one of `paths` is in or, deleted,
@@ -71,13 +70,13 @@ impl RunCtx<'_> {
     /// cannot be read the system's account is all there is.
     fn parts_on_record(&self, run: &[Event], dir: &str, paths: &[&str]) -> Result<String, Error> {
         let line = self.line_in(dir);
-        let accounts = PartAccounts::read(self.deps.store, STREAM, &line).map_err(infra_fault)?;
+        let accounts = PartAccounts::read(self.deps.store, STREAM, &*line).map_err(infra_fault)?;
         let Some(accounts) = accounts else {
             return Ok(String::new());
         };
         let head = self.head_in(dir).ok();
         let tree = head.as_ref().and_then(Tree::of);
-        let known = accounts.known(tree.as_ref(), &Writer::of(&line, run), paths);
+        let known = accounts.known(tree.as_ref(), &Writer::of(&*line, run), paths);
         let known = known.iter().map(|(part, told)| on_record(part, told));
         Ok(known.collect())
     }
@@ -120,15 +119,15 @@ impl RunCtx<'_> {
         run: &[Event],
         spawn: &str,
         of: AccountOf,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
     ) -> Result<Vec<String>, Error> {
         if !was_asked(run, spawn, FILES_SHAPE) {
             return Ok(Vec::new());
         }
         let mut changed = git_step(wt.left_changed())?;
-        self.drop_tests(&wt.dir, &mut changed);
+        self.drop_tests(wt.dir(), &mut changed);
         let paths: Vec<&str> = changed.iter().map(|file| &*file.path).collect();
-        let exists = self.on_record_of(run, &wt.dir, &paths)?;
+        let exists = self.on_record_of(run, wt.dir(), &paths)?;
         let answers = of.answers(run, spawn);
         let silent = changed.iter().zip(&exists);
         let silent = silent.filter(|(file, exists)| file.is_silent(&answers, exists));
@@ -180,8 +179,8 @@ impl RunCtx<'_> {
             return Ok(String::new());
         }
         let line = self.line_in(dir);
-        let writer = Writer::of(&line, run).once_landed(unit);
-        let of = part_accounts::answered(self.deps.store, STREAM, &line, &writer, answers)
+        let writer = Writer::of(&*line, run).once_landed(unit);
+        let of = part_accounts::answered(self.deps.store, STREAM, &*line, &writer, answers)
             .map_err(infra_fault)?;
         let told = answers.iter().zip(of).map(|(answer, of)| {
             let (key, words) = answer.says.told();

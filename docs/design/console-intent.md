@@ -324,8 +324,13 @@ asking.
   in that run's feed and can be stepped through like any other part of it; one held before any run
   is read on its goal.
 - The Conference room is the view where I do that. It lists every meeting held on a spec of the
-  project, the open ones first and then the last spoken in, and says of each whether it is open,
-  settled or closed by its author. Beside the list I read one meeting whole: every message in order,
+  project and every one in which a run's piece was reviewed, as one list, the open ones first and then
+  the last spoken in, and says of each how it stands: open, settled or closed by its author, and a
+  piece's also approved or sent back by the decider, failed and why, or left because its run has ended.
+  A run is one entry, and each of its pieces one line in it, with how its last meeting stands and a link
+  to each attempt before it. A run with an open meeting, and the one I am reading in, stand unfolded;
+  any other is one line that I open, and what I opened or closed stays as I left it while I read on.
+  Beside the list I read one meeting whole: every message in order,
   with who said it and when, what was asked of me and what I decided, where the text changed, the
   error an agent was lost to where it is on record, and where the meeting ended. The decisions made in it
   stand beside it, and each leads to the message that made it, which names the agents whose last word was
@@ -336,7 +341,12 @@ asking.
   read, what I was reading stays, with since when and why. Stepped back to a moment, the room shows the
   meetings as they stood then and nothing later. Each meeting and each
   message has an address I can keep. Where it is not on record who made a message, the room says so, and
-  it says that a meeting from before turns were recorded is not listed.
+  it says that a meeting from before turns were recorded is not listed, nor a piece whose reviewers held
+  no meeting.
+- A piece's meeting reads as a spec's does. Among what its reviewers and its builder said I see each
+  change the builder made, by its commit, with every check that ran on it and what a failed one said, and
+  the decider's ruling, whole, which stands among the decisions. What an agent decided or asked leads to
+  the turn it did so in. Each attempt is a meeting of its own, under the number `rigger status` gives it.
 - The Messages view is where I read what agents and orchestrators say to each other outside a meeting, and
   in one. Every message on the record is there in the order it was sent, whole, with who sent it, what it
   is about and when. I can tell an orchestrator's, an agent's, rigger's own and my own word that was passed

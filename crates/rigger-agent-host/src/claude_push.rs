@@ -6,7 +6,7 @@
 use rigger_domain::messages::HostPush;
 use serde_json::{json, Value};
 
-use crate::hooks::MCP_SERVER_NAME;
+use crate::agent::MCP_SERVER_NAME;
 
 /// What Claude Code names itself to a server it attaches.
 const CLIENT: &str = "claude-code";

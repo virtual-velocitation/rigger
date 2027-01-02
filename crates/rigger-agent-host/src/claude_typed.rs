@@ -4,24 +4,27 @@
 //! writes none of. A row holds a line a person typed where its `origin` is of the kind `human`: a row of the
 //! type `user`, or, for one typed while the seat was at work, an attachment that queued it. Its `turnOrigin`
 //! says no such thing: it also stands on the model's own account of a compacted session.
+//!
+//! It is the one reader of which session a process is of, too ([`TypedInSession::session`]): a command by its
+//! environment, a server by its host's own file, and a hook by its payload (spec 245).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Local};
 use rigger_domain::eventstore::from_rfc3339;
 use rigger_domain::messages::{TypedLine, TypedLines};
 use rigger_os::home::non_empty;
 use rigger_os::os_process;
 use serde_json::Value;
+use time::{OffsetDateTime, UtcOffset};
 
 /// The variable Claude Code names its config directory by, `.claude` in the home where it is unset.
 const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// The variable Claude Code names the session by to what it starts in one.
-const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
+pub const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// Why no line is known to be a person's: no session is named, no log of it stands, or none of its turns
 /// is marked with who began it.
@@ -59,6 +62,21 @@ impl TypedInSession {
             .zip(host)
             .and_then(|(config, host)| session_of(config, host));
         Self { config, session }
+    }
+
+    /// Those of the session whose tool call the payload `payload` of a hook describes, by the id the host
+    /// names it by there.
+    pub fn of_a_hook(payload: &Value) -> Self {
+        let session = payload["session_id"].as_str().filter(|id| !id.is_empty());
+        Self {
+            config: config_dir(),
+            session: session.map(String::from),
+        }
+    }
+
+    /// The id the host names the session by, `None` where it names none.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 }
 
@@ -149,10 +167,19 @@ fn typed_line(row: &Value, content: &Value) -> Option<TypedLine> {
         id: row["uuid"].as_str()?.to_string(),
         text: words(content),
         at,
-        clock: DateTime::<Local>::from(at)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
+        clock: clock(at)?,
     })
+}
+
+/// `at` on this machine's own clock, in UTC where the machine names no zone; `None` where no clock shows it.
+fn clock(at: SystemTime) -> Option<String> {
+    let past = at.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let utc = OffsetDateTime::from_unix_timestamp(past.as_secs().try_into().ok()?).ok()?;
+    let zone = UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC);
+    let local = utc.checked_to_offset(zone)?;
+    let (hour, minute, second) = local.to_hms();
+    let day = local.date();
+    Some(format!("{day} {hour:02}:{minute:02}:{second:02}"))
 }
 
 /// The words of a row's `content`: a string, or a list of blocks, of which an image has none.
@@ -171,6 +198,15 @@ fn words(content: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A TIME NO CLOCK SHOWS, one before the epoch or past the year 9999, has no reading and stops nothing.
+    #[test]
+    fn a_time_no_clock_shows_has_no_reading() {
+        let second = Duration::from_secs(1);
+        let past_9999 = SystemTime::UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+        assert_eq!(clock(SystemTime::UNIX_EPOCH - second), None);
+        assert_eq!(clock(past_9999), None);
+    }
 
     /// A config directory whose project `p` holds `log` as the log of the session `s`.
     fn logged(log: &[u8]) -> tempfile::TempDir {
@@ -317,6 +353,21 @@ mod tests {
         let read = typed_in(config.path(), "s").unwrap();
         let ids: Vec<_> = read.iter().map(|line| &*line.id).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    /// THE SESSION OF A HOOK'S CALL is the one its payload names, `None` for none, an empty one and one that
+    /// is no text.
+    #[test]
+    fn the_session_of_a_hooks_call_is_the_one_its_payload_names() {
+        for (payload, session) in [
+            (json!({"session_id": "s-1"}), Some("s-1")),
+            (json!({"session_id": ""}), None),
+            (json!({"session_id": 7}), None),
+            (json!({}), None),
+        ] {
+            let named = TypedInSession::of_a_hook(&payload);
+            assert_eq!(named.session(), session, "{payload}");
+        }
     }
 
     /// THE SESSION A HOST IS IN is the one its own file names, `None` where that does not stand or names none.

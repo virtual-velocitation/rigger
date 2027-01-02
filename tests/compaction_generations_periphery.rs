@@ -2446,7 +2446,7 @@ rigger::test_cases! {
     /// the log lacks.
     setup_rebuilds_a_cursorless_graph_db_at_an_older_fold_rule_whose_log_was_removed_for_that_rule:
         setup_reads_a_cursorless_graph_db_whose_event_log_was_removed(
-            PROJECTION_VERSION - 3,
+            PROJECTION_VERSION - 4,
             rebuilt_for(&older_rule_rebuild_line()),
         );
 }

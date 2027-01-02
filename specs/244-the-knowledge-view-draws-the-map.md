@@ -11,14 +11,14 @@ provenance, the path to another node and its rationale. It answers rows G31 to G
 
 ## What exists today
 
-- `crates/rigger-dash/src/console/map.html` draws tables from `/api/console/groups` (`GROUPS_ROUTE`,
+- `crates/rigger-servers/src/console/map.html` draws tables from `/api/console/groups` (`GROUPS_ROUTE`,
   `dash.rs:145`). An open part takes their place (`part.html`, `part-records.html`, spec 303, 304).
 - The core holds a map engine no page calls. `console::map::build` lays out entities and districts,
   `frame` answers one frame's draw list at a camera and a selection, and `hit`, `search`,
   `landmarks`, `bridges_between_districts`, `fit_whole_map`, `fit_district`, `fit_entity` and
   `legend` answer the rest (`crates/rigger-console/src/console/map.rs:227`, `:650`, `:836` to
   `:1171`). The page can reach them as `graph_load`, `map_build`, `map_frame`, `map_hit` and
-  `graph_query` (`crates/console-core/src/lib.rs:846`). No route answers the graph `graph_load`
+  `graph_query` (`crates/rigger-console-wasm/src/lib.rs:846`). No route answers the graph `graph_load`
   takes: `/api/graph?lens=code` answers communities, with no entity among them.
 - The engine falls short of the drawing:
   - Districts overlap: `build` stands them on a grid 900 apart and gives each a radius of
@@ -37,7 +37,7 @@ provenance, the path to another node and its rationale. It answers rows G31 to G
     drawing's.
 - `/api/graph` answers one node's card, its neighborhood with provenance, memory and a path, the
   rationale of many nodes, and the directed calls of a node (`graph_route`, `calls_route`,
-  `crates/rigger-dash/src/dash.rs:4784`, `:3163`). The page asks for none of them. Over this
+  `crates/rigger-servers/src/dash.rs:4784`, `:3163`). The page asks for none of them. Over this
   repository a walk of calls takes 1.8 to 3.5 seconds on the thread every other request waits for.
 - `path` scans every edge of the graph again for each node it visits
   (`crates/rigger-domain/src/contextgraph/query.rs:1879`). A neighborhood has no limit: two hops
@@ -135,7 +135,7 @@ over this repository's own code reads `src/` and `crates/`, by `real_graph`, on 
     that no pill or label lies on another, that no district is named by a file or a crate's prefix,
     and, for one community wholly in view at both, more of its entities at a closer camera.
 - [ ] The Knowledge view opens on the drawn map (`MapView`, `map_frame`, `understanding_file`). This
-  criterion OWNS the route `/api/console/map` in `crates/rigger-dash/src/dash.rs`, the view's bar,
+  criterion OWNS the route `/api/console/map` in `crates/rigger-servers/src/dash.rs`, the view's bar,
   stage, legend, status line and idle card in `map.html`, the saved copy's map, and the stand-in
   browser's drawing elements in `tests/common/console_page.rs`. It lands as one piece, because the
   route's only reader is the drawing. It also OWNS the place of the line about the whole system
