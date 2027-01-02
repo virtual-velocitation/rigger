@@ -5,7 +5,7 @@
 //! at work or a read that failed, and when the page asks again.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{copy_in, dash_over, drive_page, file_in, json_at};
 use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED, STARTING};
 
 use common::cli::{
@@ -135,8 +135,8 @@ fn the_built_dash_lists_the_agents_rigger_status_prints() {
 /// GIVEN a run held, its agent stopped for silence, and released, and one dash running all along, WHEN a
 /// later driver launches that agent again under its id, which writes no record of the run, THEN the dash
 /// lists it as `rigger status --json` does, with its last report and its sign of life outside a hold
-/// since, the run's brief counts it at work, and the run's one matter is that the agent shows no sign of
-/// life; AND before that launch, and once it closes, both list nobody, the brief counts nobody and the
+/// since, the run's brief counts it at work, a copy of the run saved then, which is given no launch,
+/// counts nobody, and the run's one matter is that the agent shows no sign of life; AND before that launch, and once it closes, both list nobody, the brief counts nobody and the
 /// matter is that nothing moves.
 #[test]
 fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
@@ -192,6 +192,10 @@ fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
     record_launch(root, "r1", &opens(1));
     let silent = json!(["no_sign_of_life", {"agents": [SPAWN]}]);
     assert_eq!(counted(), (vec![silent], json!(1)), "while it works");
+    let file = http_probe(&served, "/api/console/run/file?id=r1").expect("the dash answers");
+    let copy = copy_in(file_in(file.as_bytes()));
+    let kept = &copy["answers"]["/api/console/run/brief"]["at_work"];
+    assert_eq!(kept, &json!(0), "in a copy saved while it works");
     let (agents, by_status) = listed();
     let mut row = json!({"id": SPAWN, "unit": "a", "stage": "implement",
         "latest_activity": "ran the tests", "activity_age_s": "aged", "liveness_age_s": "aged",
