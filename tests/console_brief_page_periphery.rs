@@ -747,6 +747,41 @@ fn a_saved_copy_says_nothing_of_handing_the_work_over() {
     drive_this_page(file_in(made.as_bytes()), "", "UTC", false, &drive, claim);
 }
 
+/// A RUN READ AGAIN IS NOT HANDED OVER BY THE ONE BEFORE: given the current run's brief with the commands
+/// of its "ready to merge" matter, WHEN the dash refuses to go on with the stream and the page reads a run
+/// started since, whose start no stream told it of, THEN that run's brief offers none of those commands
+/// and does not say it is ready; and WHEN its own matter is streamed, THEN that one's commands stand.
+#[test]
+fn a_run_read_again_once_the_stream_was_refused_is_not_handed_over_by_the_one_before() {
+    let of = |command: &str| {
+        frame(&[ready_to_merge(
+            &[landed("a")],
+            false,
+            vec![command.to_string()],
+        )])
+    };
+    let drive = over_a_brief(&format!(
+        r#"
+        const BRIEF = {brief};
+        const handedOver = function(){{ const release = drawn().find(function(b){{ return b[0] === "release"; }});
+          return [drawn()[0][1][0], release ? release[1] : null]; }};
+        const tell = async function(data){{ source.on.matters({{ data: data }}); await settle(); }};
+        SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, BRIEF); await tell({first});
+        same(handedOver(), ["ready", ["command", "git merge first"]], "the first run's");
+
+        SNAPSHOT.run_id = "r/2"; source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+        same(briefs().pop().url, "{BRIEF}?id=r%2F2", "premise: the run read again is asked for");
+        await answer(true, BRIEF); same(handedOver(), ["headline", null], "nothing of the first run's");
+        await tell({second}); same(handedOver(), ["ready", ["command", "git merge second"]], "its own");
+        "#,
+        brief = whole_brief_of(done(), "", Archive::Read),
+        first = of("git merge first"),
+        second = of("git merge second"),
+    ));
+    let claim = "a run read again is not handed over by the one before";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
 /// THE BRIEFING HANDS OVER AS `rigger status` DOES: given a project whose clone's run is done and not
 /// merged, WHEN its Briefing draws what the built dash answers of the brief and of the run's state, THEN
 /// its Release block holds, line for line, the hand-over the built `rigger status` prints of that run.
