@@ -8,7 +8,7 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
-//! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
+//! emit guard's obligation refusals, of a malformed `owed` and of what an agent of a run may not write of the
 //! ledger, its refusals of an account of a piece or a run, what an account of a file or of a part of the project and the owner's correction of one read as, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
@@ -16,7 +16,8 @@
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
 //! the questions already asked about its spec, what a new session is sent of the operator's decisions
 //! on it, what an agent at work is told of what the operator records after its session began, what a session is told of the messages other orchestrators sent and
-//! the emit guard's refusal of one, and the watch's open-question signal name with its
+//! the emit guard's refusal of one, what a peers read says of a run asked for that it cannot find or that has
+//! nothing to list, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
@@ -322,14 +323,34 @@ pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}
      {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
      it (closes), each a non-empty string";
 
-/// FRAMING: the emit guard's refusal of a run's spawn's record that writes the ledger of what is
-/// owed (spec 138): the record's type in `{type}`, its id in `{id}` as its `Debug` form prints it
-/// between its quotes, and the key it writes the ledger through in `{field}`: `owed`, which opens
-/// an obligation, or the `id` or `supersedes` (the replaced id) that names an open one.
-pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a run's spawn \
-     wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
-     writes. A spawn records what it found as a decision or finding of its own, under an id no \
-     open obligation holds and carrying no `owed`.";
+/// FRAMING: the emit guard's refusal of an agent's record that takes or closes an open obligation that is
+/// not its own (specs 138 and 250): the record's type in `{type}`, its id in `{id}` as its `Debug` form
+/// prints it between its quotes, and in `{field}` the key that names the obligation, `id` or `supersedes`.
+pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": its `{field}` names \
+     an open obligation that is not yours. An agent of a run may state again or close only an \
+     obligation that its own role on its own piece of that run was the last to state. Record what you \
+     found as a record of its own, under an id no obligation has had.";
+
+/// FRAMING: the emit guard's refusal of an agent's decision that carries `owed` under the id of a closed
+/// obligation (spec 250), its slots `{type}` and `{id}` as [`OBLIGATION_REFUSED_SPAWN`]'s.
+pub const OBLIGATION_REFUSED_CLOSED: &str = "refusing to emit {type} \"{id}\": it carries `owed` \
+     under the id of an obligation that was closed, and an agent of a run opens none again. Record a \
+     fault that is there still, or is back, under a new id.";
+
+/// FRAMING: the emit guard's refusal of an agent's record that takes the id of its own open obligation and
+/// carries no `owed` (spec 250), its slots as [`OBLIGATION_REFUSED_CLOSED`]'s.
+pub const OBLIGATION_REFUSED_UNSTATED: &str = "refusing to emit {type} \"{id}\": that is the id of \
+     your own open obligation, and a record without `owed` neither states it again nor closes it. To \
+     state it again, record a DecisionMade of that id that carries `owed`. To close it, once its fix is \
+     made, record a DecisionMade of another id that names it in `supersedes`. Record anything else under \
+     an id of its own.";
+
+/// FRAMING: the emit guard's refusal of an agent's account that carries `owed` (spec 250), its slots as
+/// [`OBLIGATION_REFUSED_CLOSED`]'s.
+pub const OBLIGATION_REFUSED_ACCOUNT: &str = "refusing to emit {type} \"{id}\": it is an account and \
+     carries `owed`, and an account opens no obligation, since each hand-back records it again. Record a \
+     fault that is no part of your piece as a decision of its own that carries `owed`, and say what your \
+     piece was asked and did not do under `not_done`.";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `account` is not a piece's account
 /// (spec 218), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the
@@ -1296,6 +1317,21 @@ pub const LISTENING_REFUSED_EMIT: &str = "refusing to emit DecisionMade \"{id}\"
      `listening`, and what a clone listens to is chosen by `rigger listen` alone, run at an \
      orchestrator's terminal";
 
+/// FRAMING: why `rigger peers` and the `rigger_peers` tool list nothing for a run asked for by `{asked}`, the
+/// start of the id of each run in `{runs}` (spec 250).
+pub const PEERS_RUN_SHARED: &str =
+    "run:{asked} is the start of several runs' ids, so it names none of \
+     them: {runs}. Ask by more of the id of the one you mean";
+
+/// FRAMING: why the same list nothing for a run asked for by `{asked}` that no record they read is of or about
+/// (spec 250): another clone's live run may be one, so it is never said that there is no such run.
+pub const PEERS_RUN_UNREAD: &str =
+    "no record read here is of or about a run whose id is {asked} or starts with it";
+
+/// FRAMING: what the same answer for the run `{run}`, its id whole, that records read are of or about and
+/// that has none to list (spec 250).
+pub const PEERS_RUN_EMPTY: &str = "run {run} has nothing to list";
+
 /// CONTRACT: the lead-in to the claims a final verdict decides (spec 202), the piece they are for in
 /// `{piece}`, a [`CLAIMS_TO_DECIDE_ROW`] for each question after it: the lists of claim ids the
 /// verdict line carries, apart from the findings and the work, and what each does.
@@ -1325,8 +1361,9 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
-/// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then its refusals of an account of a piece or a
+/// decider are given, then the emit guard's six obligation refusals: two of a malformed `owed`, and four of an
+/// agent's record that takes or closes an open obligation not its own, opens a closed one again, says
+/// something else under its own open one's id, or is an account carrying `owed`; then its refusals of an account of a piece or a
 /// run, of its answers about files and of its accounts of parts, then what an account of either reads as, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
 /// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, six answer
@@ -1386,6 +1423,9 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SHAPE,
             OBLIGATION_REFUSED_EMPTY,
             OBLIGATION_REFUSED_SPAWN,
+            OBLIGATION_REFUSED_CLOSED,
+            OBLIGATION_REFUSED_UNSTATED,
+            OBLIGATION_REFUSED_ACCOUNT,
         ],
         "run::accounts::refuse_emit" => [
             ACCOUNT_REFUSED_SHAPE,
@@ -1614,6 +1654,8 @@ pub fn prompt_groups() -> &'static [Group] {
         "messages::Saying::of" => [MESSAGE_MEETS, MESSAGE_MEETS_TOLD],
         "messages::sent" => [MESSAGE_AGENTS, ASK_OWNER, ASK_REASON, ASK_CLOSES],
         "messages::refuse_emit" => [MESSAGE_REFUSED_EMIT, LISTENING_REFUSED_EMIT],
+        "sidecar::Sidecar::resolved" => [PEERS_RUN_SHARED, PEERS_RUN_UNREAD],
+        "mcpserver::peers_json" => [PEERS_RUN_EMPTY],
     ]
 }
 

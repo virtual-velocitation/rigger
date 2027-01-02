@@ -28,7 +28,7 @@ use common::cli::{
 };
 use common::fixtures::{
     answering, append_decisions, asking_about, decision_line, ev_value, handing_over, not_knowing,
-    run_started_with_spec, stamped, told_line, too_long_to_tell, units, wait_until_for,
+    obligation, run_started_with_spec, stamped, told_line, too_long_to_tell, units, wait_until_for,
     with_graph_locked, with_unread, STAMPS,
 };
 use common::mcp::{as_text, messages_given, McpSession};
@@ -1294,7 +1294,8 @@ fn decides(root: &Path, whose: Whose, spawn: &str, data: &Value) {
 /// or the operator records a decision, THEN the builder is told it where an agent that does not work on its
 /// piece recorded it, a judge's verdict among them, and one of the files it governs is one the criteria of the
 /// builder's piece name by the latest recorded; and never one of its own piece's, whoever made it there, nor
-/// one recorded before its session began, nor what `rigger peers` lists as no decision.
+/// one recorded before its session began, nor what `rigger peers` lists as no decision. One that says a fix is
+/// owed is told as any other, each time an agent states it and never where the operator does (spec 250).
 #[test]
 fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_piece_names() {
     let project = two_runs();
@@ -1316,6 +1317,11 @@ fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_pie
             "choices": [{"choice": "one", "leads_to": "a"}],
         },
     });
+    let owes = |id: &str| {
+        let mut data = obligation(id, &long);
+        data["governs"] = json!(["src/a.rs"]);
+        data
+    };
     /// A row: whose agent decides, or `None` for the operator, what, and whether the builder is told it.
     type Row = (Option<(Whose, &'static str)>, Value, bool);
     let rows: Vec<Row> = vec![
@@ -1343,6 +1349,13 @@ fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_pie
         (Some((OURS, FREE)), about("d-8", &[]), false),
         (Some((OURS, FREE)), asks, false),
         (None, about("d-9", &["src/a.rs"]), false),
+        (Some((OURS, FREE)), owes("o-0"), true),
+        (Some((THEIRS, PLANNER)), owes("o-1"), true),
+        (Some((OURS, FREE)), owes("o-0"), true),
+        (Some((THEIRS, PLANNER)), owes("o-1"), true),
+        (Some((OURS, REVIEWER)), owes("o-2"), false),
+        (None, owes("o-0"), false),
+        (None, owes("o-3"), false),
     ];
     for (n, (by, data, tells)) in rows.into_iter().enumerate() {
         match by {

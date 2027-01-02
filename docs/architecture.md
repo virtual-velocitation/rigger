@@ -1199,8 +1199,12 @@ flowchart LR
 **Live awareness, concretely.** Each `rigger peers` call, and each MCP `rigger_peers` call,
 is one read of the run's peer records (`sidecar::Sidecar::read`): the current run's events
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
-out every obligation, a decision carrying `owed`, but an orchestrator's ask, a message too (below): what is
-owed is the operator's ledger, never a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
+out every obligation opened at a terminal, a decision carrying `owed`, but an orchestrator's ask, a message too
+(below). One an agent of a run opened is its decision like any other (`telling::is_listed`): while it is open the
+newest record by which an agent states it is in force and its line says that it is owed, whatever the operator
+restates (`obligations::Ledger::agents_open`, `RankedPeer::owed`), and once closed it reads as any record a later one
+replaced. Who may write which obligation is the emit guard's to say, in one place for every emit surface
+(`obligations::refuse_emit`): the operator any, an agent one of its own run, piece and role. The read leaves out every question about a spec too, a decision carrying `question`,
 whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, but a line of the
 owner's passed on as his, which is listed as any word of his, and
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph
@@ -1212,7 +1216,11 @@ each claim on it with who made it, when, its ground, and the piece it holds, tha
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
 lesson's `about`, the file a correction of the owner's is of or those its group or concept had a member in as he
-made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
+made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. A run is
+asked for by its id or the start of it, which `Sidecar::resolved` alone makes the whole one, for the command and
+the tool: it is looked for among the runs the read's records are of, and only where none fits among those a
+message's label names. Where several fit, or none, the call is refused, and a run found that no record meets is
+said to have nothing to list. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is

@@ -189,7 +189,9 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
 /// ([`rigger_domain::run::landing::refuse_emit`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
-/// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
+/// wrote that takes or closes an obligation that is not its own, opens a closed one again, says something
+/// else under its own open one's id, or is an account carrying `owed`
+/// ([`rigger_domain::obligations::refuse_emit`]),
 /// then a question about a spec that lacks a part, rules something, takes the id of a decision,
 /// lesson or finding that is no question, restates a question an answer stands for, or, from a
 /// run's spawn, takes an earlier run's question's id, an answer to one that a run's spawn wrote,

@@ -922,13 +922,15 @@ fn unread_ci_note(ci: &watch::CiProbe, last: &mut Option<String>) -> Option<Stri
 
 /// `rigger peers [<file|label> ...]` - print the peer decisions, lessons, and review findings
 /// from the context graph that meet one of the given files or labels (or all if none), refusing what opens
-/// as a label and is none, EXACTLY as the MCP
+/// as a label and is none, and a run's label that names no one run by its id or the start of it
+/// ([`Sidecar::resolved`]), EXACTLY as the MCP
 /// `rigger_peers` tool does (both render through [`mcpserver::peers_json`]). The store
 /// is RESOLVED by walking up to the project's existing `.rigger` (refusing to fabricate
 /// one, spec 05 - see [`require_store_dir`]); the side-car reads the `conductor::STREAM` run
 /// from its boundary with the carried-over knowledge by type, and this command prints the
-/// shared core's records, one line each, best-ranked first, then, when records were left out,
-/// the core's `left_out` note as the last line. The command runs as no spawn, so no unit's own
+/// shared core's records, one line each, best-ranked first, then a line for each run asked for that has
+/// nothing to list, then the core's `left_out` note when records were left out, then its `words_cut`
+/// note when a printed record's words were cut. The command runs as no spawn, so no unit's own
 /// records are raised.
 pub(crate) fn cmd_peers(args: &[String]) -> Res {
     let asked = Label::asked(args).map_err(|why| format!("peers: {why}"))?;
@@ -943,13 +945,17 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
         let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone, &line);
         Ok(read?)
     })?;
+    let asked = (peers.resolved(asked)).map_err(|why| format!("peers: {why}"))?;
 
     let result = mcpserver::peers_json(&peers, &asked, None);
-    for line in result["records"].as_array().into_iter().flatten() {
+    let lines = ["records", "nothing_to_list"].map(|key| result[key].as_array());
+    for line in lines.into_iter().flatten().flatten() {
         println!("{}", line.as_str().unwrap_or_default());
     }
-    if let Some(note) = result["left_out"]["note"].as_str() {
-        println!("{note}");
+    for object in ["left_out", "words_cut"] {
+        if let Some(note) = result[object]["note"].as_str() {
+            println!("{note}");
+        }
     }
     Ok(())
 }

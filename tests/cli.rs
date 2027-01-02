@@ -219,7 +219,7 @@ fn seed_hot_files(root: &Path) {
 /// [`PEERS_REPLY_BUDGET_BYTES`](rigger::mcpserver::PEERS_REPLY_BUDGET_BYTES), so neither the CLI
 /// nor a live `rigger mcp` session prints the whole history and the tool's text stays under the
 /// host's reply limit; both keep the same records, and the reply's tail counts what was left out
-/// per kind and says how to reach it. A prior run's decision still answers its own file, labeled
+/// per kind and says how to reach it, then how many of the printed lines have their words cut. A prior run's decision still answers its own file, labeled
 /// LIVE as nothing supersedes it, with no tail.
 #[test]
 fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_cli_and_the_tool() {
@@ -255,7 +255,11 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
             "the newest {kind} is kept and the oldest left out"
         );
     }
-    let tail = out.lines().last().unwrap_or_default();
+    // Every summary here is over a line's cap, so after the records and the note of those left out
+    // comes the note of the words cut.
+    let mut notes = out.lines().rev();
+    let cut = notes.next().unwrap_or_default();
+    let tail = notes.next().unwrap_or_default();
     for (kind, n) in [
         ("decision", decisions),
         ("lesson", lessons),
@@ -286,7 +290,7 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
         structured["records"],
         serde_json::json!(out
             .lines()
-            .take(out.lines().count() - 1)
+            .take(out.lines().count() - 2)
             .collect::<Vec<_>>()),
         "the CLI and the tool keep the same records, one line each"
     );
@@ -304,6 +308,14 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
     assert_eq!(
         structured["left_out"]["note"], tail,
         "the tool's tail is the CLI's"
+    );
+    assert_eq!(
+        structured["words_cut"]["note"], cut,
+        "and so is its last line"
+    );
+    assert_eq!(
+        structured["words_cut"]["lines"],
+        decisions + lessons + findings
     );
 
     assert_eq!(
@@ -42144,26 +42156,33 @@ fn prime_from_a_subdirectory_or_a_worktree_prints_the_main_checkout_s_seat() {
     }
 }
 
-/// NOT A PEER DECISION (spec 138), operator-facing: given a log whose records are emitted from
-/// the operator's shell, when a spawn's session starts `rigger prime` (`SPAWN_ENV` set), then its
-/// decisions block lists the decisions and never an obligation: over an obligation alone, `(none
-/// yet)`; beside an obligation, the one decision; and at prime's bound, ten decisions with an obligation recorded after them, all ten
-/// newest first - the obligation is left out before the ten newest are taken, never counted among
-/// them.
+/// NOT A PEER DECISION (specs 138 and 250), operator-facing: given a log whose records are emitted
+/// from the operator's shell or by an agent of a run, when a spawn's session starts `rigger prime`
+/// (`SPAWN_ENV` set), then its decisions block lists the decisions and no obligation of the
+/// operator's: over one alone, `(none yet)`; beside one, the one decision; and at prime's bound, ten
+/// decisions with one recorded after them, all ten newest first - it is left out before the ten
+/// newest are taken, never counted among them. An agent's is listed as its decision, once and in the
+/// agent's words where the operator has restated it.
 #[test]
-fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
+fn prime_inside_a_run_lists_the_decisions_and_no_obligation_of_the_operators() {
+    use common::cli::{emit_decision, handed, run_rigger_envs_ok};
     use common::fixtures::{
         numbered_decision, numbered_decision_line, obligation, BUILT_INS_ONLY_IN_FORCE_LINE,
     };
-    // (the case, the records emitted in order, the decisions block's lines)
-    let cases: [(&str, Vec<serde_json::Value>, Vec<String>); 3] = [
+    use serde_json::Value;
+    // (the case, what an agent records first, what the operator then records in order, the decisions
+    // block's lines)
+    type Case = (&'static str, Option<Value>, Vec<Value>, Vec<String>);
+    let cases: [Case; 4] = [
         (
             "an obligation alone",
+            None,
             vec![obligation("o-1", "an owed step")],
             vec!["(none yet)".to_string()],
         ),
         (
             "an obligation then a decision",
+            None,
             vec![
                 obligation("o-1", "an owed step"),
                 serde_json::json!({"id": "d-one", "summary": "a decision"}),
@@ -42172,25 +42191,33 @@ fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
         ),
         (
             "ten decisions then an obligation",
+            None,
             (1..=10)
                 .map(numbered_decision)
                 .chain([obligation("o-1", "an owed step")])
                 .collect(),
             (1..=10).rev().map(numbered_decision_line).collect(),
         ),
+        (
+            "an agent's obligation, restated by the operator",
+            Some(obligation("f-1", "the rate is wrong")),
+            vec![obligation("f-1", "mend the rate")],
+            vec!["- f-1: the rate is wrong".to_string()],
+        ),
     ];
-    for (case, bodies, lines) in cases {
+    for (case, found, bodies, lines) in cases {
         let proj = temp_store_project();
         let root = proj.path();
-        for body in bodies {
-            common::cli::emit(root, "DecisionMade", &body.to_string());
+        if let Some(found) = found {
+            let agent = handed(["r1", "/work/a", "host", "me"], "u1/implementer#0");
+            let args = ["emit", "DecisionMade", &found.to_string()];
+            run_rigger_envs_ok(root, &args, &agent);
+        }
+        for body in &bodies {
+            emit_decision(root, body);
         }
         assert_eq!(
-            common::cli::run_rigger_envs_ok(
-                root,
-                &["prime"],
-                &[(rigger::driver::SPAWN_ENV, "s-1")]
-            ),
+            run_rigger_envs_ok(root, &["prime"], &[(rigger::driver::SPAWN_ENV, "s-1")]),
             format!(
                 "{BUILT_INS_ONLY_IN_FORCE_LINE}\n{}\n{}\n",
                 rigger::prompt_surface::PRIME_DECISIONS_HEADER,
@@ -42202,13 +42229,13 @@ fn prime_inside_a_run_lists_the_decisions_and_never_an_obligation() {
 }
 
 /// NOT A PEER DECISION (spec 138), at both peer surfaces of the built binary: given obligation
-/// `o-1` and decision `d-old` recorded with `rigger emit` before a run starts, then in the run a
+/// `o-1` and decision `d-old` recorded by the operator with `rigger emit` before a run starts, then in the run a
 /// closer of `o-1` carrying no `owed`, obligation `o-2`, a closer of `o-2` carrying `owed` and
-/// decision `d-new`, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a
+/// decision `d-new`, all his, when the operator runs `rigger peers` and an agent calls `rigger_peers` in a
 /// live `rigger mcp` session, then both list the closer carrying no `owed` and the two decisions,
 /// each LIVE, `d-old` included as nothing supersedes it, and no record carrying `owed`.
 #[test]
-fn both_peer_surfaces_leave_out_every_obligation_and_keep_its_plain_closer() {
+fn both_peer_surfaces_leave_out_the_operators_obligations_and_keep_a_plain_closer() {
     use common::fixtures::{peer_log, PEER_LOG_LINES};
     let dir = temp_store_project();
     let root = dir.path();

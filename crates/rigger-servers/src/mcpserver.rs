@@ -30,8 +30,9 @@ use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
 use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
+use rigger_domain::prompt_surface::{fill, PEERS_RUN_EMPTY};
 use rigger_domain::questions;
-use rigger_domain::reply::one_line;
+use rigger_domain::reply::{clipped_line, one_line};
 use rigger_domain::run::accounts::{is_a_path, PartKind};
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{self, Asked as AskedOf, Part, Parts};
@@ -604,8 +605,10 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
-    /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
-    /// or empty, every one does, what the owner says a part of the project is for among them, an obligation or a
+    /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]), as is a run's label that names no one
+    /// run by its id or the start of it ([`Sidecar::resolved`]); absent
+    /// or empty, every one does, what the owner says a part of the project is for and what an agent says is owed among them, an
+    /// obligation of the operator's or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -624,6 +627,7 @@ impl<'a> Server<'a> {
         let asked = About::asked(&files).map_err(refused)?;
         let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone, self.line)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
+        let asked = peers.resolved(asked).map_err(refused)?;
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
 
@@ -1273,7 +1277,7 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings that meet one of `asked`, the files and labels asked for
-/// ([`About::asked`], empty = all), ranked for the spawn
+/// ([`About::asked`], each run by its whole id, [`Sidecar::resolved`]; empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: the messages that meet one first, ceremony last, the caller's own unit first, then LIVE records
 /// before HISTORICAL ones, then this run's records, those of the runs live beside it and every lesson,
 /// then those meeting more of `asked`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
@@ -1283,13 +1287,28 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 /// [`within_budget`](rigger_domain::reply::within_budget) rule. When records are left out, a
 /// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
-/// and the budget holds with that object in the reply.
+/// and the budget holds with that object in the reply. So it does with `nothing_to_list`, which holds a line
+/// for each run asked for that no record meets ([`Sidecar::runs_with_nothing`]), and is there only with one.
+/// When a kept record's words are cut to its one line, a `words_cut` object after the records counts those
+/// `lines` and carries the `note` saying how one is read whole, inside the same budget.
 pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>) -> Value {
     let ranked = peers.ranked(asked, caller);
     let totals = kind_counts(&ranked);
-    // The reply's size with no record kept and every record counted out: the most the envelope
-    // and the `left_out` object can take, since a count never has more digits than its total.
-    let reserve = peers_reply(Vec::new(), totals).to_string().len();
+    let empty: Vec<String> = (peers.runs_with_nothing(asked).into_iter())
+        .map(|run| fill(PEERS_RUN_EMPTY, &[("run", run)]))
+        .collect();
+    let with_empty = |mut reply: Value| {
+        if !empty.is_empty() {
+            reply["nothing_to_list"] = json!(empty);
+        }
+        reply
+    };
+    // The reply's size with no record kept, every record counted out and every one counted cut:
+    // the most the envelope, `left_out` and `words_cut` can take, since a count never has more
+    // digits than its total.
+    let reserve = with_empty(peers_reply(Vec::new(), totals, ranked.len()))
+        .to_string()
+        .len();
     let kept = rigger_domain::reply::within_budget(
         ranked.iter(),
         usize::MAX,
@@ -1298,7 +1317,12 @@ pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>
     );
     let kept_counts = kind_counts(kept.iter().copied());
     let out = totals.map(|(noun, total)| (noun, total - count_of(&kept_counts, noun)));
-    peers_reply(kept.into_iter().map(peer_line).collect(), out)
+    let cut = kept.iter().filter(|p| clipped_line(&p.summary).1).count();
+    with_empty(peers_reply(
+        kept.into_iter().map(peer_line).collect(),
+        out,
+        cut,
+    ))
 }
 
 /// The kinds a peers reply counts, in the order its `left_out` note names them.
@@ -1323,8 +1347,8 @@ fn count_of(counts: &[(&str, usize); 3], noun: &str) -> usize {
 }
 
 /// A peers reply holding `records`, with a `left_out` object when any of the `out` counts is
-/// above zero.
-fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
+/// above zero, and a `words_cut` object when `cut`, the records whose words are cut, is.
+fn peers_reply(records: Vec<String>, out: [(&str, usize); 3], cut: usize) -> Value {
     let mut reply = json!({ "records": records });
     let counts: Vec<String> = out
         .iter()
@@ -1344,16 +1368,27 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
             ),
         });
     }
+    if cut > 0 {
+        reply["words_cut"] = json!({
+            "lines": cut,
+            "note": format!(
+                "(the words of {cut} line(s) above are cut short - {})",
+                rigger_conductor::prompt_surface::RECORD_RECOVERY
+            ),
+        });
+    }
     reply
 }
 
 /// One peer record on ONE line: `<kind> <id> | LIVE | [by <reviewer> | ]<summary>` or
 /// `<kind> <id> | HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, its [`Label`] on the
-/// read's evidence for every kind, a lesson's included, the summary as
+/// read's evidence for every kind, a lesson's included, `LIVE, owed` for an agent's obligation that is open
+/// ([`RankedPeer::owed`]), the summary as
 /// [`one_line`] clips it. The id is the one
 /// `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
     let label = match &p.label {
+        Label::Live if p.owed => "LIVE, owed".to_string(),
         Label::Live => "LIVE".to_string(),
         Label::Historical(reason) => format!("HISTORICAL: {reason}"),
     };
@@ -2233,19 +2268,17 @@ mod tests {
         );
     }
 
-    /// ONLY THE OPERATOR WRITES THE LEDGER (spec 138): over a log the operator wrote, holding open
-    /// obligations `o-1` and `""` and the closed `o-2`, a record a run's spawn stamps is refused
-    /// with `OBLIGATION_REFUSED_SPAWN`, before the id step would tell it to supersede, and
-    /// nothing is appended, when it carries `owed`, restates an open obligation's id as any of
-    /// the three record types, or names an open obligation in `supersedes`; the text names the
-    /// first key met in that order. A stamped decision naming a closed obligation in
-    /// `supersedes`, one carrying `owed: null`, one unrelated to any obligation, and a lesson or
-    /// finding under an id no obligation holds, a lesson carrying `owed` included, pass. Every
-    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped, or
-    /// stamped with an empty spawn, every row lands and reads nothing.
+    /// AN AGENT WRITES THE LEDGER OF ITS OWN OBLIGATIONS ALONE (specs 138 and 250): over the log of
+    /// [`writer_log`](crate::test_support::writer_log), which the operator and agents wrote, each row of
+    /// [`writer_rows`](crate::test_support::writer_rows) that a later attempt of one of those agents emits is
+    /// answered as the table says, before the id step would tell it to supersede, and nothing is appended
+    /// where it is refused. Every stamped emit costs one read of the run, the same reads one `read_run`
+    /// makes; unstamped, or stamped with an empty spawn, every row lands and reads nothing.
     #[test]
-    fn only_the_operator_writes_the_ledger() {
-        use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
+    fn a_spawn_writes_the_ledger_of_its_own_obligations_alone() {
+        use crate::test_support::{
+            writer_log, writer_rows, CountedRead, ReadCountingStore, WRITER_LATER,
+        };
         use rigger_domain::prompt_surface::OBLIGATION_REFUSED_SPAWN;
 
         // (the case, the type, the payload, the stamped emit's answer)
@@ -2260,15 +2293,15 @@ mod tests {
                 )
             })
             .collect();
-        // What one emit of a row does to a fresh log the operator wrote, stamped by `spawn` when
+        // What one emit of a row does to a fresh log of those records, stamped by `spawn` when
         // given: its answer, the events it appended, and the reads it made, with the reads one
         // bare `read_run` of that log makes.
         let emit = |typ: &str, data: &Value, spawn: Option<&str>| {
             let inner = Store::open(":memory:").unwrap();
-            for seed in writer_log() {
-                emit_payload(&inner, "DecisionMade", seed, None)
+            for (by, seed) in writer_log() {
+                emit_payload(&inner, "DecisionMade", seed, by)
                     .map(drop)
-                    .expect("the operator's seed lands");
+                    .expect("each seed lands");
             }
             let logged = || {
                 inner
@@ -2289,7 +2322,7 @@ mod tests {
         let observed = cases
             .iter()
             .map(|(case, typ, data, _)| {
-                let (stamped, one_run_read) = emit(typ, data, Some("u1/implementer#0"));
+                let (stamped, one_run_read) = emit(typ, data, Some(WRITER_LATER));
                 let (unstamped, _) = emit(typ, data, None);
                 let (empty_stamp, _) = emit(typ, data, Some(""));
                 (*case, stamped, unstamped, empty_stamp, one_run_read)
@@ -2371,14 +2404,14 @@ mod tests {
         );
     }
 
-    /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
+    /// NOT A PEER DECISION (spec 138): over a log the operator wrote, holding obligation `o-1` and a decision before
     /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
     /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
     /// carrying no `owed` and the two decisions, newest first and each LIVE, the decision recorded
     /// before the run's boundary included, as nothing supersedes it, and no record carrying `owed`;
     /// the by-id read still resolves `o-1`.
     #[test]
-    fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
+    fn the_peers_reply_leaves_out_the_operators_obligations_and_the_by_id_read_keeps_one() {
         use crate::test_support::{peer_log, PEER_LOG_LINES};
         let store = Store::open(":memory:").unwrap();
         let (before, after) = peer_log();
@@ -2631,6 +2664,116 @@ mod tests {
         }
     }
 
+    /// The line of a run with nothing to list counts toward the one budget: beside an oversized file, and as
+    /// long as a record's, it takes the room of records and the reply holds both.
+    #[test]
+    fn a_run_with_nothing_to_list_is_said_within_the_replys_budget() {
+        let store = Store::open(":memory:").unwrap();
+        let run = "r".repeat(2_000);
+        seed_oversized(&store, 100);
+        start_run(&store, &run);
+        let asked = json!({"files": ["a.rs", "run:r"]});
+        let resp = call(
+            &Server::new(&store, "run"),
+            &tools_call("rigger_peers", asked),
+        );
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.len() <= PEERS_REPLY_BUDGET_BYTES,
+            "the reply text is {} bytes",
+            text.len()
+        );
+        let reply = &resp["result"]["structuredContent"];
+        let line = fill(PEERS_RUN_EMPTY, &[("run", &run)]);
+        assert_eq!(reply["nothing_to_list"], json!([line]));
+        assert!(reply["left_out"].is_object(), "the file fills the reply");
+    }
+
+    /// A reply in which a record's words are cut counts those lines under `words_cut` and says how
+    /// one is read whole; a reply that cuts none has no such object. With records left out too, it
+    /// counts only the lines it prints and the budget holds with both objects in it.
+    #[test]
+    fn a_peers_reply_says_which_words_it_cut() {
+        let cap = rigger_domain::reply::LINE_BYTES;
+        let whole = "a".repeat(cap);
+        let over = "a".repeat(cap + 1);
+        // 479 bytes of words and one space, in runs of spaces that put the raw text far over.
+        let spaced = format!("{}{}{}", "a".repeat(240), " ".repeat(300), "a".repeat(239));
+        let dots = format!("{}...", "a".repeat(cap - 3));
+        // (the case, each record's words, how many lines are cut)
+        let rows: [(&str, Vec<&str>, u64); 7] = [
+            ("no record is cut", vec!["x", "y"], 0),
+            ("one of two", vec![&over, "x"], 1),
+            ("several", vec![&over, "x", &over], 2),
+            ("words of the cap", vec![&whole], 0),
+            ("words one byte over the cap", vec![&over], 1),
+            ("over only in whitespace that collapses", vec![&spaced], 0),
+            ("whole words that end as a cut line does", vec![&dots], 0),
+        ];
+        let told = |reply: &Value, case: &str, cut: u64| {
+            let words_cut = reply.get("words_cut");
+            assert_eq!(words_cut.is_some(), cut > 0, "{case}: {words_cut:?}");
+            let Some(words_cut) = words_cut else {
+                return;
+            };
+            assert_eq!(words_cut["lines"], cut, "{case}");
+            let note = words_cut["note"].as_str().unwrap();
+            let digits: String = note.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(digits, cut.to_string(), "{case}: {note}");
+            assert!(
+                note.contains(rigger_conductor::prompt_surface::RECORD_RECOVERY),
+                "{case}: {note}"
+            );
+        };
+        let reply_over = |store: &Store| {
+            let resp = call(&Server::new(store, "run"), PEERS_OF_A_RS);
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.len() <= PEERS_REPLY_BUDGET_BYTES,
+                "the reply text is {} bytes",
+                text.len()
+            );
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+        let decide = |store: &Store, id: String, summary: &str| {
+            append_run(
+                store,
+                crate::contextgraph::TYPE_DECISION_MADE,
+                json!({"id": id, "summary": summary, "governs": ["a.rs"]}),
+            );
+        };
+        for (case, words, cut) in rows {
+            let store = Store::open(":memory:").unwrap();
+            for (i, summary) in words.iter().enumerate() {
+                decide(&store, format!("d-{i}"), summary);
+            }
+            let reply = reply_over(&store);
+            assert_eq!(
+                reply["records"].as_array().unwrap().len(),
+                words.len(),
+                "{case}"
+            );
+            told(&reply, case, cut);
+        }
+
+        // Lines so short that the budget is filled to within one of them, so a note the reserve
+        // did not count would carry the reply over: one cut record left out (the oldest), then two
+        // kept (the newest).
+        let store = Store::open(":memory:").unwrap();
+        decide(&store, "d-old".to_string(), &over);
+        for i in 0..2_000 {
+            decide(&store, format!("d-{i}"), "x");
+        }
+        decide(&store, "d-new".to_string(), &over);
+        decide(&store, "d-newer".to_string(), &over);
+        let reply = reply_over(&store);
+        let records = reply["records"].as_array().unwrap();
+        let left_out = reply["left_out"]["decisions"].as_u64().unwrap() as usize;
+        assert!(left_out > 0);
+        assert_eq!(records.len() + left_out, 2_003);
+        told(&reply, "records left out as well", 2);
+    }
+
     /// The bound spawn ranks the tool's reply: a server bound to a spawn of unit u1 puts u1's
     /// older ruling before u2's newer one, and an unbound server puts the newer first.
     #[test]
@@ -2673,6 +2816,7 @@ mod tests {
             by: by.to_string(),
             summary: summary.to_string(),
             label,
+            owed: false,
         }
     }
 
@@ -2681,6 +2825,11 @@ mod tests {
         peer_line_collapses_a_summary_onto_one_line: assert_eq!(
             peer_line(&peer("decision", "", "chose\n  X\tnow ", Label::Live)),
             "decision d1 | LIVE | chose X now"
+        );
+        /// An agent's obligation that is open says beside its label that it is owed.
+        peer_line_says_that_an_open_obligation_is_owed: assert_eq!(
+            peer_line(&RankedPeer { owed: true, ..peer("decision", "", "mend x", Label::Live) }),
+            "decision d1 | LIVE, owed | mend x"
         );
         /// A historical finding names its reviewer after its label and the label's reason.
         peer_line_names_a_findings_reviewer: assert_eq!(

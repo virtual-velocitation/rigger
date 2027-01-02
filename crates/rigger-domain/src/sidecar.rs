@@ -13,9 +13,12 @@ use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{supersedes, Superseders};
 use crate::eventstore::{self, Event, EventStore, Position};
+use crate::obligations::Ledger;
+use crate::prompt_surface::{fill, PEERS_RUN_SHARED, PEERS_RUN_UNREAD};
 use crate::run::{
     self,
     accounts::correction_of,
+    live::{run_of_each, runs_named},
     part_accounts::{self, Ending, MainLine},
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
@@ -210,6 +213,10 @@ fn about_and_file<'a>(about: &'a [String], file: &'a Option<String>) -> Vec<&'a 
 /// that is live beside this one (spec 215, [`Sidecar::beside`]); a decision or a lesson takes no label
 /// by its run, and a read holding no `RunStarted` labels nothing by this rule. An empty id is never evidence.
 ///
+/// An obligation an agent of a run stated (spec 250) is LIVE while it is open, in the newest record by which an
+/// agent states it, whatever the operator records under its id or in place of it; its older records, and that
+/// one once it is closed, read by the rules above.
+///
 /// What the owner says a part of the project is for (spec 249) reads by none of those rules but by whether it
 /// stands ([`part_accounts::endings`]): LIVE while it does, an account over it that is not on the main line yet or
 /// not, and HISTORICAL once the owner corrected the part again or accepted the account beside it, the reason
@@ -225,31 +232,39 @@ pub enum Label {
 /// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): every
 /// DecisionMade whose `supersedes` names an id ([`Peer::SUPERSEDES`]); for each
 /// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
-/// the latest one ([`run::current_run_start`]), `None` when the read holds none; the ids of the
-/// runs live on the record, none until a caller names them ([`Sidecar::beside`]); and what ended each of the
+/// the latest one ([`run::current_run_start`]), `None` when the read holds none; the ids of the runs its
+/// records are of ([`run_of_each`]), by which a run is asked for ([`Sidecar::resolved`]); the ids of the
+/// runs live on the record, none until a caller names them ([`Sidecar::beside`]); where the agents' records of
+/// what is still owed stand ([`Ledger::agents_open`]); and what ended each of the
 /// owner's corrections, none until a caller says where the main line is ([`Sidecar::read_beside_live_runs`]).
 #[derive(Default)]
 struct Evidence {
     superseders: Superseders,
     carriers: HashMap<String, Position>,
     run_started: Option<Event>,
+    runs: BTreeSet<String>,
     live_runs: HashSet<String>,
+    owed: HashSet<Position>,
     corrections: HashMap<String, Option<Ending>>,
 }
 
 impl Evidence {
     /// The evidence `read`, in position order, holds: each event read as every peer kind of
-    /// [`KINDS`] ([`Self::gather_kind`]).
+    /// [`KINDS`] ([`Self::gather_kind`]) and into the [`Ledger`].
     fn gather(read: &[Event]) -> Self {
         let mut evidence = Evidence {
             run_started: run::current_run_start(read).cloned(),
+            runs: run_of_each(read).flatten().collect(),
             ..Evidence::default()
         };
+        let mut ledger = Ledger::default();
         for e in read {
             for kind in &KINDS {
                 (kind.gather)(&mut evidence, e);
             }
+            ledger.read(e);
         }
+        evidence.owed = ledger.agents_open().collect();
         evidence
     }
 
@@ -271,12 +286,16 @@ impl Evidence {
     }
 
     /// The [`Label`] of the record of kind `T` and id `id` that `record` holds: of a correction of the owner's,
-    /// by what ended it ([`Self::ending`]); of any other, by [`Label`]'s rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
+    /// by what ended it ([`Self::ending`]); LIVE of an agent's that is still owed ([`Self::is_owed`]); of any
+    /// other, by [`Label`]'s rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
     /// naming the earliest, so a decision naming its own id supersedes only its earlier records;
     /// else HISTORICAL when a record recorded after it carries its id; else HISTORICAL when its
     /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and it is an earlier run's
     /// ([`Self::of_an_earlier_run`]); LIVE otherwise.
     fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
+        if self.is_owed(record) {
+            return Label::Live;
+        }
         if let Some(by) = self.superseder(id, record) {
             return Label::Historical(format!("superseded by {by}"));
         }
@@ -299,6 +318,11 @@ impl Evidence {
         Label::Live
     }
 
+    /// Whether `record` is the newest by which an agent states an obligation that is open.
+    fn is_owed(&self, record: &Event) -> bool {
+        self.owed.contains(&record.position)
+    }
+
     /// What ended the correction of the owner's that `record`, of the id `id`, is, none within where it stands;
     /// `None` where it is none, or the read was not told.
     fn ending(&self, id: &str, record: &Event) -> Option<Option<&Ending>> {
@@ -307,8 +331,12 @@ impl Evidence {
     }
 
     /// The id of the earliest decision recorded after `record` that supersedes its id, `id`; of a correction of
-    /// the owner's, that of the decision by which he ended it, if he did.
+    /// the owner's, that of the decision by which he ended it, if he did; none of an agent's that is still
+    /// owed.
     fn superseder(&self, id: &str, record: &Event) -> Option<&str> {
+        if self.is_owed(record) {
+            return None;
+        }
         if let Some(ending) = self.ending(id, record) {
             return ending?.by_the_owner();
         }
@@ -435,6 +463,9 @@ pub struct RankedPeer {
     pub summary: String,
     /// What it reads as on the read's evidence ([`Label`]).
     pub label: Label,
+    /// Whether it is an agent's obligation that is open, in the newest words an agent stated it with (spec
+    /// 250). Such a record is always LIVE.
+    pub owed: bool,
 }
 
 /// One record of the project's memory (spec 304), as [`Sidecar::memory`] hands it back.
@@ -457,7 +488,7 @@ pub struct Remembered<'a> {
 pub struct ReplacedBy {
     pub id: String,
     /// Whether the memory holds a record of that id: of the obligations, which may supersede one, it holds
-    /// an ask alone.
+    /// an ask and those an agent recorded alone.
     pub listed: bool,
 }
 
@@ -541,11 +572,11 @@ pub struct Sidecar {
 
 impl Sidecar {
     /// Read the peer records of the current run on `stream`, leaving out what [`is_listed`] does,
-    /// every obligation but an ask, every question, answer to one and claim, and every
+    /// every obligation of the operator's but an ask, every question, answer to one and claim, and every
     /// account among them. One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
-    /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
-    /// and the read's latest `RunStarted`; every before and after it compares is an
+    /// evidence, and what is still owed is told: the superseding decisions' positions, the latest position of each id's carrier,
+    /// the read's latest `RunStarted` and the runs its records are of, one of which may have no peer record; every before and after it compares is an
     /// [`Event::position`], never an index into the read, which leaving records out makes shorter.
     pub fn read(store: &dyn EventStore, stream: &str) -> Result<Self, eventstore::Error> {
         let mut seen = run::read::read_run(store, stream)?;
@@ -614,7 +645,7 @@ impl Sidecar {
     /// [`Self::site_of`] of `id` over `stream`'s log, read for that id alone
     /// ([`run::read::read_records`]): the decisions, lessons and findings whose id is `id`.
     /// A run read holds every one of them, as it reads the carry-over types over the whole
-    /// stream, but this by-id read keeps an obligation, a question, an answer and a
+    /// stream, but this by-id read keeps an obligation of the operator's, a question, an answer and a
     /// claim, which [`Self::read`] drops, so `rigger graph --show <id>` still resolves one, a
     /// question, an answer to it or a claim on it as the question whole ([`questions::line`]). A
     /// show surface's read of a record the graph no longer holds, or of an id no record holds, costs
@@ -662,8 +693,59 @@ impl Sidecar {
         Ok(with_question(site, &seen))
     }
 
+    /// `asked` with the label of each run in it naming that run by its whole id, as [`Self::ranked`] reads it
+    /// (spec 250): the one a peers read is asked for by its id or by the start of it ([`runs_named`]), looked for
+    /// among the runs the records read are of, and among those a message's label names only where none of the
+    /// first fits. An id that fits several runs, or none, is refused with why.
+    pub fn resolved(
+        &self,
+        asked: BTreeSet<labels::Label>,
+    ) -> Result<BTreeSet<labels::Label>, String> {
+        let whole = |label: labels::Label| match label.kind() {
+            labels::Kind::Run => self.run_asked(label.value()),
+            _ => Ok(label),
+        };
+        asked.into_iter().map(whole).collect()
+    }
+
+    /// The label of the one run `asked` names, as [`Self::resolved`] looks for it.
+    fn run_asked(&self, asked: &str) -> Result<labels::Label, String> {
+        let of_messages: BTreeSet<String>;
+        let mut named = runs_named(self.evidence.runs.iter().map(String::as_str), asked);
+        if named.is_empty() {
+            let messages = self.seen.iter().filter_map(messages::message);
+            let about = messages.flat_map(|message| message.about);
+            let runs = about.filter(|label| label.kind() == labels::Kind::Run);
+            of_messages = runs.map(|run| run.value().to_string()).collect();
+            named = runs_named(of_messages.iter().map(String::as_str), asked);
+        }
+        match named[..] {
+            [run] => Ok(labels::Label::new(labels::Kind::Run, run)),
+            [] => Err(fill(PEERS_RUN_UNREAD, &[("asked", asked)])),
+            _ => {
+                let slots = [("asked", asked), ("runs", &named.join(", "))];
+                Err(fill(PEERS_RUN_SHARED, &slots))
+            }
+        }
+    }
+
+    /// The id of each run whose label is in `asked`, as [`Self::resolved`] answers it, that no record
+    /// [`Self::ranked`] lists meets.
+    pub fn runs_with_nothing<'a>(&self, asked: &'a BTreeSet<labels::Label>) -> Vec<&'a str> {
+        let has_none = |run: &&labels::Label| {
+            let alone = BTreeSet::from([(*run).clone()]);
+            self.ranked(&alone, None).is_empty()
+        };
+        (asked.iter())
+            .filter(|label| label.kind() == labels::Kind::Run)
+            .filter(has_none)
+            .map(labels::Label::value)
+            .collect()
+    }
+
     /// Every decision, lesson and finding that meets one of `asked` ([`labels::Label::meets`]), the
-    /// labels and files a caller names ([`labels::Label::asked`]), what a record is about read by
+    /// labels and files a caller names ([`labels::Label::asked`]), a run by its whole id
+    /// ([`Self::resolved`]), what a record is about read by
     /// [`about_labels`]; every record when `asked` is empty. Nothing a clone listens to is read. They come
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): the messages that
     /// meet one of `asked` before every other record, so a reply's bound leaves none out for one of those, ceremony
@@ -726,6 +808,7 @@ impl Sidecar {
             by: (T::BY)(record).to_string(),
             summary: (T::SUMMARY)(record).to_string(),
             label: self.evidence.label::<T>(id, e),
+            owed: self.evidence.is_owed(e),
         }
     }
 
