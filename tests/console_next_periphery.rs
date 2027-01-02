@@ -334,6 +334,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         // The plan, its re-plan and the critique's two rulings; a builder and a judge for each of the
         // three attempts at a piece; and the closing stage's builder.
         "spawns": 4 + 3 * 2 + 1,
+        // Every one ended, no session's result naming a token count, which the host writes as zeros.
+        "tokens": {"sum": 0, "reported": 4 + 3 * 2 + 1, "results": 4 + 3 * 2 + 1},
         "tally": {"landed": 2, "planned": 2},
         "workflow_recorded": true,
         "planning": [],

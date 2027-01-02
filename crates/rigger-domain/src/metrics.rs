@@ -1607,6 +1607,7 @@ mod tests {
     use super::*;
     use crate::test_support::at;
     use crate::test_support::ev;
+    use crate::test_support::reported_result;
     use crate::test_support::stamped;
 
     fn started(id: &str, agent: &str) -> Event {
@@ -1957,6 +1958,7 @@ mod tests {
             // fold is empty too - the new fields never disturb the existing ones.
             spawn_timing: BTreeMap::new(),
             unpaired_spawns: 0,
+            tokens: RunTokens::default(),
         };
 
         let m = project(&events);
@@ -2582,6 +2584,41 @@ mod tests {
         );
         assert_eq!(implementer.total, Duration::from_secs(10 + 8));
         assert_eq!(m.unpaired_spawns, 0);
+    }
+
+    /// A RUN'S TOKENS (spec 324): the latest result of each spawn of each run is counted once, the
+    /// figures summed, with how many results gave one and how many there are.
+    #[test]
+    fn a_runs_tokens_sum_the_latest_result_of_each_spawn() {
+        let silent = |id: &str| SpawnResult::ok(id, "done").to_event().unwrap();
+        let events = vec![
+            spawn_requested("a/implementer#0", 0),
+            reported_result("a/implementer#0", [1, 2, 3, 4]),
+            spawn_requested("b/implementer#0", 1),
+            reported_result("b/implementer#0", [100, 200, 300, 400]),
+            spawn_requested("c/implementer#0", 2),
+            silent("c/implementer#0"),
+            spawn_requested("d/implementer#0", 3),
+            spawn_requested("e/implementer#0", 4),
+            reported_result("e/implementer#0", [5000, 0, 0, 0]),
+            reported_result("e/implementer#0", [10, 20, 30, 40]),
+        ];
+        let of_one_run = RunTokens {
+            sum: 1110,
+            reported: 3,
+            results: 4,
+        };
+        assert_eq!(project(&events).tokens, of_one_run);
+
+        let two_runs: Vec<Event> = (events.iter().map(|e| of("run-a", "/work/a", e.clone())))
+            .chain([of("run-b", "/work/b", reported_result("a/implementer#0", [1, 0, 0, 0]))])
+            .collect();
+        let of_both = RunTokens {
+            sum: 1111,
+            reported: 4,
+            results: 5,
+        };
+        assert_eq!(project(&two_runs).tokens, of_both);
     }
 
     /// `event` as `run` of the clone at `clone` appended it.

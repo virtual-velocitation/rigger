@@ -13,8 +13,8 @@
 
 use crate::console_brief_periphery::{
     account, answered, began, closing, deciding, done, escalated, held, landed, our_start, plan,
-    planned, replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM,
-    LIST_WORDS, OURS, RUN, SHORT,
+    planned, replaced, sent_back, start, swept, token_runs, whole_brief_of, worked, Records, BRIEF,
+    FROM, LIST_WORDS, OURS, RUN, SHORT,
 };
 use crate::console_page::{
     dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
@@ -92,7 +92,8 @@ fn an_opened_run_shows_its_brief_above_its_account() {
             await answer(true, {marked});
             draws([
               ["headline", ["headline", "9-views", at(73)]],
-              ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["landed", "3", "3"]],
+              ["figures", ["run", "{SHORT}"], ["elapsed", "1 minute 13 seconds"], ["spawns", "0"], ["tokens-unrecorded"],
+                ["landed", "3", "3"]],
               ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "integrated", "3"], ["piece", "c", "integrated", "3"],
                 ["at-work", "0"]],
               ["accounts", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."],
@@ -136,11 +137,32 @@ fn each_figure_of_the_brief_is_told_apart_from_the_others() {
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().slice(1, 3), [
-          ["figures", ["run", "{SHORT}"], ["elapsed", "47 seconds"], ["spawns", "3"], ["landed", "1", "3"]],
+          ["figures", ["run", "{SHORT}"], ["elapsed", "47 seconds"], ["spawns", "3"], ["tokens-unrecorded"], ["landed", "1", "3"]],
           ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "building (attempt 1)", "1"], ["piece", "c", "not started"],
             ["at-work", "1"]]], "the figures");"#
     ));
     drive_page(&opened(), "UTC", true, &drive, "each figure is told apart");
+}
+
+/// THE LINE OF FIGURES SAYS WHAT THE AGENTS SPENT IN TOKENS (spec 324): given a run whose agents' results
+/// report their usage, some of them, each of them or none, WHEN its brief is drawn, THEN the line says the
+/// sum, that it is at least that and from how many of the agents that ended where some gave no figure, and
+/// that none was recorded where none did.
+#[test]
+fn the_line_of_figures_says_what_the_agents_spent_in_tokens() {
+    let rows = [
+        json!(["tokens-at-least", "1110", "3", "4"]),
+        json!(["tokens", "1010"]),
+        json!(["tokens-unrecorded"]),
+    ];
+    for ((case, records, _), row) in token_runs().into_iter().zip(rows) {
+        let brief = whole_brief_of(records, "", Archive::Read);
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn()[1][4], {row}, "the tokens");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, case);
+    }
 }
 
 /// What the page draws of `brief`, but for its headline, its figures and its footer, is `blocks`, of the
@@ -413,7 +435,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().slice(0, 3), [["headline", ["headline", at(40)]],
-          ["figures", ["run", "{SHORT}"], ["elapsed", "40 seconds"], ["spawns", "0"]],
+          ["figures", ["run", "{SHORT}"], ["elapsed", "40 seconds"], ["spawns", "0"], ["tokens-unrecorded"]],
           ["summary", ["no-workflow"], ["plan-not-recorded"], ["piece", "a", "integrated", "1"], ["at-work", "0"]]], "what it lacks");"#
     ));
     let claim = "a run of no spec, no plan and no workflow says so";
@@ -463,7 +485,7 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
     for brief in whole {
         let drive = over_a_brief(&format!(
             r#"await settle(); await answer(true, {brief});
-            same(drawn().slice(1, 3).map(function(block){{ return [block[0], block.length]; }}), [["figures", 5], ["summary", 5]], "all of it");"#
+            same(drawn().slice(1, 3).map(function(block){{ return [block[0], block.length]; }}), [["figures", 6], ["summary", 5]], "all of it");"#
         ));
         drive_page(&opened(), "UTC", true, &drive, "all of it is told");
     }

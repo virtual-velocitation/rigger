@@ -2,7 +2,9 @@
 
 use rigger::eventstore::Event;
 use rigger::run::{RunHeld, RunReleased};
-use rigger::spawn::{spawn_id, SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_RESULT};
+use rigger::spawn::{
+    spawn_id, SpawnEvent, SpawnRequest, SpawnResult, META_USAGE, TYPE_SPAWN_RESULT, USAGE_COUNTS,
+};
 use rigger_domain::progress::{RunStamped, SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
 
 /// A minimal request for the crate's unit tests: the deterministic id derived from `unit` +
@@ -34,6 +36,18 @@ pub fn requested_spawn(id: &str) -> Event {
         ..SpawnRequest::default()
     };
     request.to_event().unwrap()
+}
+
+/// A successful result of `id` whose `usage` holds `counts`, in the order of [`USAGE_COUNTS`].
+pub fn reported_result(id: &str, counts: [u64; 4]) -> Event {
+    let usage: serde_json::Map<String, serde_json::Value> = (USAGE_COUNTS.iter())
+        .zip(counts)
+        .map(|(key, count)| (key.to_string(), count.into()))
+        .collect();
+    let meta = serde_json::json!({ META_USAGE: usage });
+    (SpawnResult::ok(id, "done").with_meta(meta))
+        .to_event()
+        .unwrap()
 }
 
 /// The records of a run in which the agent `id` was asked for, was stopped for silence while the run

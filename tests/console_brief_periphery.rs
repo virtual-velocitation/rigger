@@ -1,6 +1,6 @@
 //! Periphery tests for spec 323, a run's brief. The dash's route is asked for the brief of a run found
 //! by its id on a log of hand-built records, as the dash finds one on the project's, for where that run
-//! stands: its name, its figures and its state, each piece's state, the requests at work, what is next,
+//! stands: its name, its figures, the tokens its agents' results report (spec 324) and its state, each piece's state, the requests at work, what is next,
 //! that it is no clone's current run, and what stands of the archive; and for what came of it: its closing
 //! account and each piece's, what landed, every failed attempt with its reason, and the decisions taken.
 //!
@@ -14,8 +14,8 @@ use crate::common;
 
 use common::fixtures::{
     a_harm, a_question, answering, claiming, closing_account, dated, decision, ended_unmerged, ev,
-    ev_value, launched_again, obligation, of_run, of_unit, piece_account, raising, requested_spawn,
-    stamped, stopped_for_silence, unit_status, waiting_on, HandBuiltLog,
+    ev_value, launched_again, obligation, of_run, of_unit, piece_account, raising, reported_result,
+    requested_spawn, stamped, stopped_for_silence, unit_status, waiting_on, HandBuiltLog,
 };
 use common::served::{get_raw_reading_run_beside, split_response};
 use rigger::blocker::{Blocker, Kind};
@@ -284,6 +284,7 @@ fn told(but: Value) -> Value {
         "at": FROM + 30,
         "elapsed_s": 30,
         "spawns": 0,
+        "tokens": tokens(0, 0, 0),
         "tally": {"landed": 0, "planned": 3},
         "workflow_recorded": true,
         "planning": [],
@@ -297,6 +298,11 @@ fn told(but: Value) -> Value {
         told[key] = value.clone();
     }
     told
+}
+
+/// The token figure of a brief: `sum` from `reported` of its `results`.
+fn tokens(sum: u64, reported: u64, results: u64) -> Value {
+    json!({"sum": sum, "reported": reported, "results": results})
 }
 
 /// What is next of a run with no state: `entries`, the one at `at_hand` at hand.
@@ -447,6 +453,7 @@ fn the_brief_says_where_a_run_stands() {
             ]),
             json!({
                 "at": FROM + 230, "elapsed_s": 180, "spawns": 3,
+                "tokens": tokens(0, 0, 2),
                 "tally": {"landed": 1, "planned": 3}, "at_work": 1,
                 "pieces": [
                     integrated("a"),
@@ -608,6 +615,53 @@ fn the_brief_says_where_a_run_stands() {
     ];
     for (case, records, but) in rows {
         assert_eq!(brief_of(records, "", Archive::Read), told(but), "{case}");
+    }
+}
+
+/// A run in which some agents' results report their tokens, one in which each does and one in which none
+/// does, each with the token figure of its brief: `sum`, `reported` and `results`.
+pub fn token_runs() -> [(&'static str, Records, Value); 3] {
+    let asked = |at: u64, id: &str| (at, requested_spawn(id));
+    let spent = |at: u64, id: &str, counts| (at, reported_result(id, counts));
+    let some = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [1, 2, 3, 4]),
+        asked(42, "b/implementer#0"),
+        spent(43, "b/implementer#0", [100, 200, 300, 400]),
+        asked(44, "c/implementer#0"),
+        (45, answered("c/implementer#0")),
+        asked(46, "a/adjudicator#0"),
+        asked(47, "b/adjudicator#0"),
+        spent(48, "b/adjudicator#0", [5000, 0, 0, 0]),
+        spent(49, "b/adjudicator#0", [10, 20, 30, 40]),
+    ]);
+    let every = planned(vec![
+        asked(40, "a/implementer#0"),
+        spent(41, "a/implementer#0", [1, 2, 3, 4]),
+        asked(42, "b/implementer#0"),
+        spent(43, "b/implementer#0", [100, 200, 300, 400]),
+    ]);
+    let none = planned(vec![
+        asked(40, "a/implementer#0"),
+        (41, answered("a/implementer#0")),
+        (42, answered("a/implementer#0")),
+        asked(43, "b/implementer#0"),
+    ]);
+    [
+        ("some report", some, tokens(1110, 3, 4)),
+        ("every one reports", every, tokens(1010, 2, 2)),
+        ("none reports", none, tokens(0, 0, 1)),
+    ]
+}
+
+/// WHAT A RUN'S AGENTS SPENT IN TOKENS (spec 324): given a run whose agents' results report their usage,
+/// some of them, each of them or none, when its brief is asked for, then the dash answers the sum of what
+/// the latest result of each agent reports, how many of those report it and how many there are.
+#[test]
+fn the_brief_says_what_the_runs_agents_spent_in_tokens() {
+    for (case, records, figure) in token_runs() {
+        let brief = brief_of(records, "", Archive::Read);
+        assert_eq!(brief["tokens"], figure, "{case}");
     }
 }
 

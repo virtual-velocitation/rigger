@@ -1964,6 +1964,33 @@ mod tests {
         assert_eq!(SpawnResult::from_event(&ev).unwrap(), res);
     }
 
+    /// A SPAWN'S TOKENS (spec 324): the sum of the four counts its result's `usage` holds, a count
+    /// left out or not a number read as zero; nothing where the result holds no `usage`.
+    #[test]
+    fn tokens_of_sums_the_four_counts_of_a_results_usage() {
+        use serde_json::json;
+        let of =
+            |meta: Value| tokens_of(&SpawnResult::ok("u/implementer#0", "done").with_meta(meta));
+        let usage = |usage: Value| json!({ META_USAGE: usage, "turns": 7 });
+        let all = json!({"input": 1, "output": 20, "cache_creation": 300, "cache_read": 4000});
+        let zeros = json!({"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0});
+        let partial = json!({"input": 5, "output": "9", "cache_read": -1, "other": 100});
+        let past_the_top = json!({"input": u64::MAX, "output": 1});
+        // (the result's meta, its figure)
+        for (meta, figure) in [
+            (usage(all), Some(4321)),
+            (usage(zeros), Some(0)),
+            (usage(json!({})), Some(0)),
+            (usage(partial), Some(5)),
+            (usage(past_the_top), Some(u64::MAX)),
+            (usage(Value::Null), None),
+            (json!({"turns": 7}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(of(meta.clone()), figure, "{meta}");
+        }
+    }
+
     #[test]
     fn liveness_fault_is_a_recognizable_no_charge_result_that_round_trips() {
         let f = SpawnResult::liveness_fault("u/implementer#0", "the agent hung", "infra");
