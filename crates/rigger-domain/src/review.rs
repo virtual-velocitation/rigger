@@ -607,8 +607,8 @@ pub fn critiqued_hash(id: &str) -> Option<&str> {
 /// request that starts none of that meeting's, and `ends` whether a result ends its turn. A result that
 /// stands ahead of its request, as each does where a run is driven again over its recorded results, ends
 /// its turn where that is first requested: with the last words recorded ahead, or, where there are none,
-/// with the last loss. Where `log` is one that holds no request, `unasked` names the seat of each turn of the
-/// meeting by its spawn, and a turn starts and ends at its result.
+/// with the last loss. Where `log` may lack a request, `unasked` names the seat of each turn of the meeting by
+/// its spawn, and a turn whose request is not there starts and ends at its result.
 fn turns_in<'e>(
     log: impl IntoIterator<Item = &'e Event>,
     starts: impl Fn(&SpawnRequest) -> Option<(String, String)>,
@@ -1468,7 +1468,7 @@ fn attempt_met_on(id: &str) -> Option<(&str, u32)> {
 }
 
 /// The turns of the meeting on the piece `unit` at `attempt`, among `run`, the records of its run in log
-/// order, `is_whole` where they hold its requests. A session its host only found silent has not ended its turn
+/// order, `is_whole` where they lack none of its requests. A session its host only found silent has not ended its turn
 /// ([`is_an_end`]).
 fn turns_on<'e>(
     run: impl IntoIterator<Item = &'e Event>,
@@ -2329,8 +2329,8 @@ impl From<&Event> for Moment {
 }
 
 /// A meeting as the room shows it, of either kind: what it is on, how it stands, its `entries`, where its
-/// first turn was asked for, and where it was last spoken in. One the room only lists, of a run that no longer
-/// stands ([`PieceMeetings`]), has no entries: it began where the record first speaks of it, and if a lane's mark
+/// first turn was asked for, and where it was last spoken in. One the room only lists, of a run of which not all
+/// is kept ([`PieceMeetings::all_kept`]), has no entries: it began where the record first speaks of it, and if a lane's mark
 /// ended it its failure names no cause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeetingShown {
@@ -2539,7 +2539,8 @@ struct RunRecord<'a> {
     run: &'a OnRecord,
     /// Its own records, in log order, and none is later than `at`.
     own: Vec<&'a Event>,
-    /// Whether they hold what is read of a run that stands or is opened alone ([`WHOLE_TYPES`]).
+    /// Whether they are all there is of it ([`PieceMeetings::all_kept`]), or what was read of it alone as it was
+    /// opened: else not every request is among them.
     is_whole: bool,
     /// What was recorded outside every meeting on a piece, as they are.
     outside: &'a [&'a Event],
@@ -2548,7 +2549,7 @@ struct RunRecord<'a> {
 
 /// What the record of a run holds of its meeting on the piece `piece` at `attempt` (spec 239), which
 /// `reads_as` the number [`MeetingShown::reads_as`] says: its records from its first turn's on, or, where its run's
-/// hold no request ([`RunRecord::is_whole`]), from the first that speaks of it on, in log order -
+/// may lack a request ([`RunRecord::is_whole`]), from the first that speaks of it on, in log order -
 /// the requests and the results of its turns and of its decider, what those recorded ([`attempt_recorded_in`]),
 /// the marks of its changes ([`attempt_marked`]) and the verdicts of its gates - and how and where the attempt
 /// ended, `None` while it has not.
@@ -2563,7 +2564,7 @@ struct PieceRecord<'a> {
 
 impl<'a> PieceRecord<'a> {
     /// Every meeting on a piece of the run `of` is of: one for each attempt a turn was recorded on, however
-    /// often the attempt was rerun, beside, where its records hold no request, each attempt whose review began.
+    /// often the attempt was rerun, beside, where its records may lack a request, each attempt whose review began.
     fn each(of: &'a RunRecord<'a>) -> Vec<Self> {
         let mut met: BTreeMap<(String, u32), (u32, Vec<&Event>)> = BTreeMap::new();
         // Where each piece is, as the records before the one at hand leave it.
@@ -2688,8 +2689,8 @@ impl<'a> PieceRecord<'a> {
         rulings.chain(asked).collect()
     }
 
-    /// The meeting as the room shows it, `None` where no turn was asked for, or, where the records hold no request,
-    /// where none has ended: each turn said, session lost and
+    /// The meeting as the room shows it, `None` where no turn was asked for, nor, where the records may lack a
+    /// request, any has ended: each turn said, session lost and
     /// seat not heard yet as a spec's meeting has them ([`Turns::entries`]), each change with its checks
     /// ([`Self::changes`]), the decider asked or what it ruled ([`Self::decider`]), what either recorded
     /// ([`EntryOf::recorded`]), leading to the turn it was made in where that is shown, and where its attempt
@@ -2697,15 +2698,16 @@ impl<'a> PieceRecord<'a> {
     /// the messages to the piece, whose labels are `names` ([`messages_among`]). Every seat asked is waited for
     /// until the end, and what is recorded before the first turn was asked for or after the end is not of it but
     /// for a turn's words. It was last spoken in at the newest turn, loss, decision, ruling or end, and with none
-    /// of those where it began. Of records that hold no request it has no entries, since not all of it is there.
+    /// of those where it began. Of records that may lack a request it has no entries, since not all of it is there.
     fn shown(self, outside: &[&Event], names: &BTreeSet<Label>) -> Option<MeetingShown> {
         let is_whole = self.of.is_whole;
         let records = self.records.iter().copied();
         let turns = turns_on(records, &self.piece, self.attempt, is_whole);
-        let first = match is_whole {
-            true => turns.started.first()?.at,
-            false if turns.said.is_empty() && turns.lost.is_empty() => return None,
-            false => self.records[0].position,
+        let any_ended = !(turns.said.is_empty() && turns.lost.is_empty());
+        let first = match turns.started.first() {
+            Some(start) if is_whole => start.at,
+            None if is_whole || !any_ended => return None,
+            _ => self.records[0].position,
         };
         let when = self.records.iter().map(|e| (e.position, e.recorded_at));
         let when: BTreeMap<Position, SystemTime> = when.collect();
@@ -2949,7 +2951,7 @@ const LISTED_TYPES: &[&str] = &[
 ];
 
 /// The types of the other records a meeting on a piece is told by, which are read of the runs that stand, and of
-/// any other as it is opened: those a reset moves of a run that has ended, and the last that [`heard_by`] reads.
+/// any of which not all is kept as it is opened: those a reset moves of a run that has ended, and the last that [`heard_by`] reads.
 const WHOLE_TYPES: &[&str] = &{
     let [_start, planned, started, named] = PIECE_TYPES;
     [
@@ -2968,8 +2970,8 @@ const HELD_FOR: Duration = Duration::from_secs(600);
 /// How long one is held whose archive could not be read, whoever asks for it: somebody may mend that.
 const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
-/// A run that no longer stands, read whole as a meeting of it was opened: its records of [`WHOLE_TYPES`], and why
-/// some may be missing.
+/// A run of which not all is kept ([`PieceMeetings::all_kept`]), read whole as a meeting of it was opened: its
+/// records of [`WHOLE_TYPES`], and why some may be missing.
 struct HeldRun {
     records: Vec<Event>,
     unread: Option<String>,
@@ -2980,7 +2982,9 @@ struct HeldRun {
 /// THE RUNS' MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 239), beside the specs' ([`Meetings`]): of
 /// every run on record the meetings on its pieces, with what was read of the runs kept between one asking and the
 /// next. A run that no longer stands is listed by what no reset moves of it ([`LISTED_TYPES`]) alone, so it reads
-/// the same whatever one moved and whoever reads it since, and is read whole only as a meeting of it is opened.
+/// the same whatever one moved and whoever reads it since, and is read whole only as a meeting of it is opened. So
+/// is one that stands again whose agents' starts a reset moved while its clone was gone, which is listed by what is
+/// kept of it.
 pub struct PieceMeetings {
     /// The log's head as the last reading that succeeded found it.
     head: Option<Position>,
@@ -2993,11 +2997,12 @@ pub struct PieceMeetings {
     from: Option<Revision>,
     /// Every run on record at the last reading, which `shown` was read from.
     runs: Vec<OnRecord>,
+    /// The ids of those of which all there is is kept ([`Self::all_kept`]).
+    whole_runs: BTreeSet<String>,
     /// How many of `listed`, of `whole` and of the decisions heard `shown` was read from.
     read: [usize; 3],
     shown: Vec<RunShown>,
-    /// The runs read whole since they ended, by their ids and where each was followed: one driven on since is
-    /// followed elsewhere.
+    /// The runs read whole, by their ids and where each was followed: one driven on since is followed elsewhere.
     opened: BTreeMap<(String, Option<Position>), HeldRun>,
 }
 
@@ -3011,6 +3016,7 @@ impl Default for PieceMeetings {
             whole: Self::whole_from(0),
             from: None,
             runs: Vec::new(),
+            whole_runs: BTreeSet::new(),
             read: [0; 3],
             shown: Vec::new(),
             opened: BTreeMap::new(),
@@ -3059,6 +3065,7 @@ impl PieceMeetings {
         let read = [listed, whole, heard.len()];
         if runs != self.runs || read != self.read {
             (self.runs, self.read) = (runs, read);
+            self.whole_runs = self.all_kept();
             self.shown = self.at(heard, Position::MAX);
         }
         Ok(&self.shown)
@@ -3090,13 +3097,36 @@ impl PieceMeetings {
             let record = RunRecord {
                 run,
                 own,
-                is_whole: run.stood_at(Position::MAX),
+                is_whole: self.whole_runs.contains(&run.started.run),
                 outside: &outside,
                 at,
             };
             record.shown()
         });
         shown.collect()
+    }
+
+    /// The ids of the runs that stand, but those a result of which has no request kept where a reset may have moved
+    /// that, as it did if the run's clone was gone then and is there again: one moves no record from past the newest
+    /// start, so of a run no start has come after each such result only stands ahead of its request.
+    fn all_kept(&self) -> BTreeSet<String> {
+        fn ids<'a>(kept: &'a Kept, type_: &'static str) -> impl Iterator<Item = (&'a str, String)> {
+            let of_it = move |event: &&Event| event.type_ == type_;
+            let id = |e: &'a Event| Some((said_run(e).flatten()?, record_id_of(&e.data)?));
+            kept.events().iter().filter(of_it).filter_map(id)
+        }
+        let asked: BTreeSet<_> = ids(&self.whole, TYPE_SPAWN_REQUESTED).collect();
+        let unasked = ids(&self.listed, TYPE_SPAWN_RESULT).filter(|one| !asked.contains(one));
+        let lacking: BTreeSet<&str> = unasked.map(|(run, _)| run).collect();
+        let mut latest = self.listed.events().iter().rev();
+        let newest = latest.find(|event| event.type_ == TYPE_RUN_STARTED);
+        let is_kept = |run: &&OnRecord| {
+            let began_last = newest.is_some_and(|last| last.position == run.start.position);
+            let is_all = began_last || !lacking.contains(&*run.started.run);
+            is_all && run.stood_at(Position::MAX)
+        };
+        let all_kept = self.runs.iter().filter(is_kept);
+        all_kept.map(|run| run.started.run.clone()).collect()
     }
 
     /// What is kept of each run by its id, with what was `heard` in its meetings, and what was heard outside any,
@@ -3128,9 +3158,10 @@ impl PieceMeetings {
     }
 
     /// OPEN THE MEETING ON `on`, a piece's, as it stood at the place `at`, where one is given, of the runs last read,
-    /// `heard` as [`Self::at`] takes it. Of a run that no longer stands `read` is handed the id and answers all its
-    /// records, with why some may be missing; it is asked as a meeting of the run is opened, and at no later asking
-    /// while that is held: [`HELD_FOR`] from the last, by `now`, whichever other run is opened meanwhile.
+    /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]) `read` is handed the
+    /// id and answers all its records, with why some may be missing; it is asked as a meeting of the run is opened,
+    /// and at no later asking while that is held: [`HELD_FOR`] from the last, by `now`, whichever other run is
+    /// opened meanwhile.
     pub fn open<E>(
         &mut self,
         on: &MetOn,
@@ -3154,7 +3185,7 @@ impl PieceMeetings {
             let mut met = runs.iter().flat_map(|run| &run.meetings);
             met.find(|one| one.on == *on).cloned()
         };
-        if run.stood_at(Position::MAX) {
+        if self.whole_runs.contains(&run.started.run) {
             opened.meeting = match at {
                 None => here(&self.shown),
                 Some(at) => here(&self.at(heard, at)),
@@ -3183,10 +3214,11 @@ impl PieceMeetings {
 
         let at = at.unwrap_or(Position::MAX);
         let (mut own, outside) = self.by_run(heard, at);
-        let listed = own.remove(&**id).unwrap_or_default();
+        let kept = own.remove(&**id).unwrap_or_default();
         let whole = held.records.iter().filter(|event| event.position <= at);
-        let mut all: Vec<&Event> = listed.iter().copied().chain(whole).collect();
-        all.sort_by_key(|event| event.position);
+        // By where each stands: of a run that stands what was read whole holds again what is kept.
+        let all = kept.iter().copied().chain(whole);
+        let all: BTreeMap<Position, &Event> = all.map(|event| (event.position, event)).collect();
         let shown = |own, is_whole| {
             let record = RunRecord {
                 run,
@@ -3197,8 +3229,8 @@ impl PieceMeetings {
             };
             here(record.shown().as_slice())
         };
-        opened.meeting = shown(all, true);
-        let is_lost = || opened.meeting.is_none() && shown(listed, false).is_some();
+        opened.meeting = shown(all.into_values().collect(), true);
+        let is_lost = || opened.meeting.is_none() && shown(kept, false).is_some();
         let unread = held.unread.clone();
         opened.unread = unread.or_else(|| is_lost().then(|| NO_LONGER_HELD.to_string()));
         Ok(opened)
@@ -8651,6 +8683,36 @@ mod tests {
                 assert_eq!(entries, told, "{case}");
                 assert_eq!(times.get(), reads, "{case}");
             }
+        }
+    }
+
+    /// A RESULT AHEAD OF ITS REQUEST in a run no start has come after is waited for: no reset can have moved that, so
+    /// nothing is listed or read until the turn is asked for. Once one has, the meeting is listed by the words.
+    #[test]
+    fn a_result_ahead_of_its_request_is_waited_for_in_the_run_begun_last() {
+        let ahead = a_run("a-1", A, vec![says_at(1)]);
+        let asked = [ahead.clone(), vec![of_run(asks_at(1), "a-1", A)]].concat();
+        let followed = [ahead.clone(), a_run("b-1", B, Vec::new())].concat();
+        // (the record, how many entries the meeting is listed with, whether its run is read as it is opened)
+        let rows = [
+            (ahead, None, false),
+            (asked, Some(1), false),
+            (followed, Some(0), true),
+        ];
+        for (n, (events, listed, is_read)) in rows.into_iter().enumerate() {
+            let log = HandBuiltLog::new(crate::run::STREAM, events);
+            let mut meetings = PieceMeetings::default();
+            let runs = meetings.read(&log, &[], |_, _| false).unwrap();
+            let entries = runs.iter().map(|run| run.meetings[0].entries.len());
+            assert_eq!(entries.collect::<Vec<_>>(), Vec::from_iter(listed), "{n}");
+            let mut reads = 0;
+            let read = |id: &str| {
+                reads += 1;
+                opening(&log)(id)
+            };
+            let (on, now) = (on_u("a-1", 1), Instant::now());
+            meetings.open(&on, &[], None, now, read).unwrap();
+            assert_eq!(reads, usize::from(is_read), "{n}");
         }
     }
 

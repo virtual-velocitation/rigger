@@ -951,9 +951,9 @@ fn read_meetings(
 /// Every meeting held on a spec of the project at `root` (spec 236) and on a piece of any run on record (spec
 /// 239), whichever clone's, as they stood at the place `at` of the log, where one is given ([`read_meetings`],
 /// and [`PieceMeetings::read`] with the decisions that read, none twice), and open at the one `on` names, or else
-/// the one last spoken in, of the log at `events_db`. A run that no longer stands is read whole, as
-/// [`dash_read_opened_run`] reads it, as its meeting is opened ([`PieceMeetings::open`]). An absent log holds none
-/// ([`HeldMeetings::store_at`]).
+/// the one last spoken in, of the log at `events_db`. A run of which the log does not hold all, or that no longer
+/// stands, is read whole, as [`dash_read_opened_run`] reads it, as its meeting is opened ([`PieceMeetings::open`]).
+/// An absent log holds none ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
     identity: &str,
@@ -979,7 +979,7 @@ fn dash_read_room(
         let Some(run) = dash_read_opened_run(events_db, identity, id)? else {
             return Ok(Default::default());
         };
-        let unread = match run.may_hold_more() {
+        let unread = match &run.archive {
             Archive::Unreadable { reason } => Some(reason.clone()),
             Archive::Read | Archive::Absent => None,
         };
