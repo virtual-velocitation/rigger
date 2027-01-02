@@ -3111,6 +3111,15 @@ mod tests {
             ],
             ..line()
         };
+        // The main line gave the file its new name, and then took another by the old; the writer's tree holds `here`.
+        let came = |here: Vec<&'static str>| LineSeen {
+            touched: vec![
+                ("m2", vec![("src/a.rs", "src/n.rs")]),
+                ("m3", vec![("", "src/a.rs")]),
+            ],
+            here,
+            ..line()
+        };
         // Git shows what differs between the two commits alone, as where the run began with work of its own.
         let apart = || LineSeen {
             moved: vec![(["m2", "ahead"], vec![("src/n.rs", "src/a.rs")])],
@@ -3193,6 +3202,36 @@ mod tests {
                 had,
                 None,
                 writer_since("ahead"),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by that name, where another file has it by now",
+                renamed(),
+                came(vec![]),
+                had,
+                None,
+                writer_since("m1"),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "none, of another file that has that name by now",
+                vec![corrects("one", "group", had, "m3")],
+                came(vec![]),
+                had,
+                None,
+                writer_since("m1"),
+                "src/a.rs",
+                [None, None],
+            ),
+            (
+                "of that other, where its tree took both on",
+                vec![corrects("one", "group", had, "m3")],
+                came(vec!["src/a.rs", "src/n.rs"]),
+                had,
+                None,
+                writer_since("m1"),
                 "src/a.rs",
                 [None, Some(&group)],
             ),

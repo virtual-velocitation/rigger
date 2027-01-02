@@ -4180,6 +4180,128 @@ mod tests {
         assert_eq!(exists(events, &line, FILE).existed(), existed);
     }
 
+    /// WHICH FILE OF THE MAIN LINE A WRITER'S IS, is told from where its run left that line: once that line has
+    /// renamed the file and taken another by the old name, the writer is given the correction of its own and not
+    /// that of the other; one whose run began later, or whose tree took those commits on, has the other by that
+    /// name; and where git cannot tell, each is of the name it has now.
+    #[test]
+    fn a_writer_is_given_the_correction_of_the_file_its_run_began_with() {
+        let since = |more: Vec<&'static str>| LineSeen {
+            history: [vec!["m0", "m1", "m2", "m3"], more].concat(),
+            touched: vec![("m2", vec![(FILE, "new")]), ("m3", vec![("", FILE)])],
+            renamed: vec![
+                vec![("new", Some("m2")), (FILE, None)],
+                vec![(FILE, Some("m3"))],
+            ],
+            in_tree: vec![("", vec![]), ("", vec![])],
+            ..LineSeen::default()
+        };
+        let line = || since(vec![]);
+        let its_own = || LineSeen {
+            in_tree: vec![("", vec![("mine", FILE)]), ("", vec![])],
+            ..line()
+        };
+        let took_both = || LineSeen {
+            here: vec![FILE, "new"],
+            ..line()
+        };
+        let both = || vec![corrects("1", "new", "m3"), corrects("2", FILE, "m3")];
+        let before = || vec![corrects("1", FILE, "m0"), corrects("2", FILE, "m3")];
+        // (the case, where the run began, what was corrected, git, the path its writer asks by, which it is given)
+        let cases = [
+            ("its own", "m1", both(), line(), FILE, Some("1")),
+            (
+                "the other alone corrected",
+                "m1",
+                vec![corrects("2", FILE, "m3")],
+                line(),
+                FILE,
+                None,
+            ),
+            ("before it began", "m1", before(), line(), FILE, Some("1")),
+            (
+                "renamed by its own work",
+                "m1",
+                both(),
+                its_own(),
+                "mine",
+                Some("1"),
+            ),
+            (
+                "begun at the rename",
+                "m2",
+                both(),
+                line(),
+                "new",
+                Some("1"),
+            ),
+            ("begun since", "m3", before(), line(), "new", Some("1")),
+            (
+                "the other, begun since",
+                "m3",
+                before(),
+                line(),
+                FILE,
+                Some("2"),
+            ),
+            (
+                "its tree has both",
+                "m1",
+                both(),
+                took_both(),
+                "new",
+                Some("1"),
+            ),
+            (
+                "the other, its tree has both",
+                "m1",
+                both(),
+                took_both(),
+                FILE,
+                Some("2"),
+            ),
+            ("git cannot tell", "gone", both(), line(), FILE, Some("2")),
+        ];
+        for (case, at, corrected, line, path, given) in cases {
+            let events = [vec![began("r", at)], corrected].concat();
+            let existed = given.map_or(Existed::None, |id| Existed::Correction(id.to_string()));
+            assert_eq!(exists(events, &line, path).existed(), existed, "{case}");
+        }
+
+        // A run that began before the rename lands what it wrote over the correction of its own by the old name.
+        let over_it = json!({"correction": "1"});
+        let wrote = piece("s/w", ("account", json!("x")), over_it, Some("a"));
+        let line = LineSeen {
+            brought: vec![("a", "m4")],
+            beside: vec!["a"],
+            ..since(vec!["a", "m4"])
+        };
+        let landed = [vec![began("s", "m1")], both(), wrote].concat();
+        let by_it = Existed::Account {
+            whose: Whose {
+                run: "s".to_string(),
+                unit: "w".to_string(),
+            },
+            correction: Some("1".to_string()),
+        };
+        let others = Existed::Correction("2".to_string());
+        for (case, at, path, existed) in [
+            ("begun before the rename too", "m1", FILE, &by_it),
+            ("begun since", "m4", "new", &by_it),
+            ("the other", "m4", FILE, &others),
+        ] {
+            let events = [landed.clone(), vec![began("r", at)]].concat();
+            assert_eq!(exists(events, &line, path).existed(), *existed, "{case}");
+        }
+        let log = log(landed);
+        let stands = |path: &str| {
+            let told = Accounts::show(&log, STREAM, &line, path).unwrap().unwrap();
+            told.correction.map(|stands| stands.correction.id)
+        };
+        assert_eq!(stands("new"), None, "replaced");
+        assert_eq!(stands(FILE).as_deref(), Some("2"), "of the other");
+    }
+
     /// WHAT A WRITER SAYS IS REFUSED WHERE IT DOES NOT NAME WHAT EXISTS FOR IT: where that is the owner's
     /// correction, its id and no other; where it is anything else, or nothing, none; and where nothing of what
     /// exists could be told, whatever it names is taken. Each entry that is not right is told in the one refusal,

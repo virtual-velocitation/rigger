@@ -56,6 +56,7 @@ use rigger_domain::prompt_surface::{
 use rigger_domain::run::accounts::META_ACCOUNTS;
 use rigger_domain::run::workflow::RecordedStage;
 use serde_json::{json, Value};
+use std::iter;
 use std::path::Path;
 
 /// The file most runs here write of. No project here holds it, so the graph has no node of it.
@@ -4283,10 +4284,12 @@ fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_land
 /// GIVEN a writer whose run began before the main line renamed a file, WHEN the owner then corrects that file, the
 /// group it is in, a concept and the system, by what the main line calls the file now, THEN the writer, whose tree
 /// has the file by its old name, is refused what it says of each without naming his correction, given his words,
-/// and what names each is taken as written over it; so where the run began with work the main line has not got.
+/// and what names each is taken as written over it; so where the run began with work the main line has not got;
+/// and so where that line has another file by the old name by now, whose correction is none of the writer's.
 #[test]
 fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after_it() {
-    for is_ahead in [false, true] {
+    for (is_ahead, is_taken) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("ahead: {is_ahead}, the name taken: {is_taken}");
         let dir = project_of_parts();
         let root = dir.path();
         let beside = tempfile::tempdir().unwrap();
@@ -4301,6 +4304,11 @@ fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after
         commits(root, "main", || {
             git_ok_with_identity(root, &["mv", "src/table.rs", "src/tariff.rs"]);
         });
+        if is_taken {
+            commits(root, "main", || {
+                put(root, "src/table.rs", "pub fn another() {}\n");
+            });
+        }
 
         let parts = [
             "src/tariff.rs".to_string(),
@@ -4309,8 +4317,10 @@ fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after
             ".".to_string(),
         ];
         let ones = parts.map(|part| owner_says(root, &part, "As the owner has it."));
+        let anothers = is_taken.then(|| owner_says(root, "src/table.rs", "Of the other one."));
         let spawn = "u/implementer#0";
-        let telling = |named: bool| {
+        // His correction named of the file, if any, and with it his of each part.
+        let telling = |named: Option<&Event>| {
             let words = "As the writer has it.";
             let mut account = Run::telling_parts(
                 spawn,
@@ -4321,10 +4331,10 @@ fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after
                 ]),
             );
             account["account"]["files"] = json!([{"path": "src/table.rs", "account": words}]);
-            if named {
-                let entries = [("files", 0), ("parts", 0), ("parts", 1), ("parts", 2)];
-                for ((key, at), one) in entries.into_iter().zip(&ones) {
-                    account["account"][key][at]["correction"] = json!(id_of(one));
+            if let Some(of_the_file) = named {
+                account["account"]["files"][0]["correction"] = json!(id_of(of_the_file));
+                for (at, one) in ones[1..].iter().enumerate() {
+                    account["account"]["parts"][at]["correction"] = json!(id_of(one));
                 }
             }
             account.to_string()
@@ -4341,23 +4351,27 @@ fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after
                 not_named(part, one, &told)
             })
             .collect();
-        let (refusal, recorded) = (unseen_in(&entries), read_run_events(root).len());
+        let recorded = read_run_events(root).len();
         let envs = handed(run.whose(), spawn);
         let emit =
             |account: &str| run_rigger_envs(&tree, &["emit", TYPE_DECISION_MADE, account], &envs);
-        let (_, err, ok) = emit(&telling(false));
-        assert!(
-            !ok && err.contains(&refusal),
-            "ahead: {is_ahead}: {refusal}\nin\n{err}"
-        );
-        assert_eq!(read_run_events(root).len(), recorded, "ahead: {is_ahead}");
+        let named_another = anothers.as_ref().map(|one| (Some(one), &entries[..1]));
+        for (named, entries) in iter::once((None, &entries[..])).chain(named_another) {
+            let refusal = unseen_in(entries);
+            let (_, err, ok) = emit(&telling(named));
+            assert!(
+                !ok && err.contains(&refusal),
+                "{case}: {refusal}\nin\n{err}"
+            );
+            assert_eq!(read_run_events(root).len(), recorded, "{case}");
+        }
 
-        let (_, err, ok) = emit(&telling(true));
-        assert!(ok, "ahead: {is_ahead}: {err}");
+        let (_, err, ok) = emit(&telling(Some(&ones[0])));
+        assert!(ok, "{case}: {err}");
         let told = read_run_events(root).pop().unwrap();
         let over = ones.each_ref().map(that_correction);
-        assert_eq!(existed(&told), over[..1], "ahead: {is_ahead}");
-        assert_eq!(told_of_parts(&told, "over"), over[1..], "ahead: {is_ahead}");
+        assert_eq!(existed(&told), over[..1], "{case}");
+        assert_eq!(told_of_parts(&told, "over"), over[1..], "{case}");
     }
 }
 
