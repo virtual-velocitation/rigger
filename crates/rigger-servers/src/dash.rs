@@ -7677,57 +7677,307 @@ mod tests {
         );
     }
 
-    /// `/api/console/agents` holds each agent at work as `rigger status --json` prints it, in that
-    /// order, with the role its id names and the moment the ages are counted back from: an agent
-    /// that reported something, and one still starting. An answered spawn is not at work.
+    /// The request of the spawn `id`, a spawn of the stage `build` that serves `criterion`.
+    fn asked_to_build(id: &str, criterion: &str) -> Event {
+        let request = spawn::SpawnRequest {
+            id: id.to_string(),
+            unit: spawn::unit_of(id).unwrap_or_default().to_string(),
+            stage: "build".to_string(),
+            title: criterion.to_string(),
+            ..spawn::SpawnRequest::default()
+        };
+        request.to_event().unwrap()
+    }
+
+    /// `/api/console/agents` holds every agent asked for in the run under its piece, a piece and an
+    /// agent newest first by the latest request, and of two requested at one time the later record
+    /// first: each with its role, its state, one of each of the five here, and when it was requested,
+    /// and one at work with what `rigger status --json` prints of it. A piece has the criterion its
+    /// newest request that names one does. `newest` is the newest agent at work, or else the newest.
     #[test]
-    fn the_agents_view_holds_each_agent_at_work_with_its_role() {
+    fn the_agents_view_lists_every_agent_by_piece_newest_first_with_its_state() {
+        use crate::test_support::{dated, of_unit};
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-        let ago = |secs: u64| now - Duration::from_secs(secs);
-        let implementer = crate::spawn::test_request("u", "build", "implementer", 0, "do it");
-        let mut lens = crate::spawn::test_request("v", "build", "lens:sdet", 1, "judge it");
-        lens.id = "v/lens:sdet#1~retry2".to_string();
-        let done = crate::spawn::test_request("w", "build", "adjudicator", 0, "rule on it");
-        let mut started = ev("UnitStarted", r#"{"id":"u"}"#);
-        started.recorded_at = ago(300);
-        let events = positioned(vec![
-            started,
-            implementer.to_event().unwrap(),
-            lens.to_event().unwrap(),
-            done.to_event().unwrap(),
-            spawn::SpawnResult::ok(&done.id, "ruled")
-                .to_event()
-                .unwrap(),
-        ]);
+        let answered = |result: spawn::SpawnResult| result.to_event().unwrap();
+        let ok = |id: &str| answered(spawn::SpawnResult::ok(id, "done"));
+        let events = [
+            (5, asked_to_build("plan/planner#0", "")),
+            (10, asked_to_build("plan/planner#0", "")),
+            (20, ok("plan/planner#0")),
+            (30, asked_to_build("a/implementer#0", "a, as first planned")),
+            (40, ok("a/implementer#0")),
+            (50, asked_to_build("b/implementer#0", "b")),
+            (55, asked_to_build("b/lens:sdet#0", "b")),
+            (60, asked_to_build("a/adversary#0", "a")),
+            (
+                65,
+                answered(spawn::SpawnResult::failed("a/adversary#0", "boom")),
+            ),
+            (
+                70,
+                answered(spawn::SpawnResult::liveness_fault(
+                    "b/implementer#0",
+                    "silent",
+                    "infra",
+                )),
+            ),
+            (75, of_unit("UnitFailed", "b")),
+            (80, asked_to_build("b/lens:arch#0", "")),
+            (90, asked_to_build("a/lens:arch#0", "")),
+            (90, asked_to_build("a/lens:sdet#0~retry2", "")),
+            (90, asked_to_build("b/implementer#1", "")),
+            (95, ok("b/implementer#1")),
+        ];
+        let events = events.map(|(second, event)| dated(event, second));
         let report = progress::AgentProgress {
-            id: implementer.id.clone(),
+            id: "a/lens:sdet#0~retry2".to_string(),
             activity: "ran <b>the tests</b>".into(),
             revision: None,
         };
-        let mut reported = Event::new(
+        let reported = Event::new(
             progress::TYPE_AGENT_PROGRESS,
             serde_json::to_vec(&report).unwrap(),
         );
-        reported.recorded_at = ago(45);
-        let liveness = HashMap::from([(implementer.id.clone(), 15)]);
+        // The first is at work, the other ended, and its marker is still there.
+        let liveness =
+            HashMap::from(["a/lens:sdet#0~retry2", "a/adversary#0"].map(|id| (id.into(), 15)));
+        let events = positioned(events.to_vec());
 
-        let view = AgentsView::of(&events, &[reported], &liveness, now).unwrap();
+        let view = AgentsView::of(&events, &[dated(reported, 9_955)], &liveness, now);
         assert_eq!(
-            serde_json::to_value(&view).unwrap(),
-            serde_json::json!({"as_of": 10_000, "agents": [
-                {"id": "u/implementer#0", "unit": "u", "stage": "build", "role": "implementer",
-                 "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
-                 "liveness_age_s": 15, "last_milestone": "UnitStarted", "milestone_age_s": 300},
-                {"id": "v/lens:sdet#1~retry2", "unit": "v", "stage": "build", "role": "lens:sdet",
-                 "latest_activity": progress::STARTING},
+            serde_json::to_value(view.unwrap()).unwrap(),
+            serde_json::json!({"as_of": 10_000, "newest": "a/lens:sdet#0~retry2", "pieces": [
+                {"unit": "b", "criterion": "b", "agents": [
+                    {"id": "b/implementer#1", "role": "implementer", "state": "done",
+                     "requested_at": 90},
+                    {"id": "b/lens:arch#0", "role": "lens:arch", "state": "working",
+                     "requested_at": 80, "activity": {
+                        "id": "b/lens:arch#0", "unit": "b", "stage": "build",
+                        "latest_activity": progress::STARTING, "last_milestone": "UnitFailed",
+                        "milestone_age_s": 9_925}},
+                    {"id": "b/lens:sdet#0", "role": "lens:sdet", "state": "no-result",
+                     "requested_at": 55},
+                    {"id": "b/implementer#0", "role": "implementer", "state": "silent",
+                     "requested_at": 50},
+                ]},
+                {"unit": "a", "criterion": "a", "agents": [
+                    {"id": "a/lens:sdet#0~retry2", "role": "lens:sdet", "state": "working",
+                     "requested_at": 90, "activity": {
+                        "id": "a/lens:sdet#0~retry2", "unit": "a", "stage": "build",
+                        "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
+                        "liveness_age_s": 15}},
+                    {"id": "a/lens:arch#0", "role": "lens:arch", "state": "working",
+                     "requested_at": 90, "activity": {
+                        "id": "a/lens:arch#0", "unit": "a", "stage": "build",
+                        "latest_activity": progress::STARTING}},
+                    {"id": "a/adversary#0", "role": "adversary", "state": "failed",
+                     "requested_at": 60},
+                    {"id": "a/implementer#0", "role": "implementer", "state": "done",
+                     "requested_at": 30},
+                ]},
+                {"unit": "plan", "agents": [
+                    {"id": "plan/planner#0", "role": "planner", "state": "done",
+                     "requested_at": 10},
+                ]},
             ]})
+        );
+
+        let newest_of = |events: &[Event]| {
+            let view = AgentsView::of(events, &[], &HashMap::new(), now).unwrap();
+            serde_json::to_value(view).unwrap()["newest"].clone()
+        };
+        let failed = (events.iter().position(|e| e.type_ == "UnitFailed")).unwrap();
+        assert_eq!(
+            newest_of(&events[..=failed]),
+            "a/adversary#0",
+            "none at work"
         );
 
         let none = AgentsView::of(&[], &[], &HashMap::new(), now).unwrap();
         assert_eq!(
             serde_json::to_value(&none).unwrap(),
-            serde_json::json!({"as_of": 10_000, "agents": []})
+            serde_json::json!({"as_of": 10_000, "newest": null, "pieces": []})
         );
+    }
+
+    /// THE STATE OF A REQUEST (spec 324), the first of the five that fits, by what was recorded of it:
+    /// its results, what became of its latest launch, and whether the run's records leave it at work.
+    #[test]
+    fn a_request_is_in_the_first_state_that_fits_its_records() {
+        use crate::test_support::{
+            dated, ev_value, launched_again, of_unit, requested_spawn, stopped_for_silence,
+        };
+        use progress::{RunStamped, SpawnLaunched, ENDED_FAULT, ENDED_STOPPED};
+        use spawn::SpawnResult;
+        const AGENT: &str = "u/implementer#0";
+        let event = |result: SpawnResult| result.to_event().unwrap();
+        let fault = || event(SpawnResult::liveness_fault(AGENT, "silent", "infra"));
+        let error = || event(SpawnResult::failed(AGENT, "the host's error"));
+        let good = || event(SpawnResult::ok(AGENT, "done"));
+        let defect = || ev_value("SpecDefect", serde_json::json!({"reason": "r"}));
+        let silent = |rest: Vec<Event>| {
+            let silent = stopped_for_silence(AGENT).into_iter();
+            silent
+                .chain(rest.into_iter().map(|event| (100, event)))
+                .collect::<Vec<(u64, Event)>>()
+        };
+        let asked = |rest: Vec<Event>| {
+            let rest = rest.into_iter().map(|event| (70, event));
+            std::iter::once((50, requested_spawn(AGENT)))
+                .chain(rest)
+                .collect::<Vec<(u64, Event)>>()
+        };
+        let all = launched_again(AGENT);
+        let (opened, stopped, again) = (&all[..1], &all[..2], &all[..3]);
+        let closed_as = |ended| {
+            let close = SpawnLaunched::closed(AGENT, 1, "", ended, "");
+            let close = (95, close.to_stamped_event("r").unwrap());
+            [again, &[close]].concat()
+        };
+        // (case, the run's records, its launch records, the state)
+        type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [(u64, Event)], &'a str);
+        let (stopped_twice, then_faulted) = (closed_as(ENDED_STOPPED), closed_as(ENDED_FAULT));
+        let rows: Vec<Row> = vec![
+            ("no result", asked(vec![]), opened, "working"),
+            (
+                "no result and no launch on record",
+                asked(vec![]),
+                &[],
+                "working",
+            ),
+            (
+                "stopped for silence",
+                asked(vec![fault()]),
+                stopped,
+                "silent",
+            ),
+            (
+                "a fault whose own launch was never closed",
+                asked(vec![fault()]),
+                opened,
+                "silent",
+            ),
+            (
+                "a fault and no launch on record",
+                asked(vec![fault()]),
+                &[],
+                "silent",
+            ),
+            (
+                "launched again after a fault",
+                silent(vec![]),
+                again,
+                "working",
+            ),
+            (
+                "launched again in a run stopped on a spec defect",
+                silent(vec![defect()]),
+                again,
+                "silent",
+            ),
+            (
+                "the host's error over the fault",
+                asked(vec![fault(), error()]),
+                stopped,
+                "silent",
+            ),
+            (
+                "a second error over the fault",
+                asked(vec![fault(), error(), error()]),
+                stopped,
+                "silent",
+            ),
+            (
+                "an error over the fault of a second launch stopped",
+                asked(vec![fault(), fault(), error()]),
+                &stopped_twice,
+                "silent",
+            ),
+            (
+                "an error over the fault, its launch not closed",
+                asked(vec![fault(), error()]),
+                opened,
+                "failed",
+            ),
+            (
+                "an error over the fault, and no launch on record",
+                asked(vec![fault(), error()]),
+                &[],
+                "failed",
+            ),
+            (
+                "an error of a second launch that ended by itself",
+                silent(vec![error()]),
+                &then_faulted,
+                "failed",
+            ),
+            (
+                "a first turn its meeting ended, with no fault",
+                asked(vec![error()]),
+                stopped,
+                "failed",
+            ),
+            (
+                "a fault, a good result and then an error",
+                asked(vec![fault(), good(), error()]),
+                stopped,
+                "failed",
+            ),
+            ("an error", asked(vec![error()]), opened, "failed"),
+            (
+                "a fault and then a good result",
+                silent(vec![good()]),
+                stopped,
+                "done",
+            ),
+            ("a good result", asked(vec![good()]), opened, "done"),
+            (
+                "no result in a run stopped on a spec defect",
+                asked(vec![defect()]),
+                opened,
+                "no-result",
+            ),
+            (
+                "no result, and its unit failed since",
+                asked(vec![of_unit("UnitFailed", "u")]),
+                opened,
+                "no-result",
+            ),
+        ];
+        let made = |records: &[(u64, Event)]| -> Vec<Event> {
+            let records = records.iter().cloned();
+            positioned(
+                records
+                    .map(|(second, event)| dated(event, second))
+                    .collect(),
+            )
+        };
+        for (case, events, launches, state) in rows {
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+            let view = AgentsView::of(&made(&events), &made(launches), &HashMap::new(), now);
+            let view = serde_json::to_value(view.unwrap()).unwrap();
+            let agents = view["pieces"][0]["agents"].as_array().expect(case);
+            let states: Vec<_> = agents.iter().map(|agent| &agent["state"]).collect();
+            assert_eq!(states, [state], "{case}");
+        }
+    }
+
+    /// A request or a result that cannot be read leaves no list: the answer is why, also where the run is
+    /// stopped on a spec defect.
+    #[test]
+    fn the_agents_view_answers_why_a_request_or_a_result_cannot_be_read() {
+        let request = ev(spawn::TYPE_SPAWN_REQUESTED, "{}");
+        let result = ev(spawn::TYPE_SPAWN_RESULT, "{}");
+        let no_request = spawn::SpawnRequest::from_event(&request).unwrap_err();
+        let no_result = spawn::SpawnResult::from_event(&result).unwrap_err();
+        for (unread, why) in [(request, no_request), (result, no_result)] {
+            for before in [vec![], vec![ev("SpecDefect", "{}")]] {
+                let events = positioned([before, vec![unread.clone()]].concat());
+                let view = AgentsView::of(&events, &[], &HashMap::new(), SystemTime::now());
+                let said = view.map(|view| view.as_of).map_err(|e| e.to_string());
+                assert_eq!(said, Err(why.to_string()), "{}", unread.type_);
+            }
+        }
     }
 
     /// A sign of life on `/api/console/agents` is aged outside the run's holds, as `rigger status`
@@ -7774,10 +8024,10 @@ mod tests {
                 now,
             )
             .unwrap();
-            let ages: Vec<Option<u64>> = (view.agents.iter())
-                .map(|agent| agent.activity.liveness_age_s)
-                .collect();
-            assert_eq!(ages, [shown], "{case}");
+            let view = serde_json::to_value(view).unwrap();
+            let activity = &view["pieces"][0]["agents"][0]["activity"];
+            assert_eq!(activity["id"], request.id, "{case}");
+            assert_eq!(activity["liveness_age_s"].as_u64(), shown, "{case}");
         }
     }
 
