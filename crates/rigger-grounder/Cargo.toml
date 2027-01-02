@@ -38,7 +38,6 @@ serde_json = "1"
 # prose in an in-memory index (its RAM directory only, so its default mmap/compression features
 # stay off).
 fst = { version = "0.4", features = ["levenshtein"] }
-grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 tantivy = { version = "0.27", default-features = false }
