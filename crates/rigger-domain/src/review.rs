@@ -2289,7 +2289,7 @@ mod tests {
         at, ev_at, ev_value, CountedRead, HandBuiltLog, ReadCountingStore,
     };
     use crate::messages::{tests::said_by, Act, Agent, Passed};
-    use crate::run::live::Piece;
+    use crate::run::live::LiveRun;
     use crate::test_support::{answering, asking_about, handing_over, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -5468,12 +5468,11 @@ mod tests {
             piece: None,
         };
         let an_agents = said_by(Some(&agent), Act::Tells, None, ABOUT_IT, "an agent's");
-        let piece = |unit: &str| Piece {
-            run: "r".to_string(),
-            unit: unit.to_string(),
+        let live = |run: &str| LiveRun {
+            run: run.to_string(),
             orchestrator: "engine".to_string(),
         };
-        let meets = Act::Meets([piece("u1"), piece("u2")]);
+        let meets = Act::Meets([live("r-1"), live("r-2")]);
         let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
         let answer = sent(Act::Answers(id(&ask)), &[], "answer");
         let again = sent(Act::Answers(id(&answer)), &["spec:8"], "again");

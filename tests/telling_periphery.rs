@@ -38,7 +38,7 @@ use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::messages::{sent, Named, Saying, TypedLine};
 use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
-use rigger::run::live::{Meeting, Piece};
+use rigger::run::live::{LiveRun, Meeting};
 use rigger::run::stamp::Stamp;
 use rigger::spawn::META_SPAWN;
 use rigger_domain::telling::{LEFT_OUT_SUMMARY, TOLD_SUMMARY};
@@ -1533,13 +1533,12 @@ fn an_agent_at_work_is_given_each_message_about_a_file_its_piece_names() {
                 (say_with(root, &envs, &[], labels, &long), long.clone())
             }
             Rigger => {
-                let pieces = [OURS, THEIRS].map(|[run, _, _, orchestrator]| Piece {
+                let runs = [OURS, THEIRS].map(|[run, _, _, orchestrator]| LiveRun {
                     run: run.to_string(),
-                    unit: "u".to_string(),
                     orchestrator: orchestrator.to_string(),
                 });
                 let files = ["src/a.rs".to_string()].into();
-                let saying = Saying::of(Meeting { pieces, files });
+                let saying = Saying::of(Meeting { runs, files }, 0);
                 let [_, clone, host, who] = THEIRS;
                 let driver = Stamp::of_clone(clone, host, Some(who.to_string()));
                 let named = Named::new();

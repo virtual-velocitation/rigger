@@ -781,14 +781,14 @@ mod tests {
         }
     }
 
-    /// WHERE TWO LIVE RUNS MEET (spec 222): given run `a-1` of the clone at [`A`] and `b-1` of that at [`B`],
-    /// then each pair of their pieces, started and landed or not, whose criteria name one file by the latest
-    /// recorded is a meeting, with the files both name; one that shares files of the wider sets alone, names
-    /// none, was started for no criterion or is planned in is in none; and either clone finds the same.
-    /// A file a glob of the reader's list matches is none of a meeting's, and a pair left with none is
+    /// WHERE TWO LIVE RUNS MEET (specs 222 and 245): given run `a-1` of the clone at [`A`] and `b-1` of that at
+    /// [`B`], then they have one meeting, of each file that the criteria of a piece of either name by the latest
+    /// recorded, whichever pieces and however many, started and landed or not; a piece that names files of the
+    /// wider set alone or none, was started for no criterion or is planned in adds none; and either clone finds
+    /// the same. A file a glob of the reader's list matches is none of a meeting's, and runs left with none have
     /// no meeting (spec 314).
     #[test]
-    fn pieces_of_two_live_runs_meet_in_the_files_both_their_criteria_name() {
+    fn two_live_runs_meet_once_in_every_file_the_criteria_of_a_piece_of_each_name() {
         let run = |clone: &str| if clone == A { "a-1" } else { "b-1" };
         let begins = |clone: &str, unit: &str| {
             let data = serde_json::json!({"id": unit, "spec_criterion": "it works"});
@@ -815,7 +815,7 @@ mod tests {
                 names(B, "u1", theirs),
             ]
         };
-        let one = &["a-1/u1 b-1/u1: a.rs"][..];
+        let one = &["a-1 b-1: a.rs"][..];
         // (the case, what the two runs record, each meeting)
         let rows: [(&str, Vec<Event>, &[&str]); 18] = [
             ("nothing recorded", vec![], &[]),
@@ -823,7 +823,7 @@ mod tests {
             (
                 "both name two of three",
                 both(&["c.rs", "a.rs", "b.rs"], &["c.rs", "d.rs", "a.rs"]),
-                &["a-1/u1 b-1/u1: a.rs c.rs"],
+                &["a-1 b-1: a.rs c.rs"],
             ),
             ("each names its own", both(&["a.rs"], &["b.rs"]), &[]),
             (
@@ -918,11 +918,7 @@ mod tests {
                     begins(B, "u2"),
                     names(B, "u2", &["b.rs", "a.rs"]),
                 ],
-                &[
-                    "a-1/u1 b-1/u2: a.rs",
-                    "a-1/u2 b-1/u1: b.rs",
-                    "a-1/u2 b-1/u2: a.rs b.rs",
-                ],
+                &["a-1 b-1: a.rs b.rs"],
             ),
             (
                 "a record no fold reads",
@@ -981,22 +977,22 @@ mod tests {
             let list: Vec<String> = list.iter().map(|glob| glob.to_string()).collect();
             let whose = at(A).of_run(run(A), &[]);
             let met: Vec<String> = met
-                .map(|files| format!("a-1/u1 b-1/u1: {files}"))
+                .map(|files| format!("a-1 b-1: {files}"))
                 .into_iter()
                 .collect();
             assert_eq!(met_by(&log, &whose, &list, |_, _| false), met, "{case}");
         }
     }
 
-    /// Each meeting `whose` has by `log`, as `run/unit run/unit: file file`, in order.
+    /// Each meeting `whose` has by `log`, as `run run: file file`, in order.
     fn met_by(
         log: &[Event],
         whose: &Stamp,
         list_files: &[String],
         gone: impl Fn(&str, &str) -> bool,
     ) -> Vec<String> {
-        let told = |Meeting { pieces, files }: Meeting| {
-            let [one, other] = pieces.map(|piece| format!("{}/{}", piece.run, piece.unit));
+        let told = |Meeting { runs, files }: Meeting| {
+            let [one, other] = runs.map(|one| one.run);
             let files: Vec<String> = files.into_iter().collect();
             format!("{one} {other}: {}", files.join(" "))
         };
@@ -1008,7 +1004,7 @@ mod tests {
 
     /// WHOSE RUNS MEET (spec 222): a run is told of its own meetings alone, with each other clone's live
     /// run; one that names no clone, one another of its clone's followed, one of a clone that is gone and
-    /// one asked for by a clone with no run meet none; and each piece says its run's orchestrator.
+    /// one asked for by a clone with no run meet none; and each run is beside its orchestrator.
     #[test]
     fn a_run_meets_only_the_live_runs_of_other_clones() {
         const C: &str = "/work/c";
@@ -1035,21 +1031,21 @@ mod tests {
                 three.clone(),
                 &a,
                 "",
-                &["a-1/u1 b-1/u1: a.rs", "a-1/u1 c-1/u1: a.rs"],
+                &["a-1 b-1: a.rs", "a-1 c-1: a.rs"],
             ),
             (
                 "three runs, by the second",
                 three.clone(),
                 &b,
                 "",
-                &["a-1/u1 b-1/u1: a.rs", "b-1/u1 c-1/u1: a.rs"],
+                &["a-1 b-1: a.rs", "b-1 c-1: a.rs"],
             ),
             (
                 "another's clone gone",
                 three.clone(),
                 &a,
                 B,
-                &["a-1/u1 c-1/u1: a.rs"],
+                &["a-1 c-1: a.rs"],
             ),
             ("its own clone gone", three.clone(), &a, A, &[]),
             ("a clone with no run", three, &at("/work/d"), "", &[]),
@@ -1085,13 +1081,12 @@ mod tests {
             at_work(start, run, Some(clone))
         };
         let log = [named("b-1", B, "docs"), named("a-1", A, "engine")].concat();
-        let piece = |run: &str, orchestrator: &str| Piece {
+        let live = |run: &str, orchestrator: &str| LiveRun {
             run: run.to_string(),
-            unit: "u1".to_string(),
             orchestrator: orchestrator.to_string(),
         };
         let meeting = Meeting {
-            pieces: [piece("a-1", "engine"), piece("b-1", "docs")],
+            runs: [live("a-1", "engine"), live("b-1", "docs")],
             files: ["a.rs".to_string()].into(),
         };
         assert_eq!(meetings(&log, &b, &[], |_, _| false), [meeting]);

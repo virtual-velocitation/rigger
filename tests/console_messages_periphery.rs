@@ -26,7 +26,7 @@ use common::served::{body_of, http_probe};
 use rigger::conductor::STREAM;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::messages::{self, Act, Agent, Named, Passed, Saying};
-use rigger::run::live::Piece;
+use rigger::run::live::LiveRun;
 use rigger::run::stamp::Stamp;
 use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
@@ -168,12 +168,11 @@ fn sent(root: &Path, act: Act, agent: Option<&Agent>, about: &[&str], text: &str
 
 /// What rigger itself says in `root`'s project about `about`, in the words `text`.
 fn riggers_own(root: &Path, about: &[&str], text: &str) -> Event {
-    let piece = |unit: &str| Piece {
-        run: "r-1".to_string(),
-        unit: unit.to_string(),
+    let live = |run: &str| LiveRun {
+        run: run.to_string(),
         orchestrator: "docs".to_string(),
     };
-    let meets = Act::Meets([piece("u1"), piece("u2")]);
+    let meets = Act::Meets([live("r-1"), live("r-2")]);
     sent(root, meets, None, about, text)
 }
 
