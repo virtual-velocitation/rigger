@@ -1675,6 +1675,7 @@ mod tests {
     use super::*;
     use crate::test_support::at;
     use crate::test_support::ev;
+    use crate::test_support::positioned;
     use crate::test_support::stamped;
 
     fn started(id: &str, agent: &str) -> Event {
@@ -2497,14 +2498,16 @@ mod tests {
         assert_eq!((today.review_approve, today.review_reject), (1, 1));
     }
 
+    /// What a decider answers that approves, that sends the piece back, and that blames infrastructure.
+    const APPROVE: &str = r#"{"verdict":"approve"}"#;
+    const REJECT: &str = r#"{"verdict":"reject"}"#;
+    const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+
     /// How each attempt of the piece `p` ended, by the records after the first turn of its meetings, and how
     /// many meetings `rigger stats` counts settled.
     #[test]
     fn a_meeting_ends_as_the_records_of_its_own_attempt_say() {
         use MeetingEnd::{Approved, Failed, SentBack, Settled};
-        const APPROVE: &str = r#"{"verdict":"approve"}"#;
-        const REJECT: &str = r#"{"verdict":"reject"}"#;
-        const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
         let (unjudged, rejected) = (STATUS_SPECULATION_UNJUDGED, STATUS_SPECULATION_REJECTED);
         let settled = |attempt| status_at("p", STATUS_MEETING_SETTLED, attempt);
         let on_a_gate = || Failed(Some("gate:test".to_string()));
@@ -2683,6 +2686,85 @@ mod tests {
                 (held.into(), settled),
                 "{name}"
             );
+        }
+    }
+
+    /// WHERE AN ATTEMPT OF THE PIECE `p` ENDED is the place of the first record that says so, however often
+    /// that is said again: a lane's settling its approve follows, a ruling its approve or its failure
+    /// follows, a lane's mark its group's failure follows. A record that failed the attempt before it was
+    /// approved after all is no end of it.
+    #[test]
+    fn an_end_stands_where_the_first_record_that_says_it_does() {
+        let (unjudged, rejected) = (STATUS_SPECULATION_UNJUDGED, STATUS_SPECULATION_REJECTED);
+        let settled = |attempt| status_at("p", STATUS_MEETING_SETTLED, attempt);
+        let on_a_gate = |attempt| failed_at("p", attempt, "gate:test");
+        // (the case, the records from place 1 on, where each attempt ended)
+        type Row<'a> = (&'a str, Vec<Event>, &'a [(u32, u64)]);
+        let rows: [Row; 9] = [
+            ("open", vec![adjudication("p", 0, INFRA)], &[]),
+            (
+                "settled, then red at the door",
+                vec![settled_review("p", 0), on_a_gate(0)],
+                &[(0, 1)],
+            ),
+            (
+                "a lane that settled, and then its approve",
+                vec![settled(0), settled_review("p", 0)],
+                &[(0, 1)],
+            ),
+            (
+                "ruled on, and then its approve",
+                vec![adjudication("p", 0, APPROVE), status_at("p", "reviewed", 0)],
+                &[(0, 1)],
+            ),
+            (
+                "sent back, and then its failure",
+                vec![
+                    adjudication("p", 0, REJECT),
+                    failed_at("p", 0, CAUSE_REJECT),
+                ],
+                &[(0, 1)],
+            ),
+            (
+                "a verdict recorded again in place of the first",
+                vec![adjudication("p", 0, REJECT), adjudication("p", 0, APPROVE)],
+                &[(0, 2)],
+            ),
+            (
+                "failed, and approved after all",
+                vec![on_a_gate(0), status_at("p", "reviewed", 0)],
+                &[(0, 2)],
+            ),
+            (
+                "two lanes nobody ruled on, and their group's failure",
+                vec![
+                    mark_of("p", unjudged, 0),
+                    mark_of("p", unjudged, 1),
+                    on_a_gate(1),
+                ],
+                &[(0, 1), (1, 2)],
+            ),
+            (
+                "a lane sent back beside one that settled before it",
+                vec![
+                    settled(1),
+                    adjudication("p", 0, REJECT),
+                    mark_of("p", rejected, 0),
+                ],
+                &[(0, 2), (1, 1)],
+            ),
+        ];
+        for (name, records, places) in rows {
+            let log = positioned(records);
+            let ends = ends_on_record(&log).into_iter();
+            let (ends, at): (BTreeMap<_, _>, Vec<_>) = ends
+                .map(|((piece, attempt), (end, record))| {
+                    let at = (attempt, record.position);
+                    (((piece, attempt), end), at)
+                })
+                .unzip();
+            assert_eq!(at, places, "{name}");
+            assert_eq!(ends, meeting_ends(&log), "{name}: how each ended");
         }
     }
 

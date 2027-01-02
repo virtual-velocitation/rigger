@@ -1668,6 +1668,36 @@ mod watch_tests {
         }
     }
 
+    /// READ ON with no look for anything new, by a reader that has asked that of the log itself: each reading
+    /// is the one read of what follows the last, the first from where the reader begins, and one that fails
+    /// loses nothing.
+    #[test]
+    fn a_reader_that_reads_on_begins_where_it_says_and_looks_for_nothing() {
+        let types = ["A", "C", "A", "B"].iter();
+        let all: Vec<Event> = (types.map(|type_| ev_value(type_, serde_json::json!({})))).collect();
+        let mut kept = Kept::new("run", &["A", "B"], |_| true).beginning_at(1);
+        // (how much of the log is there, whether the read is answered, the places kept, where it reads from)
+        let readings: [(usize, bool, &[Position], Revision); 5] = [
+            (2, true, &[], 1),
+            (3, false, &[], 1),
+            (3, true, &[3], 1),
+            (4, true, &[3, 4], 3),
+            (4, true, &[3, 4], 4),
+        ];
+        for (n, (held, is_answered, places, begins)) in readings.into_iter().enumerate() {
+            let log = HandBuiltLog::new("run", all[..held].to_vec());
+            let store = ReadCountingStore::new(&log).capped(is_answered.into());
+            assert_eq!(kept.read_on(&store).is_ok(), is_answered, "reading {n}");
+            let kept: Vec<Position> = kept.events().iter().map(|e| e.position).collect();
+            assert_eq!(kept, places, "reading {n}");
+            let reads = store.reads();
+            let [CountedRead::Typed { from, .. }] = &reads[..] else {
+                panic!("reading {n} is one typed read: {reads:?}");
+            };
+            assert_eq!(*from, begins, "reading {n}");
+        }
+    }
+
     /// THE LAST EVENT READ is named by its place and its id whether it is kept or not, and none is before one
     /// is read.
     #[test]

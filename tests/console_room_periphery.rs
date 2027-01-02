@@ -169,7 +169,7 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
           ["critic", "nothing to add", when(10), {NOTHING:?}],
           ["The meeting ended here: its text was settled.", when(11)],
         ], "the transcript");
-        same(saidBy(["roomSpec", "roomStands"]), ["{SPEC_REL}", "Settled"], "its head");
+        same(saidBy(["roomName", "roomStands"]), ["{SPEC_REL}", "Settled"], "its head");
         "##,
         author = json!(author),
         marked = json!(marked),
@@ -513,8 +513,9 @@ fn with_no_log_and_with_no_meeting_the_room_says_so_and_makes_no_file() {
     let drive = over_the_room(&format!(
         r##"
         askedRoom[1](true, {none}); await settle();
+        const unlisted = document.getElementById("roomUnlisted").textContent;
         same(saidBy(["roomNone", "roomWhole"]), ["No meeting is on record. " +
-          "Hold one with rigger critique <spec>. A meeting held before turns were recorded is not listed.", null], "none");
+          "Hold one with rigger critique <spec>. " + unlisted, null], "none");
         same([location.hash, replaced], ["#/room", []], "the address names none");
         "##
     ));
@@ -1110,7 +1111,7 @@ fn a_meeting_and_a_message_each_have_an_address() {
         same(askedRoom.map(function(asked){{ return asked.url; }}), ["{ROOM}?at=1", "{ROOM}?at=1"], "none is named");
         askedRoom[1](true, ROOM); await settle();
         same([location.hash, replaced], ["#/room/meeting/specs/1-a.md?at=1", ["#/room/meeting/specs/1-a.md?at=1"]], "it is named");
-        same(saidBy(["roomSpec", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
+        same(saidBy(["roomName", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
         same(meetings(), [["specs/2 b?.md", "Open", "last word " + JAN + "11:29 PM"],
           [">", "specs/1-a.md", "Closed by its author", "last word " + JAN + "11:30 PM"],
           ["specs/3-c.md", "Settled", "last word Dec 31, 2025, 11:30 PM"]], "the list");
@@ -1134,12 +1135,12 @@ fn a_meeting_and_a_message_each_have_an_address() {
         same(saidBy(["roomSaid"]), ["No meeting on specs/none.md had begun by this moment."], "one not met on by then");
         location.hash = "#/room/meeting/specs/none.md";
         await last("{ROOM}?spec=specs%2Fnone.md", ABSENT);
-        same([saidBy(["roomSpec", "roomStands", "roomSaid"]), drawn()],
+        same([saidBy(["roomName", "roomStands", "roomSaid"]), drawn()],
           [[null, null, "No meeting on specs/none.md is on record."], []], "a spec never met on");
         same(meetings().length, 3, "the list stands");
         location.hash = "#/room/elsewhere";
         await last("{ROOM}", ROOM);
-        same([location.hash, saidBy(["roomSaid", "roomSpec"])], ["#/room/elsewhere",
+        same([location.hash, saidBy(["roomSaid", "roomName"])], ["#/room/elsewhere",
           ["This address names no meeting and no message.", null]], "an address of neither");
         "##
     ));
