@@ -11,6 +11,9 @@
     #roomList li,#roomDecisions li{padding:8px 0;border-top:1px solid var(--line)}
     #roomList li,#roomDecisions a{overflow-wrap:anywhere}
     #roomList ul{list-style:none;margin:6px 0 0;padding:0 0 0 12px}
+    #roomList summary{cursor:pointer}
+    #roomList summary .hint{display:block}
+    #roomList .earlier a{display:inline-block;margin-right:.6em}
     #roomDecisions a{display:block}
     #roomDecisions .kind{display:block;font-weight:600}
     #roomDecisions .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
@@ -76,7 +79,7 @@ view("room", function (page) {
   // holds slashes; that of a piece's is `piece/<run>/<piece>/<attempt>` and of a message of it that and its
   // place. Where an address names neither, the meeting last spoken in is drawn and named in the address, so
   // the room does not leave it when another speaks. Live, it asks again by itself after each answer; at a
-  // moment it shows what was recorded by then.
+  // moment it shows what was recorded by then. In the list a run is a fold over a line for each of its pieces.
   var ROOM = "/api/console/room";
   var STANDS = {
     open: "Open",
@@ -162,6 +165,8 @@ view("room", function (page) {
   var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
   var arriving = false; // whether the address was opened since an answer was last drawn
   var upTo = { key: null, at: 0 }; // the meeting drawn, and the place of the last of it
+  var folds = new Map(); // whether each run a reader opened or closed in the list is open, by its id
+  var lastShown = ""; // the key of the meeting last drawn
 
   var room = page.asker(
     function () {
@@ -237,11 +242,15 @@ view("room", function (page) {
     var here = meeting || unread;
     var key = keyOf(here);
     sayAlone("");
+    // A meeting gone to is in sight in the list, though the reader had closed its run.
+    if (here && key !== lastShown) {
+      lastShown = key;
+      if (folds.get(here.run) === false) folds.delete(here.run);
+    }
     var run = null; // the entry of the run the meeting is of, where it is a piece's
     drawList(
       answer.meetings.map(function (one) {
-        var held = (one.meetings || [one]).map(keyOf);
-        var isHere = held.indexOf(key) !== -1;
+        var isHere = !!here && (one.meetings ? one.run === here.run : keyOf(one) === key);
         if (isHere && one.meetings) run = one;
         return { one: one, shown: isHere ? key : null };
       }),
@@ -304,28 +313,67 @@ view("room", function (page) {
     location.replace(stands.join("?"));
   }
 
-  // One entry of the list, `shown` the key of the meeting drawn beside it where that is this one or one of it:
-  // the meeting on a spec, or a run, by its spec, its start and its clone, over each meeting of its.
+  // One entry of the list, `shown` the key of the meeting drawn beside it where that is this one or of this run:
+  // the meeting on a spec, or a run, by its spec, its start and its clone, which folds the line of each of its
+  // pieces. Until a reader opens or closes it, a run is open while a meeting of it is or is the one drawn.
   function listed(item, _, links) {
     var one = item.one;
-    var last = "last word " + page.whenText(one.last);
-    if (!one.meetings) return meetingLine(one, one.spec, last, item.shown, links);
+    var lastWord = "last word " + page.whenText(one.last);
+    if (!one.meetings) return meetingLine(one, one.spec, lastWord, item.shown, links);
     var li = document.createElement("li");
-    li.appendChild(textEl("div", "mono", specOf(one)));
-    li.appendChild(textEl("div", "hint", startOf(one)));
-    li.appendChild(textEl("div", "hint", last));
-    var meetings = li.appendChild(document.createElement("ul"));
+    var fold = li.appendChild(document.createElement("details"));
+    var named = fold.appendChild(document.createElement("summary"));
+    named.appendChild(textEl("span", "mono", specOf(one)));
+    named.appendChild(textEl("span", "hint", startOf(one)));
+    named.appendChild(textEl("span", "hint", lastWord));
+    var isOpen = one.meetings.some(function (met) {
+      return met.stands === "open";
+    });
+    fold.open = folds.has(one.run) ? folds.get(one.run) : isOpen || item.shown !== null;
+    // The click comes before the fold opens or closes by it.
+    named.addEventListener("click", function () {
+      folds.set(one.run, !fold.open);
+    });
+    fold.addEventListener("toggle", last.settle);
+    var pieces = new Map(); // the meetings of each piece, in the order they began
     one.meetings.forEach(function (met) {
-      meetings.appendChild(meetingLine(met, met.piece, attemptText(met), item.shown, links));
+      pieces.set(met.piece, (pieces.get(met.piece) || []).concat(met));
+    });
+    var lines = fold.appendChild(document.createElement("ul"));
+    pieces.forEach(function (mets) {
+      lines.appendChild(pieceLine(mets, item.shown, links));
     });
     return li;
+  }
+
+  // The line of the piece met on in `mets`, in the order they began: it leads to the last by the piece's name,
+  // over how that stands, and then to each before it, by its number, with when it began where another reads it too.
+  function pieceLine(mets, shown, links) {
+    var last = mets[mets.length - 1];
+    var li = meetingLine(last, last.piece, attemptText(last), shown, links);
+    if (mets.length === 1) return li;
+    var earlier = li.appendChild(textEl("div", "hint earlier", ""));
+    earlier.appendChild(textEl("span", "", "Earlier: "));
+    mets.slice(0, -1).forEach(function (met) {
+      var isAlone = mets.every(function (other) {
+        return other === met || other.reads_as !== met.reads_as;
+      });
+      var link = earlier.appendChild(textEl("a", "", isAlone ? numberText(met) : attemptText(met)));
+      leadToMeeting(links, link, met, shown);
+    });
+    return li;
+  }
+
+  // Make the element `a` the link to the meeting `one`, which says so where that is the one `shown`.
+  function leadToMeeting(links, a, one, shown) {
+    links.lead(a, meetingAt(one));
+    if (keyOf(one) === shown) a.setAttribute("aria-current", "true");
   }
 
   // The line that leads to the meeting `one` by the words `name`, over how it stands and `when`.
   function meetingLine(one, name, when, shown, links) {
     var li = document.createElement("li");
-    var link = li.appendChild(links.lead(textEl("a", "mono", name), meetingAt(one)));
-    if (keyOf(one) === shown) link.setAttribute("aria-current", "true");
+    leadToMeeting(links, li.appendChild(textEl("a", "mono", name)), one, shown);
     li.appendChild(textEl("div", "", STANDS[one.stands]));
     li.appendChild(textEl("div", "hint", when));
     return li;
@@ -339,18 +387,24 @@ view("room", function (page) {
     return "started " + page.whenText(run.started) + (run.clone ? " in " + run.clone : "");
   }
 
-  // Which attempt the meeting `met` is on, by the number a person reads it by, and when it began: to the
-  // second, which tells apart two attempts of a piece raced at once, as they read one number.
-  function attemptText(met) {
-    return "attempt " + met.reads_as + ", meeting began " + page.whenText(met.began, true);
+  // Which attempt the meeting `met` is on, by the number a person reads it by.
+  function numberText(met) {
+    return "attempt " + met.reads_as;
   }
 
-  // What the meeting under `key`, one of `run`'s, is of, which attempt it is on and when it began.
+  // That, and when it began: to the second, which tells apart two attempts of a piece raced at once, as they
+  // read one number.
+  function attemptText(met) {
+    return numberText(met) + ", meeting began " + page.whenText(met.began, true);
+  }
+
+  // What the meeting under `key`, of `run`, is of, and where the list holds it, which attempt it is on and when
+  // it began.
   function ofRun(run, key) {
     var met = run.meetings.find(function (one) {
       return keyOf(one) === key;
     });
-    return "Run of " + specOf(run) + ", " + startOf(run) + "; " + attemptText(met);
+    return "Run of " + specOf(run) + ", " + startOf(run) + (met ? "; " + attemptText(met) : "");
   }
 
   // One entry of the list of decisions, which leads to its message in the meeting on `on`, or to the turn it
