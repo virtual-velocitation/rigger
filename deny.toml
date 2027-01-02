@@ -1,4 +1,5 @@
-# What the dependency tree may hold, checked by `cargo deny check advisories bans`.
+# What the dependency tree may hold, checked by `cargo deny --workspace --all-features check
+# advisories bans -D unused-wrapper`, which also fails on a wrapper that no longer depends on its crate.
 
 [graph]
 # A test is its own composition root, as in tests/boundary_audit.rs.
@@ -10,10 +11,10 @@ yanked = "deny"
 
 [bans]
 multiple-versions = "allow"
-# Each of these is one adapter's, reached through the interface that adapter implements. What
-# tests/boundary_audit.rs holds for a direct dependency, this holds for an indirect one too.
-# `libc`, `rustix`, `windows-sys` and `grep-matcher` are not here: outside crates depend on them.
 deny = [
+    # Each of these is one adapter's, reached through the interface that adapter implements. `libc`,
+    # `rustix`, `windows-sys` and `grep-matcher` are not here, since outside crates depend on them:
+    # tests/boundary_audit.rs holds which workspace crate may, and who may name a tree-sitter grammar.
     { crate = "fst", wrappers = ["rigger-grounder"] },
     { crate = "grep-regex", wrappers = ["rigger-grounder"] },
     { crate = "grep-searcher", wrappers = ["rigger-grounder"] },
@@ -22,4 +23,43 @@ deny = [
     { crate = "tantivy", wrappers = ["rigger-grounder"] },
     { crate = "tree-sitter", wrappers = ["rigger-grounder"] },
     { crate = "zbus", wrappers = ["rigger-os"] },
+
+    # Which workspace crate may depend on which, outside tests: a crate's wrappers are the crates that
+    # may depend on it. A new crate gets an entry of its own. `rigger-console-wasm` and the root have
+    # none: nothing depends on them, and the check refuses a workspace crate whose list is empty.
+
+    # Every crate depends on the domain. It is no crate's wrapper, so it depends on none of them.
+    { crate = "rigger-domain", wrappers = [
+        "rigger",
+        "rigger-agent-host",
+        "rigger-code-store",
+        "rigger-conductor",
+        "rigger-config",
+        "rigger-console",
+        "rigger-console-wasm",
+        "rigger-gates",
+        "rigger-graph",
+        "rigger-grounder",
+        "rigger-os",
+        "rigger-persistence",
+        "rigger-servers",
+        "rigger-worktree",
+    ] },
+
+    # The adapters the conductor still calls. `rigger-conductor` is owed for removal from each of these
+    # seven: it goes as the conductor takes interfaces, and a wrapper is only ever removed.
+    { crate = "rigger-agent-host", wrappers = ["rigger", "rigger-conductor", "rigger-servers", "rigger-worktree"] },
+    { crate = "rigger-config", wrappers = ["rigger", "rigger-conductor", "rigger-grounder"] },
+    { crate = "rigger-gates", wrappers = ["rigger", "rigger-conductor", "rigger-config"] },
+    { crate = "rigger-grounder", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },
+    { crate = "rigger-os", wrappers = ["rigger", "rigger-agent-host", "rigger-conductor", "rigger-gates", "rigger-grounder", "rigger-persistence", "rigger-servers", "rigger-worktree"] },
+    { crate = "rigger-persistence", wrappers = ["rigger", "rigger-agent-host", "rigger-conductor", "rigger-graph", "rigger-servers"] },
+    { crate = "rigger-worktree", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },
+
+    # The other adapters, the conductor and the delivery crates.
+    { crate = "rigger-code-store", wrappers = ["rigger", "rigger-grounder", "rigger-servers"] },
+    { crate = "rigger-conductor", wrappers = ["rigger", "rigger-servers"] },
+    { crate = "rigger-console", wrappers = ["rigger", "rigger-console-wasm", "rigger-servers"] },
+    { crate = "rigger-graph", wrappers = ["rigger", "rigger-servers"] },
+    { crate = "rigger-servers", wrappers = ["rigger"] },
 ]

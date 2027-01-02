@@ -145,6 +145,9 @@ gates:                      # the project's verification library, referenced by 
   # (.rigger/gates/fmt.sh says how).
   fmt:    { run: "sh .rigger/gates/fmt.sh",                              kind: core }
   clippy: { run: "cargo clippy --workspace --all-targets -- -D warnings", kind: core }
+  # deny.toml's rules on which crate may depend on which, as CI's lint job checks them; the
+  # advisories need the network, so CI alone reads them. Without cargo-deny the shell names it and fails.
+  dependencies: { run: "cargo-deny --workspace --all-features check bans -D unused-wrapper", kind: core }
   # The test gate runs the tests of what a change touched, side by side under nextest, then the
   # doc tests of the libraries it touched, with the container runtime snippet
   # (.rigger/gates/container-env.sh) sourced first so the container-backed tests run instead of
@@ -264,7 +267,7 @@ stages:
     needs: [plan-critique]
     agent: rust-engineer
     strategy: fan-out
-    gates: [fmt, clippy, test, style, no-os-kill,
+    gates: [fmt, clippy, dependencies, test, style, no-os-kill,
             no-new-event-type, boundary, red-before-green]
     on_pass: merge
     coverage: "each unit is implemented, is reviewed in its meeting, and integrates on a green workspace"
@@ -286,7 +289,7 @@ stages:
     review:
       adjudicator: adjudicator
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
-    gates: [fmt, clippy, test-spec, style-spec, no-os-kill-spec,
+    gates: [fmt, clippy, dependencies, test-spec, style-spec, no-os-kill-spec,
             no-new-event-type-spec, boundary]
     on_pass: merge
     coverage: "the whole spec diff passes every gate on the merged tree"
