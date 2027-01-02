@@ -1,0 +1,58 @@
+# What the domain may not name, tests included: a process, the network, the environment, the
+# terminal or what a path holds. An adapter outside this crate does each of these behind an
+# interface this crate owns. `std::fs` and the clock are not listed: a list has no test scope, and
+# this crate's tests use both. tests/boundary_audit.rs holds its production code off `std::fs`.
+#
+# Clippy reads the nearest clippy.toml at or above a crate and merges none, so a list added at the
+# workspace root would not reach this crate.
+
+disallowed-types = [
+    { path = "std::process::Child", reason = "the domain touches no process" },
+    { path = "std::process::Command", reason = "the domain touches no process" },
+    { path = "std::net::TcpListener", reason = "the domain touches no network" },
+    { path = "std::net::TcpStream", reason = "the domain touches no network" },
+    { path = "std::net::UdpSocket", reason = "the domain touches no network" },
+    { path = "std::io::Stderr", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::io::Stdin", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::io::Stdout", reason = "the domain writes to no terminal; return the text" },
+]
+
+disallowed-methods = [
+    { path = "std::path::Path::canonicalize", reason = "the domain touches no file" },
+    { path = "std::path::Path::is_dir", reason = "the domain touches no file" },
+    { path = "std::path::Path::is_file", reason = "the domain touches no file" },
+    { path = "std::path::Path::is_symlink", reason = "the domain touches no file" },
+    { path = "std::path::Path::metadata", reason = "the domain touches no file" },
+    { path = "std::path::Path::read_dir", reason = "the domain touches no file" },
+    { path = "std::path::Path::read_link", reason = "the domain touches no file" },
+    { path = "std::path::Path::symlink_metadata", reason = "the domain touches no file" },
+    { path = "std::path::Path::try_exists", reason = "the domain touches no file" },
+    { path = "std::process::abort", reason = "the domain touches no process" },
+    { path = "std::process::exit", reason = "the domain touches no process" },
+    { path = "std::process::id", reason = "the domain touches no process" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the domain touches no network" },
+    { path = "std::env::args", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::args_os", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::current_dir", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::current_exe", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::home_dir", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::remove_var", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::set_current_dir", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::set_var", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::temp_dir", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::var", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::var_os", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::vars", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::env::vars_os", reason = "the domain reads no environment; take the value as a parameter" },
+    { path = "std::io::stderr", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::io::stdin", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::io::stdout", reason = "the domain writes to no terminal; return the text" },
+]
+
+disallowed-macros = [
+    { path = "std::dbg", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::eprint", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::eprintln", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::print", reason = "the domain writes to no terminal; return the text" },
+    { path = "std::println", reason = "the domain writes to no terminal; return the text" },
+]
