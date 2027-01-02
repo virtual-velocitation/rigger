@@ -276,23 +276,7 @@ fn every_workspace_crate_has_its_dependents_held() {
 /// or a type it cannot be separated from, reaches for an adapter (the clock, a process, the
 /// filesystem, an adapter's type), so it waits for an interface. The lesson records the interface plus the
 /// adapter move that lets it join `rigger-domain`.
-const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
-    (
-        "crates/rigger-conductor/src/blast_radius_eval.rs",
-        "corpus_gates",
-        "lesson-split-domain-blast-radius-eval",
-    ),
-    (
-        "crates/rigger-conductor/src/conductor.rs",
-        "validate_acyclic",
-        "lesson-split-domain-conductor-error",
-    ),
-    (
-        "crates/rigger-conductor/src/conductor.rs",
-        "assert_no_ungated_fanout_unit",
-        "lesson-split-domain-conductor-error",
-    ),
-];
+const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[];
 
 /// The domain crate's sources.
 const DOMAIN_SRC: &str = "crates/rigger-domain/src";

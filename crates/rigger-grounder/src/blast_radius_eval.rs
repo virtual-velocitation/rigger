@@ -24,7 +24,7 @@
 //!   all-full). Both bounds are MEASURED on the pinned fixture and FROZEN as red-on-regression
 //!   assertions rather than hand-chosen (adv-quant-bound-unpinned).
 //!
-//! The co-scheduling measure IS [`crate::conductor::partition_by_blast_radius`] - the partition
+//! The co-scheduling measure IS [`rigger_domain::metrics::partition_by_blast_radius`] - the partition
 //! over the ONE `radii_conflict` rule the run's wave scheduling uses - so it measures the actual
 //! co-scheduling rule, not a parallel re-implementation. It deliberately does NOT drive the production `route_review_tier`: that
 //! router's size `threshold` is the un-retuned `8`, and against an UNCAPPED safe radius every
@@ -35,7 +35,7 @@
 // Only the ONE partitioner authority is needed by the metric core. The imports the `Symbols`
 // grounder's tests need (`Grep`, `Grounder`, `BlastRadius`, `HashSet` and
 // `safe_superset_violations`) live in the `corpus_gates` module below.
-use crate::conductor::partition_by_blast_radius;
+use rigger_domain::metrics::partition_by_blast_radius;
 
 /// One unit's blast radius for the eval: its id and the file set co-scheduling keys on.
 #[derive(Clone)]
@@ -55,7 +55,7 @@ fn co_schedulable(batches: &[Vec<String>]) -> usize {
         .sum()
 }
 
-/// Partition the units by the conductor's own co-scheduling rule.
+/// Partition the units by the domain's own co-scheduling rule.
 fn partition(units: &[UnitRadius]) -> Vec<Vec<String>> {
     let items: Vec<(String, Vec<String>)> = units
         .iter()

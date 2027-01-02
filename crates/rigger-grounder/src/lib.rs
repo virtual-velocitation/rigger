@@ -4,6 +4,14 @@
 //! lookup. They know the filesystem, tree-sitter and the domain; the root `rigger` crate
 //! re-exports them under their historical `rigger::grounder` path.
 
+/// Spec 16 unit 2 - the partitioning + routing SAFETY EVAL (architecture 5.5.8). A GATE, not a
+/// runtime surface: it is compiled ONLY under `cfg(test)` and adds no API and no event. It
+/// authorizes unit 3 wiring
+/// `blast_radius` into the conductor by proving the safe view carries every text hit of a span
+/// the index cannot resolve and the structural set of one it can, and that the
+/// safe-superset partitioning retains parallelism and a non-collapsed tier split.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+mod blast_radius_eval;
 /// Extraction to facts: a file's path and bytes read into the facts the code store holds, over the
 /// symbol, design and workflow extractors and the extractors a project's workflow declares.
 #[cfg(any(feature = "store", not(feature = "core")))]
