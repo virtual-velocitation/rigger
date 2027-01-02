@@ -3986,7 +3986,7 @@ mod tests {
             fill(&group(surface, "RESUME_NOTE"), &[("why", &why)])
         };
         let hold_sink = Store::open(":memory:").unwrap();
-        run_store::ensure_started(&hold_sink, &["c".to_string()]).unwrap();
+        rigger_persistence::run_store::ensure_started(&hold_sink, &["c".to_string()]).unwrap();
         let hold = [
             held_event("{reason}", crate::run::HOLD_BY_HOST),
             released_event(crate::run::HOLD_BY_HOST, 42),

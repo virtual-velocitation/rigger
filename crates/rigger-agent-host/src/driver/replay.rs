@@ -542,12 +542,12 @@ mod tests {
         let id = "plan-critique/adjudicator#1";
 
         // Run 1 recorded a REJECT for the spec-independent adjudicator id.
-        crate::run_store::ensure_started(&store, &["spec-10-crit".into()]).unwrap();
+        rigger_persistence::run_store::ensure_started(&store, &["spec-10-crit".into()]).unwrap();
         spawn_store::record_result(&store, &spawn::SpawnResult::ok(id, "reject")).unwrap();
 
         // A FRESH run begins over the SAME store (distinct criteria => a new RunStarted
         // boundary, so the prior REJECT falls before the current run's slice).
-        crate::run_store::ensure_started(&store, &["spec-12-crit".into()]).unwrap();
+        rigger_persistence::run_store::ensure_started(&store, &["spec-12-crit".into()]).unwrap();
 
         // The same-id adjudicator spawn in the new run PARKS (runs its new reviewer), it
         // does NOT replay run 1's stale "reject".
