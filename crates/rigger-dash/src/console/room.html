@@ -245,7 +245,7 @@ view("room", function (page) {
     );
     page.sayAt("roomName", meeting ? meeting.piece || meeting.spec : "");
     page.sayAt("roomOf", run ? ofRun(run, key) : "");
-    page.sayAt("roomStands", meeting ? STANDS[meeting.stands] + (meeting.cause ? ": " + meeting.cause : "") : "");
+    page.sayAt("roomStands", meeting ? STANDS[meeting.stands] + whyText(meeting) : "");
     var entries = meeting ? meeting.entries : [];
     var decisions = entries.filter(function (entry) {
       return entry.decides;
@@ -282,6 +282,11 @@ view("room", function (page) {
     upTo = { key: key, at: end };
     arriving = false;
     if (!asked.on && !asked.strays) name(meeting);
+  }
+
+  // Why `meeting` failed, "" for one that did not: the cause on record, null where the record gives none.
+  function whyText(meeting) {
+    return meeting.cause ? ": " + meeting.cause : meeting.cause === null ? "; the record gives no cause" : "";
   }
 
   // Name the meeting on `on` in the address, in the place of the room's own, so that going back
@@ -413,6 +418,10 @@ view("room", function (page) {
         return "session ended in an error";
       case "asked":
         return "asked for a turn, no answer yet";
+      case "change":
+        return entry.running ? "change, its gates are running" : "change";
+      case "ruling":
+        return entry.approves ? "ruling, approved" : "ruling, sent back";
       case "answer":
         return to;
       case "question":
@@ -430,6 +439,7 @@ view("room", function (page) {
       entry.earlier_text && "Made on an earlier text, " + entry.earlier_text + ".",
       entry.after_the_end && "Asked for before the meeting ended and recorded after.",
       entry.kind === "message" && "The seats were not given this.",
+      entry.kind === "change" && "Commit " + entry.commit,
     ].filter(Boolean);
   }
 
@@ -438,7 +448,12 @@ view("room", function (page) {
     var answered = entry.answers && page.answerWords(entry.answers.says);
     switch (entry.kind) {
       case "turn":
+      case "ruling":
         return [entry.words];
+      case "change":
+        return entry.gates.map(function (ran) {
+          return ran.gate + (ran.red === null ? " passed" : " failed\n" + ran.red);
+        });
       case "lost":
         return [entry.why];
       case "asked":

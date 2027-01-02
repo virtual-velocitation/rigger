@@ -15,6 +15,8 @@ use crate::run::{
     TYPE_RUN_STARTED,
 };
 use crate::run_at::RunAtMap;
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::spawn::attempt_of;
 
 /// Status of a unit of work, over its lifecycle
 /// pending -> grounding -> red -> green -> verified -> reviewed -> integrated.
@@ -840,6 +842,19 @@ pub const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 /// run on it, with its attempt and its commit, which the lane's own carries neither of: no verdict from
 /// before it answers for a commit after it, and the metrics fold counts the change by its attempt.
 pub const STATUS_CHECKS_START: &str = "checks-start";
+/// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103, criterion 6): the
+/// conductor stamps it the FIRST time it enters the review of a unit at an attempt, which of a speculation
+/// group is a lane's, with the commit the unit's tree holds THEN, before any tier has run. A LATER entry of the
+/// same review - a resumed step after a tier parked, or a sibling park in a concurrent chunk that leaves the
+/// whole round unresolved - reads the commit back from it and never derives it anew from the tree, which may
+/// by then carry an EARLIER tier's own committed residue: nothing restores that while ANY tier is still
+/// parked, so a live read would silently adopt the residue as the round's own baseline. Not a [`Status`]: it
+/// leaves the unit's as it was, and the metrics fold ignores it.
+///
+/// In a unit's meeting (spec 234) each turn of its builder's records one more, once every gate is green on
+/// what the turn left: from then on that commit is the one the round judges, so the attempt's LAST mark is
+/// the round's baseline, and the gates of a change are done ([`STATUS_CHECKS_START`]).
+pub const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 /// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
 /// before its landing. It is also the log's record that the attempt's review is over, approved,
 /// where the review renders no verdict, and for a group's lane, which records its statuses once it
@@ -1114,6 +1129,38 @@ pub fn scope_of_gate_record(key: &str) -> Option<&str> {
         let (scope, infix) = key[..at].rsplit_once('/')?;
         infix.contains("gate").then_some(scope)
     })
+}
+
+/// The unit a gate-run verdict's replay key (`{unit}/gate:{gate}#{attempt}`) is of: the one whose own gates
+/// gave it, on its own tree. A deferred key (`deferred/gate:{gate}`) yields `"deferred"`; a key with no
+/// `/gate:` marker, any other gate record's (a skip's, a post-merge re-gate's, an agent's own asking), yields
+/// `None`. Pure string parse; [`scope_of_gate_record`] reads the unit of every kind of gate record's key.
+///
+/// Also the one authority `rigger replay` reuses to re-scope the candidate "gate runs"
+/// column to the gates the re-drive actually reaches: it recovers the STAGE a seeded
+/// gate verdict ran under so the composition root can ask whether the candidate config
+/// still declares that gate (a post-merge or skip key carries no `/gate:` infix, so it
+/// yields `None` and is left as recorded).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn unit_of_gate_key(key: &str) -> Option<&str> {
+    key.split_once("/gate:").map(|(unit, _)| unit)
+}
+
+/// The ATTEMPT a gate-run key ran under, read from `{unit}/gate:{gate}#{attempt}~retry{n}`: distinct attempts
+/// are distinct gate runs. The run segment AFTER `/gate:` (never the whole key) is read by [`attempt_of`], the
+/// one owner of the `#{attempt}~retry{n}` tail, so neither a `#` in the unit portion nor an infra rerun's
+/// retry ordinal is mis-read as the attempt. A key with no `/gate:` infix (a skip or post-merge key) or no
+/// `#` yields `None`.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn gate_key_attempt(key: &str) -> Option<u32> {
+    let (_, run) = key.split_once("/gate:")?;
+    run.contains('#').then(|| attempt_of(run))
+}
+
+/// The cause a failure on the gate `gate` is told by.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn gate_cause(gate: &str) -> String {
+    format!("gate:{gate}")
 }
 
 /// The outcome a deferred gate's verdict carries, and the gate, by which a verdict of a unit named

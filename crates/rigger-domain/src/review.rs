@@ -23,16 +23,16 @@ use crate::agent::{self, strip_failure_marker, SPAWN_BOUND_TOOLS};
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
-use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
+use crate::contextgraph::{superseded, TYPE_DECISION_MADE, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::{
     record_id_of, Error as StoreError, Event, EventStore, Kept, Place, Position, Revision,
-    TypeSelection,
+    TypeSelection, META_REPLAY_KEY,
 };
 use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger;
 use crate::messages::{self, Message, Sender, Standing};
-use crate::metrics::{ends_on_record, MeetingEnd};
+use crate::metrics::{ends_on_record, MeetingEnd, META_WORKTREE_SHA};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CHANGED, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS,
@@ -47,10 +47,10 @@ use crate::run::live::{said_run, standing_runs};
 use crate::run::stamp::clone_of;
 use crate::run::{RunStarted, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, has_ended_lenient, is_an_end, latest_results_lenient, recorded_lenient, requests,
-    review_step_role, spawn_id, spawn_role, spawn_turn_id, turn_of, unit_of, Adjudication,
-    ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_IMPLEMENTER, TYPE_SPAWN_REQUESTED,
-    TYPE_SPAWN_RESULT,
+    attempt_of, has_ended_lenient, is_an_adjudicators, is_an_end, latest_results_lenient,
+    recorded_lenient, requests, review_step_role, spawn_id, spawn_role, spawn_turn_id, turn_of,
+    unit_of, Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, ROLE_IMPLEMENTER,
+    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 use crate::spec_path::{is_one_spec, spec_name};
@@ -1606,8 +1606,13 @@ pub enum EntryOf {
     },
     /// The session of a seat's turn ended with none, and `why`.
     Lost { why: String },
-    /// A seat was asked for a turn, and no answer is recorded yet.
+    /// A seat was asked for a turn, and no answer is recorded yet, or the decider for its ruling.
     Asked,
+    /// A change the builder of a piece made in its meeting.
+    Change(Change),
+    /// What the decider of a piece ruled, its `words` whole, and whether the piece was approved by it: as the
+    /// meeting ended, so a reject that held nothing back `approves`.
+    Ruling { approves: bool, words: String },
     /// A decision of the author's; `request` holds the words of one that is a request, `answers`
     /// what it answers where it is an answer too, `closes` whether the meeting ended by it, and `open`
     /// the last words that held the text open when it was made, in seat order.
@@ -1662,15 +1667,59 @@ fn in_log_order(mut shown: Vec<Entry>) -> Vec<Entry> {
 }
 
 impl EntryOf {
-    /// Whether it is in the list of what was decided: a decision, a request and a close among them, or an
-    /// answer that settles its question.
+    /// Whether it is in the list of what was decided: a decision, a request and a close among them, a ruling,
+    /// or an answer that settles its question.
     pub fn decides(&self) -> bool {
         match self {
-            EntryOf::Decision { .. } => true,
+            EntryOf::Decision { .. } | EntryOf::Ruling { .. } => true,
             EntryOf::Answer { answers, .. } => answers.settles,
             _ => false,
         }
     }
+}
+
+/// A change the builder of a piece made in its meeting, as the record has it: its `commit`, and not the lines
+/// it changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub commit: String,
+    /// Each gate that gave a verdict on it, once, in the order they first did.
+    pub gates: Vec<GateRan>,
+    /// Whether its gates are still running.
+    pub running: bool,
+}
+
+impl Change {
+    /// Take in `verdict`, which one of its gates gave: its last stands.
+    fn checked(&mut self, verdict: &Event) {
+        let Some(verdict) = verdict.decode::<Value>() else {
+            return;
+        };
+        let said = |key: &str| verdict[key].as_str().unwrap_or_default().to_string();
+        let ran = GateRan {
+            gate: said("gate"),
+            red: (verdict["pass"] != true).then(|| said("evidence")),
+        };
+        match self.gates.iter_mut().find(|other| other.gate == ran.gate) {
+            Some(before) => *before = ran,
+            None => self.gates.push(ran),
+        }
+    }
+
+    /// The gates that are red on it, as the cause of the failure they are ([`ledger::gate_cause`]); `None`
+    /// where none is.
+    fn cause(&self) -> Option<String> {
+        let red = self.gates.iter().filter(|ran| ran.red.is_some());
+        let red: Vec<String> = red.map(|ran| ledger::gate_cause(&ran.gate)).collect();
+        (!red.is_empty()).then(|| red.join(", "))
+    }
+}
+
+/// A gate that ran on a [`Change`], and what it said where it is `red`, `None` where it passed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GateRan {
+    pub gate: String,
+    pub red: Option<String>,
 }
 
 /// The last word of `seat` when a decision was made, where it held the text open then: `at` is the place
@@ -2117,7 +2166,9 @@ pub enum MeetingStands {
     Approved,
     /// The decider sent the piece back.
     SentBack,
-    /// The attempt failed with no ruling, on `cause` where the record names one.
+    /// The attempt failed with no ruling, on `cause`: the one its failure names, or, where a lane's mark ended
+    /// it, which names none, the gates red on its last change ([`Change::cause`]). `None` where the record
+    /// gives neither.
     Failed { cause: Option<String> },
 }
 
@@ -2350,14 +2401,15 @@ impl Meetings {
 }
 
 /// What the record of the run `run` holds of its meeting on the piece `piece` at `attempt` (spec 239), which
-/// `reads_as` the number [`MeetingShown::reads_as`] says: the requests and the results of its turns, in log
-/// order, and how and where the attempt ended, `None` while it has not.
+/// `reads_as` the number [`MeetingShown::reads_as`] says: its records from its first turn's on, in log order -
+/// the requests and the results of its turns and of its decider, the marks of its changes ([`attempt_marked`])
+/// and the verdicts of its gates - and how and where the attempt ended, `None` while it has not.
 struct PieceRecord<'a> {
     run: &'a str,
     piece: String,
     attempt: u32,
     reads_as: u32,
-    turns: Vec<&'a Event>,
+    records: Vec<&'a Event>,
     end: Option<(MeetingEnd, Moment)>,
 }
 
@@ -2369,22 +2421,33 @@ impl<'a> PieceRecord<'a> {
         // Where each piece is, as the records before the one at hand leave it.
         let mut by_then = ledger::RunState::new();
         for event in records {
-            if !TURN_RECORDS.contains(&&*event.type_) {
-                // One that cannot be read moves no piece.
-                let _ = by_then.apply(event);
+            let (on, is_turn) = match &*event.type_ {
+                TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
+                    let id = record_id_of(&event.data).unwrap_or_default();
+                    let turn = attempt_met_on(&id);
+                    let on = turn.or_else(|| attempt_decided_on(&id));
+                    (on.map(|(piece, n)| (piece.to_string(), n)), turn.is_some())
+                }
+                TYPE_GATE_VERDICT => (attempt_checked(event), false),
+                _ => {
+                    // One that cannot be read moves no piece.
+                    let _ = by_then.apply(event);
+                    (attempt_marked(event), false)
+                }
+            };
+            let Some(on) = on else {
                 continue;
+            };
+            if is_turn && !met.contains_key(&on) {
+                let unit = by_then.units.entry(on.0.clone()).or_default();
+                met.insert(on.clone(), (unit.reads_as(), Vec::new()));
             }
-            let id = record_id_of(&event.data).unwrap_or_default();
-            if let Some((piece, attempt)) = attempt_met_on(&id) {
-                let (_, turns) = met.entry((piece.to_string(), attempt)).or_insert_with(|| {
-                    let unit = by_then.units.entry(piece.to_string()).or_default();
-                    (unit.reads_as(), Vec::new())
-                });
-                turns.push(event);
+            if let Some((_, records)) = met.get_mut(&on) {
+                records.push(event);
             }
         }
         let mut ends = ends_on_record(records.iter().copied());
-        let each = met.into_iter().map(|(on, (reads_as, turns))| {
+        let each = met.into_iter().map(|(on, (reads_as, records))| {
             let end = ends.remove(&on).map(|(end, at)| (end, at.into()));
             let (piece, attempt) = on;
             PieceRecord {
@@ -2392,7 +2455,7 @@ impl<'a> PieceRecord<'a> {
                 piece,
                 attempt,
                 reads_as,
-                turns,
+                records,
                 end,
             }
         });
@@ -2407,14 +2470,80 @@ impl<'a> PieceRecord<'a> {
         }
     }
 
+    /// Each change the builder made in the meeting, where its checks began: the mark recorded then, and the
+    /// change with the verdicts given on it. They are those from there until the mark that every gate is green
+    /// on it, or until the next change; any later one is given at the door. Its gates run until either, or until
+    /// somebody is asked or the attempt has ended, which nothing does while they do.
+    fn changes(&self) -> Vec<(&'a Event, Change)> {
+        let mut changes: Vec<(&Event, Change)> = Vec::new();
+        let mut is_checked = false;
+        for event in &self.records {
+            let last = changes.last_mut().map(|(_, change)| change);
+            match &*event.type_ {
+                TYPE_GATE_VERDICT => {
+                    if let Some(last) = last.filter(|_| is_checked) {
+                        last.checked(event);
+                    }
+                }
+                TYPE_SPAWN_RESULT => {}
+                of_what => {
+                    if let Some(last) = last {
+                        last.running = false;
+                    }
+                    if of_what != ledger::TYPE_UNIT_STATUS {
+                        continue;
+                    }
+                    let mark = event.decode::<Value>().unwrap_or_default();
+                    is_checked = mark["status"] == ledger::STATUS_CHECKS_START;
+                    if is_checked {
+                        let commit = event.meta.get(META_WORKTREE_SHA).cloned();
+                        let change = Change {
+                            commit: commit.unwrap_or_default(),
+                            gates: Vec::new(),
+                            running: self.end.is_none(),
+                        };
+                        changes.push((event, change));
+                    }
+                }
+            }
+        }
+        changes
+    }
+
+    /// What the room shows of the decider, each with the record it stands at and the spawn that made it: each
+    /// ruling it gave ([`SpawnResult::gives_a_ruling`]), or, until the attempt has ended, that it was asked,
+    /// where it was last.
+    fn decider(&self) -> Vec<(&'a Event, String, EntryOf)> {
+        let results = latest_results_lenient(self.records.iter().copied());
+        let rulings = results.into_values().filter_map(|event| {
+            let ruling = SpawnResult::from_event(event).ok()?;
+            let of = EntryOf::Ruling {
+                approves: matches!(self.end, Some((MeetingEnd::Approved, _))),
+                words: ruling.gives_a_ruling().then_some(ruling.output)?,
+            };
+            Some((event, ruling.id, of))
+        });
+        let mut requests = (self.records.iter()).filter(|e| e.type_ == TYPE_SPAWN_REQUESTED);
+        let asked = requests.rfind(|event| {
+            let id = record_id_of(&event.data);
+            id.is_some_and(|id| is_an_adjudicators(&id))
+        });
+        let asked = asked.filter(|_| self.end.is_none()).map(|event| {
+            let id = record_id_of(&event.data).unwrap_or_default();
+            (*event, id, EntryOf::Asked)
+        });
+        rulings.chain(asked).collect()
+    }
+
     /// The meeting as the room shows it, `None` where no turn was asked for: each turn said, session lost and
-    /// seat not heard yet as a spec's meeting has them ([`Turns::entries`]), and where its attempt ended.
-    /// Every seat asked is waited for until then. It was last spoken in at the newest turn, loss or end, and
-    /// with none of those where it began.
+    /// seat not heard yet as a spec's meeting has them ([`Turns::entries`]), each change with its checks
+    /// ([`Self::changes`]), the decider asked or what it ruled ([`Self::decider`]), and where its attempt ended.
+    /// Every seat asked is waited for until then. It was last spoken in at the newest turn, loss, ruling or
+    /// end, and with none of those where it began.
     fn shown(self) -> Option<MeetingShown> {
-        let turns = turns_on(self.turns.iter().copied(), &self.piece, self.attempt);
+        let turns = turns_on(self.records.iter().copied(), &self.piece, self.attempt);
         let first = turns.started.first()?;
-        let when = self.turns.iter().map(|e| (e.position, e.recorded_at));
+        let when = self.records.iter().map(|e| (e.position, e.recorded_at));
         let when: BTreeMap<Position, SystemTime> = when.collect();
         let entry = |at: Position, by: Option<String>, of: EntryOf| Entry {
             at,
@@ -2428,7 +2557,17 @@ impl<'a> PieceRecord<'a> {
             None => (turns.unanswered.iter().map(|(_, seat)| seat.clone())).collect(),
             Some(_) => Vec::new(),
         };
+        let changes = self.changes();
+        let cause = changes.last().and_then(|(_, change)| change.cause());
         let mut shown = turns.entries(Self::says, &waited_for, &ended_at, is_heard, entry);
+        shown.extend(changes.into_iter().map(|(at, change)| {
+            let by = Some(ROLE_IMPLEMENTER.to_string());
+            entry(at.position, by, EntryOf::Change(change))
+        }));
+        shown.extend(self.decider().into_iter().map(|(at, id, of)| {
+            let by = Some(spawn_role(&id).to_string());
+            entry(at.position, by, of)
+        }));
         shown.extend(self.end.iter().map(|(_, end)| Entry {
             at: end.at,
             when: end.when,
@@ -2441,13 +2580,21 @@ impl<'a> PieceRecord<'a> {
             when: when[&first.at],
         };
         let is_word = |entry: &&Entry| {
-            use EntryOf::{Ended, Lost, Turn};
-            matches!(entry.of, Turn { .. } | Lost { .. } | Ended { .. })
+            use EntryOf::{Ended, Lost, Ruling, Turn};
+            matches!(
+                entry.of,
+                Turn { .. } | Lost { .. } | Ruling { .. } | Ended { .. }
+            )
         };
         let last = entries.iter().rfind(is_word).map(|entry| Moment {
             at: entry.at,
             when: entry.when,
         });
+        let stands = match self.end {
+            None => MeetingStands::Open,
+            Some((MeetingEnd::Failed(None), _)) => MeetingStands::Failed { cause },
+            Some((end, _)) => end.into(),
+        };
         Some(MeetingShown {
             on: MetOn::Piece {
                 run: self.run.to_string(),
@@ -2455,7 +2602,7 @@ impl<'a> PieceRecord<'a> {
                 attempt: self.attempt,
             },
             reads_as: Some(self.reads_as),
-            stands: self.end.map_or(MeetingStands::Open, |(end, _)| end.into()),
+            stands,
             entries,
             began,
             last: last.unwrap_or(began),
@@ -2493,21 +2640,44 @@ impl RunShown {
     }
 }
 
+/// The piece and the attempt of it whose decider the spawn `id` is, `None` where it is no decider's.
+fn attempt_decided_on(id: &str) -> Option<(&str, u32)> {
+    let unit = unit_of(id).filter(|_| is_an_adjudicators(id))?;
+    Some((unit, attempt_of(id)))
+}
+
+/// The piece whose own gate gave the verdict `event`, on its own tree, and the attempt it was given in: `None`
+/// for one on the merged tree, one an agent asked for, a skip and a settle record, whose keys say so.
+fn attempt_checked(event: &Event) -> Option<(String, u32)> {
+    let key = event.meta.get(META_REPLAY_KEY)?;
+    let unit = ledger::unit_of_gate_key(key)?;
+    Some((unit.to_string(), ledger::gate_key_attempt(key)?))
+}
+
+/// The piece and the attempt whose gates the mark `event` says start on a change, or are all green; `None` for
+/// any other record, the mark of the attempt's own checks among them, which names no attempt.
+fn attempt_marked(event: &Event) -> Option<(String, u32)> {
+    let is_status = event.type_ == ledger::TYPE_UNIT_STATUS;
+    let said = is_status.then(|| event.decode::<Value>()).flatten()?;
+    let marks = [
+        ledger::STATUS_CHECKS_START,
+        ledger::STATUS_REVIEW_ROUND_START,
+    ];
+    marks.contains(&said["status"].as_str()?).then_some(())?;
+    let attempt = said["attempt"].as_u64()?.try_into().ok()?;
+    Some((said["id"].as_str()?.to_string(), attempt))
+}
+
 /// Whether `event`, of a run's record, may be of a meeting on a piece of it: the request or the result of a
-/// turn, a decider's result, a ruling or not, since the last of its spawn's stands, or any record of where a
-/// piece is.
+/// turn or of a decider, a ruling or not, since the last of its spawn's stands, the verdict of a piece's own
+/// gate ([`attempt_checked`]), or any record of where a piece is.
 fn may_be_of_a_piece(event: &Event) -> bool {
-    let is_turn = || {
-        let id = record_id_of(&event.data);
-        id.is_some_and(|id| attempt_met_on(&id).is_some())
-    };
-    let is_a_deciders = || {
-        let result = SpawnResult::from_event(event).ok();
-        result.is_some_and(|result| result.is_adjudicator())
-    };
     match &*event.type_ {
-        TYPE_SPAWN_REQUESTED => is_turn(),
-        TYPE_SPAWN_RESULT => is_turn() || is_a_deciders(),
+        TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
+            let id = record_id_of(&event.data);
+            id.is_some_and(|id| attempt_met_on(&id).or(attempt_decided_on(&id)).is_some())
+        }
+        TYPE_GATE_VERDICT => attempt_checked(event).is_some(),
         _ => true,
     }
 }
@@ -2552,6 +2722,7 @@ impl PieceMeetings {
         const TYPES: &[&str] = &[
             TYPE_SPAWN_REQUESTED,
             TYPE_SPAWN_RESULT,
+            TYPE_GATE_VERDICT,
             ledger::TYPE_UNIT_STATUS,
             ledger::TYPE_UNIT_FAILED,
         ];
@@ -2683,6 +2854,7 @@ mod tests {
     };
     use crate::messages::{tests::said_by, Act, Agent, Passed};
     use crate::run::live::Piece;
+    use crate::spawn::spawn_retry_id;
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};

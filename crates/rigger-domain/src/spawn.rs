@@ -243,6 +243,15 @@ pub fn review_step_of(role: &str) -> Option<(ReviewKind, u32)> {
     (kind != ReviewKind::Adjudicator || k == 1).then_some((kind, k))
 }
 
+/// Whether the spawn `id` is an ADJUDICATOR's: its role token ([`spawn_role`]) reads as that kind
+/// ([`review_step_of`]).
+pub fn is_an_adjudicators(id: &str) -> bool {
+    matches!(
+        review_step_of(spawn_role(id)),
+        Some((ReviewKind::Adjudicator, _))
+    )
+}
+
 /// `role` split at [`STEP_TOKEN_SEPARATOR`] into its token and step ordinal: a role with no
 /// separator is step 1, and a suffix [`step_suffix`] refuses is `None`.
 fn step_token(role: &str) -> Option<(&str, u32)> {
@@ -1039,14 +1048,10 @@ impl SpawnResult {
             .to_string()
     }
 
-    /// Whether this is an ADJUDICATOR result: the role token of its spawn id (see
-    /// [`spawn_role`]) reads as the adjudicator kind through [`review_step_of`]. Only an
+    /// Whether this is an ADJUDICATOR result ([`is_an_adjudicators`]). Only an
     /// adjudicator result carries a gating verdict, so only it disposes a review's findings.
     pub fn is_adjudicator(&self) -> bool {
-        matches!(
-            review_step_of(spawn_role(&self.id)),
-            Some((ReviewKind::Adjudicator, _))
-        )
+        is_an_adjudicators(&self.id)
     }
 
     /// Whether this is a verdict its review's adjudicator gave: an adjudicator's result that is no error

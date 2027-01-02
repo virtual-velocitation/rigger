@@ -642,7 +642,7 @@ pub(super) fn review_failure_cause(reason: &str) -> String {
     }
 }
 
-/// The `gate:<name>` cause (spec 69, criterion 3) for a plain gate-suite failure: the
+/// The [`ledger::gate_cause`] (spec 69, criterion 3) for a plain gate-suite failure: the
 /// FIRST failing gate's id, parsed off the `"{gate}: {evidence}"` convention
 /// [`RunCtx::run_gates`] already formats every evidence string with. Falls back to
 /// `gate:unknown` on empty evidence - defensive; `run_gates` never returns a failing
@@ -653,5 +653,5 @@ pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
         .and_then(|e| e.split_once(": "))
         .map(|(name, _)| name)
         .unwrap_or("unknown");
-    format!("gate:{name}")
+    ledger::gate_cause(name)
 }
