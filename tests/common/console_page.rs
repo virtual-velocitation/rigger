@@ -218,6 +218,8 @@ fn page_elements(page: &str) -> Value {
 /// its lower edge stands on the screen, 0 until then, and the `top` its upper one, below everything until
 /// then. `document.fonts` is told by a driver that fonts have come, and
 /// an element whose size the page watches, by its `resized`, that it has another.
+/// An element of a drawing is made in the namespace its `svg` has, under its name as written, and has its
+/// class by attribute alone.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with, under the status `snapshotStatus`. `fetched` is the address of every
@@ -265,9 +267,11 @@ const downloads = [], __files = new Map();
 const URL = {
   createObjectURL: function(file){ const url = "blob:" + __files.size; __files.set(url, file); return url; },
   revokeObjectURL: function(url){ __files.delete(url); } };
+const SVG_SPACE = "http://www.w3.org/2000/svg";
 const __ALL = __PAGE__.map(function(e){
   const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
   if (e[2]) el.attrs["data-view"] = e[2];
+  if (e[0] === "svg") el.namespaceURI = SVG_SPACE;
   return el;
 });
 const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
@@ -275,6 +279,9 @@ const __KEYS = new El("document");
 const document = {
   documentElement: new El("html"), activeElement: null, fonts: new El("fonts"),
   createElement: function(tag){ return new El(tag); },
+  createElementNS: function(space, tag){ if (space !== SVG_SPACE) throw new Error("no such namespace: " + space);
+    const el = new El(tag); el.namespaceURI = space; el.tagName = tag;
+    Object.defineProperty(el, "className", { value: "", writable: false }); return el; },
   getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
   querySelector: function(sel){
     const m = sel.match(/^(nav\.tabs button|section\.view)\[data-view="(.*)"\]$/);

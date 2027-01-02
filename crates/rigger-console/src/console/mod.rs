@@ -35,6 +35,8 @@ pub mod figures;
 pub mod map;
 /// What is next in a run (spec 323): its state, its entries and the one at hand.
 pub mod next;
+/// The pieces of a run as the Plan draws them (spec 326): each in its place, with the pieces it needs.
+pub mod plan;
 /// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
 pub mod theater;
 

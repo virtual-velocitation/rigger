@@ -409,7 +409,7 @@ fn answers(event: &Event, unit: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::theater::tests::stage;
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
@@ -427,7 +427,7 @@ mod tests {
     use serde_json::json;
 
     /// A workflow as this project declares its own, the last stage first by name.
-    fn workflow() -> Vec<DeclaredStage> {
+    pub(in crate::console) fn workflow() -> Vec<DeclaredStage> {
         vec![
             stage("checkin", &["implement"], false),
             stage("critique", &["plan"], false),
@@ -436,11 +436,11 @@ mod tests {
         ]
     }
 
-    fn started(unit: &str) -> Event {
+    pub(in crate::console) fn started(unit: &str) -> Event {
         of_unit(TYPE_UNIT_STARTED, unit)
     }
 
-    fn landed(unit: &str) -> Event {
+    pub(in crate::console) fn landed(unit: &str) -> Event {
         of_unit(TYPE_UNIT_INTEGRATED, unit)
     }
 
@@ -494,7 +494,7 @@ mod tests {
 
     /// The plan of the pieces `a`, `b` and `c`, the last of which needs the other two, with the gates
     /// `e2e` and `lint` at the run's end.
-    fn plan() -> Event {
+    pub(in crate::console) fn plan() -> Event {
         let plan = json!({
             "units": ["a", "b", "c", "checkin", "critique", "plan"],
             "planning": ["critique", "plan"],
@@ -508,7 +508,7 @@ mod tests {
     }
 
     /// [`plan`] made again with no piece `a`.
-    fn plan_without_a() -> Event {
+    pub(in crate::console) fn plan_without_a() -> Event {
         let plan = json!({
             "units": ["b", "c", "checkin", "critique", "plan"],
             "planning": ["critique", "plan"],

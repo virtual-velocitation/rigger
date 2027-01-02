@@ -1,0 +1,198 @@
+//! The pieces of a run as the Plan draws them (spec 326): each in its column and its row, with the pieces
+//! it needs, and how far its plan is. The page draws this answer and works out nothing of it. `core`, like
+//! the module above it.
+
+use serde::Serialize;
+
+use super::theater::DeclaredStage;
+use crate::eventstore::Event;
+
+/// What [`plan`] answers of a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    /// Whether a plan is on record. Pieces may have started with none.
+    pub is_recorded: bool,
+    /// Whether it is still being made: a unit that plans has not landed.
+    pub is_being_made: bool,
+    /// The run's pieces, by id.
+    pub pieces: Vec<Placed>,
+}
+
+/// A piece in its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Placed {
+    pub id: String,
+    /// The pieces of the run it needs, as the plan names them.
+    pub needs: Vec<String>,
+    /// How many pieces stand before it on the longest chain of needs that leads to it.
+    pub column: usize,
+    /// Its place by id among the pieces of its column, from 0.
+    pub row: usize,
+}
+
+/// The pieces of the current run of `read` in the stages `declared`, both as [`super::next::next`] takes
+/// them.
+pub fn plan(
+    _read: &[Event],
+    _configured_max_retries: u32,
+    _declared: Vec<DeclaredStage>,
+) -> Result<Plan, serde_json::Error> {
+    Ok(Plan::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::next::tests::{landed, plan as planned, plan_without_a, started, workflow};
+    use super::*;
+    use crate::ledger::TYPE_DAG_RECORDED;
+    use crate::test_support::{ev, ev_value, run_started};
+    use serde_json::json;
+
+    /// The piece `id`, which needs `needs`, at `column` and `row`.
+    fn placed(id: &str, needs: &[&str], column: usize, row: usize) -> Placed {
+        Placed {
+            id: id.to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            column,
+            row,
+        }
+    }
+
+    /// THE PIECES AND WHAT EACH NEEDS at each moment of a run with planning and a closing stage, neither
+    /// of which is a piece or a need of one: before a plan is recorded, while it is made, once it is, and
+    /// after a second one replaced it, which changes what is needed and drops a piece, one that started
+    /// standing on with no needs; with no piece in the plan; with no plan, whatever started; and with no
+    /// workflow, by which no closing stage is told apart. Of an earlier run nothing counts.
+    #[test]
+    fn the_pieces_stand_in_their_places_at_each_moment_of_a_run() {
+        let start = || run_started("r", &[]);
+        let approved = || vec![start(), planned(), landed("plan"), landed("critique")];
+        let then = |rest: Vec<Event>| [approved(), rest].concat();
+        let only_planning = || {
+            ev_value(
+                TYPE_DAG_RECORDED,
+                json!({"units": ["plan"], "planning": ["plan"]}),
+            )
+        };
+        let three = || {
+            vec![
+                placed("a", &[], 0, 0),
+                placed("b", &[], 0, 1),
+                placed("c", &["a", "b"], 1, 0),
+            ]
+        };
+        let of = |is_recorded, is_being_made, pieces| Plan {
+            is_recorded,
+            is_being_made,
+            pieces,
+        };
+        // (the moment, the records by then, the stages, what is answered)
+        type Row = (&'static str, Vec<Event>, Vec<DeclaredStage>, Plan);
+        let rows: Vec<Row> = vec![
+            (
+                "just started",
+                vec![start()],
+                workflow(),
+                of(false, false, vec![]),
+            ),
+            (
+                "only the units that plan",
+                vec![start(), only_planning(), started("plan")],
+                workflow(),
+                of(true, true, vec![]),
+            ),
+            (
+                "a plan that holds no piece",
+                vec![start(), only_planning(), landed("plan")],
+                workflow(),
+                of(true, false, vec![]),
+            ),
+            (
+                "pieces planned, the critique still to land",
+                vec![start(), planned(), landed("plan")],
+                workflow(),
+                of(true, true, three()),
+            ),
+            (
+                "the first plan",
+                then(vec![]),
+                workflow(),
+                of(true, false, three()),
+            ),
+            (
+                "pieces landed, their needs as they were",
+                then(vec![landed("a"), landed("b")]),
+                workflow(),
+                of(true, false, three()),
+            ),
+            (
+                "a second plan",
+                then(vec![plan_without_a()]),
+                workflow(),
+                of(
+                    true,
+                    false,
+                    vec![placed("b", &[], 0, 0), placed("c", &["b"], 1, 0)],
+                ),
+            ),
+            (
+                "a second plan, the piece it drops started",
+                then(vec![started("a"), plan_without_a()]),
+                workflow(),
+                of(
+                    true,
+                    false,
+                    vec![
+                        placed("a", &[], 0, 0),
+                        placed("b", &[], 0, 1),
+                        placed("c", &["b"], 1, 0),
+                    ],
+                ),
+            ),
+            (
+                "no plan, pieces started",
+                vec![start(), started("plan"), started("v"), started("u")],
+                workflow(),
+                of(
+                    false,
+                    false,
+                    vec![placed("u", &[], 0, 0), placed("v", &[], 0, 1)],
+                ),
+            ),
+            (
+                "no plan, only a stage's own started",
+                vec![start(), started("plan")],
+                workflow(),
+                of(false, false, vec![]),
+            ),
+            (
+                "no workflow",
+                then(vec![]),
+                vec![],
+                of(
+                    true,
+                    false,
+                    [three(), vec![placed("checkin", &["a", "b", "c"], 2, 0)]].concat(),
+                ),
+            ),
+            (
+                "a run after another",
+                then(vec![started("a"), run_started("r2", &[])]),
+                workflow(),
+                of(false, false, vec![]),
+            ),
+        ];
+        for (moment, read, declared, want) in rows {
+            assert_eq!(plan(&read, 0, declared).unwrap(), want, "{moment}");
+        }
+    }
+
+    /// A record of the run that does not decode is the fold's own failure, never a run with no plan.
+    #[test]
+    fn a_plan_that_does_not_decode_is_a_failure() {
+        let read = [run_started("r", &[]), ev(TYPE_DAG_RECORDED, "null")];
+        let why = plan(&read, 0, workflow()).unwrap_err().to_string();
+        let undecoded = "invalid type: null, expected struct DagRecorded at line 1 column 4";
+        assert_eq!(why, undecoded);
+    }
+}

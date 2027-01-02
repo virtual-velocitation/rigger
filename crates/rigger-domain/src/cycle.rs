@@ -1,5 +1,6 @@
 //! The one cycle finder over a directed graph, which the workflow's stage graph and the def paths an
-//! extractor's answer names as parents both ask, and the one order of stages by what they need.
+//! extractor's answer names as parents both ask, and the one order of stages by what they need, with the
+//! column each has in it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
@@ -67,6 +68,17 @@ pub fn in_order_of_needs<S>(
     ordered
 }
 
+/// The column of each of `stages` where they are drawn by what they need: how many stand before it on the
+/// longest chain of needs that leads to it, 0 for one that needs none of them. Each is walked once, in the
+/// order of [`in_order_of_needs`], and a need counts where it was walked before, so stages that need one
+/// another, and those that wait on them, have a column too.
+pub fn columns_by_needs<S>(
+    _stages: &BTreeMap<String, S>,
+    _needs: impl Fn(&S) -> &[String],
+) -> BTreeMap<&String, usize> {
+    BTreeMap::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +143,67 @@ mod tests {
                 want,
                 "{why}"
             );
+        }
+    }
+
+    /// THE COLUMN IS THE LONGEST CHAIN OF NEEDS BEFORE IT, whichever of its needs is named first. A need
+    /// that names no stage is no part of a chain, and where stages need one another each counts what was
+    /// walked before it, by name, as does one that waits on them.
+    #[test]
+    fn a_column_is_the_longest_chain_of_needs_walked_before_it() {
+        type Stages = [(&'static str, &'static [&'static str])];
+        // (the case, each stage with its needs, the column of each by name)
+        let cases: [(&str, &Stages, &[(&str, usize)]); 9] = [
+            ("none", &[], &[]),
+            ("one", &[("a", &[])], &[("a", 0)]),
+            (
+                "a line against the names' order",
+                &[("a", &["b"]), ("b", &["c"]), ("c", &[])],
+                &[("a", 2), ("b", 1), ("c", 0)],
+            ),
+            (
+                "two needs of unequal depth, the deeper named last and first",
+                &[
+                    ("a", &[]),
+                    ("b", &[]),
+                    ("c", &["b"]),
+                    ("d", &["a", "c"]),
+                    ("e", &["c", "a"]),
+                ],
+                &[("a", 0), ("b", 0), ("c", 1), ("d", 2), ("e", 2)],
+            ),
+            (
+                "a need that names none of them",
+                &[("a", &["gone"]), ("b", &["a", "gone"])],
+                &[("a", 0), ("b", 1)],
+            ),
+            (
+                "a circle, one before it and one behind it",
+                &[("a", &[]), ("x", &["a", "y"]), ("y", &["x"]), ("z", &["y"])],
+                &[("a", 0), ("x", 1), ("y", 2), ("z", 3)],
+            ),
+            (
+                "a circle with one behind it that comes first by name",
+                &[("after", &["x"]), ("x", &["y"]), ("y", &["x"])],
+                &[("after", 0), ("x", 0), ("y", 1)],
+            ),
+            ("one that needs itself", &[("a", &["a"])], &[("a", 0)]),
+            (
+                "one need named twice",
+                &[("a", &[]), ("b", &["a", "a"])],
+                &[("a", 0), ("b", 1)],
+            ),
+        ];
+        for (case, stages, want) in cases {
+            let needs = |of: &[&str]| of.iter().map(|need| need.to_string()).collect();
+            let stages: BTreeMap<String, Vec<String>> = (stages.iter())
+                .map(|(name, of)| (name.to_string(), needs(of)))
+                .collect();
+            let columns = columns_by_needs(&stages, |needs| needs);
+            let columns: Vec<(&str, usize)> = (columns.iter())
+                .map(|(name, column)| (name.as_str(), *column))
+                .collect();
+            assert_eq!(columns, want, "{case}");
         }
     }
 }

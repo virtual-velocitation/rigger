@@ -1332,8 +1332,8 @@ mod dispatch_tests {
     #[test]
     fn view_of_an_unbuilt_view_model_answers_with_an_error_reply() {
         let mut s = ConsoleSession::new();
-        let v = call(&mut s, "view", r#"{"name":"plan"}"#);
-        let why = "view: \"plan\" is not yet available";
+        let v = call(&mut s, "view", r#"{"name":"health"}"#);
+        let why = "view: \"health\" is not yet available";
         assert_eq!(v, serde_json::json!({ "error": why }));
     }
 
@@ -1456,6 +1456,46 @@ mod dispatch_tests {
             None,
         );
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
+    }
+
+    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with:
+    /// before the run set out it says so, then that no plan is recorded, then the pieces of the plan that
+    /// stands by then, still being made until its planning landed; and a scrub made or a record pushed
+    /// since changes nothing of an earlier moment.
+    #[test]
+    fn the_plan_is_answered_at_the_position_it_is_asked_at() {
+        use serde_json::json;
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let started = |is_recorded: bool, is_being_made: bool, pieces: serde_json::Value| {
+            json!({"run": "started", "is_recorded": is_recorded, "is_being_made": is_being_made,
+                "pieces": pieces})
+        };
+        let u = json!({"id": "u", "needs": [], "column": 0, "row": 0});
+        let not_started = json!({"run": "not-started"});
+        let unplanned = started(false, false, json!([]));
+        let first = started(true, true, json!([u]));
+        let replanned = r#"{"type":"DagRecorded","position":100,
+            "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
+            call(&mut s, op, input);
+            for (position, want) in [
+                (4, &not_started),
+                (5, &unplanned),
+                (6, &first),
+                (99, &first),
+            ] {
+                let answer = view_at(&mut s, "plan", position);
+                assert_eq!(&answer, want, "{position}, after {op}");
+            }
+        }
+        let v = json!({"id": "v", "needs": ["u"], "column": 1, "row": 0});
+        let landed = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":101}"#;
+        call(&mut s, "fold_push", landed);
+        for (position, is_being_made) in [(100, true), (101, false)] {
+            let want = started(true, is_being_made, json!([u, v]));
+            assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
+        }
     }
 
     /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
@@ -1708,7 +1748,7 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (specs 302, 323 and 325) the Theater, what is next and the figures say which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302, 323, 325 and 326) the Theater, what is next, the figures and the Plan say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
@@ -1736,19 +1776,19 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            for name in ["theater", "next", "figures"] {
+            for name in ["theater", "next", "figures", "plan"] {
                 assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
             }
         }
     }
 
-    /// The Theater, what is next or the figures, asked without the position it is to be read at is refused, never
+    /// The Theater, what is next, the figures or the Plan, asked without the position it is to be read at is refused, never
     /// answered live.
     #[test]
     fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        for name in ["theater", "next", "figures"] {
+        for name in ["theater", "next", "figures", "plan"] {
             let v = call(
                 &mut s,
                 "view",
