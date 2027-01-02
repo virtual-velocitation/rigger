@@ -7,7 +7,8 @@
 //!    an OS facility or parses source only where [`SOLE_HOLDERS`] lists the crate that holds it:
 //!    those `deny.toml` does not hold, most because outside crates depend on them too. Dev
 //!    dependencies are exempt: a test is its own composition root, the same reason test code
-//!    may construct adapters below.
+//!    may construct adapters below. Beside it, every workspace crate is an entry of `deny.toml` or
+//!    in [`DEPENDED_ON_BY_NONE`], so no crate's dependents go unheld.
 //! 2. ADAPTERS ARE WIRED ONLY IN THE COMPOSITION ROOT. An adapter constructor (a store opener,
 //!    a graph opener, an agent driver) is named in production code only inside the composition
 //!    root or inside that adapter's own files. Anything else reaches past an interface. Beside it,
@@ -221,6 +222,50 @@ fn a_dependency_another_crate_holds_is_reported() {
              crate's interface",
         ]
     );
+}
+
+/// The workspace crates no crate may depend on.
+// Not in deny.toml: under `--workspace` an empty wrapper list bans the crate itself.
+const DEPENDED_ON_BY_NONE: &[&str] = &["rigger", "rigger-console-wasm"];
+
+#[test]
+fn every_workspace_crate_has_its_dependents_held() {
+    let root = repo_root();
+    let members = manifests(&root);
+    let deny = common::fixtures::read_text(&root.join("deny.toml"));
+    let listed: Vec<String> = deny
+        .lines()
+        .filter(|line| line.trim_start().starts_with("{ crate = "))
+        .filter_map(|line| quoted(line).into_iter().next())
+        .filter(|name| name.starts_with("rigger"))
+        .collect();
+    let mut problems = Vec::new();
+    for (name, deps) in &members {
+        let by_none = DEPENDED_ON_BY_NONE.contains(&name.as_str());
+        if listed.contains(name) == by_none {
+            problems.push(format!(
+                "`{name}` must be in exactly one place: a `crate` of `[bans] deny` in deny.toml with \
+                 the crates that may depend on it as its wrappers, or, where none may, \
+                 DEPENDED_ON_BY_NONE in tests/boundary_audit.rs"
+            ));
+        }
+        for dep in deps {
+            if DEPENDED_ON_BY_NONE.contains(&dep.as_str()) {
+                problems.push(format!(
+                    "`{name}` depends on `{dep}`, which no crate may: DEPENDED_ON_BY_NONE"
+                ));
+            }
+        }
+    }
+    let names = listed.iter().map(String::as_str);
+    for name in names.chain(DEPENDED_ON_BY_NONE.iter().copied()) {
+        if !members.iter().any(|(member, _)| member == name) {
+            problems.push(format!(
+                "`{name}` is no workspace crate: delete it from deny.toml or DEPENDED_ON_BY_NONE"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 // ---------------------------------------------------------------------------------------------
