@@ -129,6 +129,7 @@ fn the_heartbeats_chip_counts_the_agents_at_work_no_matter_names() {
         tell([BOTH]); comes(LENS_ENDS); red("heartbeats 0 of 1", "one ended before the next matters arrive");
         tell([]); beats("good", "heartbeats 1 of 1", "the next arrive");
         comes(BUILDER_ENDS); beats("good", "heartbeats 0 of 0", "no agent at work");
+        tell([BOTH]); red("heartbeats 0 of 0", "the matter stands though each agent it names ended");
         same(new Set(said).size, said.length, "each grey says another thing");
         "#,
         coming = json!(coming),
