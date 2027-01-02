@@ -519,18 +519,49 @@ fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
     drive_page("", "UTC", true, &drive, claim);
 }
 
-/// A CONSOLE WHOSE CORE FAILED TO LOAD has no run to draw, and the Theater says so in its place.
+/// WHILE THE PAGE OPENS the Theater says nothing of the run, and once the run is read or could not be, it
+/// draws it or says that read's own reason, as the rail beside it does, whichever of the run and the workflow
+/// came first and where the tab is opened only afterwards. Of a read that failed it never says that the core
+/// or the run is not loaded, nor that the run is not drawn.
 #[test]
-fn the_theater_says_in_its_place_that_the_core_did_not_load() {
-    let drive = over_the_theater(
-        r#"
-        askedWorkflow.forEach(function(answer){ answer(true, { stages: [] }); }); await settle();
-        same(shown(), ["The run is not drawn: the console core is not loaded"], "its place");
-        same(failures("theater"), [], "said once");
-        "#,
-    );
-    let claim = "the Theater says that the core did not load";
-    drive_page("#/theater", "UTC", false, &drive, claim);
+fn the_theater_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
+    let no_store = "dash: <b>no store</b>";
+    // (whether the core loads, why the store cannot be read, whether the workflow is answered first, what
+    // the Theater's words hold in the end)
+    let cases = [
+        (true, Some(no_store), true, no_store),
+        (true, Some(no_store), false, no_store),
+        (false, None, true, "down"),
+        (true, None, true, "no piece yet"),
+        (true, None, false, "no piece yet"),
+    ];
+    for (boots, refused, is_workflow_first, want) in cases {
+        let is_read = boots && refused.is_none();
+        let drive = over_the_theater(&format!(
+            r#"
+            snapshotRefused = {refused};
+            theaterIs(function(given){{ return given.position ? {empty} : {{ error: "the run is not loaded yet" }}; }});
+            const heard = [], answer = function(){{ askedWorkflow.forEach(function(ask){{ ask(true, {{ stages: [] }}); }}); }};
+            const hear = async function(){{ for (let i = 0; i < 60; i++) {{ await null;
+              if (JSON.stringify(shown()) !== JSON.stringify(heard[heard.length - 1])) heard.push(shown()); }} }};
+            const holds = function(when){{ const words = shown().join(" ");
+              same([words.includes({want}), /not loaded|not drawn/.test(words)], [true, false], when + ": " + words); }};
+            if ({is_workflow_first}) answer();
+            await hear();
+            if (!{is_workflow_first}) {{ answer(); await hear(); }}
+            same([heard.length, heard[0]], [2, []], "as the page opens: " + JSON.stringify(heard));
+            holds("in the end");
+            if (!{is_read}) same(saidBy(["needsNone"])[0].includes({want}), true, "the rail gives the same reason");
+            tab("fleet"); tab("theater"); holds("opened afterwards");
+            same(failures("theater"), [], "no failure of the view");
+            "#,
+            refused = json!(refused),
+            empty = started(theater, &[], vec![]),
+            want = json!(want),
+        ));
+        let claim = format!("the Theater says {want:?}, the workflow first: {is_workflow_first}");
+        drive_page("#/theater", "UTC", boots, &drive, &claim);
+    }
 }
 
 /// THE OPEN PROJECT'S CURRENT RUN IN THAT PROJECT'S WORKFLOW, over what the built dash itself sends:
