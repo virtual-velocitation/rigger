@@ -18,7 +18,6 @@ use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
     fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE,
     CLAIM_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
-    UNREAD_LEFT, UNREAD_TOO_LONG,
 };
 use rigger_domain::questions::META_TO_THE_OWNER;
 
@@ -2326,23 +2325,6 @@ pub fn hook_printed(case: &str, out: &Output) -> serde_json::Value {
 /// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.
 pub fn hook_adding(words: &str) -> serde_json::Value {
     serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}})
-}
-
-/// What a call is told where `count` records stay unread behind those `words` tell.
-pub fn with_unread(count: usize, words: &str) -> String {
-    let count = count.to_string();
-    fill(UNREAD_LEFT, &[("count", &count)]) + "\n\n" + words
-}
-
-/// What a call is told where `count` records are unread and the oldest is longer than the host shows beside
-/// a call.
-pub fn too_long_to_tell(count: usize) -> String {
-    fill(UNREAD_TOO_LONG, &[("count", &count.to_string())])
-}
-
-/// How long `text` is as the host measures what it shows beside a call.
-pub fn units(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// The clone at `root`: its full path, and its directory's name.

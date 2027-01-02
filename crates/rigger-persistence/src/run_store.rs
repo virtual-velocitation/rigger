@@ -849,14 +849,14 @@ mod tests {
     };
     use crate::test_support::{
         answering, asking_about, ev, insert_pre_ledger_rows, of_u1, payloads_of_type, run_started,
-        seed_one_shot_fixture, stamped, started, types_of, CountedRead, LandsBehind,
-        ReadCountingStore, SilentAppends,
+        seed_one_shot_fixture, stamped, started, too_long_to_tell, types_of, units, with_unread,
+        CountedRead, LandsBehind, ReadCountingStore, SilentAppends,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::labels::{Kind, Label};
     use rigger_domain::messages::{sent, Named, Saying};
     use rigger_domain::progress::AtWork;
-    use rigger_domain::prompt_surface::{fill, TELLING, UNREAD_LEFT, UNREAD_TOO_LONG};
+    use rigger_domain::prompt_surface::TELLING;
     use rigger_domain::retention::PERCEPTION_TYPES;
     use rigger_domain::run::stamp::Stamp;
     use rigger_domain::spawn::META_SPAWN;
@@ -1538,6 +1538,18 @@ mod tests {
         }
     }
 
+    /// The session `at` in a run on `spec`, or on none where that is empty, whose piece names `a.rs`.
+    fn hearing<'a>(spec: &'a str, at: &'a AtWork) -> Hearer<'a> {
+        Hearer {
+            spawn: "u/implementer#0",
+            run: "r",
+            at,
+            spec,
+            root: Path::new("/p"),
+            listens: ["file:a.rs".parse().unwrap()].into(),
+        }
+    }
+
     /// The ids [`tell`] tells the session `at` from `store`, in a run on `specs/run.md` whose piece names
     /// `a.rs`.
     fn told(store: &dyn EventStore, at: &AtWork) -> Vec<String> {
@@ -1546,15 +1558,7 @@ mod tests {
 
     /// [`told`], in a run on `spec`, or on none where that is empty.
     fn told_on(spec: &str, store: &dyn EventStore, at: &AtWork) -> Vec<String> {
-        let hearer = Hearer {
-            spawn: "u/implementer#0",
-            run: "r",
-            at,
-            spec,
-            root: Path::new("/p"),
-            listens: ["file:a.rs".parse().unwrap()].into(),
-        };
-        let handed = tell(store, &hearer, None).unwrap();
+        let handed = tell(store, &hearing(spec, at), None).unwrap();
         handed.given.into_iter().map(|due| due.id).collect()
     }
 
@@ -1562,31 +1566,13 @@ mod tests {
     /// the ids, and the words.
     fn page_told(store: &dyn EventStore, page: Option<usize>) -> (Vec<String>, String) {
         let at = working_since(0);
-        let hearer = Hearer {
-            spawn: "u/implementer#0",
-            run: "r",
-            at: &at,
-            spec: "specs/run.md",
-            root: Path::new("/p"),
-            listens: ["file:a.rs".parse().unwrap()].into(),
-        };
-        let handed = tell(store, &hearer, page).unwrap();
+        let handed = tell(store, &hearing("specs/run.md", &at), page).unwrap();
         assert!(
             handed.given.is_empty() || handed.words.ends_with(&telling::words(&handed.given)),
             "the words of what is given come last"
         );
         let ids = handed.given.into_iter().map(|due| due.id);
         (ids.collect(), handed.words)
-    }
-
-    /// How long `text` is as a host measures a page.
-    fn units(text: &str) -> usize {
-        text.encode_utf16().count()
-    }
-
-    /// What a call says first where `count` stay unread.
-    fn unread_first(count: usize) -> String {
-        fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n"
     }
 
     /// An orchestrator's message about `file`, and its id.
@@ -1932,7 +1918,7 @@ mod tests {
         let store = holding();
         let (first, words) = page_told(&store, Some(page - 1));
         assert_eq!(first, ids[..3]);
-        assert!(words.starts_with(&unread_first(1)), "{words}");
+        assert!(words.starts_with(&with_unread(1, "")), "{words}");
         assert!(units(&words) < page, "{words}");
         let entry = stream(&store).pop().unwrap();
         let told = entry.decode::<serde_json::Value>().unwrap()["told"].take();
@@ -1957,14 +1943,14 @@ mod tests {
         let page = Some(10_000);
         let (first, words) = page_told(&inner, page);
         assert_eq!(first, ["d-1"]);
-        assert!(words.starts_with(&unread_first(2)), "{words}");
+        assert!(words.starts_with(&with_unread(2, "")), "{words}");
         let other = decision(asking_about("q", "specs/other.md"));
         let left_out = decision(answering("a", "q", "wait"));
         inner
             .append(STREAM, ExpectedRevision::Any, &[other, left_out])
             .unwrap();
 
-        let waits = (vec![], fill(UNREAD_TOO_LONG, &[("count", "2")]));
+        let waits = (vec![], too_long_to_tell(2));
         assert_eq!(page_told(&inner, page), waits);
         let entered = stream(&inner);
         let told = entered.last().unwrap().decode::<serde_json::Value>();
@@ -1996,7 +1982,7 @@ mod tests {
         };
         let holding = || run_holding(["d-1", "d-2", "d-3"].map(long).to_vec());
         let (_, one) = page_told(&run_holding(vec![long("d-1")]), None);
-        let page = Some(units(&unread_first(1)) + units(&one));
+        let page = Some(units(&with_unread(1, "")) + units(&one));
         let alone = holding();
         let counted = ReadCountingStore::new(&alone);
         page_told(&counted, page);
@@ -2010,7 +1996,7 @@ mod tests {
             both.sort();
             for ((ids, words), (id, count)) in both.iter().zip([("d-1", 2), ("d-2", 1)]) {
                 assert_eq!(ids, &[id], "behind read {at}");
-                assert!(words.starts_with(&unread_first(count)), "{words}");
+                assert!(words.starts_with(&with_unread(count, "")), "{words}");
             }
             assert_eq!(page_told(&inner, None).0, ["d-3"], "behind read {at}");
         }

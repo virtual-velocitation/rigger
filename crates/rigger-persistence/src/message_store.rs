@@ -731,11 +731,11 @@ mod tests {
     use crate::listening_store::{listen, stop};
     use crate::progress::TYPE_AGENT_PROGRESS;
     use crate::test_support::{
-        a_question, answering, append_decisions, raising, CountedRead, ReadCountingStore,
+        a_question, answering, append_decisions, raising, too_long_to_tell, units, with_unread,
+        CountedRead, ReadCountingStore,
     };
     use rigger_domain::labels::{Kind, Label, Listens};
     use rigger_domain::messages::{words, Passed, Sought, Spoken, Standing};
-    use rigger_domain::prompt_surface::{fill, UNREAD_LEFT, UNREAD_TOO_LONG};
     use rigger_domain::run::live::{LiveRun, Meeting};
     use rigger_domain::run::stamp::{
         clone_of, made_by_rigger, owned, riggers_own, Stamp, META_ORCHESTRATOR, META_RIGGERS_OWN,
@@ -1671,11 +1671,6 @@ mod tests {
         take(store, reader, &unmarked, page).unwrap()
     }
 
-    /// How long `text` is as a host measures a page.
-    fn units(text: &str) -> usize {
-        text.encode_utf16().count()
-    }
-
     /// A text that opens with `word` and takes a line longer than the words that count what stays unread.
     fn at_length(word: &str) -> String {
         format!("{word} {}", "x".repeat(300))
@@ -1685,11 +1680,6 @@ mod tests {
     fn openings(messages: &[Message]) -> Vec<&str> {
         let words = messages.iter().map(|sent| sent.text.split(' ').next());
         words.map(Option::unwrap_or_default).collect()
-    }
-
-    /// What a look says first where `count` stay unread behind `words`.
-    fn with_unread(count: usize, words: &str) -> String {
-        fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n" + words
     }
 
     /// Every record of the project on `store`.
@@ -2260,7 +2250,7 @@ mod tests {
         say_to(&sender, &long, BTreeSet::new(), Act::Passes(passed)).unwrap();
         say(&sender, "behind").unwrap();
         let (reader, page) = (session("b", "s"), Some(10_000));
-        let too_long = fill(UNREAD_TOO_LONG, &[("count", "2")]);
+        let too_long = too_long_to_tell(2);
         let first = page_of(&store, &reader, page);
         assert_eq!(first.words, with_unread(2, &words(&first.given)));
         assert_eq!(texts(first.given), ["before"]);

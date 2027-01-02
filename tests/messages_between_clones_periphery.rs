@@ -39,9 +39,9 @@ use common::cli::{
     lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
     rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
     say_with, seed_aged_decision, seed_on_the_run, session_in, session_starts, setup_ok,
-    temp_rigger_project, the_owners_since, this_host, too_long_to_tell, two_at_once, typed,
-    typed_answer, typed_now, units, unsure_text, with_run_store, with_store_file, with_unread,
-    write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
+    temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer, typed_now,
+    unsure_text, with_run_store, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR,
+    SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -50,7 +50,8 @@ use common::cli::{
 use common::fixtures::commit_definitions;
 use common::fixtures::{
     a_harm, answering, asking_about, claiming, ev_value, git_ok_with_identity, handing_over, named,
-    not_knowing, on_piece, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
+    not_knowing, on_piece, stamped, temp_git_project_with_commit, too_long_to_tell, units,
+    with_kurrentdb, with_unread, OwnedChild,
 };
 use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};

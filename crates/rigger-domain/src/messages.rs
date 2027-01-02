@@ -1197,7 +1197,8 @@ pub(crate) mod tests {
     use crate::prompt_surface::{ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE};
     use crate::run::stamp::META_CLONE;
     use crate::test_support::{
-        a_question, answering, decision, named, not_knowing, raising, QUESTION_ID,
+        a_question, answering, decision, named, not_knowing, raising, too_long_to_tell, units,
+        with_unread, QUESTION_ID,
     };
     use std::time::Duration;
 
@@ -2183,17 +2184,12 @@ pub(crate) mod tests {
     /// page is measured in UTF-16 units.
     #[test]
     fn a_page_is_the_oldest_unread_that_fit_whole_behind_the_count_of_the_others() {
-        let units = |text: &str| text.encode_utf16().count();
-        let counted = |count: usize, words: &str| {
-            fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n" + words
-        };
-        let too_long = |count: usize| fill(UNREAD_TOO_LONG, &[("count", &count.to_string())]);
         let of_500 = ["a", "b", "c"].map(|letter| letter.repeat(500));
         let [a, b, _] = &of_500;
         let all = of_500.concat();
         let wide = ["\u{1f600}".repeat(250)];
         let eleven = ["x"; 11].map(|letter| letter.repeat(100));
-        let (behind_few, behind_ten) = (units(&counted(1, "")), units(&counted(10, "")));
+        let (behind_few, behind_ten) = (units(&with_unread(1, "")), units(&with_unread(10, "")));
         assert_eq!(behind_ten, behind_few + 1, "a count is as long as it reads");
         // (what is unread, the page, how many of them are given, in which words)
         let rows: [(&[String], Option<usize>, usize, String); 14] = [
@@ -2201,21 +2197,26 @@ pub(crate) mod tests {
             (&[], None, 0, String::new()),
             (&of_500, None, 3, all.clone()),
             (&of_500, Some(1_500), 3, all.clone()),
-            (&of_500, Some(1_499), 2, counted(1, &format!("{a}{b}"))),
+            (&of_500, Some(1_499), 2, with_unread(1, &format!("{a}{b}"))),
             (
                 &of_500,
                 Some(behind_few + 1_000),
                 2,
-                counted(1, &format!("{a}{b}")),
+                with_unread(1, &format!("{a}{b}")),
             ),
-            (&of_500, Some(behind_few + 999), 1, counted(2, a)),
-            (&of_500, Some(behind_few + 500), 1, counted(2, a)),
-            (&of_500, Some(behind_few + 499), 0, too_long(3)),
-            (&of_500[..1], Some(499), 0, too_long(1)),
+            (&of_500, Some(behind_few + 999), 1, with_unread(2, a)),
+            (&of_500, Some(behind_few + 500), 1, with_unread(2, a)),
+            (&of_500, Some(behind_few + 499), 0, too_long_to_tell(3)),
+            (&of_500[..1], Some(499), 0, too_long_to_tell(1)),
             (&wide, Some(500), 1, wide[0].clone()),
-            (&wide, Some(499), 0, too_long(1)),
-            (&eleven, Some(behind_ten + 100), 1, counted(10, &eleven[0])),
-            (&eleven, Some(behind_ten + 99), 0, too_long(11)),
+            (&wide, Some(499), 0, too_long_to_tell(1)),
+            (
+                &eleven,
+                Some(behind_ten + 100),
+                1,
+                with_unread(10, &eleven[0]),
+            ),
+            (&eleven, Some(behind_ten + 99), 0, too_long_to_tell(11)),
         ];
         for (n, (unread, page, given, words)) in rows.into_iter().enumerate() {
             let handed = hand_over(unread, |some| some.concat(), page);
