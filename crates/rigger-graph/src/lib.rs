@@ -12,6 +12,8 @@ use rigger_domain::eventstore;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::ingest;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_domain::metrics;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::spawn;
@@ -19,8 +21,6 @@ use rigger_domain::spawn;
 use rigger_domain::test_cases;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::{lockfile, sqlite};
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_root::{conductor, metrics};
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
 /// here from the same files. They name the crate as `rigger::...`, which

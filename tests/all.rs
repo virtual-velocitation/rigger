@@ -245,6 +245,7 @@ mod registry_periphery;
 mod relocated_worktree_store_resolution_periphery;
 mod replan_episode_identity;
 mod replan_leavings_periphery;
+mod replay_driver_run_periphery;
 mod repository_discovery_audit;
 mod reset_build_cache_periphery;
 mod reset_derived_compaction;

@@ -100,13 +100,12 @@ pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters
 // implement it without naming the conductor; re-exported so every `conductor::` path holds.
 pub use rigger_domain::agent::{
-    classify_failure, no_result_error, parked_spawn, spawn_request, store_fault,
+    classify_failure, is_parked, no_result_error, parked_spawn, spawn_request, store_fault,
     strip_failure_marker, AgentDriver, AgentFailure, AgentResult, Error, HelperCopy, RunSpec,
     SpawnHost, SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
     in_producer_output, HostModel, RunDefinition, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER,
-    PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
@@ -12637,7 +12636,7 @@ mod build_env;
 pub(crate) use build_env::*;
 mod events;
 mod faults;
-pub use faults::*;
+pub(crate) use faults::*;
 mod gates;
 use gates::{is_of_a_first_gate, unit_of_first_gate_key};
 mod infra_retry;

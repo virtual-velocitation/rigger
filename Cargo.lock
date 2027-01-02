@@ -2470,7 +2470,6 @@ name = "rigger-agent-host"
 version = "0.1.0"
 dependencies = [
  "regex",
- "rigger",
  "rigger-domain",
  "rigger-os",
  "rigger-persistence",
@@ -2574,7 +2573,6 @@ dependencies = [
 name = "rigger-graph"
 version = "0.1.0"
 dependencies = [
- "rigger",
  "rigger-domain",
  "rigger-os",
  "rigger-persistence",
@@ -2665,7 +2663,6 @@ dependencies = [
 name = "rigger-worktree"
 version = "0.1.0"
 dependencies = [
- "rigger",
  "rigger-code-store",
  "rigger-domain",
  "rigger-os",
