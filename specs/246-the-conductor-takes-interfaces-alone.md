@@ -7,12 +7,16 @@ the domain's interfaces, and the binary hands it each adapter. Once spec 247 has
 on `rigger-agent-host` away, it still depends on six adapter crates, and the test that guards the rings excuses each
 by name (`EDGE_ALLOWLIST`, `tests/boundary_audit.rs:87`). So a use case that imports one of them builds and passes.
 
-Three specs end that, each landing alone with the build green and fewer excuses than before.
+Three specs take those six dependencies away, each landing alone with the build green and fewer excuses than before.
 
 - **This one** removes four of the six: `rigger-gates`, `rigger-os`, `rigger-config` and `rigger-grounder`.
 - **The second** removes `rigger-persistence`.
 - **The third** removes `rigger-worktree`, and with it the list and the code that reads it, so the boundary
   test has no way to excuse a crate.
+
+A fourth piece of the same work has its own spec, not yet written. The conductor's own reads of files, of the clock and
+of random numbers, which come from the standard library and two outside crates, go behind interfaces the binary hands
+in, and the rules of `Config::validate` that read no file move to the domain.
 
 After this one the list holds two entries, and the conductor's production code can name two adapter crates. An import
 of any other does not compile, and putting one back in its manifest fails the boundary test. Nothing rigger does
@@ -58,7 +62,7 @@ and the places that name it. Lines are cited as they stand before 247, which mov
 
 **Each name goes one of two ways.** What reaches nothing outside moves inward, to the domain, or to the conductor
 where nothing else uses it. What reaches the machine stays in its adapter, and the conductor is handed it through
-an interface. No interface is made for a function that reaches nothing, and none has a method the conductor does
+an interface, or as a value. No interface is made for a function that reaches nothing, and none has a method the conductor does
 not call. `marker_filename` is the one function that reaches nothing and is handed in: spec 247 settles that the names of
 a spawn's files live beside the files, in `rigger-os`.
 
@@ -83,8 +87,10 @@ outward, and no crate gets a table of its own here, since other adapters may go 
 - The criterion that removes an edge removes its entry, and moves the crate from the conductor's `[dependencies]` to
   its `[dev-dependencies]`, where the tests go on using it as they use `rigger-graph`. First the entry goes alone, and
   `every_workspace_crate_depends_only_inward` is seen to fail.
-- No new entry is made in any list of `tests/boundary_audit.rs`, and an entry of `DEFERRED_DOMAIN_ITEMS` whose item has
-  moved goes too.
+- No list of `tests/boundary_audit.rs` that excuses an offender (`EDGE_ALLOWLIST`, `DEFERRED_DOMAIN_ITEMS`,
+  `DOMAIN_VIOLATIONS`, `ADAPTER_VIOLATIONS`) gains an entry, while a table that forbids, as `OUTSIDE_MODULES` does, may,
+  and the first criterion's does. An entry of `DEFERRED_DOMAIN_ITEMS` whose item has moved goes too, but for the one the
+  third criterion keeps.
 
 Besides:
 
@@ -110,6 +116,14 @@ would else still take `BuildBudget` from `rigger-os`. The other three land in an
   - `Runner`'s entry in `DEFERRED_DOMAIN_ITEMS` goes.
   - A fixture workspace in which the conductor depends on an adapter fails the rule of the rings, naming both, in each
     spelling the fixtures of 247's pin cover. A dev-dependency does not fail. No second reader of manifests is left.
+  - What fails if `acquire` or `apply` moves with its type is on main, and the whole domain is green under it.
+    `crates/rigger-domain/clippy.toml` bans `std::process::Command`, which `apply` takes, and the reads of the
+    environment, tests included; `disallowed_types` and `disallowed_methods` are denied in every crate.
+    `no_inner_ring_names_what_an_adapter_holds` (`tests/boundary_audit.rs`) keeps `std::fs`, which `acquire` uses, out
+    of the domain's production code, and `each_reach_outside_an_inner_ring_is_reported_by_file_and_item` is its red case.
+  - Two uses pass both: `Path::exists`, which the list lacks, and what `std::os` offers, as
+    `std::os::unix::fs::symlink`. The list gains the first, seen red on a line of `gate.rs` that is then taken out.
+    `OUTSIDE_MODULES` gains `os` for the domain, with a case in the test last named. The domain uses neither.
 
 - [ ] The conductor does not depend on `rigger-os`. This criterion OWNS that edge and what holds it shut. Proved by
   the same two tests, by `tests/halted_spawn_wip_recovery_periphery.rs`, and by the cases below.
@@ -118,12 +132,14 @@ would else still take `BuildBudget` from `rigger-os`. The other three land in an
     `marker_filename`, with the arguments they take, and `Deps` carries it. `halted_spawn_checkpoint_permitted` asks the
     first, and its failure fails the unit's step as today. `reviewer_cache` is handed the interface and asks the second,
     and a reviewer's cache keeps its path.
-  - `parallel.rs` (`map_ordered`, `default_workers`) moves whole to the conductor's crate, with its tests: of
-    production code, only `canary_store.rs` uses it.
+  - `map_ordered` moves to the conductor's crate, with its tests: of production code, only `canary_store.rs` uses it.
+    `default_workers` stays in `rigger-os`, with its own test. `default_jobs` (`canary_store.rs:325`) takes the width as a
+    number, and `src/cli/eval.rs:54` passes it `default_workers()`. Each test that calls `default_jobs` gains that
+    argument, and no expected value changes. `rigger::parallel` goes on showing both functions.
   - The conductor names no slot directory. It hands on a `BuildBudget` whose directory is empty, and `acquire` takes
     that as `default_slot_dir`. `tests/build_budget_slots_periphery.rs` holds that a run's gate still takes its slot
-    in the temporary directory of the machine; a case beside the tests of `acquire` holds it for a budget of one
-    with no directory. An unlimited budget still touches no file.
+    in the temporary directory of the machine, which it redirects. An unlimited budget still touches no file, as the
+    unit test of `acquire` holds.
   - What the conductor says on stderr by itself it says through `Deps::log`, which the binary has on stderr:
     the lines of `gc_integrated_branches`, and that of `scratch_root_of` where git refuses a repository.
     `scratch_root_of`, `shared_build_cache_paths_of`, `GateInputs::resolve`, `gate_once` and
@@ -134,16 +150,18 @@ would else still take `BuildBudget` from `rigger-os`. The other three land in an
   the conductor learns the definition its checkout holds. Proved by the same two tests, and by
   `tests/run_branch_move_repin_periphery.rs`.
   - `Config`, `lint_gating_verdict_lines` and `unbounded_wall_clock_advisory` are in the domain's `config` module.
-    Their three entries in `DEFERRED_DOMAIN_ITEMS` go. Reading the project's files stays in `config_store`.
+    Reading the project's files stays in `config_store`. Of their three entries in `DEFERRED_DOMAIN_ITEMS`, those of the
+    two functions go. `Config`'s stays, with its lesson, and names what is left of it in `config_store.rs`, `validate`: the
+    test refuses an entry whose item has moved, and the rules in `validate` are the fourth piece's.
   - The domain has an interface, `RunDefinition`, of the two reads `checkout_definition` and `checkout_workflow`
-    make: the hash of the definition a project directory and given helpers make, and the workflow in that directory. Either
-    answers none where it cannot be read, and then the move re-pins nothing, or the re-pin records no workflow, as
-    today. `Deps` carries it.
-  - Its one implementation is in `rigger-config`, over `definition_hash` and `load_project_workflow`. The conductor
+    make: the hash of the definition a project directory and given helpers make, and the workflow in that directory.
+    Each answers none where it cannot be read. With no hash, the move re-pins nothing. With no workflow, the re-pin is
+    made and records none. Both are as today. `Deps` carries it.
+  - Its one production implementation is in `rigger-config`, over `definition_hash` and `load_project_workflow`. The conductor
     gives it the helpers it reads through `SpawnHost`, as spec 247 has it, so `rigger-config` learns nothing of a host.
-    The binary and the tests use the same one.
+    No second one is made for the tests. A test may use a double that records what it is asked.
   - Both reads happen when they do today: the hash before the move and after it, the workflow only where both
-    hashes were read.
+    hashes were read, which a test with such a double holds.
 
 - [ ] The conductor does not depend on `rigger-grounder`. This criterion OWNS that edge and what holds it shut.
   Proved by the same two tests, and by the tests of `FoldingStore` and of `content_hash`.
@@ -158,6 +176,11 @@ would else still take `BuildBudget` from `rigger-os`. The other three land in an
 - Outside the crates that hold them, the callers of `acquire` are `gate.rs` and
   `tests/build_budget_slots_periphery.rs`, and those of `validate` are `tests/handbook_grounder_accuracy.rs` and the
   conductor's own tests. `SiteEnv::apply` has none.
+- The tests that call `default_jobs` are those in `canary_store.rs` and `src/cli/eval.rs`, and seven suites under
+  `tests/`: `canary_false_positives_periphery`, `canary_findings_volume_periphery`,
+  `canary_item_sharding_jobs_cap_periphery`, `canary_lens_fanout_periphery`, `canary_tolerant_attribution_periphery`,
+  `canary_unattributed_rejects_periphery` and `store_content_identity_periphery`.
+  `default_jobs_equals_default_workers_floored_at_two` keeps its expected value.
 - The second and the third each add a field to `Deps`. 120 places write it out in full, 55 of them in the
   conductor's tests and 63 in others. A test that names only what it needs and takes the rest from `bare_deps`
   (`tests/common/fixtures/conductor.rs:649`) or `stub_deps` (`conductor/tests.rs:98`) is not touched again when the
@@ -181,8 +204,10 @@ would else still take `BuildBudget` from `rigger-os`. The other three land in an
   `rigger-os`. They are of one ring, which the boundary test allows, no
   principle forbids one, and none goes in a circle.
 - `rigger-servers` on the conductor and on adapters. It is of an outer ring, so each points inward.
-- The conductor's own reads of files, of the clock and of random numbers, which come from the standard library and
-  two outside crates. They are no edge between crates of the workspace, and the boundary test does not see them.
-- The order of the checks in `Config::validate`, and moving those that read no file to the domain: the conductor
-  does not call it.
-- The other lists of `tests/boundary_audit.rs`.
+- The conductor's own reads of files, of the clock and of random numbers, which are the fourth piece's. Its production
+  code reaches a file in 9 places and the clock in 4. The boundary test holds it off the environment, the network and a
+  process today, but until that spec lands a new read of a file, the clock or a random number in the conductor still
+  builds and passes.
+- The rules of `Config::validate` that read no file, which the fourth piece moves to the domain. The conductor does not
+  call `validate`, and the order of its checks stays.
+- The other lists of `tests/boundary_audit.rs` that excuse an offender. `OUTSIDE_MODULES`, which forbids, is not one.
