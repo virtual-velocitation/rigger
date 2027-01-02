@@ -1054,9 +1054,11 @@ otherwise it says that the run could not be read.
 
 The scrubber's range is the run's console events; its marks are verdicts (red reject, green
 approve), integrations (accent, taller) and the plan approval, each with a tooltip; its ticks
-are wall-clock hours. Dragging scrubs; the play button replays from the cursor at five events
+are wall-clock hours, each labelled with its time in the reader's zone where the label does not overlap the one
+before it. Dragging scrubs; the play button replays from the cursor at five events
 per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
-event; `LIVE` shows at the head with the head time and position, and a replay position shows how far before live it is. The URL
+event; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
+live it is, each time in the reader's zone, which it names; where no time is recorded, `LIVE` or `replay` stands with the position alone. The URL
 carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
 (`Ctrl/Cmd-K`) jumps to a view or an agent, to live, or to a
