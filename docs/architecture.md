@@ -1200,7 +1200,9 @@ decision channel*. The two are orthogonal - the insight that makes live awarenes
 What the owner says a part of the project is for is listed as a ruling (`Sidecar::read_beside_live_runs`): LIVE
 while it stands, for every run, and HISTORICAL once it does not, with the decision of his that ended it or the piece and the run
 whose account replaced it. What ended it is `part_accounts::endings`, by the rule `rigger graph --show` reads. Git is asked only where an
-account was written over a correction, and the log is read for it only where the list holds one. An agent launched with the decisions that govern its files,
+account was written over a correction, and the log is read for it only where the list holds one. Where git is
+not asked, two corrections of one path of which neither names the other are of one file only where both were made at
+the same commit: another file may have that path by now, and the owner's words on the first then still stand. An agent launched with the decisions that govern its files,
 a planner or a reviewer, is given his words beside them, of those files, of the system and of the groups and
 concepts those files are in now (`parts::corrected_for`), a resumed reviewer too. It is given those that exist for its
 own run, so once an account over a correction landed in that run its later reviewers are not given the correction, while the lists still hold

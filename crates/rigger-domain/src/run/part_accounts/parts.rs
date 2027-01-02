@@ -694,8 +694,9 @@ impl Corrected {
 }
 
 /// WHAT ENDED EACH OF THE OWNER'S CORRECTIONS OF PARTS among `decisions`, those of the whole log, as
-/// [`super::endings`] has it, `over` being the runs that recorded an account over one he has not ended by name. Two
-/// are of one part where each has mostly the members of the other, or both are of the system.
+/// [`super::endings`] has it, `over` being the runs that recorded an account over one of them, whether or not he ended
+/// that since. Two are of one part where both are of the system, or each has mostly the members of the other and they
+/// were made together ([`OnRecord::is_made_with`]).
 pub(super) fn endings(
     store: &dyn EventStore,
     stream: &str,
@@ -721,7 +722,10 @@ pub(super) fn endings(
             .into_iter()
             .map(|of| of.said)
             .collect();
-        let own = of_parts.iter().filter(|(_, other)| are_of_one(part, other));
+        let own = of_parts.iter().filter(|(other, its)| {
+            let is_same = part.of == PartKind::System || other.is_made_with(one);
+            is_same && are_of_one(part, its)
+        });
         let own: Vec<&OnRecord> = own.map(|(other, _)| *other).collect();
         let (_, ended) = told
             .accounts
