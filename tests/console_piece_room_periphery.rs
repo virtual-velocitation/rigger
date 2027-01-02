@@ -8,7 +8,8 @@
 //! messages to the piece, why a meeting failed, what an open room shows of what is recorded meanwhile and of an
 //! earlier moment, what moves a run up the list, what an address opens, what is told once another record stands in
 //! the place of the one read, and the meetings of a run its clone has begun another after, whatever a reset moved to
-//! the archive and whether that can be read, and of a clone that is gone or there again.
+//! the archive and whether that can be read, and of a clone that is gone or there again; and for the list, in its
+//! one order, with what it folds and the one line a piece has in it.
 
 use crate::common;
 use crate::console_page::{
@@ -73,6 +74,27 @@ fn listed(room: &Value) -> Vec<Value> {
     };
     let rows = room["meetings"].as_array().unwrap();
     rows.iter().map(entry).collect()
+}
+
+/// What `room` lists, in order, each by its name alone: a run's id, and a spec's meeting its spec.
+fn names(room: &Value) -> Vec<Value> {
+    let rows = room["meetings"].as_array().unwrap().iter();
+    let name = |row: &Value| match &row["run"] {
+        Value::Null => row["spec"].clone(),
+        run => run.clone(),
+    };
+    rows.map(name).collect()
+}
+
+/// The turn of the one seat asked on the spec `spec`, whose text is `hash`.
+fn on_a_spec<'a>(spec: &'a str, hash: &'a str) -> SeatTurn<'a> {
+    SeatTurn {
+        spec,
+        hash,
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    }
 }
 
 /// The mark of where a meeting ended.
@@ -341,11 +363,13 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
         let drive = over_the_room(&format!(
             r##"
             const numbered = function(said){{ return Number(/attempt (\d+)\b/.exec(said)[1]); }};
-            const lines = function(){{ return list("roomList")[0].kids.find(function(e){{ return e.tagName === "UL"; }}).kids; }};
+            const attempts = function(){{ const line = pieces(list("roomList")[0]), all = links(line[0]);
+              same([line.length, all[0].textContent], [1, "solo"], "the piece is one line");
+              return all.slice(1).map(function(a){{ return a.textContent; }}).concat(texts(line[0])[2]); }};
             for (const [n, room] of {shown}.entries()) {{
               location.hash = "#/room/piece/{run}/solo/" + n; await settle();
               askedRoom[askedRoom.length - 1](true, room); await settle();
-              same(lines().map(function(li){{ return numbered(li.textContent); }}), {numbers:?}, "in the list");
+              same(attempts().map(numbered), {numbers:?}, "in the list");
               same(numbered(saidBy(["roomOf"])[0]), {numbers:?}[n], "and where it is shown");
             }}
             "##,
@@ -759,7 +783,6 @@ fn a_decider_asked_reads_as_asked_and_then_as_its_one_ruling() {
         r##"
         const ROOM = {room}, BACK = {back};
         askedRoom[1](true, ROOM); await settle();
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const decided = list("roomDecisions");
         same(decided.length, 1, "the ruling alone is a decision");
         const ruling = drawn()[3], line = texts(decided[0]);
@@ -897,7 +920,6 @@ fn what_a_seat_decides_and_asks_in_a_later_turn_of_its_session_leads_to_that_tur
         r##"
         const ROOM = {room}, TURN = "#/room/piece/{run}/solo/0/{second}";
         const last = async function(){{ askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const marked = function(){{ return list("roomTranscript").findIndex(function(li){{ return li.getAttribute("aria-current") === "true"; }}); }};
         await last();
         const entries = ROOM.meeting.entries, made = {made};
@@ -1112,7 +1134,6 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
     let (request, ruling) = (place(waits, "asked"), place(over, "ruling"));
     let drive = over_the_room(&format!(
         r##"
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
         const ids = function(){{ return list("roomDecisions").map(function(li){{
           return ["d-1", "d-2", "a-1", "a-2", "answer", "q-1", "d-3", "account"].filter(function(id){{ return texts(li)[0].includes(id); }})[0] || "other"; }}); }};
@@ -1194,7 +1215,6 @@ fn a_decision_in_the_open_room_leads_to_its_turns_words_once_those_are_recorded(
     let drive = over_the_room(&format!(
         r##"
         const WAITS = {waits}, SPOKEN = {spoken_to}, HEARD = {heard};
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
         const next = async function(answer){{ same(elapse(), [3000], "asked again by itself"); await settle(); await last(answer); }};
         const by = function(){{ return drawn().map(function(texts){{ return texts[0]; }}); }};
@@ -1370,9 +1390,8 @@ fn a_lane_that_ended_with_nobody_ruling_names_the_gates_red_on_its_last_change()
           askedRoom[askedRoom.length - 1](true, room); await settle();
           why.push(saidBy(["roomStands"])[0]);
         }}
-        const lines = list("roomList")[0].kids.flatMap(function(e){{ return e.tagName === "UL" ? e.kids : []; }}).map(texts);
-        same(lines[0][1], lines[1][1], "the list says that each failed");
-        const more = why.map(function(said){{ return said.startsWith(lines[0][1]) ? said.slice(lines[0][1].length) : said; }});
+        const failed = texts(pieces(list("roomList")[0])[0])[1];
+        const more = why.map(function(said){{ return said.startsWith(failed) ? said.slice(failed.length) : said; }});
         same(more[0].includes("gate:fmt, gate:test"), true, "the gates are named");
         same([more[1] === "", more[1].includes("gate:")], [false, false], "and that none is on record is said");
         "##,
@@ -1607,14 +1626,7 @@ fn a_turn_answered_moves_its_run_up_the_list_and_a_request_a_verdict_and_a_messa
     let (arch, sdet) = (turn("lens:arch", 0, 1), turn("lens:sdet", 0, 1));
     record(root, OF_B, [starts("run-b", ANOTHER), asks(&arch)]);
     record(root, ours, [asks(&arch)]);
-    let on_a_spec = SeatTurn {
-        spec: ANOTHER,
-        hash: "fedcba9876543210",
-        seats: &["critic"],
-        seat: "critic",
-        attempt: 0,
-    };
-    seed_turn(root, on_a_spec, REMARK);
+    seed_turn(root, on_a_spec(ANOTHER, "fedcba9876543210"), REMARK);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
 
@@ -1689,12 +1701,7 @@ fn a_turn_answered_moves_its_run_up_the_list_and_a_request_a_verdict_and_a_messa
     for (case, recorded, order, opened) in steps {
         recorded();
         let room = json_at(&served, ROOM);
-        let rows = room["meetings"].as_array().unwrap().iter();
-        let names = rows.map(|row| match &row["run"] {
-            Value::Null => row["spec"].clone(),
-            run => run.clone(),
-        });
-        assert_eq!(names.collect::<Vec<_>>(), order, "{case}");
+        assert_eq!(names(&room), order, "{case}");
         let meeting = &room["meeting"];
         let shown = match &meeting["run"] {
             Value::Null => &meeting["spec"],
@@ -1702,6 +1709,147 @@ fn a_turn_answered_moves_its_run_up_the_list_and_a_request_a_verdict_and_a_messa
         };
         assert_eq!(shown, opened, "{case}: the one last spoken in");
     }
+}
+
+/// THE LIST IS ONE, in one order: a run whose open meeting spoke last stands above a spec's older open one, and
+/// behind every open one stand the ended, of either kind, each by its last word, a run's the newest of any of its
+/// meetings.
+#[test]
+fn runs_and_specs_stand_in_one_list_the_open_first_and_then_by_their_last_word() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let met = |attempt, words| {
+        let id = turn("lens:arch", attempt, 1);
+        [asks(&id), says(&id, words)]
+    };
+    let [open, older, newer] = ["specs/1-open.md", "specs/2-older.md", "specs/3-newer.md"];
+    seed_turn(root, on_a_spec(open, "1111111111111111"), REMARK);
+    record(root, ours, met(0, REMARK).into_iter().chain([fails(0)]));
+    seed_turn(root, on_a_spec(older, "2222222222222222"), NOTHING);
+    let settles = status("meeting-settled", 1);
+    record(root, ours, met(1, NOTHING).into_iter().chain([settles]));
+    seed_turn(root, on_a_spec(newer, "3333333333333333"), NOTHING);
+    let of_b = [starts("run-b", ANOTHER)].into_iter().chain(met(0, REMARK));
+    record(root, OF_B, of_b);
+
+    let room = room_of(root, None);
+    assert_eq!(names(&room), ["run-b", open, newer, "r-1", older]);
+    let listed = listed(&room);
+    let ended = [&listed[2], &listed[3], &listed[4]];
+    let run = json!(["r-1", ["solo", 0, "failed"], ["solo", 1, "settled"]]);
+    let premise = [json!([newer, "settled"]), run, json!([older, "settled"])];
+    assert_eq!(ended, premise.each_ref(), "premise: each has ended");
+}
+
+/// THE LIST STAYS SHORT, over the built dash's answers of three runs, one of a piece met on in twelve attempts: the
+/// run of the meeting shown and the one with an open meeting stand unfolded and the third is one line, and that
+/// piece is one line whose links lead to each attempt, the last by its name, over how that one stands. What a reader
+/// opened or closed stays so as the room reads again, its run told anew or not and another meeting shown, until the
+/// reader goes to a meeting in a run they had closed.
+#[test]
+fn the_list_folds_each_run_but_the_open_and_the_shown_and_gives_a_piece_one_line() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = |run| [run, &*clone, &*host, &*name];
+    let met = |attempt, words| {
+        let id = turn("lens:arch", attempt, 1);
+        [asks(&id), says(&id, words)]
+    };
+    for attempt in 0..11 {
+        record(root, ours("r-1"), met(attempt, REMARK));
+        record(root, ours("r-1"), [fails(attempt)]);
+    }
+    record(root, ours("r-1"), met(11, NOTHING));
+    record(root, ours("r-1"), [status("meeting-settled", 11)]);
+    record(root, ours("r-2"), [starts("r-2", "specs/2-second.md")]);
+    record(root, ours("r-2"), met(0, NOTHING));
+    record(root, ours("r-2"), [status("meeting-settled", 0)]);
+    record(root, ours("r-3"), [starts("r-3", "specs/3-third.md")]);
+    record(root, ours("r-3"), met(0, REMARK));
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let at = |run, attempt| json_at(&served, &asked_for(run, attempt));
+    let [last, first, second, third] =
+        [("r-1", 11), ("r-1", 0), ("r-2", 0), ("r-3", 0)].map(|(run, n)| at(run, n));
+    assert_eq!(names(&last), ["r-3", "r-2", "r-1"]);
+    let sdet = turn("lens:sdet", 0, 1);
+    record(root, ours("r-3"), [asks(&sdet), says(&sdet, REMARK)]);
+    let since = at("r-1", 0);
+    assert_eq!(names(&since), ["r-3", "r-2", "r-1"]);
+    // The run a reader opened, told anew as well.
+    let mut anew = since.clone();
+    let word = &mut anew["meetings"][1]["last"];
+    *word = json!(word.as_u64().unwrap() + 3600);
+
+    let drive = over_the_room(&format!(
+        r##"
+        const answered = async function(room){{ askedRoom[askedRoom.length - 1](true, room); await settle(); }};
+        const again = async function(room){{ same(elapse(), [3000], "asked again"); await settle(); await answered(room); }};
+        const goTo = async function(run, attempt, room){{ location.hash = "#/room/piece/" + run + "/solo/" + attempt;
+          await settle(); await answered(room); }};
+        const open = function(){{ return list("roomList").map(function(li){{ return fold(li).open; }}); }};
+        const click = function(n){{ fold(list("roomList")[n]).kids[0].click(); }};
+        await answered({last});
+        same(open(), [true, false, true], "the run with an open meeting and the run shown are unfolded");
+        same(list("roomList").map(function(li){{ return [li.kids.length, fold(li).kids[0].tagName, texts(fold(li).kids[0])[0]]; }}),
+          [[1, "SUMMARY", "specs/3-third.md"], [1, "SUMMARY", "specs/2-second.md"], [1, "SUMMARY", "{SPEC}"]], "and each is one line");
+        const lines = pieces(list("roomList")[2]), all = links(lines[0]);
+        const places = function(ns){{ return ns.map(function(n){{ return "#/room/piece/r-1/solo/" + n; }}); }};
+        same([lines.length, all.map(function(a){{ return a.getAttribute("href"); }})],
+          [1, places([11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])], "the piece is one line that leads to each attempt");
+        same(all.map(function(a){{ return a.textContent; }}),
+          ["solo"].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(function(n){{ return "attempt " + n; }})), "each by its number");
+        same([texts(lines[0])[1], /attempt (\d+)\b/.exec(texts(lines[0])[2])[1]], [saidBy(["roomStands"])[0], "12"], "over how the last stands");
+        const current = function(){{ return links(list("roomList")[2]).map(function(a){{ return a.getAttribute("aria-current"); }}).indexOf("true"); }};
+        same(current(), 0, "the last is the one shown");
+        all[1].click(); await settle(); await answered({first});
+        same([location.hash, current()], [places([0])[0], 1], "and then an earlier one");
+
+        click(1); same(open(), [true, true, true], "a reader opens the third");
+        await again({since}); same(open(), [true, true, true], "it stays open as the room reads again");
+        await again({anew}); same(open(), [true, true, true], "and told anew");
+        click(0); click(2); same(open(), [false, true, false], "a reader closes the others");
+        await again({first}); same(open(), [false, true, false], "they stay closed, told anew or not");
+        await goTo("r-1", 11, {last}); same(open(), [false, true, true], "but for the run of a meeting gone to");
+        click(1); await goTo("r-2", 0, {second}); same(open(), [false, true, false], "as the third, and the one left folds");
+        await goTo("r-3", 0, {third}); same(open(), [true, false, false], "nor does the third stay open by itself");
+        "##
+    ));
+    drive_page(
+        "#/room/piece/r-1/solo/11",
+        "UTC",
+        true,
+        &drive,
+        "the list stays short",
+    );
+}
+
+/// TWO MEETINGS OF A PIECE THAT READ ONE NUMBER, as the lanes of a group do, are told apart on its line by when each
+/// began, over answers of the dash's shape, and one that shares its number with none goes by that alone.
+#[test]
+fn two_attempts_that_read_one_number_are_told_apart_by_when_each_began() {
+    let line = |(attempt, reads_as)| json!({"run": "r-1", "piece": "solo", "attempt": attempt, "stands": "failed", "began": attempt, "reads_as": reads_as});
+    let lines: Vec<Value> = (0..).zip([1, 1, 2, 3, 3]).map(line).collect();
+    let run = json!({"run": "r-1", "spec": "", "started": 1, "clone": null, "last": 1, "meetings": lines});
+    let room = json!({"meetings": [run], "meeting": {"run": "r-1", "piece": "solo", "attempt": 4, "stands": "failed", "entries": []}});
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {room}); await settle();
+        const line = pieces(list("roomList")[0])[0], earlier = links(line).slice(1).map(function(a){{ return a.textContent; }});
+        same(earlier[2], "attempt 2", "a number of its own");
+        same(earlier.map(function(said){{ return /^attempt (\d+)\b/.exec(said)[1]; }}), ["1", "1", "2", "3"], "the number of each");
+        same([earlier[0] === earlier[1], earlier[3] === "attempt 3", earlier[3] === texts(line)[2]], [false, false, false], "told apart");
+        "##
+    ));
+    drive_page(
+        "#/room/piece/r-1/solo/4",
+        "UTC",
+        true,
+        &drive,
+        "two attempts of one number",
+    );
 }
 
 /// AN ADDRESS NAMES A MEETING AND A MESSAGE OF IT: the list leads to each attempt's, a message leads to its own,
@@ -1751,14 +1899,13 @@ fn an_address_names_a_pieces_meeting_and_a_message_of_it() {
         const ZERO = {zero}, ONE = {one}, TWO = {two};
         const last = async function(url, answer){{ await settle(); const asked = askedRoom[askedRoom.length - 1];
           same(asked.url, url, "what is asked"); asked(true, answer); await settle(); }};
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const shown = function(){{ return links(list("roomList")[0]).map(function(a){{ return a.getAttribute("aria-current"); }}); }};
         const marked = function(){{ return list("roomTranscript").map(function(li){{ return li.getAttribute("aria-current"); }}); }};
         const words = function(){{ return drawn().map(function(texts){{ return texts[3]; }}); }};
         await last("{ROOM}", ONE);
-        same([location.hash, shown(), words()], ["#/room/piece/r-1/solo/1", [null, "true"], [{NOTHING:?}]], "none was named");
-        links(list("roomList")[0])[0].click(); await last("{url}", ZERO);
-        same([location.hash, shown(), words()], ["#/room/piece/r-1/solo/0", ["true", null], [{REMARK:?}]], "the list leads to each");
+        same([location.hash, shown(), words()], ["#/room/piece/r-1/solo/1", ["true", null], [{NOTHING:?}]], "none was named");
+        links(list("roomList")[0])[1].click(); await last("{url}", ZERO);
+        same([location.hash, shown(), words()], ["#/room/piece/r-1/solo/0", [null, "true"], [{REMARK:?}]], "the list leads to each");
         links(list("roomTranscript")[0])[0].click(); await last("{url}", ZERO);
         same([location.hash, marked(), saidBy(["roomSaid"])], ["#/room/piece/r-1/solo/0/{at}", ["true"], [null]], "a message leads to itself");
         location.hash = "#/room/piece/r-1/solo/0/1"; await last("{url}", ZERO);
@@ -1814,7 +1961,6 @@ fn a_pieces_meeting_is_addressed_by_its_name_whatever_that_holds() {
     let drive = over_the_room(&format!(
         r##"
         askedRoom[1](true, {newest}); await settle(); askedRoom.length = 0;
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         links(list("roomList")[0])[0].click(); await settle();
         same(askedRoom.map(function(asked){{ return asked.url; }}), ["{asked}"], "what the page asks");
         askedRoom[0](true, {room}); await settle();
@@ -1890,12 +2036,12 @@ fn a_runs_record_replaced_while_nobody_asks_is_told_as_a_fresh_dash_tells_it() {
 #[test]
 fn each_way_a_meeting_stands_reads_otherwise() {
     let ways = ["open", "settled", "approved", "sent_back", "failed", "left"];
-    let line = |(attempt, stands)| json!({"run": "r-1", "piece": "solo", "attempt": attempt, "stands": stands, "began": attempt, "reads_as": 1});
+    let line = |(attempt, stands)| json!({"run": "r-1", "piece": stands, "attempt": attempt, "stands": stands, "began": attempt, "reads_as": 1});
     let lines: Vec<Value> = (0..).zip(ways).map(line).collect();
     let run = json!({"run": "r-1", "spec": "", "started": 1, "clone": null, "last": 1, "meetings": lines});
     let shown = |(attempt, stands)| {
         json!({"meetings": [run], "meeting":
-            {"run": "r-1", "piece": "solo", "attempt": attempt, "stands": stands, "entries": []}})
+            {"run": "r-1", "piece": stands, "attempt": attempt, "stands": stands, "entries": []}})
     };
     let rooms: Vec<Value> = (0..).zip(ways).map(shown).collect();
     let drive = over_the_room(&format!(
@@ -1907,14 +2053,14 @@ fn each_way_a_meeting_stands_reads_otherwise() {
           same(elapse(), [3000], "asked again"); await settle();
         }}
         same([read.size, read.has(null), read.has("undefined")], [{ways}, false, false], "over the meeting shown");
-        const lines = list("roomList")[0].kids.flatMap(function(e){{ return e.tagName === "UL" ? e.kids : []; }}).map(texts);
+        const lines = pieces(list("roomList")[0]).map(texts);
         same(lines.map(function(line){{ return line[1]; }}), Array.from(read), "and in the list");
         same(new Set(lines.map(function(line){{ return line[2]; }})).size, {ways}, "each with when it began");
         "##,
         rooms = json!(rooms),
         ways = ways.len(),
     ));
-    let address = "#/room/piece/r-1/solo/0";
+    let address = "#/room/piece/r-1/open/0";
     drive_page(address, "UTC", true, &drive, "each way a meeting stands");
 }
 

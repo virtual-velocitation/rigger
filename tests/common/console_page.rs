@@ -209,7 +209,8 @@ fn page_elements(page: &str) -> Value {
 /// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
 /// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
-/// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
+/// `elapse`. A click on a fold's summary opens the fold or closes it, which is told after the click is.
+/// An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
@@ -235,7 +236,8 @@ El.prototype = {
   fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
   click: function(){ this.fire("click");
     if (this.download) downloads.push([this.download, __files.get(this.href)]);
-    else if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+    else if (this.tagName === "A") location.hash = this.getAttribute("href");
+    else if (this.tagName === "SUMMARY") { this.parent.open = !this.parent.open; this.parent.fire("toggle"); } },
   open: false,
   showModal: function(){ if (this.open) throw new Error("the dialog is open"); this.open = true; },
   close: function(){ this.open = false; },
@@ -551,8 +553,9 @@ pub fn turn(seat: &str, says: &str, words: &str) -> Value {
         "after_the_end": false})
 }
 
-/// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, and `meetings`,
-/// the list beside it as each one's texts, the one shown after a `>`.
+/// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, `meetings`,
+/// the list beside it as each one's texts, the one shown after a `>`, `links`, each link within an element, in
+/// order, `fold`, what an entry of that list folds, and `pieces`, the line of each piece in it.
 pub fn over_the_room(drive: &str) -> String {
     format!(
         r##"
@@ -561,6 +564,9 @@ pub fn over_the_room(drive: &str) -> String {
         const meetings = function(){{ return list("roomList").map(function(li){{
           const shown = li.kids[0].getAttribute("aria-current") === "true";
           return (shown ? [">"] : []).concat(texts(li)); }}); }};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const fold = function(li){{ return li.kids.find(function(e){{ return e.tagName === "DETAILS"; }}); }};
+        const pieces = function(li){{ return fold(li).kids.find(function(e){{ return e.tagName === "UL"; }}).kids; }};
         await settle();
         same(askedRoom.length, 2, "asked at its showing and once the stream is open");
         {drive}"##

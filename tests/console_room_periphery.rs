@@ -678,7 +678,6 @@ fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
         const answer = async function(){{ await settle(); askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
         const marked = function(){{ const li = list("roomTranscript").filter(function(li){{
           return li.getAttribute("aria-current") === "true"; }}); same(li.length, 1, "one is marked"); return li[0]; }};
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         await answer();
         same(list("roomDecisions").map(texts), [
           ["request r-1", "what the author asked", AUTHOR + ", " + at(decided[0])],
