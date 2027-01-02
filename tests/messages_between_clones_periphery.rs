@@ -28,6 +28,8 @@
 //! that names no session nothing a session was given (criterion 2); and where more is unread than the host
 //! shows beside a call, each call is given a page of it, behind how many stay unread, and none is refused
 //! (criterion 3).
+//! And for spec 250: `rigger peers` and `rigger_peers` find a run by the start of its id, answer one that has
+//! nothing to list with a line that names it, and refuse one they cannot find (criterion 2).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the persistence crate's contract suite asks of it.
@@ -72,9 +74,10 @@ use rigger::operator_lines::{
     answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
 };
 use rigger::run::live::{LiveRun, Meeting};
+use rigger_domain::ledger::short_run_id;
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, QUESTION_THE_ORCHESTRATORS,
-    QUESTION_WAITED_ON,
+    fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, PEERS_RUN_EMPTY, PEERS_RUN_SHARED,
+    PEERS_RUN_UNREAD, QUESTION_THE_ORCHESTRATORS, QUESTION_WAITED_ON,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -2238,6 +2241,124 @@ fn peers_refuses_what_opens_as_a_label_and_is_none() {
             "{args:?}"
         );
     }
+}
+
+/// A RUN IS FOUND BY THE START OF ITS ID, OR IT IS SAID THAT IT IS NOT (spec 250): given runs of decisions and
+/// runs that only messages are about, some whose ids open alike, a message labelled with the start of a run's id, a
+/// run of the clone's own just started, another clone's whose agent sent one message about a file, and a third
+/// clone's live run of which only its start is on the record, when `rigger peers` or `rigger_peers` is asked for a
+/// run by its whole id, by the id as `rigger status` prints it or by another start of it, then it lists what the
+/// whole id does; for a run with nothing to list it succeeds with the line that names the run whole, beside what
+/// else it was asked for; and for a start that several runs share, or an id no record read there is of or about,
+/// it is refused, naming each run that shares it, and lists nothing of a file asked for beside it.
+#[test]
+fn peers_finds_a_run_by_the_start_of_its_id_and_refuses_one_it_cannot() {
+    const DECIDED: &str = "7ad52031-01f1-4d37-aa19-ad48090f84a5";
+    const STARTED: &str = "e9faf576-e8a2-4a88-bbbc-018d2d4bfaf2";
+    const TALKED: &str = "df8cf8b0-27d5-4036-b2fc-3abeeb3548b8";
+    const LIVE_ELSEWHERE: &str = "4fc9337f-0c98-4ccf-a2c7-ae1f7c67adf9";
+    let three = Clones::on_one_record(3, 0);
+    let about = |label: &str, text: &str| {
+        let id = say_about(three.root(0), "engine", &[label], text);
+        format!("decision {id} | LIVE | about {label} | {text}")
+    };
+    let decides = |run: &str, id: &str, governs: &str| {
+        let decision = json!({"id": id, "summary": "chose", "governs": [governs]});
+        three.run_records(0, run, "engine", &[("DecisionMade", decision)]);
+        format!("decision {id} | LIVE | chose")
+    };
+    let starts = |at: usize, run: &str, who: &str| {
+        let started = json!({"run": run, "spec": "specs/7-x.md"});
+        three.run_records(at, run, who, &[("RunStarted", started)]);
+    };
+    let printed = short_run_id(DECIDED);
+    let decided = decides(DECIDED, "d-decided", "src/a.rs");
+    let on_it = about(&format!("run:{DECIDED}"), "its whole id");
+    about(&format!("run:{printed}"), "its id as it is printed");
+    let of_one = decides("r-1", "d-one", "src/b.rs");
+    let of_ten = decides("r-10", "d-ten", "src/b.rs");
+    let on_one = about("run:said-1", "one");
+    let on_ten = about("run:said-10", "ten");
+    // Another run's message opens as a run of records does, and is not looked at.
+    about("run:r-2", "two");
+    starts(0, STARTED, "engine");
+    starts(1, TALKED, "console");
+    starts(2, LIVE_ELSEWHERE, "docs");
+    let (path, host) = (clone_at(three.root(1)).0, this_host());
+    let handed = [
+        ("RIGGER_RUN", TALKED),
+        ("RIGGER_CLONE", &path),
+        ("RIGGER_HOST", &host),
+        (ORCHESTRATOR, "console"),
+        (SPAWN_ENV, BUILDER),
+    ];
+    say_with(three.root(1), &handed, &[], &["file:src/c.rs"], "hi");
+
+    let run = |id: &str| format!("run:{id}");
+    let (whole, short) = (run(DECIDED), run(&printed));
+    let (started, talked) = (run(STARTED), run(TALKED));
+    let (live, live_short) = (run(LIVE_ELSEWHERE), run(&short_run_id(LIVE_ELSEWHERE)));
+    let empty = |run: &str| fill(PEERS_RUN_EMPTY, &[("run", run)]);
+    let of_the_run = [&*on_it, &*decided];
+    let found: [(&[&str], &[&str], &[String]); 16] = [
+        (&[&whole], &of_the_run, &[]),
+        (&[&short], &of_the_run, &[]),
+        (&["run:7"], &of_the_run, &[]),
+        (&[&short, &whole], &of_the_run, &[]),
+        (&["run:r-1"], &[&of_one], &[]),
+        (&["run:r-10"], &[&of_ten], &[]),
+        (&["run:said-10"], &[&on_ten], &[]),
+        (&["run:said-1"], &[&on_one], &[]),
+        (&["run:r-1", "run:said-1"], &[&on_one, &of_one], &[]),
+        (&[&started], &[], &[empty(STARTED)]),
+        (&["run:e9faf576-e8a"], &[], &[empty(STARTED)]),
+        (&[&talked], &[], &[empty(TALKED)]),
+        (&["run:df8c"], &[], &[empty(TALKED)]),
+        (&["run:e", "run:d"], &[], &[empty(TALKED), empty(STARTED)]),
+        (&["src/a.rs", "run:e"], &[&decided], &[empty(STARTED)]),
+        (&["src/a.rs"], &[&decided], &[]),
+    ];
+    for (asked, lines, none) in found {
+        let (mut shown, mut reply) = peer_listing(lines);
+        for line in none {
+            shown.push_str(&format!("{line}\n"));
+            reply["nothing_to_list"] = json!(none);
+        }
+        let listed = peer_surfaces(three.root(0), asked);
+        assert_eq!(listed, (shown, reply), "{asked:?}");
+    }
+
+    let shared =
+        |asked: &str, runs: &str| fill(PEERS_RUN_SHARED, &[("asked", asked), ("runs", runs)]);
+    let unread = |asked: &str| fill(PEERS_RUN_UNREAD, &[("asked", asked)]);
+    let refused: [(&[&str], String); 9] = [
+        (&["run:r"], shared("r", "r-1, r-10")),
+        (&["run:said"], shared("said", "said-1, said-10")),
+        (&["src/a.rs", "run:r-"], shared("r-", "r-1, r-10")),
+        (&["run:r-100"], unread("r-100")),
+        (&["run:ad52031-01f1"], unread("ad52031-01f1")),
+        (&[&live], unread(LIVE_ELSEWHERE)),
+        (&[&live_short], unread(&short_run_id(LIVE_ELSEWHERE))),
+        (&["src/a.rs", &live], unread(LIVE_ELSEWHERE)),
+        (&[&whole, "run:r-100"], unread("r-100")),
+    ];
+    let mut session = McpSession::start(three.root(0));
+    for (asked, why) in refused {
+        let (out, err, ok) = run_rigger(three.root(0), &[&["peers"], asked].concat());
+        let line = refusal_line(&format!("peers: {why}"));
+        assert_eq!(
+            (&*out, failure_line(ok, &err)),
+            ("", Some(line)),
+            "{asked:?}"
+        );
+        let error = json!({"code": -32602, "message": format!("rigger_peers: {why}")});
+        assert_eq!(session.peers(asked)["error"], error, "{asked:?}");
+    }
+    session.finish_cleanly();
+    let its_own = peer_surfaces(three.root(2), &[&live_short]);
+    let line = empty(LIVE_ELSEWHERE);
+    let listed = json!({"records": [], "nothing_to_list": [&line]});
+    assert_eq!(its_own, (format!("{line}\n"), listed), "its own clone's");
 }
 
 /// LISTENING DECIDES NOTHING OF WHAT IS LISTED (spec 223): given a console with a run live on a spec, the

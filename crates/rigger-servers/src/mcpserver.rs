@@ -1497,6 +1497,7 @@ mod tests {
     use crate::prompt_surface::prompt_groups;
     use crate::prompt_surface_fixtures::{assert_renders, registry_test, GroupPicks};
     use crate::test_support::{no_head, stemmed_texts};
+    use rigger_domain::prompt_surface::{fill, PEERS_RUN_EMPTY};
     use rigger_worktree::worktree::InRepo;
     use std::io::Cursor;
 
@@ -2629,6 +2630,31 @@ mod tests {
                 .unwrap()
                 .contains(rigger_conductor::prompt_surface::RECORD_RECOVERY));
         }
+    }
+
+    /// The line of a run with nothing to list counts toward the one budget: beside an oversized file, and as
+    /// long as a record's, it takes the room of records and the reply holds both.
+    #[test]
+    fn a_run_with_nothing_to_list_is_said_within_the_replys_budget() {
+        let store = Store::open(":memory:").unwrap();
+        let run = "r".repeat(2_000);
+        seed_oversized(&store, 100);
+        start_run(&store, &run);
+        let asked = json!({"files": ["a.rs", "run:r"]});
+        let resp = call(
+            &Server::new(&store, "run"),
+            &tools_call("rigger_peers", asked),
+        );
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.len() <= PEERS_REPLY_BUDGET_BYTES,
+            "the reply text is {} bytes",
+            text.len()
+        );
+        let reply = &resp["result"]["structuredContent"];
+        let line = fill(PEERS_RUN_EMPTY, &[("run", &run)]);
+        assert_eq!(reply["nothing_to_list"], json!([line]));
+        assert!(reply["left_out"].is_object(), "the file fills the reply");
     }
 
     /// The bound spawn ranks the tool's reply: a server bound to a spawn of unit u1 puts u1's

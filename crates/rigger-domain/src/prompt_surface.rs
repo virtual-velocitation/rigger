@@ -16,7 +16,8 @@
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
 //! the questions already asked about its spec, what a new session is sent of the operator's decisions
 //! on it, what an agent at work is told of what the operator records after its session began, what a session is told of the messages other orchestrators sent and
-//! the emit guard's refusal of one, and the watch's open-question signal name with its
+//! the emit guard's refusal of one, what a peers read says of a run asked for that it cannot find or that has
+//! nothing to list, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
 /// One sentence group of one class on one surface: `surface` names the renderer that prints it,
@@ -1296,6 +1297,21 @@ pub const LISTENING_REFUSED_EMIT: &str = "refusing to emit DecisionMade \"{id}\"
      `listening`, and what a clone listens to is chosen by `rigger listen` alone, run at an \
      orchestrator's terminal";
 
+/// FRAMING: why `rigger peers` and the `rigger_peers` tool list nothing for a run asked for by `{asked}`, the
+/// start of the id of each run in `{runs}` (spec 250).
+pub const PEERS_RUN_SHARED: &str =
+    "run:{asked} is the start of several runs' ids, so it names none of \
+     them: {runs}. Ask by more of the id of the one you mean";
+
+/// FRAMING: why the same list nothing for a run asked for by `{asked}` that no record they read is of or about
+/// (spec 250): another clone's live run may be one, so it is never said that there is no such run.
+pub const PEERS_RUN_UNREAD: &str =
+    "no record read here is of or about a run whose id is {asked} or starts with it";
+
+/// FRAMING: what the same answer for the run `{run}`, its id whole, that records read are of or about and
+/// that has none to list (spec 250).
+pub const PEERS_RUN_EMPTY: &str = "run {run} has nothing to list";
+
 /// CONTRACT: the lead-in to the claims a final verdict decides (spec 202), the piece they are for in
 /// `{piece}`, a [`CLAIMS_TO_DECIDE_ROW`] for each question after it: the lists of claim ids the
 /// verdict line carries, apart from the findings and the work, and what each does.
@@ -1614,6 +1630,8 @@ pub fn prompt_groups() -> &'static [Group] {
         "messages::Saying::of" => [MESSAGE_MEETS, MESSAGE_MEETS_TOLD],
         "messages::sent" => [MESSAGE_AGENTS, ASK_OWNER, ASK_REASON, ASK_CLOSES],
         "messages::refuse_emit" => [MESSAGE_REFUSED_EMIT, LISTENING_REFUSED_EMIT],
+        "sidecar::Sidecar::resolved" => [PEERS_RUN_SHARED, PEERS_RUN_UNREAD],
+        "mcpserver::peers_json" => [PEERS_RUN_EMPTY],
     ]
 }
 
