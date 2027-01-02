@@ -8,7 +8,7 @@
 //! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. The owner alone says what one of
 //! these is for with no change beside it, by a correction ([`Correction`], spec 249), which is no account of a
 //! piece or a run and answers for none; a writer that says something of the same names it in its entry, as the
-//! record then does ([`Existed::Correction`]). This module declares the record's shape, the emit guard's step
+//! record then does, and as it does with what is written over that ([`Existed::correction`]). This module declares the record's shape, the emit guard's step
 //! that refuses a malformed one or another's
 //! ([`refuse_emit`]), what the decisions of a correction and of its acceptance hold ([`correcting`],
 //! [`accepting`]), and the one read of each fact for a run: the account a hand-back carries
@@ -273,13 +273,39 @@ pub struct Whose {
 #[serde(rename_all = "lowercase")]
 pub enum Existed {
     None,
-    Account(Whose),
+    Account {
+        #[serde(flatten)]
+        whose: Whose,
+        /// The owner's correction that account was written over, directly or through others, of whatever names the
+        /// file had since; whether or not it still stands.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        correction: Option<String>,
+    },
     /// The owner's correction of this id, which stood in place of any account.
     Correction(String),
     /// Git failed, or two accounts had no order, when the answer was given; or nothing was recorded.
     #[default]
     #[serde(rename = "could not be told")]
     Untold,
+}
+
+impl Existed {
+    /// Whose account it was, where it was one.
+    pub fn whose(&self) -> Option<&Whose> {
+        match self {
+            Existed::Account { whose, .. } => Some(whose),
+            _ => None,
+        }
+    }
+
+    /// The id of the owner's correction that what a writer says over this is written over.
+    pub fn correction(&self) -> Option<&str> {
+        match self {
+            Existed::Account { correction, .. } => correction.as_deref(),
+            Existed::Correction(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// An entry of `files`: its path, and of the other keys exactly one. Unknown keys are admitted and

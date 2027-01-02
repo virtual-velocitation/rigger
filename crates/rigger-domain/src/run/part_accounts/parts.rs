@@ -41,8 +41,8 @@ use crate::prompt_surface::{
     PART_STANDS, PART_SYSTEM, PART_UNORDERED, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
 };
 use crate::run::accounts::{
-    accepting, correcting, parts_of, refused_at, Answer, Corrected, Correction, Existed,
-    HandedBack, PartAnswer, PartKind, Says, Whose,
+    accepting, correcting, parts_of, refused_at, Answer, Corrected, Correction, HandedBack,
+    PartAnswer, PartKind, Says, Whose,
 };
 use crate::run::live::said_run;
 use crate::run::{current_run_base_tip, read_decisions};
@@ -798,11 +798,9 @@ impl<'l> PartAccounts<'l> {
         }
         before.sort_by_key(|(at, _)| Reverse(*at));
         let (stands, ended) = which_stands(&corrected, |one| {
-            let id = &one.correction.id;
-            let over_it = own.iter().filter(|said| said.corrects(&own) == Some(id));
-            let other = (others.iter())
-                .filter(|said| matches!(said.over, Existed::Correction(of) if of == id));
-            self.accounts.first(over_it.chain(other))
+            let said = own.iter().chain(&others);
+            let over_it = said.filter(|said| said.is_over(&one.correction));
+            self.accounts.first(over_it)
         });
         OfPart {
             corrected: stands.map(|one| (one, fits)),
@@ -996,7 +994,8 @@ impl<'l> PartAccounts<'l> {
 
     /// What the correction `one`, which says `told`, is to `part` of `graph`, its members by the names the main
     /// line gave their files since it was recorded, or, where git cannot tell, by those recorded; and, where
-    /// `writer` reads, by those the steps to its tree gave each of these.
+    /// `writer` reads, by those they had as its run began, where that was before ([`Writer::undone`]), and by those
+    /// the steps to its tree gave each of these.
     fn fit_of_correction(
         &self,
         graph: Option<&Parts>,
@@ -1013,11 +1012,18 @@ impl<'l> PartAccounts<'l> {
         };
         let made_at = one.correction.made_at.as_ref();
         let since = made_at.and_then(|(base, commit)| after(&self.since, base, commit));
-        let steps = since.unwrap_or_default().iter();
-        let steps: Vec<Step> = steps.map(|step| renamed_by(step).collect()).collect();
+        let since = since.unwrap_or_default();
+        let steps = since.iter().map(|step| renamed_by(step).collect());
+        let steps: Vec<Step> = steps.collect();
+        let undone = writer.zip(made_at).map(|(writer, (base, commit))| {
+            writer.undone(self.accounts.line, (base, commit), since)
+        });
+        let undone = undone.unwrap_or_default();
+        let undone: Vec<Step> = undone.iter().map(|files| pairs(files).collect()).collect();
         let in_tree = in_tree(writer.map_or(&[][..], Writer::steps));
         Self::fitted(graph, cluster, told, |id| {
-            let on_main = names_by(id, &steps);
+            let before = names_by(id, &undone).into_iter().skip(1);
+            let on_main: Vec<_> = names_by(id, &steps).into_iter().chain(before).collect();
             let in_tree = |name: &Cow<str>| -> Vec<Cow<str>> {
                 let names = names_by(name, &in_tree).into_iter();
                 names.map(|name| Cow::Owned(name.into_owned())).collect()
@@ -1141,6 +1147,7 @@ mod tests {
         PART_REVIEW_ENDED, PART_REVIEW_OWNER, PART_REVIEW_TO_COME, PART_UNSEEN,
         PART_UNSEEN_CORRECTION, PART_WHOLE, PART_WITH, PART_WRITTEN,
     };
+    use crate::run::accounts::Existed;
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
     use crate::test_support::{

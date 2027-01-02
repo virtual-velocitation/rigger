@@ -489,7 +489,8 @@ a file that has none (`only`), that it is left without one (`not_recorded`), or 
 the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
 writer's own run to land there left, else the one that stands on the main line, each by the path the file had
 there, which is followed through what the writer and each piece that landed in its tree renamed
-(`worktree::InTree`); or the owner's correction that stood in place of either (below); or that it could not be
+(`worktree::InTree`), and with it the owner's correction that account was written over, if any; or the
+correction that stood in place of either (below); or that it could not be
 told, as where git does not show what was renamed and no account is found by the path the file has now. So no reader works that out from times, and an emit that carries no
 answers reads no other run's records for it.
 
@@ -571,7 +572,8 @@ that part on the log, unless a later decision of the owner's ended it by name or
 the main line. So one he replaced never comes back, and no commit, no end or reset of a run and no landing of an
 account written without sight of it ends one. A file's is followed forward along the main line
 from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
-fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
+fifths of its members with, by the rule above, for a writer whose run began before that commit by the names their
+files had then (`Writer::undone`); where git cannot tell, it is of the path, or the members, as
 recorded. A path the main line renamed its file away from stands for that file by the name it has now
 (`called_now`), unless another file has come there that has not landed (`is_anothers`): the checkout asked from,
 a linked worktree or the main one, holds files at both paths, or it holds none at the old one and he has corrected
@@ -597,8 +599,9 @@ Where what exists cannot be told at all, as with a graph that cannot be read, an
 The guard records the correction with an entry it takes (`over`), as it does an account, and to a correction as to
 an account `holds` and `no_longer` fit, and `only` and `not_recorded` do not.
 
-An account recorded so was written over the correction, and one written over that account is too
-(`Said::corrects`). The first of these on the main line ends the correction, which is then listed with what was
+An account recorded so was written over the correction, and one written over that account is too, which the guard
+records with that one (`Existed::correction`): so no read has to find the earlier account, which a squash leaves
+under a name the main line never gave the file, or which no longer fits the part. The first of these on the main line ends the correction, which is then listed with what was
 replaced, and until then it stands, but for the writers of the run that landed one; one of a run that never lands
 ends nothing. That it still holds, or in part no longer does, is shown with it as with an account, and ends nothing
 either. The reviewers of the piece are given his words beneath each answer about a file, and each account of a
