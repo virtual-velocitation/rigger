@@ -605,7 +605,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // list `rigger status` prints under "needs you". `fold` is what the core answered fold_reset or
   // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
   // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
-  // another has since started after; and `stopped` is what is said of
+  // that is no longer the current one (keepRun); and `stopped` is what is said of
   // the page having stopped updating, "" while it has not.
   var NEEDS = { fold: null, matters: null, stopped: "" };
 
@@ -710,6 +710,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       else why = sentence(NO_RUN + RUN_COMMAND);
     }
     return { id: RUN.id, why: why };
+  }
+
+  // The clone's current run is the one whose whole id is `id`, "" where none is recorded. Another run's
+  // finished work is not its to hand over: its "ready to merge" matter is dropped until the dash says
+  // this one's. The dash sends matters as they change, so a run's own is kept while it stays current.
+  function keepRun(id) {
+    if (id !== RUN.id && NEEDS.matters) {
+      NEEDS.matters = NEEDS.matters.filter(function (matter) {
+        return matter.kind !== "ready_to_merge";
+      });
+    }
+    RUN.id = id;
   }
 
   // Draw the run's matters as the dash sent them in `data`. What cannot be read leaves the last ones.
@@ -1807,7 +1819,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return askJson("/api/console/snapshot")
       .then(function (snapshot) {
         var events = snapshot.events || [];
-        RUN.id = snapshot.run_id || "";
+        keepRun(snapshot.run_id || "");
         keepNeeds(
           callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
         );
@@ -1844,15 +1856,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       }
       if (wire.type === "RunStarted") {
         // The stream sends the records of the clone's current run, so its start is that run's.
-        if (wire.data) RUN.id = wire.data.run || "";
-        // The run before's finished work is not this run's to hand over, and a run just started has none
-        // until the dash says its matters.
-        if (NEEDS.matters) {
-          NEEDS.matters = NEEDS.matters.filter(function (matter) {
-            return matter.kind !== "ready_to_merge";
-          });
-          keepNeeds(NEEDS.fold);
-        }
+        if (wire.data) keepRun(wire.data.run || "");
+        keepNeeds(NEEDS.fold);
         askWorkflow();
       }
       tell("recorded " + wire.type);
