@@ -11,6 +11,7 @@
 //! (`console_theater_periphery`).
 
 use crate::common;
+use crate::console_brief_periphery::verdict;
 use crate::console_page::{drive_page, drive_this_page, over_the_served_core, with_a_script_in};
 
 use common::cli::{
@@ -19,8 +20,8 @@ use common::cli::{
     write_spec_project, ISOLATED_WORKER,
 };
 use common::fixtures::{
-    closing_account, commit_definitions, critique_reject, ended_unmerged, ev_value, of_unit,
-    requested_spawn, temp_git_project_with_commit, unit_status, SAME_AS_BEFORE,
+    closing_account, commit_definitions, ended_unmerged, ev_value, of_unit, requested_spawn,
+    temp_git_project_with_commit, unit_status, SAME_AS_BEFORE,
 };
 use common::served::served_console_body;
 use rigger::console::next::{next, Entry, Next, State, Tally};
@@ -88,7 +89,8 @@ fn after(events: &[Event], moment: &str) -> usize {
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
 /// the merge, the gate to pass, and the hold and the end of the run as its state; AND the run's brief, in
 /// the workflow the run itself recorded, holds the same entries and counts the one agent at work, and
-/// the built dash answers the finished run's with its figures and what came of it; AND a console open on the run, sent each
+/// the built dash answers the finished run's with its figures and what came of it, each reject with why, as
+/// its own judge said it; AND a console open on the run, sent each
 /// record as it comes, answers and lists the same at each step, and again at each once the slider is
 /// stepped back to it.
 #[test]
@@ -124,14 +126,19 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let bin = common::rigger_bin();
     let bin = bin.display();
     let decide = |decision: &Value| format!("'{bin}' emit DecisionMade '{decision}' >&2 || exit 1");
-    let reject = critique_reject("decomposition-conflict", &["f-1"]);
+    // The plan's judge requires two findings, the piece's none, under words of its own.
+    let of_plan = verdict(
+        "",
+        &["No piece draws the list. Add one.", "A need is missing."],
+    );
+    let of_piece = verdict("The view is blank. Draw it.", &[]);
     let arms = format!(
         r#"  *"Do the unit."*)
     case "$RIGGER_SPAWN" in
       plan/*)
 {alpha}{beta}    echo '{done}' ;;
-      plan-critique/adjudicator#0) printf '%s' '{reject}' ;;
-      u-alpha/adjudicator#0) printf '%s' '{reject}' ;;
+      plan-critique/adjudicator#0) printf '%s' '{of_plan}' ;;
+      u-alpha/adjudicator#0) printf '%s' '{of_piece}' ;;
       */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
       u-beta/implementer#0)
         {decide_second}
@@ -314,8 +321,10 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             "rejects": rejects, "left_undone": false, "commit": &commit.as_str().unwrap()[..7],
         })
     };
-    // Its judge answered its verdict line alone and required nothing, so nothing says why.
-    let rejected = |unit: &str| json!({"unit": unit, "attempt": 1, "why": "", "more": 0});
+    // Rigger records what the plan's judge requires in the judge's own line alone.
+    let of_critique = events[after(&events, "UnitFailed plan-critique") - 1].decode::<Value>();
+    assert_eq!(of_critique.unwrap()["required"], json!([]));
+    let rejected = |unit: &str, why: &str, more: usize| json!({"unit": unit, "attempt": 1, "why": why, "more": more});
     let account = |unit: &str| json!({"unit": unit, "summary": SAME_AS_BEFORE, "not_done": ""});
     let mut closing = closing_account(&id, SAME_AS_BEFORE)["account"].take();
     closing.as_object_mut().unwrap().remove("of");
@@ -349,7 +358,13 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             "entries": [landed("u-alpha", 1), landed("u-beta", 0)],
             "unread": 0,
         },
-        "rejected": {"entries": [rejected("plan-critique"), rejected("u-alpha")], "unread": 0},
+        "rejected": {
+            "entries": [
+                rejected("plan-critique", "No piece draws the list.", 1),
+                rejected("u-alpha", "The view is blank.", 0),
+            ],
+            "unread": 0,
+        },
         "decisions": {
             "entries": [
                 {"id": "d-rows", "by": "implementer", "words": taken["summary"], "replaced_by": "d-cards"},
