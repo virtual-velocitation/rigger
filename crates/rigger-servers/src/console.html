@@ -111,6 +111,7 @@ nav.tabs .health{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:fl
 /* The budget pill has no state, so no dot: it is bordered, and muted where it has no figure. */
 .sig.pill{padding:3px 9px;border:1px solid var(--line2);border-radius:999px;font-size:11.5px;letter-spacing:.02em;color:var(--ink2)}
 .sig.pill i{display:none} .sig.pill.stale{color:var(--muted)}
+.sig.pill :nth-child(1 of .mono){font-weight:700} /* the sum, and not the counts of agents after it */
 
 /* What the address asked for that the page, or a saved copy, does not have; it takes no room while it says nothing. */
 #addressSaid p{margin:0;padding:6px 18px;border-bottom:1px solid var(--line);background:var(--surface);color:var(--ink2);overflow-wrap:anywhere}
@@ -134,6 +135,7 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .kv dd{margin:0;font-family:var(--mono);font-size:12.5px;text-align:right;overflow-wrap:anywhere}
 #needsStopped{color:var(--crit);font-size:12.5px}
 .dock #runLatest{margin-top:10px}
+.dock #runLatest span:last-child{white-space:nowrap} /* the time, with the separator before it */
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
   #app{grid-template-columns:minmax(0,1fr)}
@@ -986,7 +988,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     line.replaceChildren();
     if (!latest) return;
     var clock = new Date(latest.at * 1000).toLocaleTimeString(undefined, { timeStyle: "short" });
-    partsIn(line, ["Latest decision ", fact(latest.id), " \u00b7 " + clock]);
+    partsIn(line, ["Latest decision ", fact(latest.id), " ", "\u00b7 " + clock]);
     line.title = whenText(latest.at);
   }
 
@@ -1085,18 +1087,19 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (untold) return sayChip("budget", "pill stale", "budget", untold);
     var said = tokensSaid(tokens, "tok");
     var label = said[0] === "tokens-unrecorded" ? "budget: " : "budget ";
-    var figure = partsIn(document.createElement("span"), said[1]).textContent;
-    sayChip("budget", "pill", label + figure, BUDGET_IS[said[0]]);
+    sayChip("budget", "pill", partsIn(document.createElement("span"), [label].concat(said[1])), BUDGET_IS[said[0]]);
   }
 
   // THE FORM OF EVERY CHIP OF THE STRIP: the element `<name>Chip` is a dot, green for `good`, amber for
-  // `warn`, red for `crit` and grey for `stale`, which is not known, beside `text`, and for `pill` no dot. Under the pointer and to
-  // assistive technology it is its text, its state in `words` and what its own word means.
+  // `warn`, red for `crit` and grey for `stale`, which is not known, beside `text`, words or an element, and
+  // for `pill` no dot. Under the pointer and to assistive technology it is its text, its state in `words` and
+  // what its own word means.
   function sayChip(name, state, text, words) {
     var chip = document.getElementById(name + "Chip");
     chip.className = "sig " + state;
-    chip.replaceChildren(document.createElement("i"), textEl("span", "", text));
-    var said = text + ": " + words + " " + CHIP_MEANS[name];
+    var shown = typeof text === "string" ? textEl("span", "", text) : text;
+    chip.replaceChildren(document.createElement("i"), shown);
+    var said = shown.textContent + ": " + words + " " + CHIP_MEANS[name];
     chip.setAttribute("title", said);
     chip.setAttribute("aria-label", said);
   }
