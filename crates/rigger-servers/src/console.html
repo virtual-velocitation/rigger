@@ -794,14 +794,22 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
+  // Why there is nothing to draw of the run in `now`, an answer of runNow, in words, `cannotTell` ahead of
+  // an error, or "" for a run that started.
+  function whyUntold(now, cannotTell) {
+    if (now.run === "started") return "";
+    if (now.run === "none") return sentence(NO_RUN + RUN_COMMAND);
+    if (now.run === "not-started") return NOT_STARTED;
+    return cannotTell + now.error;
+  }
+
   // WHAT IS NEXT IN THE RUN (spec 323), beside every view, at the moment the slider is at. Until the run
   // and the workflow are read, what stands there stays.
   function sayNext() {
     if (!STATE.loaded || !WORKFLOW.answer) return;
     var now = runNow("next");
-    if (now.error) return drawNext(CANNOT_TELL_NEXT + now.error, []);
-    if (now.run === "none") return drawNext(sentence(NO_RUN + RUN_COMMAND), []);
-    if (now.run === "not-started") return drawNext(NOT_STARTED, []);
+    var untold = whyUntold(now, CANNOT_TELL_NEXT);
+    if (untold) return drawNext(untold, []);
     var why = WORKFLOW.answer.why;
     var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
     drawNext(why === undefined ? "" : unread + why, nextDrawn(now));
@@ -908,18 +916,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // run alone, since no stage of the workflow changes them.
   function sayFigures() {
     var now = runNow("figures");
-    if (now.run === "started") {
-      return drawFigures("", [
-        figureRow("spec", now.name || now.spec || NO_SPEC, now.spec),
-        figureRow("base", now.base || "not recorded"),
-        figureRow("agents asked for", now.spawns),
-        figureRow("agents at work", now.at_work.length),
-        figureRow("findings", now.findings),
-      ]);
-    }
-    if (now.run === "none") return drawFigures(sentence(NO_RUN + RUN_COMMAND), []);
-    if (now.run === "not-started") return drawFigures(NOT_STARTED, []);
-    drawFigures(CANNOT_TELL_RUN + now.error, []);
+    var untold = whyUntold(now, CANNOT_TELL_RUN);
+    if (untold) return drawFigures(untold, []);
+    drawFigures("", [
+      figureRow("spec", now.name || now.spec || NO_SPEC, now.spec),
+      figureRow("base", now.base || "not recorded"),
+      figureRow("agents asked for", now.spawns),
+      figureRow("agents at work", now.at_work.length),
+      figureRow("findings", now.findings),
+    ]);
   }
 
   var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
