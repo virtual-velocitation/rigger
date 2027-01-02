@@ -95,3 +95,9 @@ pub fn meta_replay_key(meta: &str) -> Option<String> {
         .as_str()
         .map(str::to_string)
 }
+
+/// `event` dated `ago` seconds before now by its `valid_from`, as a store keeps a hand's
+/// backdated append.
+pub fn dated_ago(event: rigger::eventstore::Event, ago: u64) -> rigger::eventstore::Event {
+    event.with_valid_from(std::time::SystemTime::now() - std::time::Duration::from_secs(ago))
+}

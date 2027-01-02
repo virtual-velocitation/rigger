@@ -2652,6 +2652,9 @@ mod tests {
         fn whose(&self) -> Option<&crate::run::stamp::Stamp> {
             None
         }
+        fn new_id(&self) -> String {
+            "an-id".to_string()
+        }
         fn append(
             &self,
             _stream: &str,

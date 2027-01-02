@@ -39,13 +39,13 @@ struct Choice {
 /// Every label a choice has named, an ended one's included, each with the clones that choose it now.
 pub type Chosen = BTreeMap<Label, BTreeSet<CloneId>>;
 
-/// The event by which the clone that appends it chooses to listen to `label`, or, not `chosen`, ends
-/// that.
-pub fn choice(label: &Label, chosen: bool) -> Event {
+/// The event under the fresh id `id` by which the clone that appends it chooses to listen to `label`,
+/// or, not `chosen`, ends that.
+pub fn choice(id: &str, label: &Label, chosen: bool) -> Event {
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
     let does = if chosen { "listens" } else { "stops listening" };
     let data = json!({
-        "id": format!("listening-{}", event.id),
+        "id": format!("listening-{id}"),
         "summary": format!("{does} to {label}"),
         LISTENING_KEY: Choice { label: label.clone(), chosen },
     });
@@ -91,7 +91,7 @@ mod tests {
     /// The choice of `label` the clone `/work/<name>` records.
     fn by(name: &str, label: &str, chosen: bool) -> Event {
         let clone = Stamp::of_clone(&format!("/work/{name}"), "host", None);
-        clone.mark(choice(&label.parse().unwrap(), chosen))
+        clone.mark(choice("1", &label.parse().unwrap(), chosen))
     }
 
     /// Each clone's own last word on a label stands, and a label stays named once its last listener ends
@@ -134,7 +134,7 @@ mod tests {
             let event = by("a", "spec:042", chosen);
             let data = event.decode::<serde_json::Value>().unwrap();
             let expected = json!({
-                "id": format!("listening-{}", event.id),
+                "id": "listening-1",
                 "summary": summary,
                 "listening": {"label": "spec:42", "chosen": chosen},
             });

@@ -1111,7 +1111,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
     };
     let ours = Stamp::of_clone(OURS, "host", None);
     let none = BTreeMap::new();
-    let (_, message) = messages::sent(&said, &ours, None, None, &BTreeMap::new(), &none);
+    let (_, message) = messages::sent("1", &said, &ours, None, None, &BTreeMap::new(), &none);
     let found = Landed {
         run: RUN.to_string(),
         base: "main".to_string(),
@@ -1303,7 +1303,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
                 (
                     45,
                     of_run(
-                        listening::choice(&"tag:docs".parse().unwrap(), true),
+                        listening::choice("1", &"tag:docs".parse().unwrap(), true),
                         RUN,
                         OURS,
                     ),

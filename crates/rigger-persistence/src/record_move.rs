@@ -250,12 +250,10 @@ mod tests {
 
     /// A `type_` event of `stream` at `position`, which became true a second before it was recorded.
     fn placed(position: Position, stream: &str, type_: &str) -> Event {
-        let mut event = Event::new(type_, format!("{{\"at\":{position}}}").into_bytes())
+        Event::new(type_, format!("{{\"at\":{position}}}").into_bytes())
             .with_meta("run_id", "r-1")
             .with_valid_from(at(1_000 + position))
-            .appended_at(stream, position);
-        event.recorded_at = at(1_001 + position);
-        event
+            .appended_at(stream, position, Some(at(1_001 + position)))
     }
 
     /// `events` as a whole record is compared: each by its place, its stream and its type.

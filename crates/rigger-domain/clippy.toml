@@ -1,7 +1,7 @@
-# What the domain may not name, tests included: a process, the network, the environment, the
-# terminal or what a path holds. An adapter outside this crate does each of these behind an
-# interface this crate owns. `std::fs` and the clock are not listed: a list has no test scope, and
-# this crate's tests use both. tests/boundary_audit.rs holds its production code off `std::fs` and `std::os`.
+# What the domain may not name, tests included: a process, the network, the environment, the clock,
+# the terminal or what a path holds. An adapter outside this crate does each of these behind an
+# interface this crate owns. `std::fs` is not listed: a list has no test scope, and this crate's tests
+# use it. tests/boundary_audit.rs holds its production code off `std::fs` and `std::os`.
 #
 # Clippy reads the nearest clippy.toml at or above a crate and merges none, so a list added at the
 # workspace root would not reach this crate.
@@ -18,6 +18,8 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "the domain reads no clock; take the time as a parameter" },
+    { path = "std::time::SystemTime::now", reason = "the domain reads no clock; take the time as a parameter" },
     { path = "std::path::Path::canonicalize", reason = "the domain touches no file" },
     { path = "std::path::Path::exists", reason = "the domain touches no file" },
     { path = "std::path::Path::is_dir", reason = "the domain touches no file" },

@@ -28,7 +28,7 @@ impl RunCtx<'_> {
                 .and_then(|w| w.changed_since_base().ok())
                 .unwrap_or_default(),
         };
-        let uid = uuid::Uuid::new_v4().to_string();
+        let uid = self.deps.store.new_id();
         let id = format!("lesson-{unit_name}-{}", &uid[..8]);
         self.record_lesson(key, &id, summary, about)
     }

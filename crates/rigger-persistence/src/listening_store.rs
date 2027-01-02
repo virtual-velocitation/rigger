@@ -43,7 +43,11 @@ pub fn stop(
 
 /// Append the choice of `label`, or its end.
 fn record(store: &dyn EventStore, label: &Label, chosen: bool) -> Result<(), Error> {
-    let appended = store.append(STREAM, ExpectedRevision::Any, &[choice(label, chosen)])?;
+    let appended = store.append(
+        STREAM,
+        ExpectedRevision::Any,
+        &[choice(&store.new_id(), label, chosen)],
+    )?;
     appended.one("the choice to listen").map(drop)
 }
 
