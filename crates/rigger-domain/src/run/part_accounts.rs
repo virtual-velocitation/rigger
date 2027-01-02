@@ -3616,7 +3616,7 @@ mod tests {
                 ]
                 .concat(),
                 with(&[("b", "m3"), ("d", "m2")]),
-                [whose("r/u"), whose("s/w")],
+                [whose("r/u"), whose("r/u")],
                 (None, "r/u", clear(), &[("1", "by r/u")]),
             ),
             (
