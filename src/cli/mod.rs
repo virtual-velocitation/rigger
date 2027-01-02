@@ -2351,17 +2351,20 @@ fn over_the_run_store_at<T>(
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    over_the_backend(resolve_store(selection, &loc.record())?.as_ref(), loc, act)
+    let backend = resolve_store(selection, &loc.record())?;
+    over_the_backend(backend.as_ref(), loc, handed_stamp(), act)
 }
 
-/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]).
+/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]), for a
+/// process `handed` a stamp, or none ([`handed_stamp`]).
 fn over_the_backend<T>(
     backend: &dyn EventStore,
     loc: &StoreLocation,
+    handed: Option<Stamp>,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let store = Namespaced::new(backend, &loc.identity()?);
-    act(&match handed_stamp() {
+    act(&match handed {
         Some(handed) => store.stamped(Some(handed)),
         None => store.at_a_terminal(clone_stamp(loc)),
     })
@@ -2391,14 +2394,15 @@ impl Default for KeptStore {
 }
 
 impl KeptStore {
-    /// [`over_the_run_store_at`], for one look of the loop.
+    /// [`over_the_run_store_at`], for one look of the loop, `handed` as [`over_the_backend`] takes it.
     fn over<T>(
         &mut self,
         loc: &StoreLocation,
         selection: &StoreSelection,
+        handed: Option<Stamp>,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, act);
+        let over = |backend: &dyn EventStore| over_the_backend(backend, loc, handed, act);
         self.over_backend(selection, &loc.record(), over)
     }
 
@@ -4312,8 +4316,10 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
             }
             "--interval" => {
                 let v = args.get(i + 1).ok_or("watch: --interval expects seconds")?;
-                interval_secs = v.parse::<u64>().map_err(|_| {
-                    format!("watch: --interval expects an integer number of seconds, got {v:?}")
+                interval_secs = v.parse::<u64>().map_err(|e| {
+                    format!(
+                        "watch: --interval expects an integer number of seconds, got {v:?}: {e}"
+                    )
                 })?;
                 i += 2;
             }
@@ -4353,14 +4359,16 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
 /// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
 /// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
-/// `store` is what the watch reads through, poll after poll.
+/// `store` is what the watch reads through, poll after poll, for a process `handed` a stamp, or none
+/// ([`handed_stamp`]).
 fn watch_poll(
     store: &mut KeptStore,
     loc: &StoreLocation,
     selection: &StoreSelection,
+    handed: Option<Stamp>,
     ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
-    store.over(loc, selection, |run_store| {
+    store.over(loc, selection, handed, |run_store| {
         watch_poll_over(loc, run_store, ci)
     })
 }
@@ -6848,7 +6856,7 @@ mod tests {
         let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
         let (mut kept, opened) = kept_over_stand_ins(usize::MAX);
         for _ in 0..3 {
-            watch_poll(&mut kept, &loc, &server, |_| watch::CiProbe::NoRunTip).unwrap();
+            watch_poll(&mut kept, &loc, &server, None, |_| watch::CiProbe::NoRunTip).unwrap();
             let landings = Landings::default();
             landings.record_found(&mut kept, &loc, &server).unwrap();
         }
@@ -14430,6 +14438,7 @@ mod tests {
                 &mut KeptStore::default(),
                 &loc,
                 &StoreSelection::Sqlite,
+                None,
                 |_| watch::CiProbe::NoRunTip,
             )
             .unwrap();
@@ -14929,6 +14938,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -14987,6 +14997,24 @@ mod tests {
             parse_watch_args,
             &[&["--interval", "soon"], &["--interval"], &["--bogus"]],
         );
+    }
+
+    /// A NUMBER IS REFUSED WITH ITS REASON: one that is no integer and one too large each name
+    /// what the number is refused for, by `watch` and by `ground`.
+    #[test]
+    fn a_number_an_argument_cannot_hold_is_refused_with_the_reason() {
+        for given in ["soon", "99999999999999999999999"] {
+            let why = given.parse::<u64>().unwrap_err().to_string();
+            let args = |words: [&str; 2]| words.map(String::from);
+            let refusals = [
+                parse_watch_args(&args(["--interval", given])).map(|_| ()),
+                graph::cmd_ground(&args(["a query", given])),
+            ];
+            for refused in refusals {
+                let refused = refused.unwrap_err().to_string();
+                assert!(refused.ends_with(&why), "{refused}");
+            }
+        }
     }
 
     /// The headline scenario (spec 69, Done-when "a test proves THE WATCHDOG"): a store
@@ -15100,6 +15128,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -15186,6 +15215,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();
@@ -15235,6 +15265,7 @@ mod tests {
             &mut KeptStore::default(),
             &loc,
             &StoreSelection::Sqlite,
+            None,
             |_| watch::CiProbe::NoRunTip,
         )
         .unwrap();

@@ -869,10 +869,10 @@ A block with nothing to show is left out, but What happens next always stands. T
 itself and again as any record arrives, that of the clone's current run as an agent's launch opens or
 closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
-run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
-could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
-many pieces landed of those planned nor how long it took; the records the rest is told from are never
-moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
+run's workflow or its plan is not on record. Beside an earlier run, or one a reset moved records of
+while its clone was gone, whose episode archive is missing or could not be read it says so and tells
+neither where a piece stood, how many agents were asked for, how many pieces landed of those planned nor
+how long it took; the records the rest is told from are never moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
 Release block.
 
 The tab lists the project's runs, latest first: what each set out to do (the spec it started
@@ -898,8 +898,8 @@ lists, with a link back to them: what it set out to do, when it started and its 
 of the list reads them. It follows the record as the lists do and says, as they do, that the time
 scrubber does not move it. Any number of runs are live on one record, and an open run is told from
 the records it appended, wherever they stand among another's. Beside a run its clone has started
-another after it says when the episode archive, where that
-run's checks, holds and plan are kept, is missing or could not be read. An address that names no
+another after, or a reset moved records of while its clone was gone, it says when the episode archive,
+where that run's checks, holds and plan are kept, is missing or could not be read. An address that names no
 run of the project says so there, as does a run that could not be read, with why.
 
 Under the brief stands the run's short account, from the facts it recorded: what was asked (the

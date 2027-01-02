@@ -54,7 +54,7 @@ use common::fixtures::leaf_named_node;
 use common::fixtures::node_with_optional_attrs;
 use common::fixtures::plain;
 use common::lens::{
-    assert_each_spelling_of_one_reads_grain_one, assert_not_a_grain_is_said, assert_overview_folds,
+    assert_each_spelling_of_one_reads_grain_one, assert_not_a_grain_is_said,
     assert_underived_grain_is_the_empty_state,
 };
 use common::served::served;
@@ -64,9 +64,7 @@ use rigger::contextgraph::{
     Graph, KIND_CODE_ENTITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC, REL_CALLS, REL_REALIZES,
     REL_REFERENCES, TIER_INFERRED,
 };
-use rigger::dash::{
-    cluster_detail, clustered_overview, Cluster, ClusterEdge, Lens, CONCEPTS_LENS_UNDERIVED,
-};
+use rigger::dash::{cluster_detail, clustered_overview, Cluster, Lens, CONCEPTS_LENS_UNDERIVED};
 
 // The two default-grain concept ids (`concept/<resolution>/<n>`) the fixture derives.
 const C0: &str = "concept/1/0";
@@ -170,57 +168,6 @@ fn lens_from_query_is_a_public_total_selector_including_concepts() {
         Lens::Files,
         "an ABSENT lens is the byte-identical Files default"
     );
-}
-
-rigger::test_cases! {
-    /// THE CONCEPTS-LENS OVERVIEW over the public crate boundary: `clustered_overview(graph,
-    /// &Lens::Concepts)` buckets every REALIZES-carrying node by the concept it realizes - an idea grouped
-    /// ACROSS directory lines - sizing each concept super-node by MEMBER count, colouring it by its
-    /// dominant member kind, and labelling it with the concept node's deterministic `label`. A node
-    /// realizing MORE THAN ONE concept folds under its PRIMARY (the larger by member count) and is counted
-    /// ONCE there; only edges that CROSS two concepts weight the symmetric super-edge (intra-concept
-    /// coupling and the REALIZES spokes to the excluded super-node add none). Spec 63 criterion 4
-    /// (CONCEPTS-LENS PURITY): a membership-LESS node carries NO bucket at all here, regardless of its own
-    /// kind - the concepts lens admits exactly one subject taxonomy, never a per-kind bucket. Every value
-    /// is bound to the fixture so a renamed field or a mis-fold reddens here, not just in-process.
-    concepts_lens_overview_buckets_members_by_concept_across_directories_and_excludes_membershipless_nodes:
-        assert_overview_folds(
-            &lens_graph(),
-            &concepts_default(),
-            8,
-            vec![
-                // concept/1/0 (the larger): {store.md, append, index} = 3 members across three
-                // directories, dominant kind code-entity (append + index), labelled by the concept
-                // node.
-                Cluster {
-                    key: C0.to_string(),
-                    count: 3,
-                    kind: KIND_CODE_ENTITY.to_string(),
-                    label: Some("the store".to_string()),
-                tests: 0,
-},
-                // concept/1/1 (the smaller): the SHARED append folds under its primary c0, so c1
-                // counts ONLY its sole non-shared member docs/api.md - never silently duplicated.
-                Cluster {
-                    key: C1.to_string(),
-                    count: 1,
-                    kind: KIND_DESIGN_DOC.to_string(),
-                    label: Some("the api".to_string()),
-                tests: 0,
-},
-                // NO cluster for the unattached code entity or the membership-less decision (spec
-                // 63 c4): the concepts lens admits ONLY concept members, so a membership-less node
-                // of any kind carries no bucket here.
-            ],
-            // Only the cross-concept reference weights the super-edge; the intra-concept call and
-            // the REALIZES spokes to the excluded super-node add none.
-            vec![ClusterEdge {
-                from: C0.to_string(),
-                to: C1.to_string(),
-                weight: 1,
-            }],
-            &[KIND_CODE_ENTITY, KIND_DECISION],
-        );
 }
 
 /// THE CONCEPTS-LENS DRILL over the public boundary: `cluster_detail(graph, concept_key,

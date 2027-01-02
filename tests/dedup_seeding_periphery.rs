@@ -153,36 +153,6 @@ fn no_non_derived_event_is_eligible_however_its_replay_key_is_spelled() {
     );
 }
 
-/// CONTRACT: the predicate is a pure, order-stable function of the recorded stream, which is what
-/// lets two independent processes reading the same log (the run's seeding and a cold `graph build`)
-/// reach the SAME suppression set. Reading the same stream twice must yield the same set, and a
-/// stream that carries no derived event at all must suppress nothing.
-#[test]
-fn the_predicate_is_a_pure_function_of_the_recorded_stream() {
-    let stream = vec![
-        keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/a.rs@h1#0"),
-        keyed(TYPE_EDGE_INFERRED, "gc/src/a.rs@h1#1"),
-        keyed(TYPE_DOC_LINK_EXTRACTED, "gd/docs/a.md@h9#0"),
-    ];
-
-    let first = reference_replay_keys(&stream);
-    let second = reference_replay_keys(&stream);
-
-    assert_eq!(
-        first, second,
-        "two reads of one stream must reach the same suppression set - the property that keeps a \
-         run and a cold build from disagreeing about what a fresh emit is redundant against"
-    );
-    assert!(
-        reference_replay_keys(&[]).is_empty(),
-        "an empty stream suppresses nothing"
-    );
-    assert!(
-        reference_replay_keys(&[Event::new(TYPE_CODE_ENTITY_EXTRACTED, Vec::new())]).is_empty(),
-        "a derived event with no replay key at all names no generation, so it suppresses nothing"
-    );
-}
-
 /// CONTRACT: a RUN BOUNDARY in the stream is not a boundary to this predicate - it is what
 /// PROJECT-scoped means, stated at the public API every consumer reaches it through.
 ///

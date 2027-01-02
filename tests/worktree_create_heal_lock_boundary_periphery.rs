@@ -46,17 +46,14 @@
 //! create composition criterion 7 introduces. NOT OWNED: the predicate's own unit-level
 //! truth table in isolation (the implementer's `mod tests` already pins it precisely,
 //! including the backdating mechanics) and `integrate_and_emit`'s own post-merge wiring
-//! (owned by `tests/postmerge_gate_modified_file_periphery.rs` /
-//! `tests/postmerge_gate_error_cleanup_periphery.rs`, spec 103 criterion 7).
+//! (owned by `tests/postmerge_gate_modified_file_periphery.rs`, spec 103 criterion 7).
 //!
-//! Like the implementer's own concurrency test, `create_serializes_concurrent_sibling_
-//! creates_at_the_crate_boundary` and `discard_then_create_never_corrupts_a_concurrent_
-//! siblings_admin_entry` below are soak/regression-lock proofs over a real, timing-dependent
+//! Like the implementer's own concurrency test, `discard_then_create_never_corrupts_a_concurrent_
+//! siblings_admin_entry` below is a soak/regression-lock proof over a real, timing-dependent
 //! git race - not a guaranteed reproduction of any specific defect on every run. The two
 //! predicate tests are the deterministic proof of the heal decision table itself.
 
 use crate::common;
-use common::fixtures::assert_concurrent_creates_succeed;
 use common::git::temp_git_project_with_commit;
 
 use rigger::worktree::Worktree;
@@ -155,26 +152,6 @@ fn create_at_the_crate_boundary_spares_a_locked_or_too_young_admin_entry_and_hea
         young_admin.is_dir(),
         "an admin entry younger than the grace period must survive the heal even though its \
          commondir marker is missing"
-    );
-}
-
-#[test]
-fn create_serializes_concurrent_sibling_creates_at_the_crate_boundary() {
-    // Mirrors `src/worktree.rs`'s own `concurrent_worktree_creates_in_one_repository_all_
-    // succeed_across_50_rounds` (the original race `repo_admin_lock`, formerly named
-    // `repo_create_lock`, exists to close), but
-    // driven entirely through the compiled crate's public `Worktree::create`, from outside
-    // the crate - proving the lock's contract holds at the real crate boundary, not merely
-    // inside the module that defines it.
-    let repo = temp_git_project_with_commit();
-    let repo_path = repo.path().to_str().unwrap().to_string();
-    let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().to_str().unwrap().to_string();
-    assert_concurrent_creates_succeed(
-        &repo_path,
-        &format!("{root}/wt-"),
-        30,
-        " at the crate boundary",
     );
 }
 

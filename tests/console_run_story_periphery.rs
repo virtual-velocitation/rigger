@@ -96,10 +96,15 @@ fn the_built_dash_tells_a_runs_story_from_the_log_and_its_archive() {
     let without = json!([started("u1"), landed]);
     let told = |state_of: Value, earlier: &Value, planned: bool, when: &str| {
         let (_dash, served) = dash_over(root, state.path());
-        let story = |latest: bool, planned: bool, lines: &Value| json!({"latest": latest, "archive": state_of, "plan_recorded": planned, "unread": 0, "lines": lines});
-        let of_r1 = story(false, planned, earlier);
+        let story = |latest: bool, state_of: &Value, planned: bool, lines: &Value| json!({"latest": latest, "archive": state_of, "plan_recorded": planned, "unread": 0, "lines": lines});
+        let of_r1 = story(false, &state_of, planned, earlier);
         assert_eq!(story_at(&served, "r1", since), of_r1, "{when}: r1");
-        let of_r2 = story(true, false, &json!([started("u2")]));
+        let of_r2 = story(
+            true,
+            &json!({"state": "read"}),
+            false,
+            &json!([started("u2")]),
+        );
         assert_eq!(story_at(&served, "r2", since), of_r2, "{when}: r2");
         let none = http_probe(&served, &format!("{STORY}?id=r3")).expect("the dash answers");
         assert_eq!(
@@ -205,7 +210,7 @@ fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
     let rejected = json!({"kind": "rejected", "piece": "solo", "fault": false});
     let held = |reason: Value| json!({"kind": "held", "by": "operator", "reason": reason});
     let story = json!({
-        "latest": true, "archive": {"state": "absent"}, "plan_recorded": true, "unread": 0,
+        "latest": true, "archive": {"state": "read"}, "plan_recorded": true, "unread": 0,
         "lines": [
             {"kind": "planned", "pieces": ["solo"]},
             {"kind": "started", "piece": "solo"},
@@ -467,7 +472,7 @@ fn each_step_of_an_open_run_is_told_in_words_with_its_time() {
     }
 }
 
-/// WHAT IS SAID BESIDE THE STORY, once each: what stands of the archive, of an earlier run alone;
+/// WHAT IS SAID BESIDE THE STORY, once each: what stands of an archive that may hold more;
 /// that the plan is not recorded, unless an archive that could not be read may hold it; how many of
 /// its records could not be read; and, in the place of its lines, that there is none.
 #[test]
@@ -518,7 +523,7 @@ fn what_a_story_lacks_is_said_beside_it() {
             planned(),
             unreadable(),
             true,
-            json!([]),
+            json!([broken]),
             Some("The plan: a"),
         ),
         (
@@ -544,7 +549,7 @@ fn what_a_story_lacks_is_said_beside_it() {
         ),
         (
             garbled(0),
-            unreadable(),
+            Archive::Read,
             true,
             json!([NO_PLAN]),
             Some("a started"),

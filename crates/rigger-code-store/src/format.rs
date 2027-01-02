@@ -103,7 +103,7 @@ impl<'a> Cursor<'a> {
 /// `n` as the fixed-width field type `T` that stores it, or an error naming `what` when it does
 /// not fit: a writer never wraps a count, length or offset into a smaller one.
 pub fn narrow<T: TryFrom<usize>>(n: usize, what: &str) -> Result<T, String> {
-    T::try_from(n).map_err(|_| {
+    T::try_from(n).map_err(|_too_large| {
         format!(
             "{what} {n} does not fit its {}-byte field",
             std::mem::size_of::<T>()

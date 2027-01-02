@@ -2256,7 +2256,7 @@ fn load_template_set(root: &Path, sets: &str, dir: &Path) -> Result<TemplateSet,
     }
     let text = |path: &Path, rel: &str| {
         let bytes = std::fs::read(path).map_err(|e| refuse(format!("{rel} is unreadable: {e}")))?;
-        String::from_utf8(bytes).map_err(|_| refuse(format!("{rel} is not UTF-8 text")))
+        String::from_utf8(bytes).map_err(|e| refuse(format!("{rel} is not UTF-8 text: {e}")))
     };
     let own = |name: &str| text(&dir.join(name), &format!("{SETS_DIR}/{key}/{name}"));
     let set = own(SET_SPEC_FILE)?;
@@ -3367,14 +3367,14 @@ mod tests {
                     ("scaffold/demo/set.yml", b"\xff\n"),
                     ("scaffold/demo/files", b""),
                 ]),
-                "gate template set demo: scaffold/demo/set.yml is not UTF-8 text",
+                "gate template set demo: scaffold/demo/set.yml is not UTF-8 text: <utf8>",
             ),
             (
                 files(&[
                     ("scaffold/demo/set.yml", b"detect: []\n"),
                     ("scaffold/demo/files", b"\xff\n"),
                 ]),
-                "gate template set demo: scaffold/demo/files is not UTF-8 text",
+                "gate template set demo: scaffold/demo/files is not UTF-8 text: <utf8>",
             ),
             (
                 files(&[
@@ -3382,9 +3382,12 @@ mod tests {
                     ("scaffold/demo/files", b"gates/a.sh\n"),
                     ("gates/a.sh", b"\xff\n"),
                 ]),
-                "gate template set demo: gates/a.sh is not UTF-8 text",
+                "gate template set demo: gates/a.sh is not UTF-8 text: <utf8>",
             ),
         ];
+        let not_utf8 = String::from_utf8(b"\xff\n".to_vec())
+            .unwrap_err()
+            .to_string();
         for (under_root, refusal) in rows {
             let root = root_with(&under_root);
             let io = std::fs::read_dir(root.path().join("scaffold"))
@@ -3392,7 +3395,8 @@ mod tests {
                 .map_or(String::new(), |e| e.to_string());
             let expected = refusal
                 .replace("<root>", &root.path().display().to_string())
-                .replace("<io>", &io);
+                .replace("<io>", &io)
+                .replace("<utf8>", &not_utf8);
             assert_eq!(
                 load_template_sets(root.path()),
                 Err(expected),

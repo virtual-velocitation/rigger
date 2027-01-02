@@ -1762,7 +1762,8 @@ fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
 
 /// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
 /// clone's latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
-/// agree, but that the latest run's count never waits on the archive ([`OpenedRun::may_hold_more`]).
+/// agree, but that the archive is what stands of it as far as it may hold more of that run
+/// ([`OpenedRun::archive`]), as it is beside each part of an open run.
 #[derive(Debug, Serialize)]
 pub struct OpenedRunView {
     pub latest: bool,
@@ -1774,10 +1775,7 @@ impl OpenedRunView {
     pub fn of(run: &OpenedRun) -> Self {
         OpenedRunView {
             latest: run.latest,
-            list: RunsView {
-                archive: run.archive.clone(),
-                ..RunsView::of(&run.events, run.may_hold_more().clone())
-            },
+            list: RunsView::of(&run.events, run.archive.clone()),
         }
     }
 }
@@ -4406,22 +4404,17 @@ fn filled(page: &str, project: &str, copy: &str) -> String {
 
 /// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
 /// ([`saved_copy`]) as of `project` at `saved`.
-/// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
-/// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
-/// read names where the project is on disk, so the file holds that it was. No launch record is read for
-/// its brief.
+/// A run that may have more in an archive that could not be read ([`OpenedRun::archive`]) is not
+/// saved: `Err` is why it could not. No launch record is read for its brief.
 fn saved_run(
-    mut run: OpenedRun,
+    run: OpenedRun,
     id: &str,
     project: &str,
     saved: SystemTime,
     configured_max_retries: u32,
 ) -> Result<String, String> {
-    if let Archive::Unreadable { reason } = run.may_hold_more() {
+    if let Archive::Unreadable { reason } = &run.archive {
         return Err(reason.clone());
-    }
-    if let Archive::Unreadable { .. } = run.archive {
-        run.archive = Archive::Read;
     }
     let answers = serde_json::json!({
         RUN_ROUTE: OpenedRunView::of(&run),
@@ -5426,7 +5419,7 @@ fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
 /// The place on the log that query parameter `key` of `target` gives, or why what it gives is none.
 fn place_param(target: &str, key: &str) -> Result<Option<Position>, String> {
     let place = query_param(target, key).map(str::parse).transpose();
-    place.map_err(|_| format!("dash: `{key}` names a place on the log by its number"))
+    place.map_err(|e| format!("dash: `{key}` names a place on the log by its number: {e}"))
 }
 
 /// What the meeting `target` asks for is on: the spec `spec`, or the attempt `attempt` of the piece `piece` of
@@ -12053,15 +12046,18 @@ mod tests {
     /// WHAT A REQUEST ASKS OF THE MESSAGES (spec 321): the page its one parameter names, the newest with none,
     /// and of several the first of an id, a place to read after and one to read before; beside any of them the
     /// place the record is read as of. A place that is no number is refused whichever page is answered,
-    /// naming its parameter.
+    /// naming its parameter and why.
     #[test]
     fn a_request_for_the_messages_names_a_page_and_a_moment() {
         let ending = |id: &str| Sought::EndingWith(id.to_string());
-        let refused = |key: &str| {
+        let refused = |key: &str, given: &str| {
+            let why = given.parse::<Position>().unwrap_err();
             Err(format!(
-                "dash: `{key}` names a place on the log by its number"
+                "dash: `{key}` names a place on the log by its number: {why}"
             ))
         };
+        let too_large = format!("{}0", Position::MAX);
+        let past_any_place = format!("?at={too_large}");
         for (query, asks) in [
             ("", Ok((Sought::Newest, None))),
             ("?at=0", Ok((Sought::Newest, Some(0)))),
@@ -12070,10 +12066,11 @@ mod tests {
             ("?id=message-%41", Ok((ending("message-A"), None))),
             ("?before=1&after=2", Ok((Sought::After(2), None))),
             ("?before=1&after=2&id=m&at=3", Ok((ending("m"), Some(3)))),
-            ("?before=", refused("before")),
-            ("?after=1.5", refused("after")),
-            ("?at=-1", refused("at")),
-            ("?id=m&before=x", refused("before")),
+            ("?before=", refused("before", "")),
+            ("?after=1.5", refused("after", "1.5")),
+            ("?at=-1", refused("at", "-1")),
+            (&past_any_place, refused("at", &too_large)),
+            ("?id=m&before=x", refused("before", "x")),
         ] {
             let target = format!("{MESSAGES_ROUTE}{query}");
             assert_eq!(messages_asked(&target), asks, "{query}");

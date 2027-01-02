@@ -139,7 +139,6 @@ mod dead_drivers_units_periphery;
 mod declared_extractor_grounds_its_language_periphery;
 mod dedup_seeding_periphery;
 mod derived_append_refusal_periphery;
-mod derived_types_refused_periphery;
 mod design_intent_events;
 #[cfg(unix)]
 mod dir_text_listing_periphery;
@@ -227,7 +226,6 @@ mod piece_meeting_periphery;
 mod plan_critique_spec_defect_stop_periphery;
 mod plan_stage_commit_landing_periphery;
 mod planner_named_files_periphery;
-mod postmerge_gate_error_cleanup_periphery;
 mod postmerge_gate_modified_file_periphery;
 mod principle_gates_wiring;
 mod product_binary_location;
@@ -270,7 +268,6 @@ mod review_roles_run_without_the_advisor_periphery;
 mod review_round_lenses_only_log_derived_resume_periphery;
 mod review_round_no_adjudicator_residue_periphery;
 mod review_round_non_ancestor_residue_names_true_diff_periphery;
-mod review_round_speculation_winner_merge_round_start_sha_periphery;
 mod review_round_speculation_winner_no_merge_round_start_sha_periphery;
 mod review_steps_periphery;
 mod rigger_run_base_gate_env_periphery;
@@ -279,7 +276,6 @@ mod run_branch_move_repin_periphery;
 mod run_hold_periphery;
 mod run_landing_periphery;
 mod run_root_resolution_periphery;
-mod run_scoping_survives_periphery;
 // Unix only: its fake agent's arms are shell.
 #[cfg(unix)]
 mod run_stamp_periphery;

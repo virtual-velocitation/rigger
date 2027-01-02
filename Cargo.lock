@@ -2587,7 +2587,6 @@ name = "rigger-grounder"
 version = "0.1.0"
 dependencies = [
  "fst",
- "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "rigger-code-store",
@@ -2667,7 +2666,6 @@ dependencies = [
  "rigger-os",
  "serde_json",
  "tempfile",
- "thiserror",
  "uuid",
 ]
 

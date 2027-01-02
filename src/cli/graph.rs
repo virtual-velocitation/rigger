@@ -883,7 +883,7 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
     let k: usize = match rest.first() {
         Some(s) => s
             .parse()
-            .map_err(|_| format!("ground: <k> must be a non-negative integer, got {s:?}"))?,
+            .map_err(|e| format!("ground: <k> must be a non-negative integer, got {s:?}: {e}"))?,
         None => 8,
     };
     if rest.len() > 1 {

@@ -181,7 +181,7 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
 /// agent asks or answers, and where it answers what is no ask.
 pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
-    let agent = whose_session(bound)?;
+    let agent = whose_session(bound, SENT_FROM_NOWHERE, OF_NO_RUN)?;
     if agent.is_some() && matches!(saying.act, Act::Asks | Act::Answers(_)) {
         return Err(AN_AGENT_ASKS_NOTHING.into());
     }
@@ -275,7 +275,7 @@ fn no_ask(id: &str) -> String {
 /// given yet ([`untold_messages`]): all of it, given from now on. Refused where neither is there ([`whose_session`]), and
 /// for an agent with no session at work.
 pub(super) fn read(bound: Option<&str>, session_here: fn() -> TypedInSession) -> Did {
-    if let Some(agent) = whose_session(bound).map_err(|_| NONE_GIVEN)? {
+    if let Some(agent) = whose_session(bound, NONE_GIVEN, NONE_GIVEN_OF_NO_RUN)? {
         let due = guard::due_at_work(&agent, None)?.ok_or(NOT_AT_WORK)?;
         return Ok(Done {
             words: due.words,
@@ -311,10 +311,15 @@ pub(super) const NO_OWNERS_WORD: &str =
     "say: a session of a run passes on no word of the owner's: `rigger say --owner` is for an \
      orchestrator at its terminal";
 
-/// Why no message is given to a gate, to a session a run started for no agent, or to an agent of no run.
+/// Why no message is given to a gate, or to a session a run started for no agent.
 const NONE_GIVEN: &str =
     "say: no message is given here: `rigger say --read` gives an orchestrator's at its terminal, and an \
      agent's in the session a run started for it";
+
+/// Why no message is given to an agent that is of no run, as a seat of a spec's meeting is.
+const NONE_GIVEN_OF_NO_RUN: &str =
+    "say: an agent is given the messages sent to its run, and this session was started for none, so \
+     nothing is given";
 
 /// Why an agent whose session is not at work, by the record, is given nothing.
 const NOT_AT_WORK: &str =
@@ -323,13 +328,17 @@ const NOT_AT_WORK: &str =
 
 /// WHOSE SESSION THIS IS, who says something from it and is given what others say: the agent of a run, by its
 /// spawn, the one `bound` names or the one this session was started for, or `None` for the orchestrator at its
-/// terminal. Refused, as to one who would send, for a gate, for a session a run started for no agent, and for
-/// an agent handed no run.
-fn whose_session(bound: Option<&str>) -> Result<Option<String>, &'static str> {
+/// terminal. Refused as `nowhere` says for a gate and for a session a run started for no agent, and as
+/// `of_no_run` says for an agent handed no run.
+fn whose_session(
+    bound: Option<&str>,
+    nowhere: &'static str,
+    of_no_run: &'static str,
+) -> Result<Option<String>, &'static str> {
     let is_a_gate = std::env::var_os(rigger::gate::STORE_FENCE_ENV).is_some();
     match session_spawn(bound).filter(|_| !is_a_gate) {
-        Some(_) if handed_stamp().is_some_and(|handed| handed.run().is_none()) => Err(OF_NO_RUN),
-        None if relaunch::inside_a_run() => Err(SENT_FROM_NOWHERE),
+        Some(_) if handed_stamp().is_some_and(|handed| handed.run().is_none()) => Err(of_no_run),
+        None if relaunch::inside_a_run() => Err(nowhere),
         spawn => Ok(spawn),
     }
 }
@@ -484,7 +493,7 @@ impl Bell {
             store,
             ..
         } = self;
-        store.over(loc, selection, |store| {
+        store.over(loc, selection, handed_stamp(), |store| {
             if read_before.as_ref() != Some(&reads) {
                 let mut from = Heard::of(store, &reads.1, &marked)?;
                 if read_before

@@ -385,7 +385,7 @@ mod tests {
             req.max_wall_clock = bound;
             let read = live_spawn(events, &req, touched.map(at), at(1000));
             let silent = read.map(|live| live.map(|live| live.silent_for.as_secs()));
-            assert_eq!(silent.map_err(|_| ()), live, "{case}");
+            assert_eq!(silent.map_err(|_malformed| ()), live, "{case}");
         }
     }
 

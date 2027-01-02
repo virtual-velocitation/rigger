@@ -114,6 +114,11 @@ const NONE_GIVEN_HERE: &str =
     "say: no message is given here: `rigger say --read` gives an orchestrator's at its terminal, and an \
      agent's in the session a run started for it";
 
+/// Why an agent of no run is given no message.
+const NONE_GIVEN_OF_NO_RUN: &str =
+    "say: an agent is given the messages sent to its run, and this session was started for none, so \
+     nothing is given";
+
 /// Why an agent with no session at work is given no message.
 const NOT_AT_WORK: &str =
     "say: the project's record shows no session of this agent at work, so nothing is given: an agent is \
@@ -1123,7 +1128,7 @@ fn what_is_no_message_or_comes_from_no_sender_is_refused() {
         ),
         (&["say", " \n"], agent, usage("expected a text")),
         (&["say", "--read"], agent, NOT_AT_WORK.to_string()),
-        (&["say", "--read"], critic, none_given()),
+        (&["say", "--read"], critic, NONE_GIVEN_OF_NO_RUN.to_string()),
         (&["say", "--read", "--json"], handed, none_given()),
         (&["say", "--read"], gates, none_given()),
         (&["say", "--read"], agents_gates, none_given()),
