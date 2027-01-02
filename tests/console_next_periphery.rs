@@ -84,13 +84,14 @@ fn after(events: &[Event], moment: &str) -> usize {
 /// WHAT IS NEXT AT EACH STEP OF A RUN RIGGER DROVE: given a plan its critique rejects once, two
 /// pieces, the second of which needs the first, the first rejected once in review, a hold placed and
 /// released while the second is built, a closing stage and a gate at the run's end, the planner recording
-/// a decision, its re-plan one in place of it and a builder one of its own, when the log is read up to each step,
+/// a decision, its re-plan one in place of it, a builder one of its own and the operator, at a terminal, one
+/// in place of the re-plan's, when the log is read up to each step,
 /// then `next` answers that step: who is at work and at which attempt, the
 /// critique giving way to a re-plan, what goes back, what waits and for which, how many pieces landed,
 /// the merge, the gate to pass, and the hold and the end of the run as its state; AND the run's brief, in
 /// the workflow the run itself recorded, holds the same entries and counts the one agent at work, and
 /// the built dash answers the finished run's with its figures and what came of it, each reject with why, as
-/// its own judge said it, and the planner's two decisions without the builder's; AND a console open on the run, sent each
+/// its own judge said it, and the planner's two decisions and the operator's without the builder's; AND a console open on the run, sent each
 /// record as it comes, answers and lists the same at each step, and again at each once the slider is
 /// stepped back to it.
 #[test]
@@ -119,11 +120,14 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             &json!({"id": id, "agent": "worker", "criterion": criterion, "needs": needs}),
         )
     };
-    // The planner takes a decision, its re-plan one in place of it, and a builder one of its own.
+    // The planner takes a decision, its re-plan one in place of it, a builder one of its own, and the
+    // operator one in place of the re-plan's.
     let taken = json!({"id": "d-rows", "summary": "Each view is rows.\n\nA row is read fastest."});
     let in_its_place =
         json!({"id": "d-cards", "summary": "Each view is cards.", "supersedes": "d-rows"});
     let a_builders = json!({"id": "d-file", "summary": "The rows stand in one file."});
+    let the_operators =
+        json!({"id": "d-mock", "summary": "As the mock has it.", "supersedes": "d-cards"});
     let bin = common::rigger_bin();
     let bin = bin.display();
     let decide = |decision: &Value| format!("'{bin}' emit DecisionMade '{decision}' >&2 || exit 1");
@@ -147,6 +151,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
       */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
       u-beta/implementer#0)
         '{bin}' hold --reason look >&2 && '{bin}' release >&2 || exit 1
+        (unset RIGGER_SPAWN; {decide_at_a_terminal}) || exit 1
         echo beta > beta.txt; echo '{done}' ;;
       u-alpha/implementer#0) {decide_own}; echo alpha > u-alpha.txt; echo '{done}' ;;
       */implementer#*) echo "$RIGGER_SPAWN" >> "${{RIGGER_SPAWN%%/*}}.txt"; echo '{done}' ;;
@@ -160,6 +165,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         decide_first = decide(&taken),
         decide_second = decide(&in_its_place),
         decide_own = decide(&a_builders),
+        decide_at_a_terminal = decide(&the_operators),
     );
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, _fake) =
@@ -373,7 +379,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         "decisions": {
             "entries": [
                 {"id": "d-rows", "by": "planner", "words": taken["summary"], "replaced_by": "d-cards"},
-                {"id": "d-cards", "by": "planner", "words": in_its_place["summary"], "replaced_by": null},
+                {"id": "d-cards", "by": "planner", "words": in_its_place["summary"], "replaced_by": "d-mock"},
+                {"id": "d-mock", "by": "operator", "words": the_operators["summary"], "replaced_by": null},
             ],
             "unread": 0,
         },
