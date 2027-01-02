@@ -252,9 +252,10 @@ the pure subset for any target. The main crate's `build.rs` compiles the member 
 `wasm32-unknown-unknown` in release mode into `OUT_DIR` (a nested cargo invocation with its
 own target directory, so it never contends for the outer build's lock), and the binary embeds
 the result with `include_bytes!`; the page loads it from `/console/core.wasm`. The nested
-build reruns only when a core module changes. The target is an operator install
-(`rustup target add wasm32-unknown-unknown`, named by the build error when it is missing) and
-a workflow-level install in CI - never something a unit installs.
+build reruns only when something the core compiles changes: the files its own dep-info names,
+the manifests of their crates and of the workspace, and `Cargo.lock`. The target is an
+operator install (`rustup target add wasm32-unknown-unknown`, named by the build error when it
+is missing) and a workflow-level install in CI - never something a unit installs.
 
 **Budget.** The module stays under 3 MB uncompressed; instantiation under 200 ms on the
 operator's machine; a fold of 10,000 console events under 16 ms (one frame), so a scrub is

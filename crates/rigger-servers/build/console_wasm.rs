@@ -7,16 +7,11 @@
 //!
 //! Three seams live here:
 //!
-//! - [`core_module_paths`]: derives the nested build's `cargo:rerun-if-changed` watch list
-//!   from `docs/audit/core-lane-purity.json`'s own `core_modules` array (spec 93 criterion
-//!   1's canonical record of every file the `core` feature compiles unconditionally) instead
-//!   of a second, hand-maintained copy of that list - "the script reruns only when a `core`
-//!   module or the member crate changes" (spec 93 Design, THE BUILD) means this watch must
-//!   stay scoped to exactly that set, never the whole package, so a gate's sweep over an
-//!   unrelated `store`-only file (e.g. `conductor.rs`) never re-triggers the cross-compile.
-//!   A tiny hand-rolled extraction, not a JSON-parsing build-dependency: the file's shape is
-//!   already a committed, test-guarded convention (`tests/core_lane_purity_audit.rs`), a flat
-//!   array of double-quoted path strings.
+//! - [`watched_files`]: what the build script tells cargo to watch, read from the dep-info the
+//!   nested build writes beside its artifact ([`workspace_sources`]), so that "the script reruns
+//!   only when a `core` module or the member crate changes" (spec 93 Design, THE BUILD) holds
+//!   for exactly the files the core compiles: a gate's sweep over an unrelated `store`-only file
+//!   (e.g. `conductor.rs`) never re-triggers the cross-compile.
 //! - [`target_installed`]: whether the `wasm32-unknown-unknown` target is installed, checked
 //!   BEFORE attempting the nested build at all - by looking for the target's standard-library
 //!   directory under the resolved rustc sysroot, the same directory `rustup target add`
@@ -32,38 +27,55 @@
 //! independently and compares its output byte-for-byte against the embedded artifact - never
 //! two independent implementations of the same subprocess command.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Parses the `"core_modules"` array out of `docs/audit/core-lane-purity.json`'s raw text.
-/// Returns the listed path strings in file order, or an empty `Vec` if the key or its `[`/`]`
-/// delimiters are not found - the caller decides whether that is fatal (a genuinely missing
-/// or malformed audit record IS fatal for `build.rs`, since it is the sole source of the
-/// watch list; a test exercising the parser alone can distinguish "empty because absent"
-/// from "empty because the array itself is empty").
-pub fn core_module_paths(json_text: &str) -> Vec<String> {
-    let key = "\"core_modules\"";
-    let after_key = match json_text.find(key) {
-        Some(i) => &json_text[i + key.len()..],
-        None => return Vec::new(),
-    };
-    let open = match after_key.find('[') {
-        Some(i) => i,
-        None => return Vec::new(),
-    };
-    let close = match after_key[open..].find(']') {
-        Some(i) => i,
-        None => return Vec::new(),
-    };
-    let body = &after_key[open + 1..open + close];
-    body.split(',')
-        .filter_map(|entry| {
-            let entry = entry.trim();
-            let entry = entry.strip_prefix('"')?;
-            let entry = entry.strip_suffix('"')?;
-            (!entry.is_empty()).then(|| entry.to_string())
+/// The workspace files a cargo dep-info names as compiled, relative to the workspace root:
+/// [`build_wasm_artifact`] has cargo write those relative, so an absolute path is a file outside
+/// the workspace. Each line is `target: file file ...`, a space inside a path escaped `\ `.
+pub fn workspace_sources(dep_info: &str) -> BTreeSet<PathBuf> {
+    dep_info
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .flat_map(|(_, files)| {
+            files
+                .replace("\\ ", "\0")
+                .split_whitespace()
+                .map(|file| PathBuf::from(file.replace('\0', " ")))
+                .collect::<Vec<_>>()
         })
+        .filter(|file| file.is_relative())
         .collect()
+}
+
+/// Every file of the workspace at `project_root` whose change can change `artifact`: the sources
+/// its dep-info names, the manifest of each crate they belong to, the workspace's own, and
+/// `Cargo.lock`, which is where a change outside the workspace (a registry crate) shows.
+pub fn watched_files(project_root: &Path, artifact: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let dep_info = artifact.with_extension("d");
+    let text = std::fs::read_to_string(&dep_info).map_err(|e| {
+        format!(
+            "reading {}, which names the files to watch: {e}",
+            dep_info.display()
+        )
+    })?;
+    let mut files = workspace_sources(&text);
+    if files.is_empty() {
+        return Err(format!(
+            "{} names no file of this workspace, so nothing would rebuild the module",
+            dep_info.display()
+        ));
+    }
+    let manifests: Vec<PathBuf> = files
+        .iter()
+        .flat_map(|file| file.ancestors().skip(1))
+        .map(|dir| dir.join("Cargo.toml"))
+        .filter(|manifest| project_root.join(manifest).is_file())
+        .collect();
+    files.extend(manifests);
+    files.insert(PathBuf::from("Cargo.lock"));
+    Ok(files.iter().map(|file| project_root.join(file)).collect())
 }
 
 /// True when `target`'s standard-library directory exists under `sysroot` - the directory
@@ -148,7 +160,10 @@ pub fn build_wasm_artifact(
     // Cargo sets this in every build script's environment to the OUTER host build's flags
     // and a nested cargo reads it ahead of `RUSTFLAGS`, so a host-only flag (a linker
     // choice such as `-fuse-ld=mold`) would otherwise reach the wasm link and fail it.
-    .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    .env_remove("CARGO_ENCODED_RUSTFLAGS")
+    // The dep-info names this workspace's files relative to its root, whatever the
+    // operator's own cargo configuration says (see `workspace_sources`).
+    .env("CARGO_BUILD_DEP_INFO_BASEDIR", ".");
 
     // THE LEAK THIS CLOSES (found by running the real nested build, not reasoned about):
     // this function is called from INSIDE `rigger`'s own build script, a process Cargo
