@@ -172,8 +172,8 @@ runs each once.
   `.claude/settings.json`: in the operator's own session, which names no spawn, it gives what the
   orchestrators of the project's other clones and agents of its runs sent it with `rigger say`, the
   owner's word they passed on whole and as his own, and what rigger itself says where its run meets another's in a file, each
-  message once to the clone, and keeps which it gave in
-  that clone's `progress.db`. It waits at most two seconds for the project's record to open; past that
+  message once to each session, by the id the hook's payload names it by, and enters what it gave on
+  the project's record as that session's receipt. It waits at most two seconds for the project's record to open; past that
   the call goes ahead and the messages stay due.
 - `StopFailure`, one entry per error category, runs `rigger hook stop-failure --spawn <id>
   --class <category>`: the category that ended a turn is recorded even when the stream's

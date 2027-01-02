@@ -1227,23 +1227,42 @@ the run next starts, or as the run is next taken up; where none does, only the o
 still find the pair.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
-`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
+`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what its reader was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
 `messages::notice`, which names its id, labels and sender and holds none of its words. Where the host of an
 orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
 while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
 a client by the name it gives itself, and the notification. Its one implementation is
 `rigger_agent_host::claude_push`. The server declares the push as it is initialized and has it begun once the
-client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
+client says it is ready; the look is the watch's own (`say::Bell`), less each message its session was given by
 then, and it marks nothing given, since no host says whether it took one. A client of any other name is
 answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
 whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
-`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
-(`EventStore::read_group`), never the log; where that message no longer stands at its place, the
-record was put back to an earlier copy and the group is read from its start. What a clone was given
-is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
-clone that changes its record or whose record is put back is given none twice.
+`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told.
+
+What an orchestrator's reader was given is on the project's record, as an agent's is (spec 245). The
+reader is the session, by the id its host names it by: the hook's payload holds it, and a command and the
+server ask `rigger_agent_host::claude_typed::TypedInSession`. Where the host names none, as at a bare
+terminal, the reader is the clone. A receipt (`telling::receipt`) is the entry an agent's telling is, a
+`DecisionMade` with `told`, marked rigger's own, which no emitted record can be, and stamped with its
+clone. It names the reader, each message handed over and, for each clone the reader has looked from,
+where it started there and how far it is. Each reader's receipts are a group of their own on the log
+(`telling::receipts_group`), so a look reads the reader's newest receipt and then the group `messages`
+past the place that names (`EventStore::read_group`), never the log; where that message no longer stands
+at its position, as on a record moved onto a server, it is found in the group by its id. A look with
+nothing unread appends nothing. A session's first look from a clone starts where that clone's furthest
+reader stands, which the newest entry of the clone's own group names (`telling::readers_group`), and
+enters a receipt of no message that says so; a hand-over that passes that reader enters the new one in the
+same append. So two sessions open at once are each given every message, a session that starts later is
+given what the ones before it left unread, and a terminal, which starts each look at the clone's furthest
+reader, prints nothing a session was given. A session that looks from two clones passes over, in the one,
+what it was given in the other. A receipt lists among no decisions (`telling::is_listed`) and does not
+make its clone one that has recorded (`messages::note`). Where the record names no furthest reader of a
+clone, its first look starts after the newest message its own `progress.db` marks as given, as a rigger
+from before the receipts left it (`message_store::marked_given`); nothing writes those marks any more, and
+`rigger reset --onto`, which begins that file afresh, first enters that start on the server
+(`message_store::start_behind_marks`).
 
 The dash answers every message on the record, and among them every question and each answer to one, a page
 at a time (`GET /api/console/messages`), from
