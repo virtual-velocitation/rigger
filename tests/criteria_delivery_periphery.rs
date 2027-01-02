@@ -3,22 +3,18 @@
 //! seam, pinned by `tests/criteria_extraction_periphery.rs`) - actually REACHES `self.deps.criteria`
 //! and is what `UnitStarted.spec_criterion` carries for that criterion's baseline unit.
 //!
-//! What this file OWNS: driving the REAL extraction path (`rigger::spec::extract_criteria` over
-//! the REAL committed `specs/62-dash-marker-lifecycle.md`, criterion 1's own three-physical-line
-//! text with the OWNS sentence on the third line - the exact real-world input spec 80's Goal names
-//! as the fresh run that proved the truncation live) through the REAL conductor delivery
+//! What this file OWNS: driving `rigger::spec::extract_criteria` over a spec whose first criterion
+//! spans three physical lines, a whole sentence on the third, through the REAL conductor delivery
 //! mechanism: `conductor::Deps.criteria` -> the deterministic baseline-unit synthesis
 //! (`conductor::run`'s fan-out-template expansion, §3.2) -> the resulting `UnitStarted` event's
 //! `spec_criterion` field. This is "that criterion's baseline unit" in the criterion's own words:
 //! the per-criterion unit the conductor itself synthesizes from `deps.criteria`, not a stage whose
-//! `coverage` a test sets by hand (which would bypass the very delivery seam this criterion owns -
-//! `baseline_units`, conductor.rs:9881-9905 - and prove nothing about it).
+//! `coverage` a test sets by hand (which would bypass the very delivery seam this criterion owns
+//! and prove nothing about it).
 //!
-//! NOT owned (criterion 1's own text: "the extractor itself is criterion 1's, NOT this one's";
-//! spec 80's Design, BLAST RADIUS: "src/spec.rs only, plus tests"): whether `extract_criteria`
-//! itself correctly joins the checkbox's continuation lines - that is
-//! `tests/criteria_extraction_periphery.rs`'s pinned contract, reused here only as the REAL input
-//! this file drives through the conductor, never re-derived or re-asserted independently.
+//! NOT owned: whether `extract_criteria` itself correctly joins the checkbox's continuation lines -
+//! that is `tests/criteria_extraction_periphery.rs`'s pinned contract, reused here only as the
+//! input this file drives through the conductor, never re-derived or re-asserted independently.
 //!
 //! Every consumer this criterion's Notes name (unit titles, the grounding query,
 //! `build_dag_critique_prompt`) reads the SAME `Stage::coverage` a baseline unit is given here, so
@@ -30,7 +26,6 @@ use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::NoopDriver;
 
-use common::repo::repo_text;
 use rigger::conductor::{Deps, STREAM};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::eventstore::sqlite::Store;
@@ -38,21 +33,16 @@ use rigger::eventstore::{Direction, EventStore};
 use rigger::ledger::{Status, TYPE_UNIT_STARTED};
 use serde_json::Value;
 
-/// The exact real-world input spec 80's Goal names: specs/62's own criterion 1, extracted through
-/// the SAME public `extract_criteria` call every real consumer (`main.rs::load_criteria`,
-/// `conductor.rs`) uses - reading the file from disk and passing its text straight through, no
-/// synthetic reshaping. Criterion 1's own periphery file pins that this call returns the FULL
-/// three-line text; this helper only replays that call so the value this file drives through the
-/// conductor is the genuine current output, not a copy that could silently drift from it.
-fn real_spec_62_criterion_one() -> String {
-    let text = repo_text("specs/62-dash-marker-lifecycle.md");
-    let criteria = rigger::spec::extract_criteria(&text);
-    assert!(
-        !criteria.is_empty(),
-        "specs/62 must parse at least one Done-when criterion"
-    );
-    criteria[0].clone()
-}
+/// A spec whose one criterion spans three physical lines, a whole sentence on the third.
+const SPEC: &str = "\
+# A spec
+
+## Done when
+
+- [ ] a test proves MARKER FOLLOWS BIND: a dash start whose bind fails writes no marker and
+  leaves an existing marker untouched, while a successful bind writes the marker naming the
+  bound port and the serving PID. This criterion OWNS the write ordering.
+";
 
 fn field(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
@@ -60,21 +50,16 @@ fn field(v: &Value, k: &str) -> String {
 
 /// CONTRACT at the crate boundary: a criterion's FULL extracted text, driven through
 /// `conductor::Deps.criteria` and the fan-out baseline-unit synthesis exactly as a real run does,
-/// reaches that criterion's own `UnitStarted.spec_criterion` unmodified - proven against the real
-/// specs/62 c1 text, whose third physical line carries an OWNS sentence a first-line-only
-/// truncation would have dropped.
+/// reaches that criterion's own `UnitStarted.spec_criterion` unmodified, the sentence on its third
+/// physical line, which a first-line-only truncation would drop, included.
 #[test]
 fn baseline_unit_started_carries_the_full_multiline_criterion_including_its_owns_sentence() {
-    let criterion = real_spec_62_criterion_one();
-
-    // Sanity: this is genuinely the multi-line case the bug truncated, not a coincidentally
-    // short criterion this run/build could regress to trivially. If this ever fires, specs/62's
-    // own criterion 1 changed shape and this file's premise (and criterion 1's own periphery
-    // pin) need revisiting together - it is not this test's job to re-derive that.
+    let criteria = rigger::spec::extract_criteria(SPEC);
+    assert_eq!(criteria.len(), 1, "premise: {criteria:?}");
+    let criterion = criteria[0].clone();
     assert!(
         criterion.contains("This criterion OWNS the write ordering."),
-        "sanity: specs/62 criterion 1 must still carry its third-physical-line OWNS sentence for \
-         this to be a meaningful multi-line-delivery proof; got: {criterion:?}"
+        "premise: the extraction keeps the third line: {criterion:?}"
     );
     let truncated_first_line =
         "a test proves MARKER FOLLOWS BIND: a dash start whose bind fails writes no marker and";
@@ -103,7 +88,7 @@ fn baseline_unit_started_carries_the_full_multiline_criterion_including_its_owns
         },
     );
     // The fan-out TEMPLATE: `deps.criteria` below drives the conductor's own baseline-unit
-    // synthesis (`fan_out_template_name` + `baseline_units`, conductor.rs:9691-9905), which
+    // synthesis (`fan_out_template_name` + `baseline_units`), which
     // replaces this template with ONE unit per criterion, each carrying the real criterion text
     // as its `coverage` - never this template's own label.
     cfg.workflow.stages.insert(
@@ -173,7 +158,7 @@ fn baseline_unit_started_carries_the_full_multiline_criterion_including_its_owns
 
     // The literal claim: the RAW `UnitStarted` event this baseline unit recorded carries the
     // full text (including the third-line OWNS sentence) as its `spec_criterion` field - read
-    // straight off the log, the same view any real consumer (conductor.rs:3333-3334) has.
+    // straight off the log, the same view any real consumer has.
     let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
     let started: Vec<Value> = events
         .iter()
