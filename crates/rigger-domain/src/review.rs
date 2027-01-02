@@ -6555,6 +6555,13 @@ mod tests {
         vec![starting(&id, "", &[]), saying(&id, &ruling)]
     }
 
+    /// The spawn of that decider ending in an error, which no ruling of it outlives.
+    fn taken_back() -> Event {
+        let decider = spawn_id("u", crate::spawn::ROLE_ADJUDICATOR, 1);
+        let failed = SpawnResult::failed(decider, "it ended");
+        failed.to_event().unwrap()
+    }
+
     /// The name of the meeting on the piece `u` of the run `run` at `attempt`.
     fn on_u(run: &str, attempt: u32) -> MetOn {
         MetOn::Piece {
@@ -6586,8 +6593,6 @@ mod tests {
             Option<Position>,
             Position,
         );
-        let decider = spawn_id("u", crate::spawn::ROLE_ADJUDICATOR, 1);
-        let taken_back = SpawnResult::failed(decider, "it ended").to_event().unwrap();
         let rows: [Row; 11] = [
             ("asked and not heard", vec![asked()], Open, None, 2),
             (
@@ -6620,7 +6625,7 @@ mod tests {
             ),
             (
                 "a ruling whose spawn then ended in an error",
-                vec![spoken(), decided("approve"), vec![taken_back]],
+                vec![spoken(), decided("approve"), vec![taken_back()]],
                 Open,
                 None,
                 3,
@@ -6696,6 +6701,55 @@ mod tests {
         let lines: Vec<String> = meeting.entries.iter().map(as_a_line).collect();
         let after = "6 lens:b Nothing: Nothing to add. [after the end]";
         assert_eq!(lines[1..], ["5 settled", after], "the mark, and the words");
+    }
+
+    /// AT AN EARLIER MOMENT a meeting stands as the record had it then, whatever was recorded since: an end that a
+    /// later record replaced is where it was until that one, and all that is shown of the meeting is what a
+    /// first reading of the record as it was then shows.
+    #[test]
+    fn at_an_earlier_moment_a_pieces_meeting_had_ended_as_the_record_said_by_then() {
+        use MeetingStands::{Approved, Failed, Open, SentBack};
+        let on_a_gate = Failed {
+            cause: Some("gate:test".to_string()),
+        };
+        // (the case, what follows one seat heard and another asked at 4, how it stood there and at each place on)
+        type Row<'a> = (&'a str, Vec<Event>, Vec<MeetingStands>);
+        let rows: [Row; 3] = [
+            (
+                "a ruling whose spawn then ended in an error",
+                [decided("approve"), vec![taken_back()]].concat(),
+                vec![Open, Open, Approved, Open],
+            ),
+            (
+                "a ruling recorded again as another",
+                [decided("reject"), decided("approve")].concat(),
+                vec![Open, Open, SentBack, SentBack, Approved],
+            ),
+            (
+                "failed on a gate, and approved after all",
+                vec![failed("gate:test", 1), status("reviewed", 1)],
+                vec![Open, on_a_gate, Approved],
+            ),
+        ];
+        for (case, after, stood) in rows {
+            let asked = asked_in_the_room(&["lens:b"], 1);
+            let events = [exchange(1, &[("lens:a", NOTHING)]), asked, after].concat();
+            let events = a_run("r-1", A, events);
+            let read = |held: usize| {
+                let log = HandBuiltLog::new(crate::run::STREAM, events[..held].to_vec());
+                let mut meetings = PieceMeetings::default();
+                meetings.read(&log, |_, _| false).unwrap();
+                meetings
+            };
+            let now = read(events.len());
+            let places = 4..=events.len();
+            let at = |place: usize| now.at(place.try_into().unwrap());
+            let stands = places.clone().map(|n| at(n)[0].meetings[0].stands.clone());
+            assert_eq!(stands.collect::<Vec<_>>(), stood, "{case}");
+            for n in places {
+                assert_eq!(at(n), read(n).at(Position::MAX), "{case}: as at {n}");
+            }
+        }
     }
 
     /// WHICH RUNS ARE SHOWN, AND UNDER WHAT NAME (spec 239): the newest run of each clone that is there in
