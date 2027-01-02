@@ -8055,6 +8055,453 @@ mod tests {
         }
     }
 
+    /// What `/api/console/agent` answers of the agent `id` (percent-encoded) in the run of `events`, whose
+    /// progress records are `progress_events` and whose markers were touched `liveness` seconds ago.
+    fn asked_about(
+        id: &str,
+        events: &[Event],
+        progress_events: &[Event],
+        liveness: &[(&str, u64)],
+    ) -> Response {
+        let liveness = liveness.iter().map(|(id, age)| (id.to_string(), *age));
+        route(
+            "GET",
+            &format!("/api/console/agent?id={id}"),
+            events,
+            &Graph::default(),
+            progress_events,
+            &liveness.collect(),
+            3,
+            "rigger-run",
+            "origin/main",
+            &[],
+        )
+    }
+
+    /// The status of `response` and its body, as JSON where it is some.
+    fn said_by(response: Response) -> (u16, serde_json::Value) {
+        let body = String::from_utf8(response.body).unwrap();
+        let json = serde_json::from_str(&body);
+        (response.status, json.unwrap_or(body.into()))
+    }
+
+    /// ONE AGENT'S PAGE (spec 324): `/api/console/agent?id=` answers what the agent was asked and when, its
+    /// state, whether a launch of it continued a session, what it last reported while at work, the findings
+    /// and the decisions stamped with its id in record order, and its result with how long it ran, its tokens
+    /// and its turns. A record with no stamp is on no page, one of a later turn is on the page of the agent
+    /// whose stamp it carries, and a telling, an account, a question and a message are no decisions.
+    #[test]
+    fn the_agent_route_answers_each_part_of_one_agents_page() {
+        use crate::spawn::{SpawnResult, META_SPAWN};
+        use crate::test_support::{a_question, dated, decision, ev_value, raising, stamped};
+        use progress::{RunStamped, SpawnLaunched};
+        use rigger_domain::messages::{Act, Agent, Saying};
+        use rigger_domain::run::stamp::Stamp;
+        use serde_json::json;
+        const DONE: &str = "a/implementer#0";
+        const WORKING: &str = "a/lens:sdet#0";
+        const FAILED: &str = "a/adversary#0";
+        const SILENT: &str = "b/implementer#0";
+        const RESUMED: &str = "b/implementer#1";
+        const TURN: &str = "b/implementer#1~turn2";
+        const LAUNCHED_TURN: &str = "b/implementer#2~turn1";
+
+        let asked = |id: &str| {
+            let request = spawn::SpawnRequest {
+                id: id.to_string(),
+                unit: spawn::unit_of(id).unwrap().to_string(),
+                stage: "build".to_string(),
+                prompt: format!("do <b>{id}</b>"),
+                system_prompt: format!("you are {id}"),
+                title: "It <b>works</b>".to_string(),
+                ..spawn::SpawnRequest::default()
+            };
+            request.to_event().unwrap()
+        };
+        let by = |id: &str, event: Event| event.with_meta(META_SPAWN, id);
+        let finding = |body: serde_json::Value| ev_value("ReviewFinding", body);
+        let ended = |result: SpawnResult| result.to_event().unwrap();
+        let usage = json!({"input": 1, "output": 20, "cache_creation": 300, "cache_read": 4000});
+        let said = Saying {
+            text: "the list moves".to_string(),
+            about: BTreeSet::new(),
+            act: Act::Tells,
+        };
+        let sender = Agent {
+            run: "r".to_string(),
+            spawn: DONE.to_string(),
+            piece: None,
+        };
+        let ours = Stamp::of_clone("/work/a", "host", None);
+        let none = BTreeMap::new();
+        let (_, message) =
+            messages::sent(&said, &ours, Some(&sender), None, &BTreeMap::new(), &none);
+        let told = json!({"id": "told-s-1", "summary": "told",
+            "told": {"session": "s", "records": [{"id": "d-9", "position": 1}]}});
+        let account = json!({"id": "account-a", "summary": "It is drawn.",
+            "account": {"of": "piece", "unit": "a", "not_done": ""}});
+        let events = [
+            (10, asked(DONE)),
+            (
+                20,
+                by(
+                    DONE,
+                    finding(json!({"id": "f-1", "file": "src/x.rs:12", "summary": "<i>off</i>"})),
+                ),
+            ),
+            (
+                21,
+                by(DONE, decision(json!({"id": "d-1", "summary": "one list"}))),
+            ),
+            (
+                22,
+                finding(json!({"id": "f-none", "file": "src/x.rs", "summary": "no stamp"})),
+            ),
+            (23, decision(json!({"id": "d-none", "summary": "no stamp"}))),
+            (24, by(DONE, decision(told))),
+            (25, by(DONE, decision(account))),
+            (
+                26,
+                by(DONE, decision(raising("q", "which?", &a_question()))),
+            ),
+            (27, stamped(message, ["r", "/work/a", "host", ""])),
+            (
+                28,
+                by(DONE, finding(json!({"id": "f-2", "summary": "no file"}))),
+            ),
+            (
+                40,
+                ended(
+                    SpawnResult::ok(DONE, "<b>built</b>\n\nall of it")
+                        .with_meta(json!({"usage": usage, "turns": 7})),
+                ),
+            ),
+            (50, asked(WORKING)),
+            (60, asked(FAILED)),
+            (65, ended(SpawnResult::failed(FAILED, "the host's error"))),
+            (70, asked(SILENT)),
+            (
+                81,
+                ended(SpawnResult::liveness_fault(
+                    SILENT,
+                    "silent for 600s",
+                    "infra",
+                )),
+            ),
+            (90, asked(RESUMED)),
+            (
+                100,
+                ended(SpawnResult::ok(RESUMED, "").with_meta(json!({
+                    "usage": {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0},
+                    "turns": 0,
+                }))),
+            ),
+            (110, asked(TURN)),
+            (
+                111,
+                by(
+                    RESUMED,
+                    decision(json!({"id": "d-turn", "summary": "said at turn 2"})),
+                ),
+            ),
+            (115, ended(SpawnResult::ok(TURN, "answered"))),
+            (120, asked(LAUNCHED_TURN)),
+            (121, ended(SpawnResult::ok(LAUNCHED_TURN, "answered"))),
+        ];
+        let events = positioned(events.map(|(at, event)| dated(event, at)).to_vec());
+
+        let launch = |id: &str, resumed_from: Option<&str>| {
+            let launch = SpawnLaunched {
+                spawn: id.to_string(),
+                resumed_from: resumed_from.map(str::to_string),
+                ..SpawnLaunched::default()
+            };
+            launch.to_stamped_event("r").unwrap()
+        };
+        let report = progress::AgentProgress {
+            id: WORKING.to_string(),
+            activity: "ran <b>the tests</b>".to_string(),
+            revision: None,
+        };
+        let closed = SpawnLaunched::closed(RESUMED, 0, "s-1", progress::ENDED_COMPLETED, "");
+        let reported_at = unix_seconds(SystemTime::now()) - 45;
+        let progress_events = positioned(vec![
+            dated(launch(DONE, None), 11),
+            dated(launch(RESUMED, Some("s-0")), 91),
+            dated(closed.to_stamped_event("r").unwrap(), 99),
+            dated(launch(LAUNCHED_TURN, None), 120),
+            dated(report.to_stamped_event("r").unwrap(), reported_at),
+        ]);
+
+        // A page that holds nothing but what `id` was asked, with each part of `but` in its place.
+        let page = |id: &str, requested_at: u64, state: &str, but: serde_json::Value| {
+            let mut page = json!({
+                "id": id, "unit": spawn::unit_of(id), "role": spawn::spawn_role(id),
+                "criterion": "It <b>works</b>", "task": format!("do <b>{id}</b>"),
+                "instructions": format!("you are {id}"), "requested_at": requested_at,
+                "state": state, "resumed": false, "session_of_another": false,
+                "records": [], "result": null, "activity": null,
+            });
+            let parts = but.as_object().unwrap().clone();
+            page.as_object_mut().unwrap().extend(parts);
+            page
+        };
+        let pages = [
+            (
+                "a%2Fimplementer%230",
+                page(
+                    DONE,
+                    10,
+                    "done",
+                    json!({
+                        "records": [
+                            {"kind": "finding", "at": 20, "id": "f-1", "file": "src/x.rs:12",
+                             "words": "<i>off</i>"},
+                            {"kind": "decision", "at": 21, "id": "d-1", "words": "one list"},
+                            {"kind": "finding", "at": 28, "id": "f-2", "file": null,
+                             "words": "no file"},
+                        ],
+                        "result": {"ran_s": 30, "output": "<b>built</b>\n\nall of it", "error": "",
+                            "tokens": 4321, "turns": 7},
+                    }),
+                ),
+            ),
+            (
+                "a%2Flens%3Asdet%230",
+                page(
+                    WORKING,
+                    50,
+                    "working",
+                    json!({"activity": {"id": WORKING, "unit": "a", "stage": "build",
+                        "latest_activity": "ran <b>the tests</b>", "activity_age_s": "aged",
+                        "liveness_age_s": 15}}),
+                ),
+            ),
+            (
+                "a%2Fadversary%230",
+                page(
+                    FAILED,
+                    60,
+                    "failed",
+                    json!({"result": {"ran_s": 5, "output": "", "error": "the host's error",
+                        "tokens": null, "turns": null}}),
+                ),
+            ),
+            (
+                "b%2Fimplementer%230",
+                page(
+                    SILENT,
+                    70,
+                    "silent",
+                    json!({"result": {"ran_s": 11, "output": "", "error": "silent for 600s",
+                        "tokens": null, "turns": null}}),
+                ),
+            ),
+            (
+                "b%2Fimplementer%231",
+                page(
+                    RESUMED,
+                    90,
+                    "done",
+                    json!({
+                        "resumed": true,
+                        "records": [{"kind": "decision", "at": 111, "id": "d-turn",
+                            "words": "said at turn 2"}],
+                        "result": {"ran_s": 10, "output": "", "error": "", "tokens": 0, "turns": 0},
+                    }),
+                ),
+            ),
+            (
+                "b%2Fimplementer%231~turn2",
+                page(
+                    TURN,
+                    110,
+                    "done",
+                    json!({
+                        "session_of_another": true,
+                        "result": {"ran_s": 5, "output": "answered", "error": "", "tokens": null,
+                            "turns": null},
+                    }),
+                ),
+            ),
+            (
+                "b%2Fimplementer%232~turn1",
+                page(
+                    LAUNCHED_TURN,
+                    120,
+                    "done",
+                    json!({"result": {"ran_s": 1, "output": "answered", "error": "",
+                        "tokens": null, "turns": null}}),
+                ),
+            ),
+        ];
+        let liveness = [(WORKING, 15), (DONE, 15)];
+        for (id, want) in pages {
+            let (status, mut said) = said_by(asked_about(id, &events, &progress_events, &liveness));
+            if let Some(age) = said.pointer_mut("/activity/activity_age_s") {
+                assert!((45..105).contains(&age.as_u64().unwrap()), "{id}: {age}");
+                *age = json!("aged");
+            }
+            assert_eq!((status, said), (200, want), "{id}");
+        }
+    }
+
+    /// An id no request of the run has is a 404 that says so, which a path the dash has no route for is not:
+    /// one the run only holds a record of, one it has unencoded parts of, and none at all.
+    #[test]
+    fn the_agent_route_answers_404_for_an_id_no_request_of_the_run_has() {
+        use crate::test_support::{decision, requested_spawn};
+        let stamped = decision(serde_json::json!({"id": "d", "summary": "s"}))
+            .with_meta(spawn::META_SPAWN, "a/adversary#0");
+        let events = positioned(vec![requested_spawn("a/implementer#0"), stamped]);
+        let no_route = said_by(get_static("/api/console/agent-of-none"));
+        let about = |id: &str| said_by(asked_about(id, &events, &[], &[]));
+        assert_eq!(about("a%2Fimplementer%230").0, 200, "the one it has");
+        for id in ["a%2Fadversary%230", "a%2Fimplementer", "a", ""] {
+            let said = about(id);
+            assert_eq!(said.0, 404, "{id}: {said:?}");
+            assert_ne!(said, no_route, "{id}");
+        }
+    }
+
+    /// The page tells the latest request and the latest result recorded under an id. While the agent is at
+    /// work, launched again after it was stopped for silence, it holds its last report and no result, which
+    /// is there again once that launch closed; and an agent with no result in a run that stopped has neither.
+    #[test]
+    fn the_agent_route_tells_the_latest_of_an_agent_and_no_result_while_it_works() {
+        use crate::spawn::SpawnResult;
+        use crate::test_support::{
+            dated, ev_value, launched_again, requested_spawn, stopped_for_silence,
+        };
+        use serde_json::json;
+        const AGENT: &str = "u/implementer#0";
+        let made = |records: Vec<(u64, Event)>| {
+            let dated = records.into_iter().map(|(at, event)| dated(event, at));
+            positioned(dated.collect())
+        };
+        let ended = |words: &str| SpawnResult::ok(AGENT, words).to_event().unwrap();
+        let silent = || stopped_for_silence(AGENT);
+        let all = launched_again(AGENT);
+        let defect = ev_value("SpecDefect", json!({"reason": "r"}));
+        let twice = vec![
+            (10, requested_spawn(AGENT)),
+            (20, ended("first")),
+            (30, requested_spawn(AGENT)),
+            (47, ended("last")),
+        ];
+        let asked_after = [&twice[..], &[(50, requested_spawn(AGENT))]].concat();
+        // (the case, the run's records, its launch records, when it was requested, its state, how long it
+        // ran and what its result says or null, and whether it is said what it last reported)
+        type Row<'a> = (
+            &'a str,
+            Vec<(u64, Event)>,
+            &'a [(u64, Event)],
+            u64,
+            &'a str,
+            serde_json::Value,
+            bool,
+        );
+        let fault = silent()[2].1.decode::<SpawnResult>().unwrap().error;
+        let rows: [Row; 6] = [
+            (
+                "recorded twice",
+                twice,
+                &[],
+                30,
+                "done",
+                json!([17, "last"]),
+                false,
+            ),
+            (
+                "asked for again after its result",
+                asked_after,
+                &[],
+                50,
+                "done",
+                json!([null, "last"]),
+                false,
+            ),
+            (
+                "stopped for silence",
+                silent(),
+                &all[..2],
+                50,
+                "silent",
+                json!([20, fault]),
+                false,
+            ),
+            (
+                "launched again",
+                silent(),
+                &all[..3],
+                50,
+                "working",
+                json!(null),
+                true,
+            ),
+            (
+                "that launch closed",
+                silent(),
+                &all[..4],
+                50,
+                "silent",
+                json!([20, fault]),
+                false,
+            ),
+            (
+                "no result in a run that stopped",
+                vec![(50, requested_spawn(AGENT)), (60, defect)],
+                &all[..1],
+                50,
+                "no-result",
+                json!(null),
+                false,
+            ),
+        ];
+        for (case, events, launches, requested_at, state, result, reports) in rows {
+            let launches = made(launches.to_vec());
+            let answer = asked_about("u%2Fimplementer%230", &made(events), &launches, &[]);
+            let (status, page) = said_by(answer);
+            assert_eq!(status, 200, "{case}: {page}");
+            let held = page["result"].as_object().map(|result| {
+                let words = ["output", "error"].map(|part| result[part].as_str().unwrap());
+                json!([result["ran_s"], words.concat()])
+            });
+            assert_eq!(
+                (&page["requested_at"], &page["state"], json!(held)),
+                (&json!(requested_at), &json!(state), result),
+                "{case}"
+            );
+            assert_eq!(page["activity"].is_object(), reports, "{case}: {page}");
+        }
+    }
+
+    /// What of an agent cannot be read is no answer that leaves it out: a request or a result of the run, as
+    /// the list answers it, and a finding or a decision the agent recorded, each say why. One that another
+    /// agent recorded takes nothing from this one's page.
+    #[test]
+    fn the_agent_route_answers_why_a_record_of_the_agent_cannot_be_read() {
+        use crate::test_support::requested_spawn;
+        const AGENT: &str = "u/implementer#0";
+        let bad = |type_: &str, spawn: &str| ev(type_, "{}").with_meta(spawn::META_SPAWN, spawn);
+        let why = spawn::SpawnRequest::from_event(&ev(spawn::TYPE_SPAWN_REQUESTED, "{}"));
+        let why = Response::store_unread(&why.unwrap_err().to_string());
+        let unread = said_by(why);
+        for (type_, by_another) in [
+            (spawn::TYPE_SPAWN_REQUESTED, 500),
+            (spawn::TYPE_SPAWN_RESULT, 500),
+            ("ReviewFinding", 200),
+            ("DecisionMade", 200),
+        ] {
+            let about = |spawn: &str| {
+                let events = positioned(vec![requested_spawn(AGENT), bad(type_, spawn)]);
+                said_by(asked_about("u%2Fimplementer%230", &events, &[], &[]))
+            };
+            assert_eq!(about(AGENT), unread, "{type_}");
+            assert_eq!(about("u/adversary#0").0, by_another, "{type_}");
+        }
+    }
+
     /// A sign of life on `/api/console/agents` is aged outside the run's holds, as `rigger status`
     /// ages it, where the ages the dash reads are wall clock.
     #[test]
@@ -12703,7 +13150,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // (target, polled run reads, run-seeded graph draws)
-        let cases: [(&str, usize, usize); 10] = [
+        let cases: [(&str, usize, usize); 11] = [
             ("/api/graph", 0, 0),
             ("/api/graph?tests=include", 0, 0),
             ("/api/graph?tests=only", 0, 0),
@@ -12714,6 +13161,7 @@ mod tests {
             ("/api/events", 1, 0),
             ("/api/console/snapshot", 1, 0),
             ("/api/console/agents", 1, 0),
+            ("/api/console/agent?id=a%2Fimplementer%230", 1, 0),
         ];
         for (target, expected, expected_drawn) in cases {
             let polled = Arc::new(AtomicUsize::new(0));
@@ -12721,7 +13169,7 @@ mod tests {
             let provider = Arc::new(move |_: Option<&str>| -> Result<DashInputs, String> {
                 polled_by_provider.fetch_add(1, Ordering::SeqCst);
                 Ok((
-                    Vec::new(),
+                    vec![crate::test_support::requested_spawn("a/implementer#0")],
                     Vec::new(),
                     HashMap::new(),
                     Questions::none(),

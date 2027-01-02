@@ -1,7 +1,7 @@
-//! Periphery tests for the Agents view's list (spec 324): every agent of the current run, by piece. The
+//! Periphery tests for the Agents view (spec 324): every agent of the current run, by piece, and one. The
 //! built binary's dash is asked for the agents beside `rigger status --json` over one store, as a run
-//! starts, is held twice and ends, and for the state of each agent of a run that used ids of an earlier
-//! one; and the served page's own script is run under node, over the stand-in browser of `console_page`,
+//! starts, is held twice and ends, for the state of each agent of a run that used ids of an earlier one,
+//! and for one agent of such a run; and the served page's own script is run under node, over the stand-in browser of `console_page`,
 //! for what a person reads of each agent, which one is selected, what stands in the list's place with none
 //! started or a read that failed, and when the page asks again.
 
@@ -10,25 +10,30 @@ use crate::console_page::{copy_in, dash_over, drive_page, file_in, json_at};
 use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_FAULT, ENDED_STOPPED, STARTING};
 
 use common::cli::{
-    another_project_records, append_run_events, backdate_store_file_by, beside_the_agents,
-    configure_workdir, current_run_id_of, init_event_log, liveness_fault_body,
+    another_project_records, append_run_events, append_whole_events, backdate_store_file_by,
+    beside_the_agents, configure_workdir, current_run_id_of, init_event_log, liveness_fault_body,
     one_unanswered_spawn, plant_marker, record_launch, rigger_file, run_rigger_ok, seed_owned,
     seed_released_hold, seed_run_events, start_run, status_agents, temp_rigger_project,
     with_run_store, with_store_file, SPAWN,
 };
-use common::fixtures::{dated_ago, run_held_event, subdirectory_of, temp_git_project_with_commit};
+use common::fixtures::{
+    dated_ago, ev_value, run_held_event, subdirectory_of, temp_git_project_with_commit,
+};
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, http_probe};
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::progress::AgentProgress;
 use rigger::run::{RunHeld, RunReleased};
-use rigger::spawn::{SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::spawn::{SpawnResult, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The route the page asks for the agents of the run.
 const AGENTS: &str = "/api/console/agents";
+
+/// The route that answers one agent of the run, up to its id.
+const AGENT: &str = "/api/console/agent?id=";
 
 /// The ages the activity of an agent at work holds, in whole seconds.
 const AGES: [&str; 3] = ["activity_age_s", "liveness_age_s", "milestone_age_s"];
@@ -307,6 +312,76 @@ fn the_built_dash_tells_each_state_by_the_launches_of_the_current_run() {
     assert_eq!(listed(), want(open, "working"), "while one is at work");
     seed_run_events(root, &[("SpecDefect", r#"{"reason":"r"}"#)]);
     assert_eq!(listed(), want(faulted, "no-result"), "once the run stopped");
+}
+
+/// GIVEN a run after an earlier one that used one of its ids, WHEN the built dash is asked for one agent
+/// by its id, percent-encoded as the page sends it, THEN it answers what that agent was asked in the
+/// current run and what it recorded there alone, with the report the list holds of it and the sign of life
+/// outside holds; AND an id only the earlier run has is answered 404.
+#[test]
+fn the_built_dash_answers_one_agents_page_of_the_current_run() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    init_event_log(root);
+    let finds = |id: &str, file: &str| {
+        let finding = json!({"id": id, "file": file, "summary": id});
+        ev_value("ReviewFinding", finding).with_meta(META_SPAWN, SPAWN)
+    };
+    let only_before = "old/implementer#0";
+    for (run, prompt, found) in [
+        ("r1", "the first", finds("f-1", "src/a.rs:1")),
+        ("r2", "the second", finds("f-2", "src/b.rs:2")),
+    ] {
+        start_run(root, run, "specs/x.md");
+        let asked = |id: &str| {
+            let unit = id.split('/').next().unwrap();
+            let request = json!({"id": id, "unit": unit, "stage": unit, "prompt": prompt});
+            seed_run_events(root, &[(TYPE_SPAWN_REQUESTED, &request.to_string())]);
+        };
+        asked(SPAWN);
+        if run == "r1" {
+            asked(only_before);
+        }
+        append_whole_events(root, &[found]);
+    }
+    run_rigger_ok(root, &["progress", SPAWN, "ran <b>the tests</b>"]);
+    let scratch = common::default_scratch_root(root);
+    let marker = rigger::liveness::marker_path(scratch.to_str().unwrap(), "r2", SPAWN).unwrap();
+    // Touched 15 minutes ago, ten of them outside a hold.
+    plant_marker(&marker, 900);
+    seed_released_hold(root, 600, 300);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let encoded = |id: &str| id.replace('/', "%2F").replace('#', "%23");
+    let page = json_at(&served, &format!("{AGENT}{}", encoded(SPAWN)));
+    let [listed] = &at_work_in(&json_at(&served, AGENTS))[..] else {
+        panic!("one agent at work");
+    };
+    let said = std::slice::from_ref(&page["activity"]);
+    assert_eq!(
+        without_ages(said),
+        without_ages(std::slice::from_ref(listed))
+    );
+    assert_eq!(listed["latest_activity"], "ran <b>the tests</b>");
+    let silent = page["activity"]["liveness_age_s"].as_u64().unwrap();
+    assert!((599..720).contains(&silent), "outside the hold: {silent}");
+    let recorded: Vec<Value> = (page["records"].as_array().unwrap().iter())
+        .map(|record| json!([record["kind"], record["id"], record["file"]]))
+        .collect();
+    assert_eq!(
+        json!([page["id"], page["state"], page["task"], recorded]),
+        json!([
+            SPAWN,
+            "working",
+            "the second",
+            [["finding", "f-2", "src/b.rs:2"]]
+        ])
+    );
+
+    let gone = http_probe(&served, &format!("{AGENT}{}", encoded(only_before)));
+    let gone = gone.expect("the dash answers");
+    assert_eq!(gone.lines().next(), Some("HTTP/1.1 404 Not Found"));
 }
 
 /// GIVEN a log that is no database, WHEN the built dash is asked for the agents, THEN it answers a
