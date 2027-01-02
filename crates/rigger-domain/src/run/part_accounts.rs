@@ -3844,7 +3844,24 @@ mod tests {
                 .concat(),
                 with(&[("b", "m2"), ("c", "m2")]),
                 [by("r/v"), by("r/v")],
-                (None, "r/v", clear(), &[("1", "by r/v")]),
+                (None, "r/v", clear(), &[("1", "by r/u")]),
+            ),
+            (
+                "of such a name, which the next piece of its run confirmed by its last",
+                [
+                    c("1"),
+                    apart("r/u", over_one("1")),
+                    piece(
+                        "r/v",
+                        ("holds", json!(true)),
+                        over_through("r/u", "1"),
+                        Some("c"),
+                    ),
+                ]
+                .concat(),
+                with(&[("b", "m2"), ("c", "m2")]),
+                [by("r/u"), by("r/u")],
+                (None, "r/u", clear(), &[("1", "by r/u")]),
             ),
             (
                 "over one without sight of it, of such a name",

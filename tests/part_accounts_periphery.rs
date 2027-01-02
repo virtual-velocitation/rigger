@@ -4168,29 +4168,35 @@ fn a_part_is_answered_for_by_what_exists_of_it_for_the_writer_now() {
 /// GIVEN a file the owner corrected, WHEN a piece renames it in its own tree and answers for it by the name it has
 /// there, THEN it is refused without the correction and taken with it, and a next piece that renames it again
 /// answers for the first one's account; his words stand while their run is not on the main line, whatever `rigger
-/// reset --runs` moved away; and once the main line takes the run, by a squash, a merge or a fast-forward, the file
-/// has the last piece's account by its new name, written with sight of what it replaced, and his words are replaced
-/// by the first account over them that line had under a name of the file, so that there is none to accept, and what
-/// he says next is over that account.
+/// reset --runs` moved away; and once the main line takes the run, by a squash, a merge or a fast-forward alike,
+/// the file has by its last name the account the run left it with, whatever name that was written of, and his words
+/// are replaced by the first piece's, so that there is none to accept, and what he says next is over that account.
 #[test]
 fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_lands() {
     const MOVED: &str = "moved.dat";
-    // The names the pieces of the run gave the file, one after another.
-    let renamed: [&[&str]; 2] = [&[MOVED], &["between.dat", MOVED]];
-    for (way, names) in WAYS
+    let (anew, holds) = ("account", "holds");
+    // Each piece of the run: what it says of the file, and the name it gave that.
+    let runs: [&[(&str, &str)]; 3] = [
+        &[(anew, MOVED)],
+        &[(anew, "between.dat"), (anew, MOVED)],
+        &[(anew, "between.dat"), (holds, MOVED)],
+    ];
+    for (way, pieces) in WAYS
         .iter()
-        .flat_map(|way| renamed.map(|names| (*way, names)))
+        .flat_map(|way| runs.map(|pieces| (*way, pieces)))
     {
-        let case = format!("{way}: {names:?}");
+        let case = format!("{way}: {pieces:?}");
         let (dir, first) = project_with_rates();
         let root = dir.path();
         let one = owner_says(root, RATES, "As the owner has it.");
         let stands = correction(PART_STANDS, "As the owner has it.", &one, &[]);
         let run = Run::on(root, ["r", "here"], "main", judged());
         let beside = tempfile::tempdir().unwrap();
-        let mut told: Vec<Event> = Vec::new();
+        // What the accounts of the run say, each with its record, the last first.
+        let mut wrote: Vec<(String, Event)> = Vec::new();
+        let mut confirmed = Vec::new();
         let (mut before, mut was) = (git_out(root, &["rev-parse", "main"]), RATES);
-        for (unit, name) in ["u", "v"].into_iter().zip(names) {
+        for (unit, (key, name)) in ["u", "v"].into_iter().zip(pieces) {
             let tree = linked_worktree(root, beside.path().join(format!("r-{unit}")));
             git_ok_with_identity(&tree, &["reset", "-q", "--hard", &before]);
             git_ok_with_identity(&tree, &["mv", was, name]);
@@ -4198,9 +4204,14 @@ fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_land
             let commit = git_out(&tree, &["rev-parse", "HEAD"]);
 
             let spawn = format!("{unit}/implementer#0");
+            let words = format!("As {unit} has it.");
             let says = |named: Option<&Event>| {
-                let words = format!("As {unit} has it.");
-                let mut files = of_rates(("account", json!(words)), named);
+                let says = if *key == holds {
+                    json!(true)
+                } else {
+                    json!(words)
+                };
+                let mut files = of_rates((key, says), named);
                 files[0]["path"] = json!(name);
                 files
             };
@@ -4220,7 +4231,11 @@ fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_land
             };
             let record = run.tells_in(&tree, &spawn, says(named));
             assert_eq!(existed(&record), [over], "{case}: {unit}");
-            told.push(record);
+            if *key == holds {
+                confirmed.push(said(PART_CONFIRMED, &record, ""));
+            } else {
+                wrote.insert(0, (words, record));
+            }
             run.hands_back(&spawn);
             run.is_approved(&spawn);
             git_ok_with_identity(root, &["branch", "-f", &run.item(), &commit]);
@@ -4234,20 +4249,14 @@ fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_land
         assert_eq!(read(root, RATES), pending, "{case}: after the reset");
 
         takes(root, way, &run.item());
-        // A squash and a merge give the file its last name alone, so the main line has the last account alone.
-        let on_main = match way {
-            "a fast-forward" => &told[..],
-            _ => &told[told.len() - 1..],
-        };
-        let by = ["u", "v"].map(|unit| format!("As {unit} has it."));
-        let by = &by[..told.len()];
-        let (last, words) = (told.last().unwrap(), by.last().unwrap());
-        let by_it = account(PART_STANDS, PART_WHOLE, words, last, &[approved()]);
-        let earlier = on_main[..on_main.len() - 1].iter().zip(by);
-        let earlier = earlier.flat_map(|(record, words)| {
+        let (words, last) = &wrote[0];
+        let review = [&[approved()], &confirmed[..]].concat();
+        let by_it = account(PART_STANDS, PART_WHOLE, words, last, &review);
+        let earlier = wrote[1..].iter().flat_map(|(words, record)| {
             account(PART_REPLACED, PART_WHOLE, words, record, &[approved()])
         });
-        let ended = [said(PART_REPLACED_BY, &on_main[0], "")];
+        let (_, over_his) = wrote.last().unwrap();
+        let ended = [said(PART_REPLACED_BY, over_his, "")];
         let ended = correction(PART_REPLACED, "As the owner has it.", &one, &ended);
         let was = [approved()];
         let was = account(PART_REPLACED, PART_WHOLE, "The rates.", &first, &was);
@@ -4261,15 +4270,13 @@ fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_land
         assert_eq!(read_run_events(root).len(), recorded, "{case}");
         let next = owner_says(root, MOVED, "As he has it now.");
         assert_eq!(data(&next).get("supersedes"), None, "{case}");
-        let unit = ["u", "v"][told.len() - 1];
-        assert_eq!(existed(&next), [that_of_over([unit, "r"], &one)], "{case}");
-        let none = [changes([0, 0, 0])];
-        let expected = [
-            correction(PART_STANDS, "As he has it now.", &next, &[]),
-            beneath(words, last, PART_CORRECTED, &none),
-            replaced,
-        ];
-        assert_eq!(read(root, MOVED), expected.concat(), "{case}: once more");
+        let by = unit_of(&last.meta[META_SPAWN]).unwrap();
+        assert_eq!(existed(&next), [that_of_over([by, "r"], &one)], "{case}");
+        let mut beneath = account(PART_BENEATH, PART_WHOLE, words, last, &review);
+        beneath.extend([PART_CORRECTED.to_string(), changes([0, 0, 0])]);
+        let stands = correction(PART_STANDS, "As he has it now.", &next, &[]);
+        let expected = [stands, beneath, replaced].concat();
+        assert_eq!(read(root, MOVED), expected, "{case}: once more");
     }
 }
 
