@@ -2391,33 +2391,29 @@ impl<'a> PieceRecord<'a> {
         }
     }
 
-    /// The meeting as the room shows it once what was recorded at `at` was, `None` where no turn was asked
-    /// for by then: each turn said, session lost and seat not heard yet as a spec's meeting has them
-    /// ([`Turns::entries`]), and where its attempt ended. Every seat asked is waited for until then. It was
-    /// last spoken in at the newest turn, loss or end, and with none of those where it began.
-    fn shown_at(&self, at: Position) -> Option<MeetingShown> {
-        let by_then = self.turns.iter().copied();
-        let by_then = by_then.filter(|event| event.position <= at);
-        let turns = turns_on(by_then.clone(), &self.piece, self.attempt);
+    /// The meeting as the room shows it, `None` where no turn was asked for: each turn said, session lost and
+    /// seat not heard yet as a spec's meeting has them ([`Turns::entries`]), and where its attempt ended.
+    /// Every seat asked is waited for until then. It was last spoken in at the newest turn, loss or end, and
+    /// with none of those where it began.
+    fn shown(self) -> Option<MeetingShown> {
+        let turns = turns_on(self.turns.iter().copied(), &self.piece, self.attempt);
         let first = turns.started.first()?;
-        let when: BTreeMap<Position, SystemTime> = by_then
-            .map(|event| (event.position, event.recorded_at))
-            .collect();
+        let when = self.turns.iter().map(|e| (e.position, e.recorded_at));
+        let when: BTreeMap<Position, SystemTime> = when.collect();
         let entry = |at: Position, by: Option<String>, of: EntryOf| Entry {
             at,
             when: when[&at],
             by,
             of,
         };
-        let end = self.end.as_ref().filter(|(_, end)| end.at <= at);
-        let ended_at: Vec<Position> = end.iter().map(|(_, end)| end.at).collect();
+        let ended_at: Vec<Position> = self.end.iter().map(|(_, end)| end.at).collect();
         let is_heard = |at| ended_at.iter().all(|end| at <= *end);
-        let waited_for: Vec<String> = match end {
+        let waited_for: Vec<String> = match self.end {
             None => (turns.unanswered.iter().map(|(_, seat)| seat.clone())).collect(),
             Some(_) => Vec::new(),
         };
         let mut shown = turns.entries(Self::says, &waited_for, &ended_at, is_heard, entry);
-        shown.extend(end.map(|(_, end)| Entry {
+        shown.extend(self.end.iter().map(|(_, end)| Entry {
             at: end.at,
             when: end.when,
             by: None,
@@ -2439,10 +2435,10 @@ impl<'a> PieceRecord<'a> {
         Some(MeetingShown {
             on: MetOn::Piece {
                 run: self.run.to_string(),
-                piece: self.piece.clone(),
+                piece: self.piece,
                 attempt: self.attempt,
             },
-            stands: end.map_or(MeetingStands::Open, |(end, _)| end.clone().into()),
+            stands: self.end.map_or(MeetingStands::Open, |(end, _)| end.into()),
             entries,
             began,
             last: last.unwrap_or(began),
@@ -2464,12 +2460,11 @@ pub struct RunShown {
 }
 
 impl RunShown {
-    /// The run that `started` at `start`, as the room lists it once what was recorded at `at` was, by
-    /// `records`, its own in log order; `None` where it held no meeting by then.
-    fn of(started: &RunStarted, start: &Event, records: &[&Event], at: Position) -> Option<Self> {
-        let pieces = PieceRecord::each(&started.run, records);
-        let by_then = pieces.iter().filter_map(|piece| piece.shown_at(at));
-        let mut meetings: Vec<MeetingShown> = by_then.collect();
+    /// The run that `started` at `start`, as the room lists it by `records`, its own in log order; `None` where
+    /// they hold no meeting.
+    fn of(started: &RunStarted, start: &Event, records: &[&Event]) -> Option<Self> {
+        let pieces = PieceRecord::each(&started.run, records).into_iter();
+        let mut meetings: Vec<MeetingShown> = pieces.filter_map(PieceRecord::shown).collect();
         meetings.sort_by_key(|meeting| meeting.began.at);
         (!meetings.is_empty()).then(|| RunShown {
             run: started.run.clone(),
@@ -2588,15 +2583,18 @@ impl PieceMeetings {
         self.starts.last().into_iter().chain(self.records.last())
     }
 
-    /// The runs last read, each that held a meeting by then, as they stood once what was recorded at `at` was.
-    /// Which of them stand is said of today.
+    /// The runs last read, each that held a meeting by then, as they stood once what was recorded at `at` was:
+    /// read from no later record, which may have replaced how a meeting had ended. Which of them stand is said
+    /// of today.
     pub fn at(&self, at: Position) -> Vec<RunShown> {
-        let by_then = self.standing.iter().filter_map(|(started, start)| {
-            let its = |event: &&Event| said_run(event) == Some(Some(&started.run));
-            let its: Vec<&Event> = self.records.events().iter().filter(its).collect();
-            RunShown::of(started, start, &its, at)
+        let events = self.records.events().iter();
+        let by_then: Vec<&Event> = events.filter(|event| event.position <= at).collect();
+        let shown = self.standing.iter().filter_map(|(started, start)| {
+            let its = by_then.iter().copied();
+            let its = its.filter(|event| said_run(event) == Some(Some(&started.run)));
+            RunShown::of(started, start, &its.collect::<Vec<_>>())
         });
-        by_then.collect()
+        shown.collect()
     }
 }
 
