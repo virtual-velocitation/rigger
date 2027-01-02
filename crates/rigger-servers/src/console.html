@@ -992,8 +992,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var play = document.getElementById("play");
     if (play) play.disabled = STATE.positions.length === 0;
     var fill = document.getElementById("fill");
-    if (fill && STATE.head > 0) {
-      fill.style.width = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
+    var knob = document.getElementById("knob");
+    if (knob) knob.hidden = STATE.positions.length === 0;
+    if (fill && knob && STATE.head > 0) {
+      fill.style.width = knob.style.left = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
     }
     paintTrack(callOp("scrub_track", {}));
   }
