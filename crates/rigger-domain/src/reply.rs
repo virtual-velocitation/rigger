@@ -43,8 +43,14 @@ pub fn words_of(text: &str) -> String {
 /// `text` on one line: its whitespace collapsed ([`normalize_ws`]), and clipped at [`LINE_BYTES`],
 /// on a character boundary, with `...`.
 pub fn one_line(text: &str) -> String {
+    clipped_line(text).0
+}
+
+/// [`one_line`] of `text`, and whether its words were clipped.
+pub fn clipped_line(text: &str) -> (String, bool) {
     let mut line = normalize_ws(text);
-    if line.len() > LINE_BYTES {
+    let clipped = line.len() > LINE_BYTES;
+    if clipped {
         let mut cut = LINE_BYTES - "...".len();
         while !line.is_char_boundary(cut) {
             cut -= 1;
@@ -52,7 +58,7 @@ pub fn one_line(text: &str) -> String {
         line.truncate(cut);
         line.push_str("...");
     }
-    line
+    (line, clipped)
 }
 
 /// `text` on one line: each control character, a line break or an escape a terminal acts on among

@@ -1,4 +1,4 @@
-//! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
+//! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the runs an id names, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
 //! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on and what it
 //! listens to there (spec 225), every run on record with whether it stands (spec 239) and the runs that
@@ -31,6 +31,17 @@ pub fn said_run(record: &Event) -> Option<Option<&str>> {
     match record.meta.get(META_RUN_ID) {
         Some(run) if !run.is_empty() => Some(Some(run)),
         _ => record.meta.contains_key(META_CLONE).then_some(None),
+    }
+}
+
+/// The ids among `runs`, in their order, that `asked` names as a person types one: the one it is, else each
+/// that starts with it.
+pub fn runs_named<'r>(runs: impl IntoIterator<Item = &'r str>, asked: &str) -> Vec<&'r str> {
+    let opened = runs.into_iter().filter(|run| run.starts_with(asked));
+    let opened: Vec<&str> = opened.collect();
+    match opened.iter().find(|run| **run == asked) {
+        Some(run) => vec![run],
+        None => opened,
     }
 }
 

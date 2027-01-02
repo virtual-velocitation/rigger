@@ -1216,7 +1216,11 @@ each claim on it with who made it, when, its ground, and the piece it holds, tha
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
 lesson's `about`, the file a correction of the owner's is of or those its group or concept had a member in as he
-made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
+made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. A run is
+asked for by its id or the start of it, which `Sidecar::resolved` alone makes the whole one, for the command and
+the tool: it is looked for among the runs the read's records are of, and only where none fits among those a
+message's label names. Where several fit, or none, the call is refused, and a run found that no record meets is
+said to have nothing to list. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is
