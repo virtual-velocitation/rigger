@@ -54770,6 +54770,165 @@ fn an_uncharged_rerun_is_told_the_refusal_in_an_earlier_session_and_by_another_d
     );
 }
 
+/// WHAT A SESSION WAS REFUSED FOR REACHES THE NEXT WRITER OF ITS ATTEMPT THOUGH THE ONE TOLD OF IT DIED (spec 249),
+/// with the note that the tree holds work handed over by none: it lands uncharged once it names what it was told
+/// of, and is charged where it does not.
+#[test]
+fn a_writer_run_again_after_a_crash_is_told_what_the_session_before_that_was_refused_for() {
+    // (what each session that did not die names, the attempt and the uncharged reruns before it of each)
+    let cases: [(&[&str], &[(u32, u32)]); 2] = [
+        (&["", "2"], &[(0, 0), (0, 2)]),
+        (&["", "", "2"], &[(0, 0), (0, 2), (1, 0)]),
+    ];
+    let died = writer_at((0, 1));
+    for (names, ran_at) in cases {
+        let ids: Vec<String> = ran_at.iter().copied().map(writer_at).collect();
+        let mut driver = approving_panel_stub(&["lens"]);
+        driver.fail_spawn_ids.insert(died.clone());
+        let says = names.iter().map(|named| account_naming(&[("b.rs", named)]));
+        driver.emits_by_spawn_id = ids.iter().cloned().zip(says).collect();
+        let (repo, st) = (
+            temp_git_project_with_commit(),
+            Store::open(":memory:").unwrap(),
+        );
+        let cfg = reviewed_merge_cfg(false);
+        started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+        let acts = HashMap::from([(ids[0].clone(), vec![corrects("2", "b.rs", "")])]);
+        let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
+
+        let case = format!("{names:?}");
+        let unit = &ended.expect(&case).units["s"];
+        let (charged, _) = ran_at[ran_at.len() - 1];
+        let landed = (ledger::Status::Integrated, charged);
+        assert_eq!((unit.status, unit.attempts), landed, "{case}");
+        let mut ran = ids.clone();
+        ran.insert(1, died.clone());
+        assert_eq!(writers_of(&driver), ran, "{case}");
+        let prompts = driver.prompts_for("worker");
+        for prompt in &prompts[1..3] {
+            let told = format!("{PRIOR_PARTIAL_WORK}{}", untold(&refusals[..1]));
+            assert!(prompt.contains(&told), "{case}: {told}\nin\n{prompt}");
+        }
+        let failed = payloads_of_type(&run_log(&st), ledger::TYPE_UNIT_FAILED).into_iter();
+        let failed = failed.map(|of| json!([of["attempts"], of["cause"]]));
+        let expected = (1..=charged).map(|at| json!([at, CAUSE_REJECT]));
+        assert!(failed.eq(expected), "{case}");
+    }
+}
+
+/// What a writer is told of the `refusals` of its attempt.
+fn untold(refusals: &[String]) -> String {
+    fill(UNTOLD_REFUSALS, &[("refusals", &refusals.join("\n\n"))])
+}
+
+/// WHAT THE SESSIONS OF AN ATTEMPT MISSED IS READ FROM EVERY MARK OF IT: each refusal, and what the last hand-back
+/// that was not taken lacked, whatever ended a session since; of the author asked about alone; and the session to
+/// go on with only where the latest mark is of its miss.
+#[test]
+fn what_an_attempts_sessions_missed_outlives_whatever_ended_one_since() {
+    #[derive(Clone, Copy)]
+    enum Mark {
+        Crash,
+        Refused(&'static str),
+        Silent(&'static str),
+        Tests,
+    }
+    use Mark::{Crash, Refused, Silent, Tests};
+    type Told = Option<(
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    )>;
+    // (the marks of the attempt, and of its writer: the session it goes on with, the files and the refusals it is
+    // told of)
+    let cases: [(&[Mark], Told); 9] = [
+        (&[], None),
+        (&[Crash], None),
+        (&[Refused("r")], Some(("", &[], &["r"]))),
+        (&[Refused("r"), Crash], Some(("", &[], &["r"]))),
+        (
+            &[Refused("r"), Crash, Refused("q")],
+            Some(("", &[], &["r", "q"])),
+        ),
+        (&[Silent("x")], Some(("sess-0", &["x"], &[]))),
+        (&[Silent("x"), Crash], Some(("", &["x"], &[]))),
+        (&[Silent("x"), Refused("r")], Some(("", &["x"], &["r"]))),
+        (
+            &[Refused("r"), Silent("x"), Silent("y")],
+            Some(("sess-2", &["y"], &["r"])),
+        ),
+    ];
+    let status = |unit: &str, attempt: u32, status: &str, missing: Option<Missing>| {
+        let mut mark = json!({"id": unit, "status": status, "attempt": attempt});
+        if let Some(missing) = missing {
+            mark[MISSING] = json!(missing);
+        }
+        crate::test_support::ev_value(ledger::TYPE_UNIT_STATUS, mark)
+    };
+    let marked = |unit: &str, attempt: u32, marks: &[Mark]| -> Vec<Event> {
+        let each = marks.iter().enumerate().flat_map(|(at, mark)| {
+            let (role, missing) = match mark {
+                Crash => return vec![status(unit, attempt, STATUS_INFRA_RETRY, None)],
+                Refused(why) => (
+                    ROLE_IMPLEMENTER,
+                    Missing {
+                        refused: why.to_string(),
+                        ..Missing::default()
+                    },
+                ),
+                Silent(file) => (
+                    ROLE_IMPLEMENTER,
+                    Missing {
+                        files: vec![file.to_string()],
+                        ..Missing::default()
+                    },
+                ),
+                Tests => (
+                    ROLE_SDET_AUTHOR,
+                    Missing {
+                        line: true,
+                        ..Missing::default()
+                    },
+                ),
+            };
+            let id = spawn_retry_id(unit, role, attempt, at as u32);
+            let miss = status(unit, attempt, STATUS_INFRA_RETRY, Some(missing.clone()));
+            let miss = miss.with_meta(META_SPAWN, &id);
+            if !missing.refused.is_empty() {
+                return vec![miss];
+            }
+            let session = status(unit, attempt, STATUS_SPAWN_SESSION, None)
+                .with_meta(META_SPAWN, &id)
+                .with_meta(META_SESSION_ID, format!("sess-{at}"));
+            vec![session, miss]
+        });
+        each.collect()
+    };
+    let read = |events: &[Event], role: &str| {
+        let missed = missed_handover(events, "s", role, 1)?;
+        Some((missed.session, missed.missing.files, missed.refusals))
+    };
+    let owned = |told: Told| {
+        let all = |each: &[&str]| each.iter().map(|one| one.to_string()).collect::<Vec<_>>();
+        told.map(|(session, files, refusals)| (session.to_string(), all(files), all(refusals)))
+    };
+    let elsewhere = [
+        marked("s", 0, &[Refused("earlier")]),
+        marked("t", 1, &[Refused("another's")]),
+    ]
+    .concat();
+    for (at, (marks, told)) in cases.into_iter().enumerate() {
+        let events = [elsewhere.clone(), marked("s", 1, marks)].concat();
+        assert_eq!(read(&events, ROLE_IMPLEMENTER), owned(told), "{at}");
+        assert_eq!(read(&events, ROLE_SDET_AUTHOR), None, "{at}: its tests'");
+    }
+    let of_both = marked("s", 1, &[Refused("r"), Tests]);
+    let of_the_writer = owned(Some(("", &[], &["r"])));
+    assert_eq!(read(&of_both, ROLE_IMPLEMENTER), of_the_writer);
+    let of_the_tests = owned(Some(("sess-1", &[], &[])));
+    assert_eq!(read(&of_both, ROLE_SDET_AUTHOR), of_the_tests);
+}
+
 /// A session an earlier attempt's goes on as was started with its task alone: what that told it of the file it
 /// starts from is charged as what a prompt did, and the next goes on told the refusal.
 #[test]
