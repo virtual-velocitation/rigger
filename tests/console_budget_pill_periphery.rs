@@ -163,6 +163,59 @@ fn the_pill_says_the_tokens_of_the_run_at_the_moment_the_slider_shows() {
     drive_page("", "UTC", true, &drive, "the pill says the run's tokens");
 }
 
+/// THE PILL FOLLOWS A RUN THAT STARTS ON AN OPEN PAGE, AND KEEPS WHAT IT HAD: given a console opened on a
+/// project with no run, when one starts and its agents end, then the pill says no figure, then no tokens
+/// recorded, then the sum, a spend of nothing being a figure. Stepped to the newest record, it stays
+/// as others come, and while a read of the record fails or the page has stopped updating
+/// it says what it said, at the present and stepped back.
+#[test]
+fn the_pill_follows_a_run_that_starts_on_an_open_page_and_keeps_its_figure() {
+    let project = temp_store_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let head = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), head);
+    let (a, b) = ("a/implementer#0", "b/implementer#0");
+    let records = [
+        start_here("r1", "specs/325-the-frame.md", ""),
+        requested_spawn(a),
+        reported_result(a, [0; 4]),
+        requested_spawn(b),
+        reported_result(b, [999, 0, 0, 0]),
+    ];
+    let frames = records.map(|event| {
+        seed_on_the_run(root, event);
+        next_frame(&mut stream, "event").data
+    });
+    let nothing_spent = read_run_events(root)[2].position;
+
+    let drive = format!(
+        r#"{PILL}
+        const [START, ASKED, NOTHING, ASKED_B, SPENT] = {frames};
+        const comes = function(frame){{ source.on.event({{ data: frame }}); }};
+        source.onopen(); noFigure("no run");
+        comes(START); unrecorded("a run starts"); comes(ASKED); unrecorded("its agent is at work");
+        comes(NOTHING); sum("0", "the agent spent nothing, and said so");
+        key("ArrowLeft"); unrecorded("a step back"); key("ArrowRight"); sum("0", "stepped to the newest record");
+        comes(ASKED_B); comes(SPENT); sum("0", "the slider stays as more comes");
+        key("End"); sum("999", "at the present");
+        source.on.read({{ data: JSON.stringify({{ failed: "no store" }}) }});
+        same(chip("store").state, "sig crit", "premise: a read of the record fails"); sum("999", "the store is red");
+        source.readyState = 0; source.onerror();
+        same(chip("dash").state, "sig warn", "premise: the page stopped updating"); sum("999", "the page stopped");
+        slide({nothing_spent}); sum("0", "stepped back while it is stopped"); key("End"); sum("999", "and on again");
+        "#,
+        frames = json!(frames),
+    );
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page("", "UTC", true, &drive, "the pill follows a new run");
+}
+
 /// THE PILL HAS NO FIGURE WHERE THE RUN CANNOT BE TOLD: before the run is read, with no run, before
 /// its start, where the core cannot answer and where the page's opening was refused, it is grey with no
 /// number and says why, each in words of its own.
