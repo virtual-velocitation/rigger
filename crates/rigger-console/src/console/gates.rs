@@ -6,13 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::theater::DeclaredStage;
 use super::RunRead;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
-use crate::ledger::{
-    is_verdict_at_the_end, recorded_dag, run_of_gate_key, TYPE_DAG_RECORDED, TYPE_UNIT_PROPOSED,
-};
+use crate::ledger::{is_verdict_at_the_end, recorded_dag, run_of_gate_key, TYPE_UNIT_PROPOSED};
 use crate::metrics::GateVerdictView;
 
 /// The gates of a run's pieces, and how each last ended for each. Empty of a run that has no piece.
@@ -59,7 +56,85 @@ pub(super) fn gates(
     declared: Option<Vec<String>>,
     pieces: &BTreeMap<String, Option<u32>>,
 ) -> Result<Gates, serde_json::Error> {
-    todo!()
+    if pieces.is_empty() {
+        return Ok(Gates::default());
+    }
+    let named = named_by_proposals(&read.events, pieces);
+    let runs = latest_runs(&read.events, pieces);
+    let deferred = recorded_dag(&read.events)?.deferred;
+    let others: BTreeSet<&String> = (named.iter().chain(runs.keys()))
+        .map(|(_, gate)| gate)
+        .collect();
+    let mut columns: Vec<String> = Vec::new();
+    for gate in declared.iter().flatten().chain(others) {
+        if !columns.contains(gate) {
+            columns.push(gate.clone());
+        }
+    }
+    let is_declared = |of: &(String, String)| match &declared {
+        Some(gates) => gates.contains(&of.1) || named.contains(of),
+        None => true,
+    };
+    let cell = |piece: &String, gate: &String| {
+        let of = (piece.clone(), gate.clone());
+        match runs.get(&of) {
+            Some(run) => *run,
+            None if deferred.contains(gate) => Cell::AtTheEnd,
+            None if is_declared(&of) => Cell::NotRun,
+            None => Cell::NotDeclared,
+        }
+    };
+    let rows = pieces.keys().map(|piece| Row {
+        piece: piece.clone(),
+        cells: columns.iter().map(|gate| cell(piece, gate)).collect(),
+    });
+    let rows = rows.collect();
+    Ok(Gates { columns, rows })
+}
+
+/// Each of `pieces` with each gate a proposal of it among `events` names. One that does not decode proposes
+/// nothing, as for the conductor.
+fn named_by_proposals(
+    events: &[Event],
+    pieces: &BTreeMap<String, Option<u32>>,
+) -> BTreeSet<(String, String)> {
+    #[derive(Deserialize)]
+    struct Proposal {
+        id: String,
+        #[serde(default)]
+        gates: Vec<String>,
+    }
+    (events.iter().filter(|e| e.type_ == TYPE_UNIT_PROPOSED))
+        .filter_map(|e| e.decode::<Proposal>())
+        .filter(|proposal| pieces.contains_key(&proposal.id))
+        .flat_map(|Proposal { id, gates }| gates.into_iter().map(move |gate| (id.clone(), gate)))
+        .collect()
+}
+
+/// How the latest run among `events` of each gate ended for each of `pieces` that has one, each of them with
+/// the attempt it is at.
+fn latest_runs(
+    events: &[Event],
+    pieces: &BTreeMap<String, Option<u32>>,
+) -> BTreeMap<(String, String), Cell> {
+    let run_of = |event: &Event| {
+        let key = event.meta.get(META_REPLAY_KEY)?;
+        let run = run_of_gate_key(key)?;
+        let is_at = *pieces.get(run.unit)?;
+        let verdict: GateVerdictView = event.decode()?;
+        if !verdict.row.records_a_run() || is_verdict_at_the_end(key, &verdict.gate) {
+            return None;
+        }
+        let attempt = run.attempt + 1;
+        let cell = Cell::Ran {
+            passed: verdict.pass,
+            earlier_attempt: is_at.is_some_and(|at| attempt < at).then_some(attempt),
+            is_on_merged_tree: run.is_on_merged_tree,
+        };
+        Some(((run.unit.to_string(), verdict.gate), cell))
+    };
+    let verdicts = events.iter().filter(|e| e.type_ == TYPE_GATE_VERDICT);
+    verdicts.filter_map(run_of).collect()
 }
 
 #[cfg(test)]
@@ -68,6 +143,7 @@ mod tests {
     use super::super::plan::plan;
     use super::super::theater::{DeclaredStage, META_STAGES};
     use super::*;
+    use crate::ledger::TYPE_DAG_RECORDED;
     use crate::test_support::{ev_value, failed, gate_record, run_started, verdict_at_the_end};
     use serde_json::{json, Value};
 

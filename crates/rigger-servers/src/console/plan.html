@@ -8,6 +8,15 @@
     #planPieces path{stroke:var(--line2);stroke-width:1.5;fill:none}
     #planArrow path{fill:var(--line2)}
     #planPieces .piece{height:100%;padding:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px/1.4 var(--ui);border:1px solid var(--line2);border-radius:10px;background:var(--surface2)}
+    /* How each gate last ended (spec 326), over the shared list: a table too wide scrolls in a box of its own. */
+    #planGates h3{font-size:13px;font-weight:600;margin:20px 0 4px}
+    #planGatesSaid p{margin:0 0 8px}
+    #planGatesTable{overflow:auto;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--surface)}
+    #planGatesTable td:first-child{white-space:nowrap}
+    #planGatesTable tr:last-child td{border-bottom:0}
+    /* The tick and the cross alone have a colour, which is too pale for words. */
+    #planGatesTable .passed::first-letter{color:var(--good)}
+    #planGatesTable .failed::first-letter{color:var(--crit)}
     </style>
     <section class="view" data-view="plan" hidden>
       <h3 id="planHead">The pieces of the run and what each needs</h3>
@@ -18,6 +27,11 @@
           <g id="planPieces"></g>
         </svg>
       </div>
+      <div id="planGates" hidden>
+        <h3 id="planGatesHead">How each gate last ended for each piece</h3>
+        <div id="planGatesSaid"></div>
+        <div id="planGatesTable" role="group" aria-labelledby="planGatesHead" tabindex="0"></div>
+      </div>
     </section>
     <script>
 view("plan", function (page) {
@@ -26,6 +40,7 @@ view("plan", function (page) {
   var said = document.getElementById("planSaid");
   var graph = document.getElementById("planGraph");
   var drawing = document.getElementById("planDrawn");
+  var gatesTable = document.getElementById("planGatesTable");
 
   // THE PIECES OF THE CURRENT RUN AND WHAT EACH NEEDS (spec 326), at the moment the slider is at. Which they
   // are and the column and the row of each are the core's: here they are only given their size.
@@ -40,21 +55,28 @@ view("plan", function (page) {
 
   function draw() {
     // Until the run is read there is only why it could not be, once that is known.
-    if (!page.isLoaded()) return show([page.currentRun().why], []);
+    if (!page.isLoaded()) return show([page.currentRun().why], [], null);
     if (!page.workflow()) return;
     var now = page.runNow("plan");
     var untold = page.whyUntold(now, "The plan is not drawn: ");
-    if (untold) show([untold], []);
-    else show(wordsOver(now), now.pieces);
+    if (untold) show([untold], [], null);
+    else show(wordsOver(now), now.pieces, now);
   }
 
-  // `words`, each a line of its own but for "", stand over the graph of `pieces`, or alone where it has none.
-  function show(words, pieces) {
+  // `words` stand over the graph of `pieces` and the table of the gates of `now`, or alone where there is no
+  // piece, and so neither.
+  function show(words, pieces, now) {
+    say(said, words);
+    drawPieces(pieces);
+    drawGates(pieces.length ? now : null);
+  }
+
+  // `words` stand in `place`, each a line of its own but for "".
+  function say(place, words) {
     var lines = words.filter(Boolean).map(function (line) {
       return page.textEl("p", "hint", line);
     });
-    said.replaceChildren.apply(said, lines);
-    drawPieces(pieces);
+    place.replaceChildren.apply(place, lines);
   }
 
   // What is said over the graph, or in its place.
@@ -132,9 +154,57 @@ view("plan", function (page) {
     return drawn("path", { d: way.join(" "), "marker-end": "url(#planArrow)" });
   }
 
-  // The keys that scroll the graph sideways are its own: the page would step the run by them.
-  graph.addEventListener("keydown", function (e) {
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+  // HOW EACH GATE LAST ENDED FOR EACH PIECE of `now` (spec 326), or nothing of it where `now` is null. Which
+  // gates there are and what each cell is are the core's: here they are only put in words.
+  function drawGates(now) {
+    document.getElementById("planGates").hidden = !now;
+    if (!now) return;
+    var gates = now.gates;
+    var hasGates = gates.columns.length > 0;
+    say(document.getElementById("planGatesSaid"), [
+      now.workflow === "not-recorded" &&
+        "The run's own workflow was not recorded, so which gates it declares for a piece is not known: those a proposal names and those that ran are shown.",
+      hasGates
+        ? '"not run" means that this run\'s record holds no run of the gate for the piece.'
+        : "No gate is on record for any piece of the run.",
+    ]);
+    gatesTable.hidden = !hasGates;
+    var rows = gates.rows.map(function (row) {
+      return [[row.piece]].concat(row.cells.map(cellWords));
+    });
+    gatesTable.replaceChildren(
+      page.table("How each gate last ended for each piece", ["Piece"].concat(gates.columns), rows)
+    );
+  }
+
+  // A cell in words, each line of it an element but for the first of one that tells of no run.
+  function cellWords(cell) {
+    switch (cell.is) {
+      case "ran":
+        var ended = cell.passed ? page.textEl("div", "passed", "✓ passed") : page.textEl("div", "failed", "✗ failed");
+        var hints = [
+          cell.earlier_attempt !== null && "attempt " + cell.earlier_attempt,
+          cell.is_on_merged_tree && "on the merged tree",
+        ];
+        return [ended].concat(
+          hints.filter(Boolean).map(function (hint) {
+            return page.textEl("div", "hint", hint);
+          })
+        );
+      case "at-the-end":
+        return ["at the run's end"];
+      case "not-run":
+        return ["not run"];
+      case "not-declared":
+        return ["not declared"];
+    }
+  }
+
+  // The keys that scroll the graph or the table sideways are its own: the page would step the run by them.
+  [graph, gatesTable].forEach(function (box) {
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+    });
   });
 
   // The page asks for the workflow. What is drawn follows it, the slider and, live, each event, with no

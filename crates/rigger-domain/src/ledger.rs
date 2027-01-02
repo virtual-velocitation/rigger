@@ -15,7 +15,6 @@ use crate::run::{
     TYPE_RUN_STARTED,
 };
 use crate::run_at::RunAtMap;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use crate::spawn::attempt_of;
 
 /// Status of a unit of work, over its lifecycle
@@ -1234,7 +1233,18 @@ pub struct GateRun<'a> {
 /// For a gate whose own name ends as an attempt does, [`is_verdict_at_the_end`] tells that one from a run of a
 /// unit named `deferred`.
 pub fn run_of_gate_key(key: &str) -> Option<GateRun<'_>> {
-    todo!()
+    let (unit, attempt, is_on_merged_tree) = match unit_of_gate_key(key) {
+        Some(unit) => (unit, gate_key_attempt(key)?, false),
+        None => {
+            let (unit, run) = key.split_once("/postmerge-gate:")?;
+            (unit, attempt_in(run)?, true)
+        }
+    };
+    Some(GateRun {
+        unit,
+        attempt,
+        is_on_merged_tree,
+    })
 }
 
 /// The cause a failure on the gate `gate` is told by.
