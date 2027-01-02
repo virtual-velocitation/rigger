@@ -21,6 +21,8 @@
     #agentsList .id{grid-column:2/-1;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
     #agentsList .end{grid-area:1/3;color:var(--muted);font-size:12px;white-space:nowrap}
     #agentsList .doing{grid-column:2/-1;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    /* In its own place where the list is hidden too. */
+    #agentPane{grid-column:2}
     #agentPane h2{font-size:17px;font-weight:600;margin:0 0 4px;overflow-wrap:anywhere}
     #agentPane h3{font-size:13px;font-weight:600;margin:20px 0 4px}
     #agentPane p{margin:0 0 6px;overflow-wrap:anywhere}
@@ -34,7 +36,7 @@
     #agentRecords ol{list-style:none;margin:0;padding:0}
     #agentRecords li{padding:8px 0;border-top:1px solid var(--line)}
     #agentRecords .head span{min-width:0;overflow-wrap:anywhere}
-    @media (max-width:1100px){#agentsWhole{grid-template:minmax(0,2fr) minmax(0,3fr)/minmax(0,1fr)}}
+    @media (max-width:1100px){#agentsWhole{grid-template:minmax(0,2fr) minmax(0,3fr)/minmax(0,1fr)} #agentPane{grid-area:2/1}}
     </style>
     <section class="view" data-view="agents" hidden>
       <p class="hint" id="agentsNow">The agents of the run as it stands now: the time slider does not move this list.</p>
@@ -76,14 +78,15 @@ view("agents", function (page) {
   // one answer to the next, so a reader loses no place or focus in it.
   var pieces = new Map();
   var rows = new Map();
+  var listed = new Map(); // what the list's last answer says of each agent, by its id
   // The agent selected where the address names none: the newest at work as the view was opened, or else
   // the newest. It stays until a person picks another.
   var chosen = null;
 
   // ONE AGENT OF THEM, in the pane beside the list. `opened` is the id of the one it is of, null for none.
-  // `seen` is the state the list last had it in, null where the list has no such agent; until the list has
-  // told, the one its page says; and undefined where no answer of its page stands, which the list's next
-  // answer then asks for. `drawnOf` is what is drawn of it but for what it does at work.
+  // `seen` is what the list last said of it, its state and when it was requested, null where the list has no
+  // such agent; until the list has told, what its page says; and undefined while its page is awaited as it is
+  // opened or could not be read, which the list's next answer then asks for. `drawnOf` is what is drawn of it but for what it does at work.
   var place = document.querySelector('section.view[data-view="agents"]');
   var pane = byId("agentPane");
   var opened = null;
@@ -131,6 +134,7 @@ view("agents", function (page) {
     var stoodRows = rows;
     pieces = new Map();
     rows = new Map();
+    listed = new Map();
     page.arrange(
       list,
       answer.pieces.map(function (piece) {
@@ -146,6 +150,7 @@ view("agents", function (page) {
           piece.agents.map(function (agent) {
             var row = stoodRows.get(agent.id) || rowElement(agent.id);
             rows.set(agent.id, row);
+            listed.set(agent.id, agent);
             fill(row.children[0], agent);
             return row;
           })
@@ -156,8 +161,7 @@ view("agents", function (page) {
     links.prune();
     if (!rows.has(chosen)) chosen = answer.newest;
     mark();
-    var row = rows.get(opened);
-    follow(row ? row.children[0].getAttribute("data-state") : null);
+    follow(listed.get(opened) || null);
   }
 
   // The heading of a piece, its criterion and the list of its agents, each empty.
@@ -221,12 +225,18 @@ view("agents", function (page) {
     if (id) agentPage.ask();
   }
 
-  // Ask for the page of the agent open again where the list has it at work in its `state`, or in another
-  // than before. While that is awaited the list's next answer does.
-  function follow(state) {
+  // Ask for the page of the agent open again where the list has it, as `agent`, at work, in another state than
+  // before or requested anew, which may have ended the same way while nothing was asked. While that page is
+  // awaited the list's next answer does.
+  function follow(agent) {
     if (place.hidden || !opened || agentPage.asking()) return;
-    if (state === "working" || state !== seen) agentPage.ask();
-    seen = state;
+    if ((agent && agent.state === "working") || !isAsSeen(agent)) agentPage.ask();
+    seen = agent;
+  }
+
+  function isAsSeen(agent) {
+    if (!agent || !seen) return agent === seen;
+    return agent.state === seen.state && agent.requested_at === seen.requested_at;
   }
 
   // The one of the pane's three parts that shows.
@@ -241,7 +251,7 @@ view("agents", function (page) {
   // otherwise, so a reader loses no selection in it.
   function drawAgent(answer) {
     if (!opened) return;
-    if (seen === undefined) seen = answer.state;
+    if (seen === undefined) seen = answer;
     var isAtWork = answer.state === "working";
     put("agentStands", standsParts(answer));
     byId("agentReport").hidden = !isAtWork;
@@ -346,7 +356,7 @@ view("agents", function (page) {
     var head = [
       textEl("span", "hint when", page.whenText(record.at)),
       textEl("span", "kind", record.kind),
-      textEl("span", "id mono", record.id),
+      textEl("span", record.id ? "id mono" : "hint none", page.idText(record.id)),
     ];
     if (record.kind === "finding") {
       var locations = record.locations.map(function (location) {
@@ -380,8 +390,14 @@ view("agents", function (page) {
   }
 
   page.onOpened(function () {
+    var stood = opened;
     chosen = null;
     mark();
+    // The one that stood there is opened again: what it holds may be of before the view was left.
+    if (opened && opened === stood) {
+      seen = undefined;
+      agentPage.ask();
+    }
   });
   page.onSelected(mark);
   page.keepAsked("/api/console/agents", page.askAgainMs, draw, function (why) {
