@@ -35,7 +35,7 @@ pub fn default_slot_dir() -> PathBuf {
 /// frees; long enough not to hammer the filesystem while every slot stays held.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Takes one of a [`BuildBudget`]'s slots.
+/// Takes one of a [`BuildBudget`]'s slots, in [`default_slot_dir`] for a budget that names no directory.
 pub trait AcquireSlot {
     /// Acquire one of the `max_concurrent` machine-wide slots, BLOCKING until one is free.
     /// `max_concurrent == 0` (unlimited) returns immediately holding no lock at all - the
@@ -66,13 +66,17 @@ impl AcquireSlot for BuildBudget {
         if self.slots() == 0 {
             return Ok(SlotGuard::default());
         }
-        if let Err(e) = fs::create_dir_all(self.slot_dir()) {
+        let slot_dir = match self.slot_dir() {
+            unnamed if unnamed.as_os_str().is_empty() => default_slot_dir(),
+            named => named.to_path_buf(),
+        };
+        if let Err(e) = fs::create_dir_all(&slot_dir) {
             return Ok(SlotGuard {
                 held: None,
                 waited: Duration::ZERO,
                 unenforced: format!(
                     "slot directory {} could not be created: {e}",
-                    self.slot_dir().display()
+                    slot_dir.display()
                 ),
             });
         }
@@ -80,7 +84,7 @@ impl AcquireSlot for BuildBudget {
         loop {
             let (mut held, mut failure) = (false, None);
             for i in 0..self.slots() {
-                let path = self.slot_dir().join(format!("slot-{i}.lock"));
+                let path = slot_dir.join(format!("slot-{i}.lock"));
                 let slot = OpenOptions::new()
                     .create(true)
                     .write(true)

@@ -23,6 +23,9 @@ pub mod conductor;
 pub mod held;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hold_controller;
+/// A map over a slice on several threads, its results in the slice's order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod parallel;
 /// The conductor's and the canary's prompt texts (spec 121): the protocols, the retry and
 /// review-round blocks, the grounding sections and the plan-critique and canary prompts, each one
 /// const whose doc comment opens with its class.
@@ -50,8 +53,8 @@ use rigger_domain::{
 use rigger_domain::{spec, test_cases};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::{grounder, ingest};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{budget, parallel, spawn_files};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_os::spawn_files;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]

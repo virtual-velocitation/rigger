@@ -493,7 +493,7 @@ impl BuildBudget {
         self.max_concurrent
     }
 
-    /// Where the slots' lock files live.
+    /// Where the slots' lock files live: empty for the directory every process of the machine shares.
     pub fn slot_dir(&self) -> &Path {
         &self.slot_dir
     }

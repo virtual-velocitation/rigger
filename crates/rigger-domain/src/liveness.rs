@@ -298,6 +298,25 @@ pub fn halt_reason(hung: &[HungSpawn]) -> String {
     )
 }
 
+/// What a use case asks of the files a spawn leaves beside its work.
+pub trait SpawnMarkers: Sync {
+    /// Whether the spawn `spawn_id` of `unit` was requested in `run_id`, has not ended, and no spawn
+    /// of its unit is live at `now`, each marker read under the root its request recorded, else under
+    /// `scratch_root`.
+    fn is_halted(
+        &self,
+        events: &[Event],
+        scratch_root: &str,
+        run_id: &str,
+        unit: &str,
+        spawn_id: &str,
+        now: SystemTime,
+    ) -> Result<bool, Error>;
+
+    /// The name `id` gives a file, its own for every id: none for an empty id.
+    fn file_name(&self, id: &str) -> Option<String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

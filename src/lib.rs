@@ -139,7 +139,7 @@ pub mod liveness {
     pub use rigger_os::spawn_files::{
         any_marker_fresh, decode_marker_filename, live_spawns, marker_ages, marker_filename,
         marker_path, marker_touches, scratch_subpath, spawn_is_halted, touch_marker, MarkerRoots,
-        MARKER_SUBDIR,
+        SpawnFiles, MARKER_SUBDIR,
     };
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -182,8 +182,12 @@ pub use rigger_os::login_start;
 /// doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::os_process;
+/// A walk over several threads, and the width one takes where none is named.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_os::parallel;
+pub mod parallel {
+    pub use rigger_conductor::parallel::map_ordered;
+    pub use rigger_os::parallel::default_workers;
+}
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::reap;
 /// The whole-line writer for a stream other processes share: see that module's own doc.
