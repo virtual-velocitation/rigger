@@ -7613,6 +7613,13 @@ mod tests {
             assert_skills_reference_only_real_subcommands(&[
             ("spec-meeting", &["critique", "emit", "run"]),
         ]);
+        /// The same pin: every bare `rigger <cmd>` `rigger-read-the-whole-tree` teaches - `rigger
+        /// emit` and `rigger owed` - names a REAL entry in [`SUBCOMMANDS`] and is literally in its
+        /// render.
+        read_the_whole_tree_skill_references_only_real_subcommands:
+            assert_skills_reference_only_real_subcommands(&[
+            ("rigger-read-the-whole-tree", &["emit", "owed"]),
+        ]);
     }
 
     /// Spec 19a, unit 1 (the shared current-blocker classifier): `rigger status` and the
