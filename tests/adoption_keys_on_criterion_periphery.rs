@@ -8,17 +8,17 @@
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! The implementer's own `mod tests` (src/conductor.rs) proves the DECISION logic
-//! thoroughly: `prior_criterion_unit_finds_a_prior_un_integrated_units_id` (10607),
-//! `..._never_returns_an_integrated_units_id...` (10618), `..._tie_break_prefers_the_most_
-//! recent...` (10647), `..._excludes_this_unit_itself` (10663), and `..._ignores_a_different_
-//! criterion_and_an_empty_one` (10671) all call the private `prior_criterion_unit` function
+//! The implementer's own `mod tests` (crates/rigger-conductor/src/conductor/tests.rs) proves the
+//! DECISION logic thoroughly: `prior_criterion_unit_finds_a_prior_un_integrated_units_id`,
+//! `..._never_returns_an_integrated_units_id...`, `..._tie_break_prefers_the_most_
+//! recent...`, `..._excludes_this_unit_itself`, and `..._ignores_a_different_
+//! criterion_and_an_empty_one` all call the private `prior_criterion_unit` function
 //! DIRECTLY with hand-built `Event`s. Two further tests, `a_fresh_units_own_branch_adopts_a_
-//! prior_runs_un_integrated_unit_sharing_the_criterion` (10703) and `a_fresh_unit_never_
-//! adopts_a_criterion_whose_prior_attempt_already_integrated` (10791), go one step further
+//! prior_runs_un_integrated_unit_sharing_the_criterion` and `a_fresh_unit_never_
+//! adopts_a_criterion_whose_prior_attempt_already_integrated`, go one step further
 //! and drive the public `run()` entry itself - but from INSIDE the crate, where `Stage`'s
 //! `criterion_id` field (`#[serde(skip)]`, set ONLY by production code: `baseline_units`
-//! (10270) or `resolve_served_criterion` (8650) inside `harvest_proposed`) can be poked
+//! or `resolve_served_criterion` inside `harvest_proposed`) can be poked
 //! directly. Both of those tests hand-construct `cfg.workflow.stages` with a literal
 //! `Stage { criterion_id: cid.into(), .. }`, using the SAME string literal `cid` for both
 //! the prior run's event and the fresh run's stage, and pass `criteria: Vec::new()` in
@@ -59,9 +59,9 @@
 //! slug carries no cross-run uniqueness guarantee (`harvest_proposed`'s `stages.contains_key`
 //! check is scoped to the CURRENT run's own DAG only). The fix's own `mod tests` entry
 //! (`prior_criterion_unit_integration_of_one_criterion_never_masks_an_abandoned_sibling_
-//! criterion_sharing_the_same_id`, src/conductor.rs) proves the fold arm correct against
-//! hand-built events, exactly the class of test tests 1 and 2's header above explains is
-//! structurally blind to a drift between the two independent `criterion_stable_id` call
+//! criterion_sharing_the_same_id`, crates/rigger-conductor/src/conductor/tests.rs) proves the fold
+//! arm correct against hand-built events, exactly the class of test tests 1 and 2's header above
+//! explains is structurally blind to a drift between the two independent `criterion_stable_id` call
 //! sites. Test 3 drives the identical scenario through THREE real `conductor::run` calls
 //! sharing one store and one real git repo - a literal id reused across two runs for two
 //! different real criterion texts - so the fix is proven at the boundary the bug actually
@@ -92,8 +92,8 @@
 //! the inside-out tests are structurally blind to).
 //!
 //! Tests 5 and 6 prove the temporal fix against a REAL git branch, not a hand-built
-//! `Event` list. `drain_compensations` (src/conductor.rs) - the mechanism that actually
-//! PRODUCES a `META_COMPENSATED` `UnitFailed`, via a later unit's review naming an
+//! `Event` list. `drain_compensations` (crates/rigger-conductor/src/conductor.rs) - the mechanism
+//! that actually PRODUCES a `META_COMPENSATED` `UnitFailed`, via a later unit's review naming an
 //! earlier integrated unit as a rollback target - is spec 12's own, UNCHANGED-by-this-
 //! diff machinery; driving its full adjudicator-names-a-target trigger is out of this
 //! unit's blast radius (only `prior_criterion_unit`'s READING of its output is new this
@@ -139,16 +139,16 @@
 //! call creates the still-missing branch at the recorded tip rather than failing or
 //! silently starting fresh.
 //!
-//! Test 9 (round 4, new-public-API probe): `Worktree::branch_tip` (src/worktree.rs) is a
-//! brand-new public function this round - `adopt_prior_criterion_branch` now calls it to
-//! read a prior candidate's tip BEFORE writing durable provenance, in place of the old
-//! `branch_exists` guard the pre-round-4 code checked first. Tests 1-8 above all exercise
-//! its SUCCESS arm implicitly (any fresh adoption decision calls it), but none exercise its
-//! error arm: a prior candidate whose own branch has since been deleted (an operator's
-//! manual cleanup, or any process that pruned the ref) must still resolve to "nothing to
-//! adopt, start fresh" - the exact pre-existing contract `adopt_prior_criterion_branch`'s
-//! own doc comment names - never a propagated error and never a spurious
-//! `STATUS_ADOPTION_RECORDED` mark (which the fix's own ordering only ever writes AFTER a
+//! Test 9 (round 4, new-public-API probe): `Worktree::branch_tip`
+//! (crates/rigger-worktree/src/worktree.rs) is a brand-new public function this round -
+//! `adopt_prior_criterion_branch` now calls it to read a prior candidate's tip BEFORE writing
+//! durable provenance, in place of the old `branch_exists` guard the pre-round-4 code checked
+//! first. Tests 1-8 above all exercise its SUCCESS arm implicitly (any fresh adoption decision
+//! calls it), but none exercise its error arm: a prior candidate whose own branch has since been
+//! deleted (an operator's manual cleanup, or any process that pruned the ref) must still resolve to
+//! "nothing to adopt, start fresh" - the exact pre-existing contract
+//! `adopt_prior_criterion_branch`'s own doc comment names - never a propagated error and never a
+//! spurious `STATUS_ADOPTION_RECORDED` mark (which the fix's own ordering only ever writes AFTER a
 //! successful `branch_tip`).
 
 use common::fixtures::run_isolated as run;
@@ -271,8 +271,8 @@ impl AgentDriver for ProposesSlugDriver {
 /// A single-criterion, no-planner workflow whose lone fan-out `implement-template` stage
 /// (`fan_out_template_name`'s match: non-empty `agent`, `strategy: "fan-out"`, empty
 /// `produces`) gets replaced by ONE deterministic baseline unit for the criterion
-/// `deps.criteria` carries (`baseline_units`, src/conductor.rs:10270) - the REAL production
-/// path that stamps `criterion_id: criterion_stable_id(1, criterion)` on the synthesized
+/// `deps.criteria` carries (`baseline_units`, crates/rigger-domain/src/wave.rs) - the REAL
+/// production path that stamps `criterion_id: criterion_stable_id(1, criterion)` on the synthesized
 /// `Stage`, never a hand-set field.
 ///
 /// `repo` (spec 89 criterion 2 ruling item 2): every caller's own fixture repo, threaded in
@@ -292,8 +292,8 @@ fn baseline_only_cfg(gate_run: &str, max_retries: u32, repo: &Path) -> Config {
 
 /// A `plan -> plan-critique -> implement` workflow (mirrors `tests/replan_episode_identity.
 /// rs`'s `two_episode_cfg`): the planner's `UnitProposed` is harvested by the REAL
-/// `harvest_proposed` (src/conductor/planning.rs), which resolves its criterion via
-/// `resolve_served_criterion` and, on a match, supersedes the deterministic baseline
+/// `harvest_proposed` (crates/rigger-conductor/src/conductor/planning.rs), which resolves its
+/// criterion via `resolve_served_criterion` and, on a match, supersedes the deterministic baseline
 /// `deps.criteria` would otherwise have synthesized for the same criterion - so the
 /// planner-proposed unit alone survives to run, carrying the SAME `criterion_stable_id` a
 /// completely separate call site computed.
@@ -314,9 +314,9 @@ fn fresh_run_cfg(gate_run: &str, repo: &Path) -> Config {
 }
 
 /// The `UnitStarted` event body for `id`, read back off the real store - mirrors the
-/// implementer's own `find_unit_started` (src/conductor.rs:10703's file, an internal test
-/// helper unreachable from here), rewritten locally since a periphery test can only ever
-/// see this through the SAME public read path any other consumer (a resumed process,
+/// implementer's own `find_unit_started` (crates/rigger-conductor/src/conductor/tests.rs, an
+/// internal test helper unreachable from here), rewritten locally since a periphery test can only
+/// ever see this through the SAME public read path any other consumer (a resumed process,
 /// `rigger status`) would use.
 fn find_unit_started(events: &[Event], id: &str) -> Value {
     unit_bodies(events, ledger::TYPE_UNIT_STARTED, id)
@@ -634,10 +634,11 @@ fn find_last_unit_started(events: &[Event], id: &str) -> Value {
 /// still-abandoned attempt at a DIFFERENT criterion sharing that id.
 ///
 /// RUN 1: a planner proposes unit `shared_slug` for criterion B; its gate always passes, so
-/// it integrates for real - and [`Self::gc_integrated_branches`] (src/conductor.rs:7041)
-/// reclaims its now-merged durable branch in the SAME call, exactly as it reclaims every
-/// integrated unit's branch. Asserted explicitly below: this is why RUN 2 reusing the same
-/// id starts from a genuinely CLEAN branch, not a confound to route around.
+/// it integrates for real - and [`Self::gc_integrated_branches`]
+/// (crates/rigger-conductor/src/conductor.rs) reclaims its now-merged durable branch in the SAME
+/// call, exactly as it reclaims every integrated unit's branch. Asserted explicitly below: this is
+/// why RUN 2 reusing the same id starts from a genuinely CLEAN branch, not a confound to route
+/// around.
 ///
 /// RUN 2: a fresh run's planner reuses the SAME literal id `shared_slug` - deliberately,
 /// mirroring a planner LLM's slug collision across independent runs, since nothing in
@@ -1001,8 +1002,8 @@ fn a_compensation_reverted_integration_reopens_adoption_of_its_real_still_existi
         );
 
     // A REAL compensation revert's `UnitFailed` - the EXACT shape `drain_compensations`
-    // (src/conductor.rs) appends: the existing `UnitFailed` vocabulary (no new event
-    // type) carrying `META_COMPENSATED` with the reverted commit(s) and
+    // (crates/rigger-conductor/src/conductor.rs) appends: the existing `UnitFailed` vocabulary (no
+    // new event type) carrying `META_COMPENSATED` with the reverted commit(s) and
     // `META_CONTRADICTION` with the reviewer's reason.
     store
         .append(
@@ -1607,11 +1608,11 @@ fn a_legacy_adoption_mark_missing_criterion_id_and_spec_never_matches_a_reused_i
 /// (sdet-u88c2-r5-stage-worktree-branch-reuse-crosses-specs,
 /// adv-u88c2-r5-independently-confirms-branch-reuse-crosses-specs,
 /// arch-u88c2-r5-branch-exists-fallback-still-bare-id-crosses-specs, upheld ADJUDICATOR
-/// VERDICT round 5): `stage_worktree` (src/conductor.rs) calls `Worktree::create`
-/// UNCONDITIONALLY on every unit with the bare `unit_branch(&st.name)` name, regardless of
-/// what `adopt_prior_criterion_branch` decided - and `Worktree::create`'s own
-/// branch-exists fallback (src/worktree.rs) checks out and REUSES whatever real content
-/// already sits on that literal branch name, with NO criterion/spec check of its own.
+/// VERDICT round 5): `stage_worktree` (crates/rigger-conductor/src/conductor.rs) calls
+/// `Worktree::create` UNCONDITIONALLY on every unit with the bare `unit_branch(&st.name)` name,
+/// regardless of what `adopt_prior_criterion_branch` decided - and `Worktree::create`'s own
+/// branch-exists fallback (crates/rigger-worktree/src/worktree.rs) checks out and REUSES whatever
+/// real content already sits on that literal branch name, with NO criterion/spec check of its own.
 ///
 /// This drives the EXACT shape the round-5 reject named as still missing
 /// (sdet-u88c2-r5-ruling-fixture-b-not-driven): test 10 above only ever reuses a slug
@@ -2570,9 +2571,9 @@ fn a_crash_after_the_quarantine_record_but_before_the_canonical_delete_completes
         &prior_tip,
     )
     .unwrap();
-    // `branch_owner` (src/conductor.rs) independently recomputes `owner_spec` off the
-    // real `RunStarted` this test's own FIRST `start_fresh` call wrote for `spec_a` -
-    // through `ledger::spec_stem` (`pub(crate)`, so unreachable from this black-box
+    // `branch_owner` (crates/rigger-conductor/src/conductor.rs) independently recomputes
+    // `owner_spec` off the real `RunStarted` this test's own FIRST `start_fresh` call wrote for
+    // `spec_a` - through `ledger::spec_stem` (`pub(crate)`, so unreachable from this black-box
     // periphery test) - never off this hand-built event's own "spec" field, so the value
     // here must match that STEMMED form exactly (Rust's own `Path::file_stem`: directory
     // and extension both dropped, no further sanitizing needed for this

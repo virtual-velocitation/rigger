@@ -107,9 +107,9 @@ fn seed_two_runs(
 }
 
 /// A prose blob shaped exactly like the real agent-output attack the write-side periphery
-/// tests already pin (`tests/cli.rs`, `tests/workflow_driver_resolved_model_periphery.rs`,
-/// `src/spawn.rs`) - a trailing JSON object naming `resolved_model` - so this suite's read-side
-/// proof uses the identical adversarial shape, just one hop further downstream.
+/// tests already pin (`tests/cli.rs`, `src/spawn.rs`) - a trailing JSON object naming
+/// `resolved_model` - so this suite's read-side proof uses the identical adversarial shape, just
+/// one hop further downstream.
 fn prose_claiming(model: &str) -> String {
     format!(r#"done reviewing. {{"resolved_model":"{model}"}}"#)
 }

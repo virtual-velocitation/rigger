@@ -29,7 +29,8 @@ impl Published {
     }
 
     /// Whether the bytes are a mapping of the file rather than a copy.
-    pub fn is_mapped(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_mapped(&self) -> bool {
         matches!(self.0, Held::Mapped(_))
     }
 }

@@ -1,33 +1,33 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
 //! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! installed Claude Code hooks and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! installed Claude Code hooks and the supervised child guard. They know `std::process`, the filesystem and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
-/// The session host, which binary it is and how it is started, and the one reader of `claude
-/// auth status --json`: whether the operator's session is logged in, and the auth method it
-/// reports.
+// The session host, which binary it is and how it is started, and the one reader of `claude
+// auth status --json`: whether the operator's session is logged in, and the auth method it
+// reports.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_auth;
 /// The one reader of the models the session host offers: the value, the description and the
 /// effort levels of each.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_models;
-/// How the session host takes a push from a server attached to a session, and how one is started to.
+// How the session host takes a push from a server attached to a session, and how one is started to.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_push;
-/// The one reader of the lines a person typed in a session, as the session host recorded them.
+// The one reader of the lines a person typed in a session, as the session host recorded them.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_typed;
-/// The one reader of `claude --version`: the session host's version and whether the installed
-/// hooks need a newer one.
+// The one reader of `claude --version`: the session host's version and whether the installed
+// hooks need a newer one.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_version;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks;
-/// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
-/// note, each one const whose doc comment opens with its class.
+// The driver's prompt texts (spec 121): the progress frame, the report verbs and the resume
+// note, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
 
 // The modules the moved code names by their historical `crate::` paths.
@@ -38,15 +38,18 @@ use rigger_domain::{agent, failure, hold_probe, liveness, progress, run};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{config, contextgraph};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{child_tree, reap, spawn_files, subprocess};
+use rigger_domain::{progress_store, run_store, spawn_store};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_persistence::{progress_store, run_store, spawn_store};
+use rigger_os::{child_tree, reap, spawn_files, subprocess};
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod eventstore {
     /// The append-only double the seam tests share, defined once with the fixtures.
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
-    pub use rigger_persistence::eventstore::*;
+    pub use rigger_domain::eventstore::*;
+    /// The store the tests keep a run's record in.
+    #[cfg(test)]
+    pub use rigger_persistence::eventstore::sqlite;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {

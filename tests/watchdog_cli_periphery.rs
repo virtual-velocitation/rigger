@@ -1,6 +1,7 @@
 //! CLI periphery for spec 69, criterion 2 - `rigger watch`, the driver-independent watchdog
-//! (`cmd_watch`, `watch_poll`, `parse_watch_args` in `src/main.rs`; the pure core they compose,
-//! `src/watch.rs`, is a separate library module with its own owner below).
+//! (`cmd_watch` in `src/cli/observe.rs`, `watch_poll` and `parse_watch_args` in `src/cli/mod.rs`;
+//! the pure core they compose, `crates/rigger-domain/src/watch.rs`, is a separate library module
+//! with its own owner below).
 //!
 //! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN `mod tests`. `cmd_watch`, `watch_poll`,
 //! and `parse_watch_args` are PRIVATE, non-`pub` free functions inside the `rigger` BINARY crate
@@ -25,10 +26,10 @@
 //! So is spec 168's CI reading: the red check of the current run's item, read through a stand-in `gh`.
 //!
 //! NOT OWNED here: `watch::detect`/`Signal`/`Anomaly`/`WatchInputs`/`Dedup`/the threshold
-//! constants (`src/watch.rs`) - the pure domain core, exhaustively covered by the implementer's
-//! own inside-out tests there (every signal, every boundary - e.g. the exact 30-minute
-//! dead-driver bound, the reject-recurrence cause-reset rule - already pinned, including a
-//! completed mutation-testing pass per the run's own decision log). Those items are `pub` only
+//! constants (`crates/rigger-domain/src/watch.rs`) - the pure domain core, exhaustively covered by
+//! the implementer's own inside-out tests there (every signal, every boundary - e.g. the exact
+//! 30-minute dead-driver bound, the reject-recurrence cause-reset rule - already pinned, including
+//! a completed mutation-testing pass per the run's own decision log). Those items are `pub` only
 //! so `main.rs` (a different crate root) can reach them; their real external boundary is
 //! reachability from the compiled CLI, which the tests below prove by driving `cmd_watch` end to
 //! end rather than re-asserting the same pure-function outputs a second time.
@@ -442,13 +443,13 @@ fn watch_streaming_survives_a_transient_store_read_failure_and_recovers() {
 // --- The criterion's own literal combination, and streaming's other dedup half ---
 //
 // The two tests below close the only sub-clauses of spec 69's own Done-when text for THE
-// WATCHDOG left proven exclusively inside-out (`src/watch.rs::a_store_seeded_with_a_multi_
-// result_spawn_an_escalated_unit_reject_recurrence_three_and_an_out_of_order_tail_prints_
-// one_line_each` calls `detect()` directly with a hand-built `WatchInputs`; `src/watch.rs::
-// dedup_re_alerts_when_the_magnitude_increments` calls `Dedup::step` directly with bare
-// `Anomaly` values) - neither has ever been driven through the compiled `rigger watch`
-// binary, the composition this file exists to own (module doc above). The pure core is
-// already correct and mutation-tested (peer decision `d-u69c3-mutation-accounting`:
+// WATCHDOG left proven exclusively inside-out
+// (`crates/rigger-domain/src/watch.rs::a_store_seeded_with_a_multi_result_spawn_an_escalated_unit_reject_recurrence_three_and_an_out_of_order_tail_prints_
+// one_line_each` calls `detect()` directly with a hand-built `WatchInputs`;
+// `crates/rigger-domain/src/watch.rs::dedup_re_alerts_when_the_magnitude_increments` calls
+// `Dedup::step` directly with bare `Anomaly` values) - neither has ever been driven through the
+// compiled `rigger watch` binary, the composition this file exists to own (module doc above). The
+// pure core is already correct and mutation-tested (peer decision `d-u69c3-mutation-accounting`:
 // `watch.rs:296 reject_recurrence_streak` fully caught); what was missing is proof that
 // `main()`'s dispatch, `watch_poll`'s real store read, and the streaming loop's real
 // `Dedup` actually WIRE that correct core to an operator's terminal for these two shapes.

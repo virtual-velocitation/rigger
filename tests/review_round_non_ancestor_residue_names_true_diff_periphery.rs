@@ -1,13 +1,13 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's
 //! ROUND 2 fix (diff base `db13597`, increment `f6dc0c5..c7bbfe8`):
-//! `Worktree::diff_names` in `DiffMode::Direct` (`src/worktree.rs`), wired into
-//! `RunCtx::guard_review_round_tree`'s residue-naming call in place of
+//! `Worktree::diff_names` in `DiffMode::Direct` (`crates/rigger-worktree/src/worktree.rs`), wired
+//! into `RunCtx::guard_review_round_tree`'s residue-naming call in place of
 //! `Worktree::diff_names` in `DiffMode::MergeBase`.
 //!
 //! WHY THIS EXISTS. The `sdet` review lens's own round-1 finding
 //! (`sdet-u103c6-committed-diff-names-triple-dot-non-ancestor`) named the exact gap: both of
 //! that round's new tests (`a_review_rounds_moved_tip_is_restored_to_the_reviewed_sha_before_merging`
-//! in `src/conductor.rs`, and this suite's own sibling
+//! in `crates/rigger-conductor/src/conductor/tests.rs`, and this suite's own sibling
 //! `a_lenses_only_panels_residue_is_restored_and_never_merged`) only ever move the branch tip
 //! FORWARD - a reviewer's own commit lands strictly ON TOP of `round_start_sha`, so
 //! `round_start_sha` stays an ancestor of the new tip. `guard_review_round_tree` named that
@@ -28,11 +28,12 @@
 //! implementer's own reverted file AND the reviewer's stray one), not the triple-dot's
 //! under-reporting.
 //!
-//! WHAT THE IMPLEMENTER'S OWN NEW TEST ALREADY COVERS (not re-proven here): `src/conductor.rs`'s
+//! WHAT THE IMPLEMENTER'S OWN NEW TEST ALREADY COVERS (not re-proven here):
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s
 //! `a_review_rounds_lens_residue_survives_a_later_tiers_genuine_crash_and_is_restored` proves
-//! `guard_review_round_tree_on_tier_err` (the round-2 ERROR-path guard) fires on a genuine
-//! tier crash - a different call site (the error path) than this test (which drives the
-//! ordinary SUCCESS path's residue-naming CONTENT, not which call site reaches the guard).
+//! `guard_review_round_tree_on_tier_err` (the round-2 ERROR-path guard) fires on a genuine tier
+//! crash - a different call site (the error path) than this test (which drives the ordinary SUCCESS
+//! path's residue-naming CONTENT, not which call site reaches the guard).
 //!
 //! Verified RED then GREEN by hand: reverting `guard_review_round_tree`'s residue line to
 //! call `w.diff_names(round_start_sha, DiffMode::MergeBase)` (the pre-fix triple-dot call) makes

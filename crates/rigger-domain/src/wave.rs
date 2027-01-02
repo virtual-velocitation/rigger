@@ -94,9 +94,9 @@ fn normalize_criterion_id(id: &str) -> &str {
 /// The rule-6 blast-radius conflicts in a proposed decomposition (Unit 1, spec 10;
 /// `docs/handbook/authoring-loops.md` rule 6: "criteria that share a blast radius
 /// belong in ONE unit"). `units` pairs each fan-out unit's id with the distinct
-/// files in its blast radius - the SAFE-superset view [`RunCtx::grounded_blast_radius`]
+/// files in its blast radius - the SAFE-superset view the conductor's `RunCtx::grounded_blast_radius`
 /// computes (spec 17 unit 3, 3b: rule-6 detection is a SAFETY consumer, so it reads the same safe
-/// view [`partition_by_blast_radius`] does - addendum 2.4 - NOT the precise seed).
+/// view [`partition_by_blast_radius`](crate::metrics::partition_by_blast_radius) does - addendum 2.4 - NOT the precise seed).
 /// It returns every unordered pair of DISTINCT
 /// units whose blast radii INTERSECT, each with the shared files, so a decomposition
 /// that splits one blast radius across two units is surfaced as concrete evidence the

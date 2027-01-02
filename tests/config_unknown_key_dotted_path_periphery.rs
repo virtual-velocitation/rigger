@@ -1,8 +1,8 @@
 //! Periphery (CLI, real-binary) test for spec 102, criterion 3 - AN UNKNOWN KEY IS NAMED.
 //!
-//! `config_store::load_workflow`'s own unit tests (`src/config_store.rs`) already pin the
-//! dotted-path reformatting at the library level. This file proves the criterion's OTHER
-//! explicit clause - "`rigger validate` on the same file fails with the same text" - end to
+//! `config_store::load_workflow`'s own unit tests (`crates/rigger-config/src/config_store.rs`)
+//! already pin the dotted-path reformatting at the library level. This file proves the criterion's
+//! OTHER explicit clause - "`rigger validate` on the same file fails with the same text" - end to
 //! end, through the compiled binary, and against the library call `load()`/`validate` itself
 //! resolve through: both are driven against the byte-identical fixture file in one test, so
 //! "same text" is measured, not assumed from the two call sites sharing code.
@@ -20,11 +20,12 @@
 //! bootstrapping an `events.db`. `read_scratch_defaults`'s own wiring is EXEMPT: it wraps the
 //! identical `Defaults` struct through the identical `dotted_unknown_key` call and the
 //! identical `"parse workflow: {}"` prefix `load_workflow` already uses (byte-for-byte, per
-//! `src/config_store.rs`), so its dotted-path text is already proven by the first test above;
-//! its one CLI-propagating caller (`reset --build-cache`, via `read_scratch_workdir`) has no
-//! additional branching logic to diverge on, and its other production caller
-//! (`workflow_defaults` in `src/cli/mod.rs`) answers the read's error unchanged beside the
-//! default `Defaults`, so any text a caller reports from it is the read's own, already proven.
+//! `crates/rigger-config/src/config_store.rs`), so its dotted-path text is already proven by the
+//! first test above; its one CLI-propagating caller (`reset --build-cache`, via
+//! `read_scratch_workdir`) has no additional branching logic to diverge on, and its other
+//! production caller (`workflow_defaults` in `src/cli/mod.rs`) answers the read's error unchanged
+//! beside the default `Defaults`, so any text a caller reports from it is the read's own, already
+//! proven.
 //!
 //! The next two tests close a SEPARATE gap: the adjudicator rejected the first round
 //! on two adversary-found edge cases inside `dotted_unknown_key` itself (a real error
@@ -87,8 +88,8 @@
 //! joined a `Segment::Map` key's raw text with the same "." the format uses as a separator,
 //! so a key that itself contains a literal "." recomposed a path indistinguishable from
 //! genuine nesting. Both fixes are pinned by the implementer's own unit tests against
-//! synthetic fixture structs (`src/config_store.rs`) - these two close the same gap every
-//! earlier round's pair did, through the real schema and the compiled binary.
+//! synthetic fixture structs (`crates/rigger-config/src/config_store.rs`) - these two close the
+//! same gap every earlier round's pair did, through the real schema and the compiled binary.
 //!
 //! The next test closes a SIXTH gap the round-5 fix itself opened: `render_path_segments`'s
 //! `escape_keys` mode backslash-escapes TWO characters inside a `Segment::Map`/`Enum` key -
@@ -241,10 +242,10 @@ rigger::test_cases! {
 
     /// The adjudicator rejected the first round on two adversary-found edge cases in
     /// `dotted_unknown_key`, both fixed purely inside that pure function and pinned there by
-    /// the implementer's own unit tests (`src/config_store.rs`) against synthetic fixture
-    /// structs unrelated to the real schema. Neither edge case had ever been driven through
-    /// the REAL `Workflow`/`Defaults` schema or the compiled binary - this proves the fix
-    /// survives the actual CLI boundary, not just the synthetic pure-function case the unit
+    /// the implementer's own unit tests (`crates/rigger-config/src/config_store.rs`) against
+    /// synthetic fixture structs unrelated to the real schema. Neither edge case had ever been
+    /// driven through the REAL `Workflow`/`Defaults` schema or the compiled binary - this proves
+    /// the fix survives the actual CLI boundary, not just the synthetic pure-function case the unit
     /// tests constructed.
     ///
     /// A genuine type mismatch on a real config field (`max_retries: u32`) whose invalid
@@ -340,7 +341,7 @@ rigger::test_cases! {
     /// structural-tracker rewrite itself on two path/prefix-composition bugs, both inside
     /// `parse_yaml_naming_unknown_keys`'s own recomposition of `e.path()`'s segments, never
     /// pinned through the real `Workflow` schema or the compiled binary - only against
-    /// synthetic fixture structs in `src/config_store.rs`.
+    /// synthetic fixture structs in `crates/rigger-config/src/config_store.rs`.
     ///
     /// `defaults.failure_rules: Vec<FailureRuleDef>` is real, PRE-EXISTING production schema
     /// (spec 10 unit 2, untouched by this diff) - an unknown key inside one of its elements is
@@ -374,11 +375,11 @@ rigger::test_cases! {
 
     /// A SIXTH gap, from the same round-5 fix: `render_path_segments`'s `escape_keys` mode
     /// escapes a literal "\" inside a map key the same way it escapes a literal "." - both are
-    /// documented as escaped (src/config.rs, `render_path_segments`'s doc comment), but only the
-    /// "." branch had a test anywhere (unit or periphery) before this one. A stage name
-    /// containing its own literal backslash is exactly as legal and operator-producible as one
-    /// containing a dot (no character restriction anywhere in `config_store::validate`), so this
-    /// proves the fix's other escape branch through the real `Workflow.stages:
+    /// documented as escaped (crates/rigger-domain/src/config.rs, `render_path_segments`'s doc
+    /// comment), but only the "." branch had a test anywhere (unit or periphery) before this one. A
+    /// stage name containing its own literal backslash is exactly as legal and operator-producible
+    /// as one containing a dot (no character restriction anywhere in `config_store::validate`), so
+    /// this proves the fix's other escape branch through the real `Workflow.stages:
     /// BTreeMap<String, Stage>` production seam and the compiled binary, matching the sibling
     /// dot-escaping test above.
     ///
@@ -433,13 +434,13 @@ rigger::test_cases! {
 /// workflow file ... and the agent frontmatter" (`op-102-c3-dotted-path-structural-tracker`,
 /// `op-102-c3-r3-review-note-stale-spec-in-worktree`). `config::parse_agent` is wired
 /// through the SAME [`rigger::config::parse_yaml_naming_unknown_keys`] `load_workflow`
-/// uses (`src/config.rs`, the `frontmatter:` call site) - a genuinely NEW cross-module
-/// seam this diff adds (round 1/2 explicitly scoped it OUT: "not testing parse_agent,
+/// uses (`crates/rigger-domain/src/config.rs`, the `frontmatter:` call site) - a genuinely NEW
+/// cross-module seam this diff adds (round 1/2 explicitly scoped it OUT: "not testing parse_agent,
 /// untouched by this diff"). The implementer's own unit test
 /// (`parse_agent_routes_a_type_mismatch_through_the_shared_structural_parser`,
-/// `src/config_store.rs`) pins this against a synthetic hand-rolled `AgentDef`-shaped
-/// struct with a loose `.contains()` check, never through the real `AgentDef` schema, a
-/// real on-disk `.rigger/agents/*.md` file, or the compiled binary. This proves the SAME
+/// `crates/rigger-config/src/config_store.rs`) pins this against a synthetic hand-rolled
+/// `AgentDef`-shaped struct with a loose `.contains()` check, never through the real `AgentDef`
+/// schema, a real on-disk `.rigger/agents/*.md` file, or the compiled binary. This proves the SAME
 /// property end to end: a real `recurse: not-a-bool` type mismatch in a real agent
 /// frontmatter file, loaded by [`rigger::config_store::load`] and by `rigger validate`,
 /// must surface `yaml_serde`'s own message UNCHANGED (not merely a superstring of it,
@@ -461,9 +462,9 @@ fn rigger_validate_and_config_store_load_preserve_an_agent_frontmatter_type_mism
 }
 
 /// The other half of the same new seam: `AgentDef` is deliberately NOT
-/// `#[serde(deny_unknown_fields)]` (`src/config.rs`'s own doc comment on the struct) so
-/// `rigger setup --agents` can import foreign frontmatter carrying fields Rigger does not
-/// model. Routing `parse_agent` through the shared structural parser is a genuine rewrite
+/// `#[serde(deny_unknown_fields)]` (`crates/rigger-domain/src/config.rs`'s own doc comment on the
+/// struct) so `rigger setup --agents` can import foreign frontmatter carrying fields Rigger does
+/// not model. Routing `parse_agent` through the shared structural parser is a genuine rewrite
 /// of ITS deserialization mechanism (`yaml_serde::from_str` directly, to
 /// `serde_path_to_error::deserialize` wrapping a `yaml_serde::Deserializer`) - a
 /// regression risk this criterion's own accounting must rule out, not assume: an unknown

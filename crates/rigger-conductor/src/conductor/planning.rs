@@ -193,8 +193,8 @@ impl RunCtx<'_> {
     }
 
     /// NAME WHAT A RE-PLANNER'S SESSION LEAVES: record one lesson on the plan-critique `gate`, and
-    /// say it through [`Deps::log`], naming each file the session `spawn` changed in the review
-    /// tree `dir` since `start`, committed or not ([`worktree::files_changed_since`]), and that a
+    /// say it through [`Deps::log`](super::Deps::log), naming each file the session `spawn` changed in the review
+    /// tree `dir` since `start`, committed or not ([`History::files_changed_since`](rigger_domain::worktree::History::files_changed_since)), and that a
     /// re-planner's file changes do not land ([`REPLAN_LEAVINGS`]). `named` holds the files an
     /// earlier session of the same re-plan was named for, which stand in the tree still and are not
     /// named again. Nothing is recorded where the session changed no other file, nor where it had no
@@ -632,8 +632,7 @@ impl RunCtx<'_> {
     /// appends only what is missing: a lesson about the run's spec naming the stopping reject's
     /// upheld ids, the `SpecDefect` carrying the halt text (its fold sets `RunState::spec_defect`),
     /// then the gate's `UnitEscalated` under the completion key, its payload `{id, reason}` with
-    /// `reason` the halt text: the log-carried fact the step's halt
-    /// ([`halt_reason`](Self::halt_reason)) and every needs-you surface read the stop from. It
+    /// `reason` the halt text: the log-carried fact the step's halt and every needs-you surface read the stop from. It
     /// re-plans nothing.
     pub(super) fn stopped_on_spec_defect(
         &self,

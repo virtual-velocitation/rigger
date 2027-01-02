@@ -329,13 +329,14 @@ mod tests {
     use super::*;
     use crate::code_facts::{Def, DocConcept, DocLink, FileFacts, Half, Scope};
     use crate::code_view::{Cluster, Compared, FactsView, Groupings, ViewFilter};
-    use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
+    use crate::composed::tests::{honest, LangMarked, Lines};
     use crate::composed::{Composed, DocReader, Indexed};
     use crate::contextgraph::{
         Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_RATIONALE, REL_GOVERNS, REL_SPECIFIES,
         TIER_EXTRACTED,
     };
     use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
+    use crate::test_support::Grouped;
     use crate::test_support::{edge, plain};
 
     /// `src/a.rs::run`, documented, calls `helper` twice, itself, `draw`, which `src/b.rs` and

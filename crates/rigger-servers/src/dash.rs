@@ -2837,8 +2837,8 @@ pub const REPROJECT_FILES_UNRESOLVED: &str = "no member resolves to a file";
 /// DEFINING FILES those members resolve to. The two controls compose freely; a single entity is its
 /// own member set, so the instrument composes rather than modes.
 ///
-/// The MEMBER SET is read at the subject's grain from its OWN node kind: a [`KIND_CONCEPT`] resolves
-/// to the nodes that `REALIZES` it; a [`KIND_COMMUNITY`] to the nodes `IN_COMMUNITY` it; a
+/// The MEMBER SET is read at the subject's grain from its OWN node kind: a [`KIND_CONCEPT`](rigger_domain::contextgraph::KIND_CONCEPT) resolves
+/// to the nodes that `REALIZES` it; a [`KIND_COMMUNITY`](rigger_domain::contextgraph::KIND_COMMUNITY) to the nodes `IN_COMMUNITY` it; a
 /// [`KIND_FILE`] to its members, the named code entities `query::member_file` gives it; any other node (a single code entity / doc) is its own
 /// singleton set; an unknown subject is the empty set (the documented empty cell, spec 55 c2). The
 /// RE-BUCKET is the shared [`fold_buckets`] authority: coupling community under [`Lens::Code`],
@@ -2901,15 +2901,15 @@ fn cap_clusters(clusters: &mut Vec<Cluster>, edges: &mut Vec<ClusterEdge>) -> Op
 
 /// The RE-PROJECTION lens fold key for one node (spec 63 c1/c4, CODE-LENS and CONCEPTS-LENS PURITY,
 /// the subjects-only rule, carried onto the [`reproject_derived`] surface - a DIFFERENT code path
-/// from [`clustered_overview`] / [`cluster_detail`], which [`whole_graph_lens_key`] already gates):
+/// from [`clustered_overview`] / [`cluster_detail`], which `whole_graph_lens_key` already gates):
 /// under [`Lens::Code`] a node OUTSIDE [`KIND_CODE_ENTITY`] (a decision, a design-doc, ...) is
 /// excluded outright (`None`) - a storage-schema kind name must never become a re-projected cluster
-/// key either, exactly as it never becomes a whole-graph one. UNLIKE [`whole_graph_lens_key`], a
+/// key either, exactly as it never becomes a whole-graph one. UNLIKE `whole_graph_lens_key`, a
 /// membership-less CODE entity keeps [`Buckets::key`]'s own kind-bucket fallback here: spec 55 c2's
 /// nothing-dropped re-projection contract (a lone code-entity subject re-grained under the code lens
 /// still renders its one `code-entity` bucket) is a distinct, already-settled requirement this purity
 /// gate must not regress. Under [`Lens::Concepts`], by contrast, the gate is TOTAL - the same as
-/// [`whole_graph_lens_key`]'s Concepts arm, and with NO own-kind fallback at all: a node folds ONLY
+/// `whole_graph_lens_key`'s Concepts arm, and with NO own-kind fallback at all: a node folds ONLY
 /// through genuine [`Buckets::membership`], regardless of its own kind, because kind is never a
 /// filtering axis for concept membership (any kind may realize a concept), so there is no "own kind"
 /// for Concepts to grandfather the way Code's code-entity fallback does. A membership-less node under
@@ -2991,7 +2991,7 @@ fn reproject_derived(graph: &Graph, subject: &str, lens: &Lens, members: &[&Node
 /// honestly (spec 55 c1). Each member is resolved to a file key, or surfaced as marked-unresolved -
 /// NEVER folded to a raw storage-schema name (spec 63 c3, FILES-LENS PURITY):
 ///
-/// - a member that IS a definition (a non-empty `name` attr, [`node_name`]) or a doc / file
+/// - a member that IS a definition (a non-empty `name` attr, [`node_name`](rigger_domain::contextgraph::query::node_name)) or a doc / file
 ///   node folds under its OWN file ([`node_file`], read by its kind);
 /// - a BARE cross-file code-entity placeholder (no `name` attr, or an empty one) resolves by its
 ///   leaf ([`node_leaf`](crate::contextgraph::query::node_leaf)) over the call-target DEFINITION
@@ -3004,7 +3004,7 @@ fn reproject_derived(graph: &Graph, subject: &str, lens: &Lens, members: &[&Node
 ///   entity) is marked unresolved too, with an EMPTY candidate frontier - the same honesty shape a
 ///   zero-candidate bare placeholder already carries - rather than falling back to its raw KIND as
 ///   a cluster/group label: no storage-schema name is ever a cluster key here, mirroring
-///   [`whole_graph_lens_key`]'s identical rule for the whole-graph fold. Nothing is silently
+///   `whole_graph_lens_key`'s identical rule for the whole-graph fold. Nothing is silently
 ///   DROPPED (`total` still counts it, and `unresolved` still names it), only never mis-labeled.
 ///
 /// The resolved keys feed the shared [`fold_buckets`] authority (no bucket label under files), so the
@@ -3944,7 +3944,7 @@ fn spec_of(unit_id: &str) -> String {
 /// blast-radius file walk) lets the read return their authoritative nodes and the valid
 /// SUPERSEDES edges among them at a shallow depth, independent of whether the run emitted the file
 /// edges that connect them. The per-UNIT click re-point (a run-tree unit click lands on that unit's
-/// content) is the route's job, via [`repoint_seed`] / [`unit_seeds`] over the graph a graph request
+/// content) is the route's job, via [`unit_seeds`] over the graph a graph request
 /// reads, so both seed views share ONE derivation ([`event_seed_ids`]) and never drift.
 pub fn graph_seeds(events: &[Event]) -> Vec<String> {
     let mut seeds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -4024,31 +4024,17 @@ pub fn unit_seeds(events: &[Event], unit: &str) -> Vec<String> {
     seeds.into_iter().collect()
 }
 
-/// Resolve a `/api/graph` seed to the EFFECTIVE seed set the neighborhood BFS walks (spec 43, the
-/// click-to-seed re-point):
-///
-/// - A seed that IS a node in the pre-fetched `graph` (a content or code node the operator clicked)
-///   is returned unchanged - the spec 30 seeded neighborhood.
-/// - A seed that is NOT a node is a run-tree UNIT click (the unit node was de-noised away, spec 43):
-///   re-point it onto that unit's content nodes ([`unit_seeds`]), keeping ONLY the ones that are
-///   real nodes in the graph. Filtering to present nodes is the canonicalization guard
-///   (arch-u43c1-graphseeds-raw-vs-canonical-path): a raw, uncanonicalized file path that never
-///   became a node is dropped rather than seeded best-effort, and its file is still reached through
-///   the content node's GOVERNS / ABOUT edge.
-/// - When that yields nothing (a genuinely unknown seed, no unit content in the graph), fall back to
-///   the seed itself so the neighborhood degrades to the graceful empty a reader already handles.
-pub fn repoint_seed(events: &[Event], graph: &Graph, seed: &str) -> Vec<String> {
-    seed_node(graph, seed).unwrap_or_else(|| unit_content_seeds(events, graph, seed))
-}
-
-/// The seed itself when it is a node of `graph`: [`repoint_seed`]'s first case, which reads no
-/// event.
+/// The seed itself when it is a node of `graph`, which reads no event: a content or code node the
+/// operator clicked keeps its own neighborhood.
 fn seed_node(graph: &Graph, seed: &str) -> Option<Vec<String>> {
     (graph.nodes.iter().any(|n| n.id == seed)).then(|| vec![seed.to_string()])
 }
 
-/// The content nodes of the unit `seed` that are nodes of `graph`, or the seed itself when there
-/// are none: [`repoint_seed`] for a seed that is no node.
+/// The seeds of a `seed` that is no node of `graph`, a run-tree unit click: the unit's content
+/// ([`unit_seeds`]) that is a node of `graph`, or the seed itself when there is none, so the
+/// neighborhood of an unknown seed is the empty one a reader already handles. A raw file path that
+/// never became a node is dropped rather than seeded, and its file is still reached through the
+/// content node's GOVERNS / ABOUT edge.
 fn unit_content_seeds(events: &[Event], graph: &Graph, seed: &str) -> Vec<String> {
     let repointed: Vec<String> = unit_seeds(events, seed)
         .into_iter()
@@ -5120,7 +5106,7 @@ fn route_hiding(
 
 /// The `/api/graph` answer to `target` over the whole-graph read `graph`, its `withheld` nodes,
 /// `tests_hidden` count and `graph_label`. The run's events are read by `run_events` only for a
-/// seed that is no node of `graph`, re-pointed onto a unit's content ([`repoint_seed`]); every
+/// seed that is no node of `graph`, re-pointed onto a unit's content ([`unit_content_seeds`]); every
 /// other view answers from the graph alone, and a failed read of the run answers `500`.
 fn graph_route<E: std::ops::Deref<Target = [Event]>>(
     target: &str,
@@ -6361,7 +6347,7 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 }
 
 /// Serve ONE `/api/console/stream` connection until the client disconnects (spec 94,
-/// criterion 2: THE STREAM) - runs on its own thread ([`d-u94c2-stream-threading`],
+/// criterion 2: THE STREAM) - runs on its own thread (`d-u94c2-stream-threading`,
 /// [`handle_conn`]'s own doc), so it never holds up another request.
 ///
 /// Carries `text/event-stream` frames, re-consulting the SAME per-request `provider` every
@@ -6568,9 +6554,8 @@ mod tests {
     use super::*;
     use crate::contextgraph::{
         Edge, Node, KIND_AGENT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC,
-        KIND_FILE, KIND_RATIONALE, KIND_UNIT, REL_CALLS, REL_DECIDED, REL_GOVERNS,
-        REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED,
-        TIER_INFERRED,
+        KIND_FILE, KIND_RATIONALE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES,
+        REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
     };
     use crate::eventstore::Event;
     use crate::spawn::SpawnEvent;
@@ -6579,8 +6564,9 @@ mod tests {
     use crate::test_support::positioned;
     use crate::test_support::serve_reply;
     use crate::test_support::star_graph;
+    use crate::test_support::writes_of;
+    use crate::test_support::{KIND_UNIT, REL_DECIDED};
     use rigger_domain::community::{grain, DEFAULT_RESOLUTION};
-    use rigger_os::whole_line::writes_of;
 
     // GIVEN a line the dash, or the run that started it, says on the stderr they share, WHEN it
     // is said, THEN the line and its newline reach the stream in one write, which a pipe keeps
@@ -9539,7 +9525,7 @@ mod tests {
 
     /// Spec 42 c2 (purified for [`Lens::Files`] by spec 63 c3): [`clustered_overview`] folds the
     /// WHOLE graph into cluster super-nodes. Under [`Lens::Files`], ONLY [`KIND_CODE_ENTITY`] nodes
-    /// fold, each by its OWN FILE ([`whole_graph_lens_key`]'s purity gate) - so a cluster IS a file,
+    /// fold, each by its OWN FILE (`whole_graph_lens_key`'s purity gate) - so a cluster IS a file,
     /// sized by its CONTAINED-ENTITY count, and the file's OWN [`KIND_FILE`] node, a design-doc, and
     /// a dev-loop node all carry NO cluster at all. Every currently-valid edge whose endpoints fall
     /// in two DIFFERENT file clusters adds weight to a symmetric [`ClusterEdge`] (an edge touching a
@@ -11680,7 +11666,7 @@ mod tests {
             !ids.contains("u1"),
             "the unit id itself is never a node; the click landed via the unit's decisions/findings"
         );
-        // spec 63 c5 (the repoint_seed / non-node-seed gap, adv-u63c5-rail-lies-empty-for-a-repointed-unit-seed):
+        // spec 63 c5 (the non-node-seed gap, adv-u63c5-rail-lies-empty-for-a-repointed-unit-seed):
         // the docked memory rail must NOT silently come back all-empty just because the raw
         // `requested_seed` (the unit id) is not itself a graph node - it folds over the SAME
         // `effective_seeds` the neighborhood above already walked, so the unit's own governing
@@ -11761,9 +11747,9 @@ mod tests {
     }
 
     #[test]
-    fn repoint_seed_passes_a_known_node_and_re_points_a_unit_id() {
-        // repoint_seed decides ONLY on node membership (it never walks edges), so an edgeless graph
-        // holding just the content nodes is enough to pin its three arms.
+    fn a_known_node_seeds_itself_and_a_unit_id_its_content() {
+        // The seeds are decided ONLY on node membership (no edge is walked), so an edgeless graph
+        // holding just the content nodes is enough to pin the three arms.
         let mk = |id: &str, kind: &str| Node {
             id: id.to_string(),
             kind: kind.to_string(),
@@ -11781,19 +11767,20 @@ mod tests {
 
         // A seed that IS a node is returned unchanged - the spec 30 seeded panel, no regression.
         assert_eq!(
-            repoint_seed(&events, &graph, "dA"),
-            vec!["dA".to_string()],
+            seed_node(&graph, "dA"),
+            Some(vec!["dA".to_string()]),
             "a known node seed is passed through untouched"
         );
         // A unit id (not a node) re-points onto the unit's content nodes present in the graph.
+        assert_eq!(seed_node(&graph, "uA"), None);
         assert_eq!(
-            repoint_seed(&events, &graph, "uA"),
+            unit_content_seeds(&events, &graph, "uA"),
             vec!["a.rs".to_string(), "dA".to_string()],
             "a unit-id seed re-points onto the unit's decision and its governed file node"
         );
         // A genuinely unknown seed with no unit content falls back to itself (graceful empty).
         assert_eq!(
-            repoint_seed(&events, &graph, "nope"),
+            unit_content_seeds(&events, &graph, "nope"),
             vec!["nope".to_string()],
             "an unknown seed with no unit content degrades to itself, not a re-point"
         );
@@ -15501,10 +15488,10 @@ mod metadata_card_c2 {
         assert_eq!(card.degree, 0);
     }
 
-    /// Spec 86 criterion 2 (PROOF LANDS ON THE CARD): a code entity the fold recorded evidence for
+    /// Spec 86 criterion 2 (PROOF LANDS ON THE CARD): a code entity with recorded evidence
     /// carries `proven_by`/`proof_evidence` straight off its `proven_by`/`proof_evidence` attrs
-    /// (decimal-string and JSON-array-shaped-string respectively - see
-    /// `contextgraph::sqlite::record_proof`'s own doc for why those are strings, never a bare
+    /// (decimal-string and JSON-array-shaped-string respectively, as
+    /// `rigger_domain::code_graph::prove` writes them: a node's attrs hold strings, never a bare
     /// number/array).
     #[test]
     fn card_of_a_proven_code_entity_carries_proven_by_and_proof_evidence() {

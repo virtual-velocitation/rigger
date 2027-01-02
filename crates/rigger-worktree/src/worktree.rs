@@ -435,11 +435,11 @@ impl Worktree {
         )))
     }
 
-    /// Reset THIS worktree's branch HARD to `sha`, discarding only what [`Self::integrate`]
+    /// Reset THIS worktree's branch HARD to `sha`, discarding only what [`Self::merge_into_worktree`]
     /// itself added since `sha` - never a unit's genuinely reviewed prior work (spec 88,
     /// criterion 1: a real merge CONFLICT is resolved in place and never reaches this call at
     /// all; the unit's approved rounds stay exactly as they are). The caller passes the
-    /// worktree's OWN tip from immediately before its `integrate` call, so this undoes exactly
+    /// worktree's OWN tip from immediately before its `merge_into_worktree` call, so this undoes exactly
     /// that call's abandoned merge attempt: a POST-MERGE re-gate going RED (spec 12, unit 5 -
     /// the merge was clean but semantically broken) or the implementer-respawn bound being
     /// exhausted with a real conflict still unresolved (spec 88, criterion 1's ONE
@@ -612,7 +612,7 @@ impl Worktree {
     /// This is the seam that makes a gate measure the COMMITTED artifact, not the
     /// dirty worktree (§3.2): the conductor commits BEFORE running a unit's gates,
     /// so `cargo test` (and every other gate) runs against exactly the tree the
-    /// subsequent [`Self::integrate`] merges. Without it a gate could pass on
+    /// subsequent [`Self::merge_into_worktree`] merges. Without it a gate could pass on
     /// uncommitted files that never reach the base - a false green.
     ///
     /// This runs [`commit_refusal`]'s refusal (spec 89, criterion 1: A
@@ -927,7 +927,7 @@ impl Worktree {
     /// `U`-status (unmerged) entry from `git diff --name-only --diff-filter=U`, sorted and
     /// deduplicated. Reads WORKTREE STATE directly - never the event log, never a git
     /// command's own exit code - so it answers identically whether called right after
-    /// [`Self::integrate`] left markers or on a crash-resumed step that never re-invokes
+    /// [`Self::merge_into_worktree`] left markers or on a crash-resumed step that never re-invokes
     /// `git merge` at all (spec 88, criterion 1: "the merge is worktree state, not log
     /// state"). Empty when nothing is unmerged.
     pub fn conflicting_paths(&self) -> Result<Vec<String>, Error> {
@@ -935,8 +935,8 @@ impl Worktree {
     }
 
     /// Whether this worktree currently has a merge IN PROGRESS (`MERGE_HEAD` resolves) -
-    /// true from the moment [`Self::integrate`] starts a real (non-"up to date") merge
-    /// until it is committed, whether or not it carries conflicts. [`Self::integrate`]
+    /// true from the moment [`Self::merge_into_worktree`] starts a real (non-"up to date") merge
+    /// until it is committed, whether or not it carries conflicts. [`Self::merge_into_worktree`]
     /// reads this to decide whether to invoke `git merge` again (never, once one is
     /// already in progress - git refuses and a re-invocation would error) or to read the
     /// worktree's current state instead - the crash-resume idempotency spec 88, criterion
@@ -2466,8 +2466,8 @@ pub fn sweep_terminal_logged(
         }
         // A HALT NEVER DISCARDS A TREE (spec 89, criterion 1), the ordering contract
         // between this sweep and `run_single_stage`'s halted-commit recovery
-        // (src/conductor.rs): that recovery captures a prior incarnation's abandoned
-        // edit as its own `wip` commit the instant a unit's worktree is adopted, but
+        // (crates/rigger-conductor/src/conductor.rs): that recovery captures a prior incarnation's
+        // abandoned edit as its own `wip` commit the instant a unit's worktree is adopted, but
         // `rigger run` (`run_cli`) runs THIS sweep strictly BEFORE it ever gets that
         // chance. A candidate that still carries uncommitted changes - an in-progress
         // merge or a real content conflict included, since either always leaves the
@@ -3577,8 +3577,9 @@ fn admin_dirs(repo: &str) -> Result<Option<(std::path::PathBuf, Vec<std::path::P
 /// item's tree made, its sweeps) ends before `conductor::run`, whose mutations spell the tree, so
 /// the two spellings never mutate at once. Two DIFFERENT repositories simply get two different
 /// map entries and never contend on each other's lock. Mirrors the existing
-/// `static TMP_NONCE: AtomicU64` synchronization primitive in `src/registry.rs` - an
-/// internal concurrency detail, not an injected dependency.
+/// `static TMP_NONCE: AtomicU64` synchronization primitive in
+/// `crates/rigger-persistence/src/registry.rs` - an internal concurrency detail, not an injected
+/// dependency.
 fn repo_admin_lock(repo: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
@@ -3906,7 +3907,7 @@ fn patch_sections(patch: &str) -> Vec<&str> {
 /// is a genuine resolution or still the raw marker text (exactly what let the 2026-09-12
 /// incident's checkpoint treat a conflicted file as "resolved") - so an index-state check
 /// taken right before that same `add` cannot tell a still-broken path from one a caller
-/// (an implementer's edit, or [`crate::conductor`]'s `regenerate_conflicted_paths`
+/// (an implementer's edit, or the conductor's `regenerate_conflicted_paths`
 /// overwriting a registered-regenerable path) has ALREADY fixed on disk but not yet
 /// staged; both look identically "unmerged" at that instant. Content is the one signal
 /// that is true regardless of staging order.
@@ -4734,7 +4735,7 @@ pub fn commits_between(dir: &str, from: &str, to: &str) -> Result<Vec<CommitLine
 /// de-duplicated, in the [`DiffMode`] the caller names: runs one `git diff --name-only -z
 /// <range>` and parses its output, so the two diff MODES (merge-base-anchored three-dot
 /// vs a direct two-dot tree comparison) never drift the parsing logic apart. Each path is
-/// spelled as git stores it ([`nul_paths`]), as [`Self::diff_files`] reads it, never
+/// spelled as git stores it ([`nul_paths`]), as [`diff_files`] reads it, never
 /// C-quoted.
 pub fn diff_names(dir: &str, from: &str, mode: DiffMode) -> Result<Vec<String>, Error> {
     let range = match mode {
@@ -11953,11 +11954,11 @@ mod tests {
         // restored from an older snapshot (or this project's very first `rigger run`) whose
         // event log has not yet caught up to a worktree already sitting on disk. The
         // halted-commit recovery that would turn this dirt into a durable `wip` commit lives
-        // in `run_single_stage` (src/conductor.rs), which `rigger run` reaches strictly AFTER
-        // this sweep (`run_cli`) - so sweeping a dirty candidate here, before that recovery
-        // ever runs, discards the tree outright rather than merely deferring its capture.
-        // `SpawnFence::NoSpawn` alone (the back-compat test just above) must keep sweeping a
-        // CLEAN worktree in this shape exactly as before; only DIRTY content changes the
+        // in `run_single_stage` (crates/rigger-conductor/src/conductor.rs), which `rigger run`
+        // reaches strictly AFTER this sweep (`run_cli`) - so sweeping a dirty candidate here,
+        // before that recovery ever runs, discards the tree outright rather than merely deferring
+        // its capture. `SpawnFence::NoSpawn` alone (the back-compat test just above) must keep
+        // sweeping a CLEAN worktree in this shape exactly as before; only DIRTY content changes the
         // outcome, regardless of the fence - PROVIDED the branch is one `declared_units`
         // names (round 3 fix,
         // `step_start_sweep_spares_a_live_units_empty_diff_worktree_but_reclaims_a_dead_

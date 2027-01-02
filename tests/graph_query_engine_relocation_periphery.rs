@@ -1,8 +1,8 @@
 //! Periphery (API / contract) tests for spec 93 criterion 5, THE QUERY ENGINE MOVES WITH THE OPS:
 //! the graph query engine (`neighborhood`, `card`, `path`, `clustered_overview`, `cluster_detail`)
-//! relocated from `src/dash.rs` into `src/contextgraph/query.rs`, the new `search` query authored
-//! beside it, and the two op-level entry points - `graph_load`/`graph_query` - the console ABI
-//! (criterion 2) will wire to.
+//! relocated out of the dash into `crates/rigger-domain/src/contextgraph/query.rs`, the new
+//! `search` query authored beside it, and the two op-level entry points -
+//! `graph_load`/`graph_query` - the console ABI (criterion 2) will wire to.
 //!
 //! The five relocated functions keep a LEGACY `rigger::dash::...` path (a `pub use` re-export, so
 //! the pre-existing crate-external periphery suite that pins them there - `metadata_card_periphery.rs`,
@@ -20,10 +20,11 @@
 //!     `graph_query` answers neighborhood, card, path, communities and search with the same results
 //!     the library's query functions return for the same graph" (spec 93 criterion 5's own
 //!     done-when), proven here using ONLY the crate's public surface. The implementer's in-module
-//!     proof (`src/contextgraph/query.rs`'s `graph_query_answers_every_kind_identically_to_the_direct_library_call`)
-//!     cannot tell a genuinely `pub` function from one accidentally narrowed to `pub(crate)` - both
-//!     compile and pass from inside the defining module. This layer can, because it lives outside
-//!     the crate boundary entirely.
+//!     proof (`crates/rigger-domain/src/contextgraph/query.rs`'s
+//!     `graph_query_answers_every_kind_identically_to_the_direct_library_call`) cannot tell a
+//!     genuinely `pub` function from one accidentally narrowed to `pub(crate)` - both compile and
+//!     pass from inside the defining module. This layer can, because it lives outside the crate
+//!     boundary entirely.
 //!   - THE WIRE-FORM BOUNDARY: `Node`/`Edge`/`Graph` gained `Serialize`/`Deserialize` in this
 //!     criterion ("the wire form `graph_load` parses a `Graph` payload from and the future console
 //!     page would send" - `src/contextgraph/mod.rs`), a genuinely new capability with no prior wire

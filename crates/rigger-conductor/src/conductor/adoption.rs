@@ -17,7 +17,7 @@ use super::{
 /// [`adoption_provenance_key`]'s identical scoping rationale: a planner slug carries no
 /// cross-run uniqueness guarantee, so the quarantine record must resolve by the content's
 /// real identity, never the bare id alone. The `/quarantined` suffix carries no `/gate:`
-/// substring, so [`unit_of_gate_key`] never mis-parses it as a gate key.
+/// substring, so [`unit_of_gate_key`](rigger_domain::ledger::unit_of_gate_key) never mis-parses it as a gate key.
 pub(super) fn quarantine_record_key(unit: &str, criterion_id: &str, spec: &str) -> String {
     format!("{unit}/{criterion_id}/{spec}/quarantined")
 }
@@ -125,7 +125,7 @@ impl RunCtx<'_> {
     /// (`st.criterion_id`) and has not integrated - regardless of the planner's slug, so
     /// a fresh run's differently-named unit still continues a prior run's abandoned
     /// attempt instead of discarding it. Found: seed THIS unit's branch as a NEW ref at
-    /// that prior branch's CURRENT tip ([`Worktree::create_branch_at`], pinned to the
+    /// that prior branch's CURRENT tip ([`Trees::create_branch`](rigger_domain::worktree::Trees::create_branch), pinned to the
     /// exact sha rather than the moving branch name) - a new ref, never a rename, so the
     /// prior branch name stays resolvable - and [`Self::stage_worktree`]'s ordinary
     /// `Worktree::create` call (which the caller runs right after this) then reuses it
@@ -250,7 +250,7 @@ impl RunCtx<'_> {
     /// quarantine ref already at the occupant's tip means an earlier call crashed partway
     /// through its quarantine, so the retry finishes that quarantine, and the ref never stands
     /// unrecorded. Branch collection reaps such a ref as the run starts once HEAD has gained
-    /// its tip ([`worktree::reap_held_refs`]), so the occupant then goes as one HEAD holds; a
+    /// its tip ([`Trees::reap_held`](rigger_domain::worktree::Trees::reap_held)), so the occupant then goes as one HEAD holds; a
     /// ref that reap could not remove is still finished and recorded.
     ///
     /// A STAGE THAT SERVES NO CRITERION SHARES ONE NAME ACROSS RUNS: plan, plan-critique and
@@ -269,7 +269,7 @@ impl RunCtx<'_> {
     ///
     /// A GROUP'S LANES GO THE SAME WAY: a group left waiting on a question, or cut off, leaves a
     /// branch for each lane past its first, which no start records. Where the earlier unit of this
-    /// name is foreign its lanes are set aside ([`worktree::set_lanes_aside`]), its own branch
+    /// name is foreign its lanes are set aside ([`Trees::set_aside`](rigger_domain::worktree::Trees::set_aside)), its own branch
     /// still there or not, so no lane of this unit starts on one.
     pub(super) fn adopt_prior_criterion_branch(
         &self,
@@ -485,7 +485,7 @@ impl RunCtx<'_> {
     /// - last status `reviewed` (the adjudicator approved, only the merge was
     ///   interrupted), or last status `green`/`verified` where the log records, at the unit's
     ///   current attempt, the start of the checks only an approve leads to
-    ///   ([`STATUS_DOOR_CHECKS_START`]), or on a stage carrying no review an integrate attempt
+    ///   ([`STATUS_DOOR_CHECKS_START`](rigger_domain::ledger::STATUS_DOOR_CHECKS_START)), or on a stage carrying no review an integrate attempt
     ///   ([`RunCtx::integrate_attempted`]: its gates passed, its empty panel approved
     ///   trivially, and only the merge was interrupted) -> [`ResumePhase::Reviewed`]: skip
     ///   implement AND review, integrate.

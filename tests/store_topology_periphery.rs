@@ -7,8 +7,8 @@
 //! proven where it is actually OBSERVABLE:
 //!
 //!   * white-box, against the parsed `ClientSettings` the client receives, by the `client_settings_*`
-//!     tests in `src/eventstore/kurrentdb.rs` - the correct layer, since the settings ARE what the
-//!     client is handed; and
+//!     tests in `crates/rigger-persistence/src/eventstore/kurrentdb.rs` - the correct layer, since
+//!     the settings ARE what the client is handed; and
 //!   * end-to-end against a REAL backend on a NON-DEFAULT mapped port by the contract test
 //!     `passes_the_contract` - a default-port or localhost rewrite would make it dial the wrong
 //!     address and fail (it gracefully skips with no container runtime).

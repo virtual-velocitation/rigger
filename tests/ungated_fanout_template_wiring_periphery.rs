@@ -6,8 +6,8 @@
 //!
 //! WHAT THE INSIDE-OUT TESTS ARE STRUCTURALLY BLIND TO.
 //!
-//! The implementer's `mod tests` (src/conductor.rs) proves the GUARD's decision logic in
-//! isolation: `ungated_fanout_unit_under_an_ungated_template_is_not_flagged` hand-builds a
+//! The implementer's `mod tests` (crates/rigger-domain/src/wave.rs) proves the GUARD's decision
+//! logic in isolation: `ungated_fanout_unit_under_an_ungated_template_is_not_flagged` hand-builds a
 //! `fanout_criteria`/`fanout_template_gates` pair and calls `assert_no_ungated_fanout_unit`
 //! directly, proving the FUNCTION tolerates an empty template-gates entry. It proves nothing
 //! about the two REAL call sites `conductor::run`'s own wave loop wires it through: the
@@ -26,8 +26,9 @@
 //!
 //! NOT owned: the guard's decision-table logic itself (which combination of gated/ungated
 //! template and gated/ungated unit fails vs. passes) - that is the implementer's own `mod
-//! tests` in src/conductor.rs, proven directly against the pure function. This file owns only
-//! whether the REAL wiring reaches the same (correct) answer for the authored-ungated carve-out.
+//! tests` in crates/rigger-domain/src/wave.rs, proven directly against the pure function. This file
+//! owns only whether the REAL wiring reaches the same (correct) answer for the authored-ungated
+//! carve-out.
 
 use crate::common;
 use common::fixtures::run_isolated as run;

@@ -257,7 +257,7 @@ pub fn review_roster(lenses: &[String]) -> Vec<String> {
 
 /// The adjudicator's routed review roster: the [`step_roster`], minted by [`review_step_role`],
 /// of an adjudicator step after a lens step of `lenses` and an adversary step when
-/// `adversary_id` is set, so [`review_roster`]'s lens roster plus [`ROLE_ADVERSARY`] only when
+/// `adversary_id` is set, so [`review_roster`]'s lens roster plus [`ROLE_ADVERSARY`](crate::spawn::ROLE_ADVERSARY) only when
 /// an adversary ran - never a fabricated entry for a panel with no adversary (e.g. a reduced
 /// light tier).
 pub fn adjudicator_roster(lenses: &[String], adversary_id: &str) -> Vec<String> {
@@ -382,7 +382,7 @@ const FOR_THE_DECIDER: &str = "For the decider:";
 pub const ASKS_BETWEEN_DECISIONS: usize = 8;
 
 /// What the role token of a turn's spawn opens with, before its seat's persona id: no pass of the
-/// critique, recorded under [`ROLE_ADVERSARY`] whatever its critic is called, reads as a turn.
+/// critique, recorded under [`ROLE_ADVERSARY`](crate::spawn::ROLE_ADVERSARY) whatever its critic is called, reads as a turn.
 const SEAT_ROLE_PREFIX: &str = "seat:";
 
 /// The spawn id of a turn of the persona `seat` on the text of `hash`, `attempt` telling its turns

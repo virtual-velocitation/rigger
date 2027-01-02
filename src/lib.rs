@@ -64,7 +64,7 @@ pub use rigger_domain::concepts;
 pub use rigger_domain::config;
 /// The machine-wide build concurrency budget (spec 65): a flock-based slot directory that
 /// caps how many actual compiler invocations run at once, across every rigger process on
-/// the machine. Wired at the gate-build call site ([`crate::gate::ExecRunner::run`]) only -
+/// the machine. Wired at the gate-build call site (`rigger_gates::gate::ExecRunner::run`) only -
 /// slots bound builds, never agents.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::budget;
@@ -72,7 +72,7 @@ pub use rigger_os::budget;
 /// child's stream.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_os::child_tree;
-/// The code store as the composition root wires it: one opener for every writer and reader.
+// The code store as the composition root wires it: one opener for every writer and reader.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod code_store;
 pub mod contextgraph;
@@ -123,8 +123,7 @@ pub use rigger_servers::mcpserver;
 pub mod operator_lines;
 pub use rigger_domain::progress;
 pub use rigger_domain::questions;
-/// The binary crate's prompt texts and [`prompt_surface::all_groups`], every crate's registry
-/// groups (spec 121, criterion 16): see that module's own doc.
+// The binary crate's prompt texts and their registry groups (spec 121, criterion 16): see that module's own doc.
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks {

@@ -1,5 +1,4 @@
-//! Shared fixtures for the symbol extraction suites: building a one-file set of symbols, building
-//! them from Rust sources, a reference of a tagged kind or a call, a reference's qualifier, a
+//! Shared fixtures for the symbol extraction suites: building a one-file set of symbols, a reference of a tagged kind or a call, a reference's qualifier, a
 //! mention the facts hold of a tagged kind or a call, the facts an extractor gives one file, a
 //! tree whose inline mod declares a `#[cfg(test)]` mod out of line, the out-of-line `mod`
 //! declaration sources, the one-fn source the module-row tests extract, the one-`use` source and
@@ -18,9 +17,7 @@
 
 #![allow(dead_code)]
 
-use rigger::grounder::symbols::model::{
-    Def, FileSymbols, Kind, Lang, Qualifier, SymRef, SymbolIndex,
-};
+use rigger::grounder::symbols::model::{Def, FileSymbols, Kind, Lang, Qualifier, SymRef};
 use rigger_domain::code_facts::{FileFacts, Mention, MentionKind};
 use rigger_domain::code_view::{Entry, Extract};
 
@@ -142,16 +139,6 @@ pub fn extracted(ext: &str, src: &str) -> FileSymbols {
     let tags = entry.tags().expect("the registered query compiles");
     rigger::grounder::symbols::extract::extract(src, entry.lang, tags)
         .expect("the registered query extracts the source")
-}
-
-/// An index holding each `(path, src)` of `files` as the Rust symbols [`extracted`] reads off
-/// `src`, under `path`.
-pub fn extracted_rust_index(files: &[(&str, &str)]) -> SymbolIndex {
-    let mut idx = SymbolIndex::default();
-    for (path, src) in files {
-        idx.insert_file(path.to_string(), extracted("rs", src));
-    }
-    idx
 }
 
 /// The file `mod outer { #[cfg(test)] mod x; }` in [`INLINE_TEST_MOD_TREE`]'s `src/lib.rs`

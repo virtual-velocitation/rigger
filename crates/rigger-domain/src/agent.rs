@@ -60,7 +60,7 @@ pub struct AgentResult {
     /// then fell to ([`META_MODEL_FELL`](crate::spawn::META_MODEL_FELL)), or empty when
     /// unknown. The replay driver surfaces it from the recorded result's metadata
     /// ([`SpawnResult::meta_str`](crate::spawn::SpawnResult::meta_str));
-    /// the conductor copies it onto the spawn's unit events via [`META_MODEL_RESOLVED`].
+    /// the conductor copies it onto the spawn's unit events via [`META_MODEL_RESOLVED`](crate::metrics::META_MODEL_RESOLVED).
     /// The headless host reads it off the session's stream; the cli driver does not learn it
     /// and leaves it empty.
     pub resolved_model: String,
@@ -179,7 +179,7 @@ pub struct SpawnOpts {
     /// deterministic `id` encodes after `#`). Every driver resolves the actual spawn
     /// model through [`AgentDef::model_for_attempt`](crate::config::AgentDef::model_for_attempt)
     /// with it, so a `model_ladder` agent (spec 10 unit 4) escalates one rung per attempt
-    /// and the model it launches on matches the [`META_MODEL_ALIAS`] the conductor stamps for
+    /// and the model it launches on matches the [`META_MODEL_ALIAS`](crate::metrics::META_MODEL_ALIAS) the conductor stamps for
     /// the same attempt. 0 for a caller that does not remediate.
     pub attempt: u32,
     /// The agent's PERSONA - its role instructions, the markdown body of its
@@ -767,7 +767,7 @@ pub fn cause_row(cause: &str) -> DispositionRow {
 }
 
 impl AgentFailure {
-    /// Every error category, in a fixed order: the exhaustive set [`from_category`] and the
+    /// Every error category, in a fixed order: the exhaustive set [`from_category`](AgentFailure::from_category) and the
     /// CLI's own `--class` validation both check membership against.
     pub const CATEGORIES: [AgentFailure; 13] = [
         AgentFailure::RateLimit,

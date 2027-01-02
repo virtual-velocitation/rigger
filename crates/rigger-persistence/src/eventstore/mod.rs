@@ -14,7 +14,7 @@ pub mod namespace;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod sqlite;
 
-/// The compressed blocks an ended run's records are sealed into (spec 237): see that module's own doc.
+// The compressed blocks an ended run's records are sealed into (spec 237): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod blocks;
 

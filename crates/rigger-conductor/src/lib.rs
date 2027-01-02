@@ -15,12 +15,12 @@ pub mod conductor;
 pub mod held;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hold_controller;
-/// A map over a slice on several threads, its results in the slice's order.
+// A map over a slice on several threads, its results in the slice's order.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod parallel;
-/// The conductor's and the canary's prompt texts (spec 121): the protocols, the retry and
-/// review-round blocks, the grounding sections and the plan-critique and canary prompts, each one
-/// const whose doc comment opens with its class.
+// The conductor's and the canary's prompt texts (spec 121): the protocols, the retry and
+// review-round blocks, the grounding sections and the plan-critique and canary prompts, each one
+// const whose doc comment opens with its class.
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod replay_keys;
@@ -165,14 +165,10 @@ mod graph_fixtures;
 #[path = "../../../tests/common/fixtures/host.rs"]
 mod host_fixtures;
 // The reaper and the open-files reader the shared host fixtures name as `rigger::reap` and
-// `rigger::holders`.
+// `rigger::os_process`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(unused_imports)]
-use rigger_os::{holders, reap};
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/ingest.rs"]
-mod ingest_fixtures;
+use rigger_os::{os_process, reap};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/instructions.rs"]
@@ -218,7 +214,6 @@ mod test_support {
     pub use crate::git_fixtures::*;
     pub use crate::graph_fixtures::*;
     pub use crate::host_fixtures::*;
-    pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::ledger_fixtures::*;
     pub use crate::plan_critique_fixtures::*;

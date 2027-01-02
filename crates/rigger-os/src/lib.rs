@@ -81,6 +81,9 @@ mod host_fixtures;
 ))]
 #[path = "../../../tests/common/fixtures/keep_awake.rs"]
 mod keep_awake_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/whole_line.rs"]
+mod whole_line_fixtures;
 /// The FIFO witness the ends' tests read a fixture's process tree through, the one the root
 /// crate's tests read a session's through.
 #[cfg(all(test, unix, any(feature = "store", not(feature = "core"))))]
@@ -92,6 +95,7 @@ mod test_support {
     pub use crate::host_fixtures::*;
     #[cfg(target_os = "linux")]
     pub use crate::keep_awake_fixtures::*;
+    pub use crate::whole_line_fixtures::*;
     #[cfg(unix)]
     pub use crate::witness_fixtures::*;
 }

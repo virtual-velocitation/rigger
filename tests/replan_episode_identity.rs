@@ -1,9 +1,9 @@
 //! Periphery (integration) tests for spec 72: replan supersede is grounded in the log, not
 //! the call. These run OUTSIDE the crate, over the library's PUBLIC `conductor::run` entry
 //! with a custom `AgentDriver`, so they guard the boundary the inside-out `harvest_proposed`
-//! seam tests (in `src/conductor.rs`'s own test module, which can reach the private
-//! `episode`/`criterion_id` `Stage` fields directly) are structurally blind to: a REAL
-//! plan-critique reject feeding back into `re_plan` (spec 72's actual production trigger for
+//! seam tests (in `crates/rigger-conductor/src/conductor/tests.rs`'s own test module, which can
+//! reach the private `episode`/`criterion_id` `Stage` fields directly) are structurally blind to: a
+//! REAL plan-critique reject feeding back into `re_plan` (spec 72's actual production trigger for
 //! a second planning episode), driven end to end through gates, review, and merge.
 //!
 //! Criteria 1-3 of spec 72 share ONE mechanism (the `episode` identity persisted on
@@ -44,10 +44,10 @@
 //! tests) is named differently in spec 72's own done-when text: criteria 1 and 2 both say
 //! "proven at the `harvest_proposed` seam", but criterion 3 says "proven by a test at the
 //! resume seam" - deliberately distinct wording for a deliberately distinct boundary.
-//! u72c3's own three new tests (in `src/conductor.rs`'s test module) prove the fold's
-//! resume-equals-live equivalence and the legacy-tier back-compat fix by hand-calling
-//! `harvest_proposed` directly and hand-supplying `data.episode` / `meta.spawn` - exactly
-//! the seam criteria 1/2's OWN inside-out tests use, and exactly the class of proof this
+//! u72c3's own three new tests (in `crates/rigger-conductor/src/conductor/tests.rs`'s test module)
+//! prove the fold's resume-equals-live equivalence and the legacy-tier back-compat fix by
+//! hand-calling `harvest_proposed` directly and hand-supplying `data.episode` / `meta.spawn` -
+//! exactly the seam criteria 1/2's OWN inside-out tests use, and exactly the class of proof this
 //! file exists because that seam is structurally blind to (see the criterion-1 paragraph
 //! above: the write-side-unwired defect that same blind spot let through once already).
 //! Criterion 3's own done-when text names TWO required shapes at the resume seam: (a) a
@@ -56,7 +56,7 @@
 //! seventh proves (a) - round 3's own adjudicator reject
 //! (sdet-u72c3-resume-seam-covers-legacy-not-two-episode-split-shape,
 //! adv-u72c3-two-episode-split-resume-seam-empirically-verified) found (a) proven only at
-//! the internal `harvest_proposed` seam (`src/conductor.rs`'s
+//! the internal `harvest_proposed` seam (`crates/rigger-conductor/src/conductor/tests.rs`'s
 //! `a_resume_catch_up_over_two_episode_supersession_and_a_split_matches_a_live_incremental_fold`),
 //! never through this file's real `run()` entry.
 //!
@@ -84,7 +84,7 @@
 //! The seventh test proves shape (a): a single history combining a two-episode
 //! supersession over one criterion with a one-episode split over a second, distinct
 //! criterion - the exact history the internal `harvest_proposed`-seam test
-//! (`src/conductor.rs`'s
+//! (`crates/rigger-conductor/src/conductor/tests.rs`'s
 //! `a_resume_catch_up_over_two_episode_supersession_and_a_split_matches_a_live_incremental_fold`)
 //! already proves, folded by ONE `harvest_proposed` call over the fully pre-populated
 //! history. All four `UnitProposed` events (episode1: the first `crit_x` proposal plus
@@ -1080,7 +1080,7 @@ fn a_two_episode_supersession_beside_a_same_episode_split_is_recovered_by_resume
     start_fresh(&store, &criteria, "", "", "", "").unwrap();
 
     // (id, criterion, spawn), in LOG ORDER - the identical history the internal
-    // `harvest_proposed`-seam test (src/conductor.rs,
+    // `harvest_proposed`-seam test (crates/rigger-conductor/src/conductor/tests.rs,
     // a_resume_catch_up_over_two_episode_supersession_and_a_split_matches_a_live_incremental_fold)
     // folds, now pre-populated directly into the store BEFORE `run` is ever called so the
     // fresh process's own single pre-wave catch-up call is what must fold it. Each event

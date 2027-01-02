@@ -60,7 +60,7 @@ impl RunCtx<'_> {
     }
 
     /// The trees kept for `unit` that the run's log recorded before it entered its lifecycle here
-    /// ([`ledger::Unit::keeps`]), which its landing removes ([`worktree::reap_keeps`]). A keep
+    /// ([`ledger::Unit::keeps`]), which its landing removes ([`Trees::reap_keeps`](rigger_domain::worktree::Trees::reap_keeps)). A keep
     /// at the retry bound, or of a unit a question holds, is made only where its unit escalates,
     /// so the log holds every such keep of a unit this process lands.
     pub(super) fn recorded_keeps(&self, unit: &str) -> Vec<ledger::Kept> {
@@ -230,7 +230,7 @@ impl RunCtx<'_> {
     }
 
     /// RUNG ONE AFTER THE SESSION ENDED: git refused a step on unit `st`'s own work (`e`, a
-    /// [`refused_unit_work`] error) after its agent's session ended, so no agent saw it. The
+    /// [`refused_unit_work`](super::faults::refused_unit_work) error) after its agent's session ended, so no agent saw it. The
     /// refusal is the failure of the attempt it ended (`open`), charged like a failed gate's
     /// ([`Self::charge_failed_attempt`], cause [`CAUSE_GIT_REFUSED`]): git's message is the
     /// failure's refusal, so the next attempt's prompt carries it on its own line, and the
@@ -291,7 +291,7 @@ impl RunCtx<'_> {
     /// a plan its planner left uncommitted). When that attempt spends the unit's retry bound, or a
     /// question holds the unit (`held`), no next attempt continues the tree and the escalation
     /// removes it, so its work is kept first on the unit's kept ref
-    /// ([`Worktree::keep_tree_aside`]), exactly as the attempt left it, the unit's branch left at
+    /// ([`UnitTree::keep_tree_aside`]), exactly as the attempt left it, the unit's branch left at
     /// its last guarded tip so nothing git refused enters the history a later attempt builds on or
     /// lands. Returns where, for the escalation lesson and the attempt's record
     /// ([`PriorFailure::kept`]), or the hand-back's ([`Self::hand_back`]); empty when neither

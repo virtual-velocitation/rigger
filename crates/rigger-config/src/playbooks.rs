@@ -13,7 +13,7 @@
 //! [`rebuild`] clears the rigger-managed files and re-derives every playbook from the
 //! `LessonLearned` stream, so `rigger playbooks --rebuild` reconstructs it deterministically
 //! from the same events the graph is projected from. No new event type is introduced - the
-//! distiller only READS the existing [`TYPE_LESSON_LEARNED`] stream.
+//! distiller only READS the existing [`TYPE_LESSON_LEARNED`](rigger_domain::contextgraph::TYPE_LESSON_LEARNED) stream.
 
 use std::fs;
 use std::io;

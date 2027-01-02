@@ -2440,34 +2440,8 @@ pub(crate) mod tests {
         KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_CONCEPT, KIND_DESIGN_DOC, KIND_FILE, KIND_STAGE,
         REL_ABOUT, REL_GOVERNS, REL_REALIZES, REL_SPECIFIES, TIER_EXTRACTED,
     };
+    use crate::test_support::Grouped;
     use std::borrow::Cow;
-
-    /// A view with the groupings a store computes beside its facts.
-    pub(crate) struct Grouped {
-        pub(crate) facts: FactsView,
-        pub(crate) groupings: Groupings,
-    }
-
-    impl CodeView for Grouped {
-        fn stamp(&self) -> &Stamp {
-            self.facts.stamp()
-        }
-        fn files(&self) -> Box<dyn Iterator<Item = FileRef<'_>> + '_> {
-            self.facts.files()
-        }
-        fn file(&self, path: &str) -> Option<Cow<'_, FileFacts>> {
-            self.facts.file(path)
-        }
-        fn defs_named(&self, leaf: &str) -> Box<dyn Iterator<Item = DefRef<'_>> + '_> {
-            self.facts.defs_named(leaf)
-        }
-        fn mentions_named(&self, leaf: &str) -> Box<dyn Iterator<Item = MentionRef<'_>> + '_> {
-            self.facts.mentions_named(leaf)
-        }
-        fn groupings(&self) -> &Groupings {
-            &self.groupings
-        }
-    }
 
     /// [`view`] whose file reads and definitions read by leaf are recorded, to count the files
     /// and leaves an open resolves, holding what a store settles as a snapshot does.

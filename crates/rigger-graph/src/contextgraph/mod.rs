@@ -1,7 +1,8 @@
 //! The context graph's sqlite adapter: the `Projector` that folds the event log into
-//! bi-temporal node and edge tables, and the payload shapes only its fold reads. The model, the
-//! `RecordFold` interface and the query engine live in `rigger-domain`'s `contextgraph`, re-exported
-//! here so the fold names them by their historical paths.
+//! bi-temporal node and edge tables ([`sqlite`]), and the payload shapes only its fold
+//! (`sqlite::event_fold`) reads. The model, the `RecordFold` interface and the query engine live in
+//! `rigger-domain`'s `contextgraph`, re-exported here so the fold names them by their historical
+//! paths.
 
 // The sqlite projector is the concrete adapter Design names as `store`-gated, so it is excluded
 // from the `core` lane (same predicate as every other store-gated module - see the root
@@ -109,7 +110,7 @@ fn referenced_file<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 /// Every location a lesson or finding names: each `about` reference, then its `file`. The fold
-/// ties the record ABOUT each one ([`sqlite`]), and the emit guard refuses a record naming none
+/// ties the record ABOUT each one (`sqlite::event_fold`), and the emit guard refuses a record naming none
 /// ([`check_emit`]).
 #[cfg(any(feature = "store", not(feature = "core")))]
 fn locations<'a>(
@@ -129,8 +130,8 @@ fn locations<'a>(
 /// a type whose payload the fold does not read passes unchecked. Two callers read it: the emit
 /// guard, which every emit surface reaches it through - `rigger emit` and the `rigger_emit` tool,
 /// and the conductor's in-process agent emit; and a fold pass, for the cause it passes a rejected
-/// payload over with ([`sqlite::rejection`]). It compiles in the store lane, as the emit guard and
-/// the fold ([`sqlite`]) do.
+/// payload over with ([`sqlite::log_position::rejection`]). It compiles in the store lane, as the emit guard and
+/// the fold (`sqlite::event_fold`) do.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
     // The fold parses with `serde_json::from_slice`, which also refuses bytes trailing the value,

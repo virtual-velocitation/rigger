@@ -5,7 +5,7 @@
 //! fix this file's own soak test below drove; see that test's doc comment) serialization.
 //!
 //! WHY THIS FILE EXISTS. Criterion 4 landed at `9e578a8` (unit u103c4) with ONLY the
-//! implementer's own `mod tests` inside `src/worktree.rs` -
+//! implementer's own `mod tests` inside `crates/rigger-worktree/src/worktree.rs` -
 //! `heal_never_prunes_a_locked_admin_entry`, `heal_never_prunes_an_admin_entry_younger_than_
 //! the_grace_period`, `concurrent_worktree_creates_in_one_repository_all_succeed_across_50_
 //! rounds`. That unit's own SDET pass reached a provably-empty periphery accounting
@@ -18,16 +18,15 @@
 //! is authored at): criterion 7 (unit u103c7, POST-MERGE GATES RUN ON THE LANDED TREE) adds a
 //! SECOND, genuinely new cross-module caller of `Worktree::create` -
 //! `RunCtx::integrate_and_emit`'s throwaway `rigger-postmerge-<unit>-<attempt>` scratch
-//! worktree (`src/conductor.rs`) - against the SAME shared repo `run_wave` creates unit
-//! worktrees in, during the SAME wave. That call site is preceded by `Worktree::discard`,
-//! whose `clear_worktree_dir` path runs `git worktree remove --force` and `git worktree
-//! prune` UNGUARDED by `repo_create_lock` - exactly the gap the architecture lens raised
+//! worktree (`crates/rigger-conductor/src/conductor.rs`) - against the SAME shared repo `run_wave`
+//! creates unit worktrees in, during the SAME wave. That call site is preceded by
+//! `Worktree::discard`, whose `clear_worktree_dir` path runs `git worktree remove --force` and `git
+//! worktree prune` UNGUARDED by `repo_create_lock` - exactly the gap the architecture lens raised
 //! against u103c4 (`arch-u103c4-remove-not-under-repo-lock`, "a second, unguarded writer to
 //! the resource this criterion names as the one it is making single-authority") and the
-//! adjudicator discarded as out of THAT unit's scope ("nothing else in this spec touches
-//! `src/worktree.rs`'s heal", recommending a follow-up criterion). Criterion 7 makes it
-//! reachable in-spec, not merely theoretical - which is exactly the kind of composition a
-//! single unit's own diff-scoped accounting is structurally unable to see, and the whole-spec
+//! adjudicator discarded as out of THAT unit's scope (nothing else in that spec touched the
+//! worktree's heal, so it recommended a follow-up criterion). Criterion 7 makes it reachable in-spec, not merely theoretical - which is exactly the kind of composition
+//! a single unit's own diff-scoped accounting is structurally unable to see, and the whole-spec
 //! checkin sweep exists to catch.
 //!
 //! Building on (not silently diverging from) `u103c4-heal-predicate-and-per-repo-lock-
@@ -68,8 +67,8 @@ fn admin_dir(repo: &str, dir: &str) -> std::path::PathBuf {
 }
 
 /// Backdate `path`'s mtime by `secs_ago` seconds, so a heal grace-period check reads it as
-/// old without the test actually sleeping. Mirrors `src/worktree.rs`'s own `mod tests`
-/// helper of the same shape, reimplemented here since it is crate-private.
+/// old without the test actually sleeping. Mirrors `crates/rigger-worktree/src/worktree.rs`'s own
+/// `mod tests` helper of the same shape, reimplemented here since it is crate-private.
 fn backdate(path: &Path, secs_ago: u64) {
     let target = SystemTime::now() - Duration::from_secs(secs_ago);
     std::fs::File::open(path)

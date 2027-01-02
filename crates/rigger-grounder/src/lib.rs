@@ -12,14 +12,14 @@
 /// safe-superset partitioning retains parallelism and a non-collapsed tier split.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod blast_radius_eval;
-/// Extraction to facts: a file's path and bytes read into the facts the code store holds, over the
-/// symbol, design and workflow extractors and the extractors a project's workflow declares.
+// Extraction to facts: a file's path and bytes read into the facts the code store holds, over the
+// symbol, design and workflow extractors and the extractors a project's workflow declares.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod facts;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod grounder;
-/// The combined lookup: one call answering a list of terms from the code graph, a live text scan
-/// of the caller's working tree and the tree's ranked prose, in one bounded reply.
+// The combined lookup: one call answering a list of terms from the code graph, a live text scan
+// of the caller's working tree and the tree's ranked prose, in one bounded reply.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
 

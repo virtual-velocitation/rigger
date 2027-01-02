@@ -1,17 +1,17 @@
 //! Periphery (public-API / contract) tests for spec 61 criterion 9, SPAWN TIMING:
 //! `rigger::metrics::{Metrics::spawn_timing, Metrics::unpaired_spawns, SpawnTiming}` - the
 //! per-agent wall-clock duration aggregate `metrics::project` folds by pairing recorded
-//! `SpawnRequested`/`SpawnResult` events by spawn id (`src/metrics.rs`). The rendered
-//! `rigger stats` boundary (`src/main.rs::append_spawn_timing`) is guarded separately by the
-//! CLI-level tests in `tests/cli.rs`; this file guards the LIBRARY seam underneath it.
+//! `SpawnRequested`/`SpawnResult` events by spawn id (`crates/rigger-domain/src/metrics.rs`). The
+//! rendered `rigger stats` boundary (`src/cli/mod.rs::append_spawn_timing`) is guarded separately
+//! by the CLI-level tests in `tests/cli.rs`; this file guards the LIBRARY seam underneath it.
 //!
 //! These run OUTSIDE the crate, over the PUBLIC surface (`rigger::metrics::{project, Metrics,
 //! SpawnTiming}`, `rigger::spawn::{SpawnRequest, SpawnResult}`,
 //! `rigger::eventstore::sqlite::Store`), so they guard exactly what the implementer's
-//! inside-out unit tests (`src/metrics.rs mod tests`, which reach `project`/`SpawnTiming` via
-//! plain in-module calls and hand-build every `Event` in memory - their `spawn_requested`/
-//! `spawn_result_at` helpers construct an `Event` via `.to_event()` and then overwrite its
-//! `recorded_at` field directly, never through any store) are structurally blind to:
+//! inside-out unit tests (`crates/rigger-domain/src/metrics.rs mod tests`, which reach
+//! `project`/`SpawnTiming` via plain in-module calls and hand-build every `Event` in memory - their
+//! `spawn_requested`/`spawn_result_at` helpers construct an `Event` via `.to_event()` and then
+//! overwrite its `recorded_at` field directly, never through any store) are structurally blind to:
 //!
 //!  - PUBLIC REACHABILITY. `SpawnTiming` (both fields, `mean()`) and the two new `Metrics`
 //!    fields are reachable as `rigger::metrics::...` from outside the crate. If any were
@@ -40,17 +40,18 @@
 //! (`rigger::run::live::run_of_each`): the one it names, else the one it stands in, since the last
 //! `TYPE_RUN_STARTED` before it - a cross-module seam
 //! `metrics::project` did not consume before that fix. The implementer's own regression
-//! tests for it (`src/metrics.rs mod tests::spawn_timing_never_pairs_a_cross_run_id_collision`
-//! and neighbors) are pure in-memory folds with hand-set `recorded_at` and a hand-built
-//! `RunStarted`, same blind spot as above; `spawn_timing_never_pairs_a_request_and_result_
-//! from_different_run_windows` below re-proves it through a real store round trip instead.
-//! The paired same-batch/negative-duration SUSPECT guard the same fix added is covered at
-//! the compiled-binary boundary in `tests/cli.rs` (raw-SQL-controlled `recorded_at` is
-//! needed to produce a genuine clock-skew negative duration, which a real store's
-//! forward-only clock cannot); `spawn_timing_excludes_a_real_same_batch_pair_as_suspect_
-//! not_a_silent_zero` below covers the same-batch half of it here too, since that half
-//! (unlike clock skew) a real store CAN produce deterministically - one `store.append`
-//! call stamps every event in the batch with the identical `recorded_at`.
+//! tests for it (`crates/rigger-domain/src/metrics.rs mod
+//! tests::spawn_timing_never_pairs_a_cross_run_id_collision` and neighbors) are pure in-memory
+//! folds with hand-set `recorded_at` and a hand-built `RunStarted`, same blind spot as above;
+//! `spawn_timing_never_pairs_a_request_and_result_from_different_run_windows` below re-proves it
+//! through a real store round trip instead. The paired same-batch/negative-duration SUSPECT guard
+//! the same fix added is covered at the compiled-binary boundary in `tests/cli.rs`
+//! (raw-SQL-controlled `recorded_at` is needed to produce a genuine clock-skew negative duration,
+//! which a real store's forward-only clock cannot);
+//! `spawn_timing_excludes_a_real_same_batch_pair_as_suspect_not_a_silent_zero` below covers the
+//! same-batch half of it here too, since that half (unlike clock skew) a real store CAN produce
+//! deterministically - one `store.append` call stamps every event in the batch with the identical
+//! `recorded_at`.
 //!
 //! `metrics` and `eventstore::sqlite` are not feature-gated, so every test here runs
 //! identically on both the default and the `--no-default-features` lane.
@@ -222,8 +223,8 @@ fn spawn_timing_never_pairs_a_request_and_result_from_different_run_windows() {
 
 /// The truthfulness guard the same fix added, through a REAL store: a request and its result
 /// appended together in ONE `store.append` call share the store's single per-batch
-/// `recorded_at` clock (`src/eventstore/sqlite.rs`: "the store stamps recorded_at on ingest,
-/// one clock per batch"), so their real, store-stamped duration is an exact
+/// `recorded_at` clock (`crates/rigger-persistence/src/eventstore/sqlite.rs`: "the store stamps
+/// recorded_at on ingest, one clock per batch"), so their real, store-stamped duration is an exact
 /// `Duration::ZERO` - a genuine same-batch collision, not a hand-set one. It must fold into
 /// `unpaired_spawns` as SUSPECT, never silently enter a role's mean as a fabricated zero.
 /// A genuine, measurably-separate pair in the SAME role bucket rides alongside it, so a

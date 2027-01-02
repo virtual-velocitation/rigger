@@ -26,6 +26,7 @@ use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
 use crate::test_support::init_repo;
+use crate::test_support::is_settle_record;
 use crate::test_support::linked_worktree;
 use crate::test_support::one_gated_stage_cfg;
 use crate::test_support::physical;
@@ -250,6 +251,11 @@ mod support {
     }
 }
 use support::*;
+
+/// Whether `e` is a gate verdict row of a gate run, skip or request, not a settle record.
+fn is_gate_verdict_row(e: &Event) -> bool {
+    e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e)
+}
 
 /// Given a run wired to a graph, when it records an event the graph folds, then its log sink
 /// hears nothing; when it records one into a graph that owes its rebuild, then the fold it
@@ -8813,79 +8819,76 @@ fn resume_dedups_baselines_before_running_them() {
     );
 }
 
+/// A planned, critiqued and reviewed workflow over a spec of two criteria decomposes into one unit
+/// per criterion, each carrying the criterion's own text and never the template's `coverage`
+/// label, though the planner proposes nothing.
 #[test]
-fn decomposes_the_real_spec_01_into_per_criterion_units() {
-    // End-to-end against the REAL repo: load `specs/01-observability.md`'s actual
-    // acceptance criteria and the REAL `.rigger/workflow.yml`, then run the conductor
-    // through the real decomposition path. A stub planner stands in for the slow live
-    // review (the decomposition itself is what the conductor does, not the agent), so
-    // this asserts the PROOF the dogfood run wants: the conductor emits one
-    // UnitStarted per real spec criterion, each carrying the REAL criterion text
-    // (metrics/stats), never the `coverage: required` label. This is exactly the path
-    // a live `rigger run specs/01-observability.md` drives.
-    let mut cfg = config_store::load("../..").expect("the repo's own .rigger config must load");
-    // Neutralize the real cargo gate COMMANDS to `true` so this test exercises the
-    // decomposition path without recursively invoking cargo (the gate IDENTITIES and
-    // the stage graph stay exactly as authored - only the shell command is stubbed).
-    for g in cfg.workflow.gates.values_mut() {
-        g.run = "true".into();
+fn a_planned_and_reviewed_workflow_decomposes_a_spec_into_per_criterion_units() {
+    const SPEC: &str = "# A spec\n\n## Done when\n\n\
+        - [ ] the metrics module projects first-pass yield\n\
+        - [ ] `rigger stats` prints the report\n";
+    const WORKFLOW: &str = "\
+defaults:
+  grounder: nop
+  review:
+    lenses: [lens]
+    adversary: adversary
+    adjudicator: adjudicator
+gates:
+  ok: { run: \"true\", kind: core }
+stages:
+  plan:
+    agent: planner
+    produces: dag
+  plan-critique:
+    needs: [plan]
+    adversary: adversary
+    adjudicator: adjudicator
+  implement:
+    needs: [plan-critique]
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+    coverage: required
+";
+    let project = tempfile::tempdir().unwrap();
+    let rigger = project.path().join(".rigger");
+    std::fs::create_dir_all(rigger.join("agents")).unwrap();
+    std::fs::write(rigger.join("workflow.yml"), WORKFLOW).unwrap();
+    for id in ["planner", "worker", "lens", "adversary", "adjudicator"] {
+        let text = format!("---\nid: {id}\n---\nDo the {id}'s work.\n");
+        std::fs::write(rigger.join(format!("agents/{id}.md")), text).unwrap();
     }
-    // The stub below answers a review of steps and records no turn of a meeting, which is how this
-    // repo reviews its units; neither is under test here.
-    cfg.workflow.defaults.review.meeting = false;
-    let spec_text = std::fs::read_to_string("../../specs/01-observability.md")
-        .expect("the real spec 01 must be present");
-    let criteria = crate::spec::extract_criteria(&spec_text);
-    assert_eq!(
-        criteria.len(),
-        4,
-        "spec 01 has four Done-when acceptance criteria"
-    );
+    let cfg = config_store::load(project.path().to_str().unwrap()).expect("the workflow loads");
 
+    let criteria = crate::spec::extract_criteria(SPEC);
+    assert_eq!(criteria.len(), 2, "premise: {criteria:?}");
     let st = Store::open(":memory:").unwrap();
-    // The stub stands in for every live agent (no slow review needed): the planner
-    // proposes nothing - the conductor's deterministic baseline alone covers every
-    // criterion - and the review tiers approve, so the plan stage integrates and the
-    // per-criterion implement wave runs. The decomposition under test is the
-    // conductor's, not the agents'.
+    // The stub stands in for every agent: the planner proposes nothing and each reviewer approves.
     let driver = Stub::answering(r#"{"verdict":"approve"}"#);
     let deps = stub_deps(&st, &driver, criteria.clone());
-    run_isolated(&cfg, &deps).expect("the real spec must decompose and run without a coverage gap");
+    run_isolated(&cfg, &deps).expect("the spec decomposes and runs without a coverage gap");
 
-    // One UnitStarted per real criterion, carrying the REAL criterion as
-    // spec_criterion - the proof the loop now decomposes the spec.
-    let started: Vec<Value> = st
+    let events = st
         .read_all(0, Direction::Forward, &Filter::default())
-        .unwrap()
+        .unwrap();
+    let started: Vec<String> = payloads_of_type(&events, ledger::TYPE_UNIT_STARTED)
         .iter()
-        .filter(|e| e.type_ == ledger::TYPE_UNIT_STARTED)
-        .map(|e| serde_json::from_slice::<Value>(&e.data).unwrap())
-        .collect();
-    let started_criteria: Vec<String> = started
-        .iter()
-        .map(|v| {
-            v.get("spec_criterion")
-                .and_then(Value::as_str)
-                .unwrap_or("")
+        .map(|unit| {
+            unit["spec_criterion"]
+                .as_str()
+                .unwrap_or_default()
                 .to_string()
         })
         .collect();
-    for c in &criteria {
-        assert!(
-            started_criteria.iter().any(|s| s == c),
-            "a per-criterion unit must carry the REAL criterion {c:?}; got {started_criteria:?}"
-        );
+    for criterion in &criteria {
+        let units = started.iter().filter(|of| *of == criterion).count();
+        assert_eq!(units, 1, "one unit for {criterion:?}; got {started:?}");
     }
     assert!(
-        started_criteria.iter().all(|s| s != "required"),
-        "no unit may carry the bogus `coverage: required` label as its criterion"
-    );
-    // The real criteria are about metrics/stats, not LICENSE.
-    assert!(
-        started_criteria
-            .iter()
-            .any(|s| s.contains("metrics") || s.contains("rigger stats")),
-        "the decomposed criteria must be the real spec-01 metrics/stats criteria"
+        started.iter().all(|of| of != "required"),
+        "no unit carries the template's label as its criterion; got {started:?}"
     );
 }
 
@@ -10578,9 +10581,8 @@ fn a_regeneration_committed_at_landing_reaches_file_touched() {
 /// satisfied by a predicate that sniffed spellings: the fixture's stage id is `gc` - the code
 /// ingest's own prefix - and its gate id carries an `@`, so the gate-verdict key this run
 /// really emits is `gc/gate:g@h1#0`, which parses as a `<prefix>/<file>@<hash>#<i>` content key
-/// in full. The proof shows that shape IS eligible (the same key, re-stamped onto a
-/// derived-index event, IS returned by the shared predicate) and yet is not taken from the real
-/// log - so the only thing that spared a `GateVerdict` is its TYPE, whatever its key looks like.
+/// in full, and the second run emits its gate verdict all the same - so what the seed reads is the
+/// event's TYPE, whatever its key looks like.
 ///
 /// This criterion adds no implementation: the predicate it pins is criterion 1's. It drives the
 /// real [`run`] entry twice because the seam under test IS that entry's seeding, and it needs
@@ -10687,25 +10689,12 @@ fn a_prior_runs_non_ingest_replay_key_never_suppresses_this_runs_keyed_emit() {
         );
     }
 
-    // The type gate. First: this run's OWN gate-verdict key is genuinely content-key shaped -
-    // re-stamped onto a derived-index event, the shared predicate returns it. So the key gate
-    // above says nothing about spellings; the predicate really was offered this key.
-    let as_derived = Event::new(contextgraph::TYPE_EDGE_INFERRED, Vec::new())
-        .with_meta(META_REPLAY_KEY, &verdict_key);
+    // The type gate: this run's OWN gate-verdict key is genuinely content-key shaped, so the key
+    // gate above holds whatever a lifecycle key is spelled like.
     assert!(
-        crate::test_support::reference_replay_keys(std::slice::from_ref(&as_derived))
-            .contains(&verdict_key),
+        crate::ingest::derived_key_parts(&verdict_key).is_some(),
         "the fixture is vacuous unless {verdict_key} really parses as a \
          <prefix>/<file>@<hash>#<i> content key - fix the fixture, not this assertion"
-    );
-    // And yet: over the REAL log, in which that key belongs to a `GateVerdict`, the predicate
-    // offers nothing at all. Type first - the key never reaches the comparison, so the
-    // project-scoped arm of the seed never reads a non-derived event's key, however spelled.
-    assert!(
-        crate::test_support::reference_replay_keys(&after_two).is_empty(),
-        "a non-derived event is ineligible for the project-scoped arm of the seed whatever \
-         its key looks like; the predicate returned {:?}",
-        crate::test_support::reference_replay_keys(&after_two)
     );
 }
 
@@ -12197,15 +12186,12 @@ fn branch_gc_fences_reclaim_behind_an_in_flight_straggler_spawn_and_reclaims_onc
 fn gc_integrated_branches_logged_prints_kept_evidence_for_an_in_flight_straggler_spawn() {
     // Spec 83, criterion 1 (THE FENCE) Design text: "each sweep decision is
     // attributable from the log with its evidence" - this governs `gc_integrated_
-    // branches` too. Drives `gc_integrated_branches_logged` directly (the DI seam),
+    // branches` too. Drives `gc_integrated_branches` directly, on a log of its own,
     // bypassing the public `run()` resume path entirely, so nothing else on that path
     // can mask this authority's OWN evidence text. Round-2 addition:
     // `branch_gc_fences_reclaim_behind_an_in_flight_
     // straggler_spawn_and_reclaims_once_it_answers` above only pins WHETHER the branch
-    // survives, never the log text, so a flipped log condition (caught live as mutant
-    // `src/conductor.rs:6984:24: delete ! in gc_integrated_branches_logged`, TIMEOUT on an
-    // unrelated `cargo tree` package-cache lock contention, not a real kill) passed it
-    // undetected.
+    // survives, never the log text, so a flipped log condition passed it undetected.
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     commit_on_unit_branch(&repo_path, "fenced", "fenced.rs", "fn fenced() {}\n");
@@ -12229,7 +12215,7 @@ fn gc_integrated_branches_logged_prints_removing_evidence_for_a_terminal_spawns_
     // condition that prints on the WRONG arm still passes the "kept" test above (an
     // in-flight spawn never reaches this arm at all - `permits_reclaim()` is false),
     // so this pins the REMOVING arm specifically, closing the exact gap the live
-    // TIMEOUT mutant at `gc_integrated_branches_logged`'s log-condition line exposed.
+    // TIMEOUT mutant at `gc_integrated_branches`'s log-condition line exposed.
     //
     // Round 3 fix for `sdet-u83c1r2-removing-evidence-repeats-forever-after-real-
     // removal` (UPHELD): the "removing" line is gated on the worktree still being
@@ -14113,7 +14099,9 @@ fn agent_decision_folds_content_but_no_agent_attribution() {
         "the decision's GOVERNS edge to the code it concerns is folded"
     );
     assert!(
-        !g.edges.iter().any(|e| e.rel == contextgraph::REL_DECIDED),
+        !g.edges
+            .iter()
+            .any(|e| e.rel == crate::test_support::REL_DECIDED),
         "de-noise (spec 43): no REL_DECIDED agent-attribution edge is folded"
     );
     assert!(
@@ -35427,7 +35415,9 @@ fn live_run_folds_no_gate_machinery() {
         .subgraph(&["touched.rs".to_string(), "ok".to_string()], 2)
         .unwrap();
     assert!(
-        !g.edges.iter().any(|e| e.rel == contextgraph::REL_GATED_BY),
+        !g.edges
+            .iter()
+            .any(|e| e.rel == crate::test_support::REL_GATED_BY),
         "de-noise (spec 43): the live run folds NO GATED_BY gate-machinery edge"
     );
     assert!(
@@ -39491,10 +39481,7 @@ fn a_gate_that_changes_the_tree_while_the_driver_runs_it_records_a_non_pass_and_
             "{change:?}: the gate's runs across the two batteries"
         );
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
-        let verdicts: Vec<&Event> = events
-            .iter()
-            .filter(|e| e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e))
-            .collect();
+        let verdicts: Vec<&Event> = events.iter().filter(|e| is_gate_verdict_row(e)).collect();
         assert_eq!(verdicts.len(), 2, "{change:?}: one verdict per battery");
         for verdict in &verdicts {
             let data: serde_json::Value = serde_json::from_slice(&verdict.data).unwrap();

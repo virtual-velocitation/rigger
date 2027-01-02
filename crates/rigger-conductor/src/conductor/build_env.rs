@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
 /// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
 /// [`crate::spawn::RUN_BASE_ENV`] and then `run_branch` as [`crate::spawn::RUN_BRANCH_ENV`]
-/// (empty adds nothing). The one resolution [`RunCtx::build_env`] and [`GateInputs::resolve`]
+/// (empty adds nothing). The one resolution [`RunCtx::build_env`] and [`GateInputs::resolve`](super::GateInputs::resolve)
 /// share, so every gate and every spawn of a run carries the same declaration, run base and run
 /// branch, and [`RunCtx::reviewer_has_build_cache`] reads with neither; its `Err` is the
 /// declaration's refusal.
@@ -21,7 +21,7 @@ pub(super) fn build_env_of(
 }
 
 /// The machine-wide build budget of `cfg` (spec 65): `build.max_concurrent` slots in the
-/// directory every process of the machine shares, which its adapter names. The one resolution [`RunCtx::build_budget`] and [`gate_once`]
+/// directory every process of the machine shares, which its adapter names. The one resolution [`RunCtx::build_budget`] and [`gate_once`](super::gate_once)
 /// share.
 pub(super) fn build_budget_of(cfg: &Config) -> BuildBudget {
     BuildBudget::new(cfg.workflow.build.max_concurrent, PathBuf::new())
@@ -45,8 +45,8 @@ pub(super) fn reviewer_cache(markers: &dyn SpawnMarkers, dir: &str, role: &str) 
 }
 
 /// Whether a reviewer spawned at `dir` under `build_env` carries a build cache in its
-/// environment, the condition under which its prompt carries [`REVIEWER_BUILD_CACHE`]
-/// ([`reviewer_discipline`]): the one predicate every review prompt's flag is read from, the
+/// environment, the condition under which its prompt carries [`REVIEWER_BUILD_CACHE`](crate::prompt_surface::REVIEWER_BUILD_CACHE)
+/// ([`reviewer_discipline`](super::reviewer_discipline)): the one predicate every review prompt's flag is read from, the
 /// live loop's and the canary's. It needs no role: every reviewer has a [`reviewer_cache`]
 /// exactly when `dir` has the [`review_cache`] it lies in.
 pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str) -> bool {
@@ -56,8 +56,8 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
         .is_empty()
 }
 
-/// The run's scratch root for the project at `repo` under `cfg`, keyed on [`scratch_key`]'s
-/// answer: the one resolution [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`]
+/// The run's scratch root for the project at `repo` under `cfg`, as
+/// [`Trees::scratch_root`] answers it: the one resolution [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`]
 /// share.
 pub(super) fn scratch_root_of(
     trees: &dyn Trees,
@@ -70,7 +70,7 @@ pub(super) fn scratch_root_of(
 
 /// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
 /// criterion 5), both derived from one [`scratch_root_of`] call. The one resolution
-/// [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
+/// [`RunCtx::shared_build_cache_paths`] and [`gate_once`](super::gate_once) share.
 pub(super) fn shared_build_cache_paths_of(
     trees: &dyn Trees,
     cfg: &Config,
@@ -94,14 +94,14 @@ impl RunCtx<'_> {
     /// workflow's declared `build.env` and `build.jobs` with the run's recorded base
     /// ([`run_base_env`](Self::run_base_env), folded once from the store) and its branch
     /// ([`run_branch_env`](Self::run_branch_env)), resolved by the one [`build_env_of`] that a
-    /// gate build also reaches through [`GateInputs::resolve`] ([`run_gates`](Self::run_gates)),
+    /// gate build also reaches through [`GateInputs::resolve`](super::GateInputs::resolve) ([`run_gates`](Self::run_gates)),
     /// so a deferred gate ([`run_deferred_gates`](Self::run_deferred_gates)), an agent-spawn
     /// build (every `SpawnOpts.env`) and every other gate can never derive two disagreeing copies.
     ///
     /// A refused declaration is caught by `Config::check` at run start for the ordinary CLI
-    /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`] is a
+    /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`](super::run()) is a
     /// `pub` library entry point too: a caller that builds a `Config` by hand and passes it
-    /// straight to [`run`] never goes through `config::load`. This function therefore
+    /// straight to [`run`](super::run()) never goes through `config::load`. This function therefore
     /// PROPAGATES the refusal, so a library caller gets the identical loud failure a CLI caller
     /// does.
     pub(super) fn build_env(&self) -> Result<gate::BuildEnv, Error> {
@@ -121,7 +121,7 @@ impl RunCtx<'_> {
     }
 
     /// The run's own `$RIGGER_RUN_BASE`: the SINGLE resolution the one build environment
-    /// ([`build_env`](Self::build_env), and through [`GateInputs::resolve`] every gate) carries
+    /// ([`build_env`](Self::build_env), and through [`GateInputs::resolve`](super::GateInputs::resolve) every gate) carries
     /// to every gate and every spawn, beside the run's branch
     /// ([`run_branch_env`](Self::run_branch_env)) - never a second, independently re-derived
     /// copy. Folded once, when this context is built, from the run's own `RunStarted` by
@@ -140,8 +140,8 @@ impl RunCtx<'_> {
     }
 
     /// The run's own `$RIGGER_RUN_BRANCH`: the branch the run integrates onto
-    /// ([`Deps::run_branch`]), which the one build environment ([`build_env`](Self::build_env),
-    /// and through [`GateInputs::resolve`] every gate) carries beside
+    /// ([`Deps::run_branch`](super::Deps::run_branch)), which the one build environment ([`build_env`](Self::build_env),
+    /// and through [`GateInputs::resolve`](super::GateInputs::resolve) every gate) carries beside
     /// [`run_base_env`](Self::run_base_env) to every gate and every spawn. Empty (so
     /// [`gate::BuildEnv::with_var`] injects nothing) for a run that names no branch.
     pub(super) fn run_branch_env(&self) -> &str {
@@ -192,8 +192,8 @@ impl RunCtx<'_> {
     }
 
     /// The resolved machine-wide build budget for this run (spec 65): re-derived from the
-    /// committed `build.max_concurrent` config each call, just like [`build_env`]
-    /// (Self::build_env) - a single resolver, called from every gate-build call site
+    /// committed `build.max_concurrent` config each call, just like [`build_env`](Self::build_env) -
+    /// a single resolver, called from every gate-build call site
     /// ([`run_gates`](Self::run_gates), [`run_deferred_gates`](Self::run_deferred_gates)),
     /// so no site ever derives its own disagreeing slot count or directory. The slot
     /// directory is left unnamed, which its adapter reads as the one shared by every
@@ -207,17 +207,17 @@ impl RunCtx<'_> {
     /// The shared gate build cache's DIR and guard-lock PATH (spec 77 criterion 5, BOUNDED
     /// SHARED CACHE), named as `reset_build_cache` (`src/cli/hygiene.rs`) and
     /// `reclaim_shared_build_cache` (`src/cli/mod.rs`) name theirs
-    /// ([`worktree::shared_build_cache_guard_path`] plus the shared
-    /// [`worktree::SHARED_BUILD_CACHE_NAME`] constant, the ONE naming authority for each). Reset
-    /// keys its own pair on the store's owning root as spelled; this pair keys on
-    /// [`scratch_key`]'s answer, the physical main checkout for a worktree's top. An absolute
+    /// ([`worktree::shared_build_cache_guard_path`](rigger_domain::worktree::shared_build_cache_guard_path) plus the shared
+    /// [`worktree::SHARED_BUILD_CACHE_NAME`](rigger_domain::worktree::SHARED_BUILD_CACHE_NAME) constant, the ONE naming authority for each). Reset
+    /// keys its own pair on the store's owning root as spelled; this pair keys on what
+    /// [`Trees::scratch_root`] keys on, the physical main checkout for a worktree's top. An absolute
     /// root (`RIGGER_TMPDIR` or `defaults.workdir`) keys on neither, a relative one names one
     /// directory for either spelling of one checkout, and the cache-home default parts for any
     /// two spellings that differ. Where the owning root is a linked worktree, a relative root
     /// parts too unless it resolves to one directory from both checkouts. Wherever the two keys
     /// name different directories, `rigger reset --build-cache` neither guards nor reclaims the
     /// cache a gate build here uses. Both derived from ONE
-    /// [`scratch_root_of`] call, just like [`build_env`] (Self::build_env)
+    /// [`scratch_root_of`] call, just like [`build_env`](Self::build_env)
     /// and [`build_budget`](Self::build_budget) - never a second, independently-spelled copy.
     /// Returned together (not as two separate methods) so a caller can never thread one
     /// without the other and let them drift out of step.

@@ -6,9 +6,10 @@
 //! These run OUTSIDE the crate, over the library's PUBLIC surface
 //! (`rigger::progress::{AgentProgress, GREP_FALLBACK_PREFIX, record, STREAM}`,
 //! `rigger::metrics::grep_fallbacks`, `rigger::dash::{build_state, state_json, MetricsView}`), so
-//! they guard exactly the boundaries the inside-out unit tests (`src/metrics.rs mod tests` and
-//! `crates/rigger-servers/src/dash.rs mod tests`, which reach the same functions via `super::` and hand-build events
-//! with `Event::new`) are structurally blind to:
+//! they guard exactly the boundaries the inside-out unit tests
+//! (`crates/rigger-domain/src/metrics.rs mod tests` and `crates/rigger-servers/src/dash.rs mod
+//! tests`, which reach the same functions via `super::` and hand-build events with `Event::new`)
+//! are structurally blind to:
 //!
 //!  - PUBLIC REACHABILITY. The unit tests reach the metric, the predicate, the prefix const, and
 //!    the `MetricsView.grep_fallbacks` field in-module. They never prove all four are `pub` and

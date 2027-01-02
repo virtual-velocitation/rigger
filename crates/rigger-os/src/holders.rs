@@ -4,9 +4,7 @@
 //! processes through the process interface ([`crate::os_process`]) and never signals anything.
 
 use crate::os_process;
-use std::path::{Path, PathBuf};
-
-pub use crate::os_process::open_files;
+use std::path::Path;
 
 /// Every process other than this one, and other than a fork of it that has not exec'd, whose
 /// working directory or any open file lies in `dir` or inside it, as pids
@@ -19,19 +17,6 @@ pub fn processes_holding(dir: &Path) -> Vec<u32> {
         return Vec::new();
     };
     os_process::holders(&base)
-}
-
-/// The files process `pid` itself opened and holds ([`open_files`]): none while it is a fork of
-/// this process that has not exec'd ([`os_process::is_unexeced_fork_of`]), since every
-/// descriptor it holds then is this process's own, copied by the fork. The reader for a caller
-/// that has just spawned `pid` and asks what the child opened, which the host test fixtures
-/// consume.
-pub fn own_open_files(pid: u32) -> Vec<PathBuf> {
-    if os_process::is_unexeced_fork_of(pid, std::process::id()) {
-        Vec::new()
-    } else {
-        open_files(pid)
-    }
 }
 
 #[cfg(test)]
@@ -81,14 +66,14 @@ mod tests {
             dir.path(),
         );
         let pid = child.id();
-        let held = open_files(pid)
+        let held = os_process::open_files(pid)
             .into_iter()
             .filter(|named| *named == file)
             .count();
         let counted = crate::test_support::files_open_by(pid, &file);
         release(child);
         assert_eq!(
-            (held, counted, open_files(pid).len()),
+            (held, counted, os_process::open_files(pid).len()),
             (2, 2, 0),
             "each descriptor on the file names it, the host fixture counts each, and a process \
              that is gone holds nothing"

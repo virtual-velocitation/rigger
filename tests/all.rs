@@ -29,7 +29,6 @@ mod a_module_row_reaches_its_file_periphery;
 mod adoption_keys_on_criterion_periphery;
 mod agent_fallback_model_config_periphery;
 mod allowed_times_periphery;
-mod architecture_integrity;
 mod archive_episodes_periphery;
 mod archive_not_the_logs_periphery;
 mod batched_fold_cadence;

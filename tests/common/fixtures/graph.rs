@@ -6,9 +6,18 @@ use rigger::contextgraph::query::{card, path_leaf, split_id};
 use rigger::contextgraph::{
     CallEdge, CallGraph, ContextGraph, Direction, Edge, Graph, Node, CODE_KIND_MODULE,
     KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_FILE,
-    KIND_FINDING, KIND_LESSON, KIND_UNIT, REL_ABOUT, REL_CALLS, REL_CONTAINS, REL_GOVERNS,
-    REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
+    KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_CALLS, REL_CONTAINS, REL_GOVERNS, REL_IN_COMMUNITY,
+    REL_REALIZES, REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
 };
+
+/// The node kind of a unit: run machinery, which no fold projects.
+pub const KIND_UNIT: &str = "unit";
+/// The edges of run machinery, which no fold projects.
+pub const REL_DECIDED: &str = "DECIDED";
+pub const REL_TOUCHES: &str = "TOUCHES";
+pub const REL_GATED_BY: &str = "GATED_BY";
+pub const REL_BLOCKS: &str = "BLOCKS";
+pub const REL_ASSIGNED_TO: &str = "ASSIGNED_TO";
 
 /// A `kind` node with no attributes.
 pub fn plain(id: &str, kind: &str) -> Node {
@@ -318,6 +327,39 @@ pub fn files_subgraph(
     ContextGraph::subgraph(&view_graph(records, &view), &seeds, depth).unwrap()
 }
 
+/// A view with the groupings a store computes beside its facts.
+pub struct Grouped {
+    pub facts: rigger::code_view::FactsView,
+    pub groupings: rigger::code_view::Groupings,
+}
+
+impl rigger::code_view::CodeView for Grouped {
+    fn stamp(&self) -> &rigger::code_facts::Stamp {
+        self.facts.stamp()
+    }
+    fn files(&self) -> Box<dyn Iterator<Item = rigger::code_view::FileRef<'_>> + '_> {
+        self.facts.files()
+    }
+    fn file(&self, path: &str) -> Option<std::borrow::Cow<'_, rigger::code_facts::FileFacts>> {
+        self.facts.file(path)
+    }
+    fn defs_named(
+        &self,
+        leaf: &str,
+    ) -> Box<dyn Iterator<Item = rigger::code_view::DefRef<'_>> + '_> {
+        self.facts.defs_named(leaf)
+    }
+    fn mentions_named(
+        &self,
+        leaf: &str,
+    ) -> Box<dyn Iterator<Item = rigger::code_view::MentionRef<'_>> + '_> {
+        self.facts.mentions_named(leaf)
+    }
+    fn groupings(&self) -> &rigger::code_view::Groupings {
+        &self.groupings
+    }
+}
+
 /// The code view of a tree whose files hold exactly `facts`, planted as an extractor would read
 /// them: the facts a reader's rule is exercised over without a language's extractor.
 pub fn facts_view(facts: Vec<rigger::code_facts::FileFacts>) -> rigger::code_view::FactsView {
@@ -333,7 +375,7 @@ pub fn view_of_parts(
     concepts: &[&[&str]],
     cites: &[(&str, &str)],
     others: &[&str],
-) -> rigger::code_view::FactsView {
+) -> Grouped {
     use rigger::code_facts::{DocConcept, DocLink, FileFacts, Half};
     use rigger::code_view::{Cluster, Groupings};
     use rigger::contextgraph::query::{referenced_id, split_id};
@@ -393,7 +435,10 @@ pub fn view_of_parts(
         communities: numbered("community", groups),
         concepts: numbered("concept", concepts),
     };
-    facts_view(facts.collect()).with_groupings(groupings)
+    Grouped {
+        facts: facts_view(facts.collect()),
+        groupings,
+    }
 }
 
 /// A planted Rust file at `path`, as its extractor would read it: each `(leaf, kind)` of `defs` a
@@ -639,8 +684,7 @@ impl rigger::contextgraph::OpenGraph for ViewedRecords<'_> {
             .filter_map(|f| self.view.file(f.path))
             .map(std::borrow::Cow::into_owned)
             .collect();
-        let view = rigger::code_view::FactsView::new(self.view.stamp().clone(), files)
-            .with_groupings(self.view.groupings().clone());
+        let view = rigger::code_view::FactsView::new(self.view.stamp().clone(), files);
         Ok(matching_head(view))
     }
 
@@ -658,7 +702,7 @@ impl rigger::contextgraph::OpenGraph for ViewedRecords<'_> {
 }
 
 /// The head of `view`, compared with a worktree that matches its tree.
-pub fn matching_head(view: rigger::code_view::FactsView) -> rigger::code_view::Head {
+pub fn matching_head(view: impl rigger::code_view::CodeView + 'static) -> rigger::code_view::Head {
     rigger::code_view::Head {
         view: Box::new(view),
         compared: rigger::code_view::Compared::Overlaid(0),

@@ -398,9 +398,16 @@ pub fn lessons_of(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
+/// Whether `event` is a settle record: a `GateVerdict` row that records no gate run, only which
+/// passes a completed gate battery acted on, cited in its `settled` list.
+pub fn is_settle_record(event: &Event) -> bool {
+    event.type_ == rigger::contextgraph::TYPE_GATE_VERDICT
+        && serde_json::from_slice::<serde_json::Value>(&event.data)
+            .is_ok_and(|verdict| verdict.get("settled").is_some())
+}
+
 /// The `(gate, pass)` of every `GateVerdict` in `events` that records a gate run, in order; a
-/// settle record, the row whose `settled` list cites the passes a gate battery acted on, records
-/// none.
+/// settle record ([`is_settle_record`]) records none.
 pub fn gate_outcomes(events: &[Event]) -> Vec<(String, bool)> {
     payloads_of_type(events, rigger::contextgraph::TYPE_GATE_VERDICT)
         .iter()
@@ -748,21 +755,6 @@ macro_rules! refuse_event_store_calls {
             panic!(concat!($why, ": nothing subscribes"))
         }
     };
-    (@ $why:literal last_position) => {
-        fn last_position(&self, _: &str, _: &str) -> Result<Option<Revision>, Error> {
-            panic!(concat!($why, ": nothing looks up a boundary"))
-        }
-    };
-    (@ $why:literal read_stream_typed) => {
-        fn read_stream_typed(
-            &self,
-            _: &str,
-            _: Revision,
-            _: TypeSelection,
-        ) -> Result<Vec<Event>, Error> {
-            panic!(concat!($why, ": nothing reads by type"))
-        }
-    };
     (@ $why:literal read_stream_positions) => {
         fn read_stream_positions(
             &self,
@@ -784,16 +776,6 @@ macro_rules! refuse_event_store_calls {
             panic!(concat!($why, ": nothing reads the stream in batches"))
         }
     };
-    (@ $why:literal latest_in_group) => {
-        fn latest_in_group(&self, _: &str, _: &str) -> Result<Option<GroupHead>, Error> {
-            panic!(concat!($why, ": nothing looks up a group"))
-        }
-    };
-    (@ $why:literal read_group) => {
-        fn read_group(&self, _: &str, _: &str, _: Position) -> Result<Vec<Event>, Error> {
-            panic!(concat!($why, ": nothing reads a group"))
-        }
-    };
     (@ $why:literal read_by_record_id) => {
         fn read_by_record_id(&self, _: &str, _: &[&str], _: &str) -> Result<Vec<Event>, Error> {
             panic!(concat!($why, ": nothing reads a record by id"))
@@ -804,64 +786,6 @@ macro_rules! refuse_event_store_calls {
             panic!(concat!($why, ": nothing reads the records of questions"))
         }
     };
-}
-
-/// A store whose ONLY reachable interface method is the group lookup (spec 101): it answers every group
-/// with one fixed answer - a newest member, no member, or a backend error - and records each
-/// `(stream, group)` it was asked. Every other method panics, so a caller that reads the stream,
-/// subscribes or appends where it should only have asked the lookup fails.
-pub struct GroupLookupOnly {
-    answer: Result<Option<GroupHead>, String>,
-    asked: std::sync::Mutex<Vec<(String, String)>>,
-}
-
-impl GroupLookupOnly {
-    /// A store answering every group with `answer`: `Ok` the newest member (or none), `Err` a
-    /// backend error carrying that message.
-    pub fn new(answer: Result<Option<GroupHead>, String>) -> Self {
-        GroupLookupOnly {
-            answer,
-            asked: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Every `(stream, group)` the lookup was asked, in order.
-    pub fn asked(&self) -> Vec<(String, String)> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
-impl EventStore for GroupLookupOnly {
-    refuse_event_store_calls!(
-        "only the group lookup is reachable":
-        append,
-        read_stream,
-        read_all,
-        read_all_page,
-        log_head,
-        subscribe_all,
-        subscribe_stream,
-        last_position,
-        read_stream_typed,
-        read_stream_positions,
-        read_stream_batched,
-        read_group,
-        read_by_record_id,
-        read_question_records,
-    );
-    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
-        None
-    }
-    fn new_id(&self) -> String {
-        "an-id".to_string()
-    }
-    fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
-        self.asked
-            .lock()
-            .unwrap()
-            .push((stream.to_string(), group.to_string()));
-        self.answer.clone().map_err(Error::Backend)
-    }
 }
 
 /// A store whose run read fails from the moment `armed` is set, for a reader tested on the read

@@ -27,9 +27,9 @@ mod spawn {
 use rigger_domain::test_cases;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_os::{reap, spawn_files, subprocess};
-// The open-files reader the shared host fixtures name as `rigger::holders`.
+// The open-files reader the shared host fixtures name as `rigger::os_process`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_os::holders;
+use rigger_os::os_process;
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
 /// here from the same files. They name the crate as `rigger::...`, which

@@ -18,7 +18,7 @@ pub(crate) fn is_store_fault(e: &Error) -> bool {
     carries_marker(e, STORE_FAULT_MARKER)
 }
 
-/// Whether `e` carries the sentinel `marker` ([`PARKED_MARKER`],
+/// Whether `e` carries the sentinel `marker` ([`PARKED_MARKER`](rigger_domain::agent::PARKED_MARKER),
 /// [`DEGENERATE_MARKER`], [`MISMATCH_MARKER`], [`PLAN_LANDING_MARKER`],
 /// [`LAND_REFUSED_MARKER`], [`PROBE_FAULT_MARKER`] or [`GIT_STEP_MARKER`], each a halt's signal,
 /// [`EMIT_REFUSED_MARKER`], the emit guard's
@@ -99,7 +99,7 @@ pub(super) enum SpawnHalt {
     /// yet it emitted an approve-shaped verdict via `rigger_emit` during the spawn (spec 18,
     /// unit 3). This BACKSTOPS a persona that passed the static lint (spec 18, unit 1) but
     /// still returned no result-channel verdict: the integration gate reads ONLY the result
-    /// channel ([`verdict_approves`]), so folding this empty verdict as a reject would
+    /// channel ([`verdict_approves`](rigger_domain::review::verdict_approves)), so folding this empty verdict as a reject would
     /// remediate a unit the reviewer actually APPROVED, until it escalated - the silent
     /// stall this unit exists to make loud. Instead the run HARD-ERRORS with the
     /// SPEC-pinned result-channel fix, naming the dead gate (`tier`/`agent`/`stage`).
@@ -138,8 +138,8 @@ pub(crate) fn is_parked_or_refused(e: &Error) -> bool {
 }
 
 /// The sentinel a runtime verdict-channel-mismatch HALT (spec 18, unit 3) - or a gating
-/// reviewer's second verdict-less result ([`verdictless_reviewer`]) - embeds in its
-/// error so [`run_wave`](RunCtx::run_wave) recognizes it through its own error wrapping and
+/// reviewer's second verdict-less result ([`verdictless_reviewer`](super::verdictless_reviewer)) - embeds in its
+/// error so [`run_wave`](super::RunCtx::run_wave) recognizes it through its own error wrapping and
 /// routes it through its halt arm over [`HALT_MARKERS`] - like [`DEGENERATE_MARKER`] it uses
 /// control characters no real error text carries. That arm propagates the loud halt but emits
 /// NO per-unit lesson: the fault is the OPERATOR's gating persona (it records its verdict only
@@ -149,8 +149,8 @@ pub(crate) fn is_parked_or_refused(e: &Error) -> bool {
 pub(super) const MISMATCH_MARKER: &str = "\u{1}rigger:verdict-channel-mismatch\u{1}";
 
 /// The sentinel a hard PLAN-STAGE-COMMIT-LANDING failure
-/// ([`RunCtx::integrate_plan_commits`], spec 88 criterion 4) embeds in its error so
-/// [`run_wave`](RunCtx::run_wave) recognizes it through its own error wrapping and
+/// ([`RunCtx::integrate_plan_commits`](super::RunCtx::integrate_plan_commits), spec 88 criterion 4) embeds in its error so
+/// [`run_wave`](super::RunCtx::run_wave) recognizes it through its own error wrapping and
 /// routes it through a DEDICATED arm - like [`DEGENERATE_MARKER`] and
 /// [`MISMATCH_MARKER`] it uses control characters no real error text carries.
 /// `integrate_plan_commits` performs GIT PLUMBING directly (it is not a spawn): every
@@ -170,7 +170,7 @@ pub(super) const MISMATCH_MARKER: &str = "\u{1}rigger:verdict-channel-mismatch\u
 /// unit no remediation attempt (no `UnitFailed`, no `UnitEscalated`).
 pub(super) const PLAN_LANDING_MARKER: &str = "\u{1}rigger:plan-landing-failed\u{1}";
 
-/// Wrap `e` - any hard Err out of [`RunCtx::integrate_plan_commits`]'s own body -
+/// Wrap `e` - any hard Err out of [`RunCtx::integrate_plan_commits`](super::RunCtx::integrate_plan_commits)'s own body -
 /// with the [`PLAN_LANDING_MARKER`] naming `unit`, so [`carries_marker`] (with [`PLAN_LANDING_MARKER`])
 /// recognizes it through the conductor's own error wrapping (the `?` at its one
 /// call site, conductor.rs `run_single_stage`). Wrapping ONCE at this single
@@ -187,9 +187,9 @@ pub(super) fn plan_landing_failed(unit: &str, e: Error) -> Error {
     ))
 }
 
-/// The sentinel a LAND-REFUSED-FOR-LOCAL-CHANGES failure ([`RunCtx::land_refused`], spec 103
+/// The sentinel a LAND-REFUSED-FOR-LOCAL-CHANGES failure ([`RunCtx::land_refused`](super::RunCtx::land_refused), spec 103
 /// criterion 8: A REFUSED LANDING NAMES ITS PATHS) embeds in its error so
-/// [`run_wave`](RunCtx::run_wave) recognizes it through its own error wrapping and routes it
+/// [`run_wave`](super::RunCtx::run_wave) recognizes it through its own error wrapping and routes it
 /// through a DEDICATED arm - like [`DEGENERATE_MARKER`], [`MISMATCH_MARKER`] and
 /// [`PLAN_LANDING_MARKER`] it uses control characters no real error text carries.
 /// `Worktree::land`'s `LandOutcome::Blocked` means `git merge --ff-only` in the RUN
@@ -199,12 +199,12 @@ pub(super) fn plan_landing_failed(unit: &str, e: Error) -> Error {
 /// untouched and still fast-forwardable the moment the blocking paths are cleared. Routed
 /// exactly like the other conductor-side infra faults: the dedicated arm propagates the loud
 /// halt but emits NO per-unit lesson of its own (the specific, path-naming lesson is already
-/// recorded by [`RunCtx::land_refused`] itself, before this marker is even minted) and
+/// recorded by [`RunCtx::land_refused`](super::RunCtx::land_refused) itself, before this marker is even minted) and
 /// charges the unit no remediation attempt (no `UnitFailed`, no `UnitEscalated`). The drive it
-/// ends holds the run for the orchestrator ([`held_on_a_fault`]).
+/// ends holds the run for the orchestrator ([`held_on_a_fault`](super::held_on_a_fault)).
 pub(super) const LAND_REFUSED_MARKER: &str = "\u{1}rigger:land-refused\u{1}";
 
-/// The halt [`RunCtx::land_refused`] returns once its lesson is recorded: `unit`'s landing was
+/// The halt [`RunCtx::land_refused`](super::RunCtx::land_refused) returns once its lesson is recorded: `unit`'s landing was
 /// refused for the local changes at `paths`, marked with [`LAND_REFUSED_MARKER`].
 pub(super) fn landing_refused(unit: &str, paths: &[String]) -> Error {
     Error(format!(
@@ -218,7 +218,7 @@ pub(super) fn landing_refused(unit: &str, paths: &[String]) -> Error {
 /// locked, so the runner returned a [`gate::ProbeFault`] and ran nothing. A local filesystem answer that no wait and no rerun
 /// changes, only the operator's fix, so it is a halt over [`HALT_MARKERS`], never the F3
 /// infra rerun and never the self-retrying hold: the hold it leaves is the conductor's fault hold,
-/// which no probe ends ([`held_on_a_fault`]).
+/// which no probe ends ([`held_on_a_fault`](super::held_on_a_fault)).
 pub(super) const PROBE_FAULT_MARKER: &str = "\u{1}rigger:probe-fault\u{1}";
 
 /// The error a gate runner's [`gate::ProbeFault`] travels as: its text, which names the path,
@@ -232,7 +232,7 @@ pub(super) fn probe_fault_halt(fault: gate::ProbeFault) -> Error {
 /// not answer a content step at all (it could not start, a signal ended it, it died), so the
 /// stage cannot go on. The conductor or a person caused it, the unit cannot fix it, and no
 /// further attempt changes it, so it is a halt over [`HALT_MARKERS`]: no lesson names the unit,
-/// it is charged no attempt, and the run is held ([`held_on_a_fault`]).
+/// it is charged no attempt, and the run is held ([`held_on_a_fault`](super::held_on_a_fault)).
 pub(super) const GIT_STEP_MARKER: &str = "\u{1}rigger:git-step\u{1}";
 
 /// THE CONDUCTOR'S GIT STEP: `step`, the result of a fallible git step the conductor takes on a
@@ -243,31 +243,29 @@ pub(super) const GIT_STEP_MARKER: &str = "\u{1}rigger:git-step\u{1}";
 ///
 /// A LIFECYCLE step answers a plain [`worktree::Error`], and every failure of one is a conductor
 /// fault, marked with [`GIT_STEP_MARKER`]: making, re-asserting and discarding a worktree
-/// ([`Worktree::create`], [`Worktree::ensure_present`], [`Worktree::discard`]); reading a
-/// branch, its tip, its ancestry or its work ([`worktree::branch_present`],
-/// [`worktree::branch_tip`], [`worktree::in_history`], [`Worktree::branch_has_work`]); seeding, rolling back and deleting a branch
-/// ([`Worktree::create_branch_at`], [`Worktree::reset_branch_to`],
-/// [`Worktree::restore_reviewed_sha`], [`Worktree::delete_branch`]); reading what a unit changed
-/// ([`Worktree::changed_files`], [`Worktree::changed_since_base`],
-/// [`Worktree::committed_since_base`], [`Worktree::commits_since_base`],
-/// [`Worktree::files_touched_by_commit`],
-/// [`Worktree::diff_names`], [`Worktree::find_landed_by_patch_id`]); reading the tracked changes
-/// a driver gate left ([`worktree::tracked_changes`], [`GateStart::refusal`]); and the run
-/// branch's own
-/// moves through [`RunCtx::moving_the_run_branch`] ([`Worktree::land`],
-/// [`Worktree::revert_on_base`], [`Worktree::reset_to`]).
+/// ([`Trees::create`](rigger_domain::worktree::Trees::create), [`UnitTree::ensure_present`](rigger_domain::worktree::UnitTree::ensure_present), [`Trees::discard`](rigger_domain::worktree::Trees::discard)); reading a
+/// branch's tip, its ancestry or its work ([`History::branch_tip`], [`History::in_history`],
+/// [`History::branch_has_work`]); seeding, rolling back and deleting a branch
+/// ([`Trees::create_branch`](rigger_domain::worktree::Trees::create_branch), [`UnitTree::reset_branch_to`](rigger_domain::worktree::UnitTree::reset_branch_to),
+/// [`UnitTree::restore_reviewed_sha`](rigger_domain::worktree::UnitTree::restore_reviewed_sha), [`Trees::delete_branch`](rigger_domain::worktree::Trees::delete_branch)); reading what a unit changed
+/// ([`UnitTree::left_changed`](rigger_domain::worktree::UnitTree::left_changed), [`UnitTree::committed_since_base`](rigger_domain::worktree::UnitTree::committed_since_base),
+/// [`UnitTree::commits_since_base`](rigger_domain::worktree::UnitTree::commits_since_base), [`History::diff_names`], [`UnitTree::landed_as`](rigger_domain::worktree::UnitTree::landed_as)); reading the
+/// tracked changes a driver gate left ([`History::tracked_changes`],
+/// [`GateStart::refusal`](super::GateStart::refusal)); and the run branch's own moves through
+/// [`RunCtx::moving_the_run_branch`](super::RunCtx::moving_the_run_branch) ([`UnitTree::land`](rigger_domain::worktree::UnitTree::land),
+/// [`Trees::revert_on_base`](rigger_domain::worktree::Trees::revert_on_base), [`Trees::roll_back`](rigger_domain::worktree::Trees::roll_back)).
 ///
 /// A CONTENT step answers a [`worktree::StepError`]: the checkpoint commit
-/// ([`Worktree::commit_checkpoint`]), the merge of the run branch into the unit's worktree
-/// ([`Worktree::merge_into_worktree`], [`Worktree::accept_incoming`]) and a plan-stage landing's
-/// cherry-pick ([`Worktree::cherry_pick_onto_run_branch`]). Its [`StepError::Refused`] is the
+/// ([`UnitTree::commit_checkpoint`](rigger_domain::worktree::UnitTree::commit_checkpoint)), the merge of the run branch into the unit's worktree
+/// ([`UnitTree::merge_into_worktree`](rigger_domain::worktree::UnitTree::merge_into_worktree), [`UnitTree::accept_incoming`](rigger_domain::worktree::UnitTree::accept_incoming)) and a plan-stage landing's
+/// cherry-pick ([`UnitTree::pick_onto_run_branch`](rigger_domain::worktree::UnitTree::pick_onto_run_branch)). Its [`StepError::Refused`] is the
 /// unit's own work in the way - a hook refusing the commit, a merge refused over the tree's
 /// changes, conflict-marker text, a cherry-pick left in progress - and travels as the stage's
 /// failure marked with [`CONTENT_REFUSAL_MARKER`]: a unit's stage charges it to the attempt it
-/// ended ([`RunCtx::charge_refused_work`]), a plan landing's halt carries it, and every other
+/// ended ([`RunCtx::charge_refused_work`](super::RunCtx::charge_refused_work)), a plan landing's halt carries it, and every other
 /// stage, and a step on the operator's regenerable paths ([`on_regenerable_paths`]), records it
 /// as the base does (a lesson naming the unit from the wave's generic arm); the drive it ends
-/// holds the run for the orchestrator ([`held_on_a_fault`]). Its
+/// holds the run for the orchestrator ([`held_on_a_fault`](super::held_on_a_fault)). Its
 /// [`StepError::Unanswered`] is git not answering, a conductor fault like any lifecycle failure.
 ///
 /// [`StepError::Refused`]: worktree::StepError::Refused
@@ -292,13 +290,13 @@ pub(super) fn checkout_branch(trees: &dyn History, repo: &str) -> Result<Option<
 /// the unit's own work stands in (a checkpoint commit, the merge of the run branch into its
 /// worktree), or rigger's own guard refused it before git ran. A unit's stage that ends on it,
 /// with no halt marker beside it, is charged the attempt it ended and retried
-/// ([`RunCtx::charge_refused_work`]); no reader sees it ([`without_halt_markers`]).
+/// ([`RunCtx::charge_refused_work`](super::RunCtx::charge_refused_work)); no reader sees it ([`without_halt_markers`]).
 pub(super) const CONTENT_REFUSAL_MARKER: &str = "\u{1}rigger:content-refusal\u{1}";
 
 /// The sentinel the error of a unit charged for a content step's refusal carries
-/// ([`RunCtx::charge_refused_work`]): the drive it ends holds the run on
+/// ([`RunCtx::charge_refused_work`](super::RunCtx::charge_refused_work)): the drive it ends holds the run on
 /// [`UNIT_WORK_REFUSED`](rigger_domain::agent::UNIT_WORK_REFUSED), whose release retries the
-/// unit ([`held_on_a_fault`]).
+/// unit ([`held_on_a_fault`](super::held_on_a_fault)).
 pub(super) const UNIT_RETRY_MARKER: &str = "\u{1}rigger:unit-retry\u{1}";
 
 /// `text` without the [`CONTENT_REFUSAL_MARKER`] and the [`UNIT_RETRY_MARKER`]: what a lesson
@@ -309,7 +307,7 @@ pub(super) fn without_refusal_markers(text: &str) -> String {
 }
 
 /// A content step on the operator's REGENERABLE paths (`workflow.regenerate`): the placeholder
-/// resolution of a conflicted one ([`Worktree::accept_incoming`]) and the commit of the
+/// resolution of a conflicted one ([`UnitTree::accept_incoming`](rigger_domain::worktree::UnitTree::accept_incoming)) and the commit of the
 /// regenerated tree. Each handles the operator's generated output by the conductor's own rule,
 /// a catch-up commit even after the unit's work has landed, so another attempt of the unit
 /// cannot change what refused it: its refusal is no attempt of the unit's, and holds the run
@@ -331,7 +329,7 @@ pub(super) fn refusal_text(e: &Error) -> String {
     without_halt_markers(Error(strip_failure_marker(e))).0
 }
 
-/// The halt sentinels [`run_wave`](RunCtx::run_wave) routes through its ONE no-lesson halt arm:
+/// The halt sentinels [`run_wave`](super::RunCtx::run_wave) routes through its ONE no-lesson halt arm:
 /// each marks an infrastructure or configuration fault that halts the step loudly, with the
 /// marker stripped from the operator's message, while charging the unit no attempt (no
 /// `UnitFailed`, no `UnitEscalated`) and recording no per-unit lesson that would misattribute
@@ -350,18 +348,18 @@ pub(super) const HALT_MARKERS: [&str; 8] = [
 /// `e` with every [`HALT_MARKERS`] sentinel stripped, and the refusal markers a halt can wrap
 /// ([`without_refusal_markers`]): the operator's message a halt reaches `conductor::run`'s caller
 /// with, from the wave's halt arm, the deferred gates and the run's fault hold
-/// ([`held_on_a_fault`]) alike.
+/// ([`held_on_a_fault`](super::held_on_a_fault)) alike.
 pub(super) fn without_halt_markers(e: Error) -> Error {
     Error(without_refusal_markers(
         &HALT_MARKERS.iter().fold(e.0, |msg, m| msg.replace(m, "")),
     ))
 }
 
-/// The sentinel an INFRA HALT embeds in its error so [`run_wave`](RunCtx::run_wave) routes it
+/// The sentinel an INFRA HALT embeds in its error so [`run_wave`](super::RunCtx::run_wave) routes it
 /// through its halt arm over [`HALT_MARKERS`]: a fault of the infrastructure the unit's stage
 /// runs on, which no attempt of the unit caused, so the step halts loudly with no lesson naming
 /// the unit and no attempt charged. A unit's stage that failed on infrastructure more times
-/// than the taxonomy's infra limit allows ([`failure::Taxonomy::infra_limit`], F3) carries it,
+/// than the taxonomy's infra limit allows ([`failure::Taxonomy::infra_limit`](rigger_domain::failure::Taxonomy::infra_limit), F3) carries it,
 /// and so does every [`infra_fault`].
 pub(super) const INFRA_MARKER: &str = "\u{1}rigger:infra-halt\u{1}";
 
@@ -375,7 +373,7 @@ pub(super) fn infra_fault(fault: impl std::fmt::Display) -> Error {
 }
 
 /// The [`infra_fault`] an append of the run's keyed events returns when it wrote `lost` fewer of
-/// them than the `handed` it was handed ([`RunCtx::emit_keyed_together`]).
+/// them than the `handed` it was handed ([`RunCtx::emit_keyed_together`](super::RunCtx::emit_keyed_together)).
 pub(super) fn keyed_events_lost(lost: usize, handed: usize) -> Error {
     infra_fault(fault_text(
         format!("an append of this run's keyed events on {STREAM:?} recorded only some of them"),
@@ -386,14 +384,14 @@ pub(super) fn keyed_events_lost(lost: usize, handed: usize) -> Error {
 /// The sentinel a sdet-author or review-tier spawn crash embeds in its error: a spawn error that
 /// is no park and no refused record (and, for the sdet-author, its opts
 /// guard's error too), or a review round whose window ends with a recorded spawn error among its
-/// spawns ([`RunCtx::run_reviewer`]). The single lane ([`RunCtx::run_single_stage`]) reads it through
+/// spawns ([`RunCtx::run_reviewer`](super::RunCtx::run_reviewer)). The single lane ([`RunCtx::run_single_stage`](super::RunCtx::run_single_stage)) reads it through
 /// [`infra_crash`] as an outage of the unit's stage and reruns the stage uncharged under the F3
 /// infra retry ([`CAUSE_INFRA_SPAWN`]), as it does an implementer crash. A conflict-resolver round
 /// a store fault ended before its launch returns it too, and the single lane's integrate doors
-/// ([`RunCtx::integrate_under_infra_retry`]) rerun the merge under the same retry. A speculation
-/// candidate's sdet-author crash loses the lane ([`LaneError::Failed`]), as a crashed author's
+/// ([`RunCtx::integrate_under_infra_retry`](super::RunCtx::integrate_under_infra_retry)) rerun the merge under the same retry. A speculation
+/// candidate's sdet-author crash loses the lane ([`LaneError::Failed`](super::LaneError::Failed)), as a crashed author's
 /// does, unless a store fault ended it before its launch, whose mark the crash keeps
-/// ([`spawn_crash_of`]), so the drive ends on it, held ([`LaneError::Fault`]). Every other caller
+/// ([`spawn_crash_of`]), so the drive ends on it, held ([`LaneError::Fault`](super::LaneError::Fault)). Every other caller
 /// (a standalone review stage, the plan-critique gate) has no infra retry, so the crash reaches
 /// the wave or the run as a halt over [`HALT_MARKERS`]: an outage of the spawn, never the unit's
 /// work, so no lesson names the unit, and the marker is stripped from the operator's message.
@@ -444,7 +442,7 @@ pub(super) fn infra_crash<T>(r: Result<T, Error>) -> Result<Result<T, String>, E
 
 /// The `UnitStatus` token of an infra RERUN mark (F3): a unit's stage failed on
 /// infrastructure at `(attempt, ordinal)` and was not charged. Keyed by [`infra_mark_key`].
-/// Like [`STATUS_REVIEW_ROUND_START`] it is deliberately NOT a [`ledger::Status`] variant, so
+/// Like [`STATUS_REVIEW_ROUND_START`](rigger_domain::ledger::STATUS_REVIEW_ROUND_START) it is deliberately NOT a [`ledger::Status`] variant, so
 /// the ledger fold keeps the unit's lifecycle status and only merges the mark's evidence;
 /// the count of these marks at the unit's attempt is the next rerun's retry ordinal
 /// ([`InfraRetries::recorded`]).
@@ -462,7 +460,7 @@ pub(super) fn infra_mark_key(unit: &str, status: &str, attempt: u32, ordinal: u3
 }
 
 /// The halt error a unit's stage returns once its infra reruns reach the taxonomy's infra
-/// limit (F3): it carries [`INFRA_MARKER`] for [`run_wave`](RunCtx::run_wave)'s halt arm and,
+/// limit (F3): it carries [`INFRA_MARKER`] for [`run_wave`](super::RunCtx::run_wave)'s halt arm and,
 /// once the marker is stripped, reads `infra: ` and the unit, the cause and the attempt, the
 /// last outage's `evidence` below.
 pub(super) fn infra_halt(unit: &str, attempt: u32, cause: &str, evidence: &str) -> Error {
@@ -506,9 +504,9 @@ pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &st
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct InfraRetries {
     /// The retry ordinal the stage's next run carries: one per infra rerun already recorded
-    /// at this attempt. It picks the implementer's retry id ([`implementer_retry`]) and the
+    /// at this attempt. It picks the implementer's retry id ([`implementer_retry`](rigger_domain::spawn::implementer_retry)) and the
     /// conflict-resolution rounds of a landing made again, the ids after that one, the gate
-    /// keys' suffix ([`gate_key`]) and the reviewers' retry window ([`review_retry_window`]),
+    /// keys' suffix ([`gate_key`](super::gate_key)) and the reviewers' retry window ([`review_retry_window`](rigger_domain::spawn::review_retry_window)),
     /// so a rerun is fresh work that never replays the run the outage spoiled.
     pub(super) ordinal: u32,
     /// The infra reruns recorded since this attempt's latest infra halt: the count the
@@ -573,7 +571,7 @@ impl InfraRetries {
 ///   a review verdict), and a producer's own commit touching a path outside its output
 ///   (spec 88 criterion 4: the conductor's OWN scope check refuses the unit's output,
 ///   the same kind of refusal a review verdict is), and a record the implementer emitted
-///   that the emit guard refused ([`Deps::check_emit`]: the guard refuses the unit's output
+///   that the emit guard refused ([`Deps::check_emit`](super::Deps::check_emit): the guard refuses the unit's output
 ///   the same way).
 /// - [`CAUSE_INTEGRATE_CONFLICT`]: the merge landed cleanly but the POST-MERGE re-gate
 ///   went red on the tree itself - a batch-mate's already-integrated change combined into a
@@ -582,7 +580,7 @@ impl InfraRetries {
 ///   commit there (spec 88 criterion 4: the same "a conflict blocked landing
 ///   this unit's work" shape, textual git conflict either way). Distinguished from a
 ///   plain gate failure at the BRANCH POINT where it is detected (`integration.blocked`
-///   or [`PlanCommitOutcome::Conflict`]), never inferred from the shared evidence
+///   or [`PlanCommitOutcome::Conflict`](super::PlanCommitOutcome::Conflict)), never inferred from the shared evidence
 ///   accumulator both cases populate for the retry prompt.
 /// - The `infra:<kind>` causes ([`is_infra_cause`]) name an infrastructure failure of a
 ///   unit's stage, which is never charged (F3): the stage reruns at the same attempt and
@@ -591,17 +589,17 @@ impl InfraRetries {
 ///   error, a live host's wall-clock stop) of the implementer, the sdet-author or a review
 ///   tier ([`SPAWN_CRASH_MARKER`]) - the usage-limit case never reaches here at all
 ///   (spec 06 unit 6: wait-until-reset + re-spawn); [`CAUSE_INFRA_GATE`] a gate red whose
-///   every failing gate is of the taxonomy's `infra` class ([`GateOutcome::infra`]), on the
+///   every failing gate is of the taxonomy's `infra` class ([`GateOutcome::infra`](super::GateOutcome::infra)), on the
 ///   unit's own tree or on its landed merge alike;
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
 ///   implementer or the sdet-author) that ended without its handover line, or a writer that
 ///   recorded no account it owes or left a file it changed with no answer that fits
-///   ([`RunCtx::handover_miss`]), whose rerun continues that session.
+///   ([`RunCtx::handover_miss`](super::RunCtx::handover_miss)), whose rerun continues that session.
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
 ///   (git refusing a checkpoint commit or the merge of the run branch into its worktree, or
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
-///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
+///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`](super::RunCtx::charge_refused_work)), never an
 ///   outage.
 /// - [`CAUSE_UNANSWERED`]: files the builder changed in the unit's meeting and never answered for
 ///   ([`ledger::CAUSE_UNANSWERED`]).
@@ -642,9 +640,9 @@ pub(super) fn review_failure_cause(reason: &str) -> String {
 
 /// The [`ledger::gate_cause`] (spec 69, criterion 3) for a plain gate-suite failure: the
 /// FIRST failing gate's id, parsed off the `"{gate}: {evidence}"` convention
-/// [`RunCtx::run_gates`] already formats every evidence string with. Falls back to
+/// [`RunCtx::run_gates`](super::RunCtx::run_gates) already formats every evidence string with. Falls back to
 /// `gate:unknown` on empty evidence - defensive; `run_gates` never returns a failing
-/// [`GateOutcome`] with none.
+/// [`GateOutcome`](super::GateOutcome) with none.
 pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
     let name = evidence
         .first()
