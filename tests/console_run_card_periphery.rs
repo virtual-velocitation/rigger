@@ -1,0 +1,342 @@
+//! Periphery for spec 325, THE RAIL'S RUN CARD: what `console::figures` answers of a log of several runs,
+//! read up to one moment after another, beside the brief and the Agents view of the same records; and what
+//! the console's rail draws of that answer: the served page's own script is run under node, over the
+//! stand-in browser of `console_page`, for runs the built dash sends, folded by the core it serves, and
+//! for each form of the answer.
+
+use crate::common;
+use crate::console_page::{drive_page, over_the_served_core};
+
+use common::cli::{dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project};
+use common::fixtures::{
+    dated, ev_value, launched_again, of_unit, positioned, requested_spawn, stopped_for_silence,
+};
+use common::served::{next_frame, open_stream};
+use rigger::console::figures::figures;
+use rigger::contextgraph::TYPE_REVIEW_FINDING;
+use rigger::dash::{AgentPageView, AgentsView, BriefView};
+use rigger::eventstore::Event;
+use rigger::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::run::list::Archive;
+use rigger::run::opened::OpenedRun;
+use rigger::run::{RunStarted, TYPE_RUN_STARTED};
+use rigger::spawn::{SpawnEvent, SpawnResult};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::{Duration, UNIX_EPOCH};
+
+/// The start of the run `run` of the spec `spec` on `base`, each "" where the start records none.
+fn start(run: &str, spec: &str, base: &str) -> Event {
+    let started = RunStarted {
+        run: run.to_string(),
+        spec: spec.to_string(),
+        base: base.to_string(),
+        ..RunStarted::default()
+    };
+    started.to_event().unwrap()
+}
+
+fn finding(id: &str) -> Event {
+    let finding = json!({"id": id, "file": "src/a.rs", "summary": "said"});
+    ev_value(TYPE_REVIEW_FINDING, finding)
+}
+
+/// THE FIGURES ARE THE CURRENT RUN'S ALONE: given a run with requests and findings of its own, when a
+/// second starts, has two agents at work, one of them launched again after a silence stop, and is done
+/// with a request left open, and a third starts and asks for an agent, then the figures at each moment are
+/// those of the run that had last started by then; AND the brief of the same records has the same spec,
+/// the same number of agents asked for and the same number at work, and the Agents view has the same
+/// agents at work, so the request left open in the done run reads there, in the list and on its own page,
+/// as without a result.
+#[test]
+fn the_figures_are_those_of_the_run_that_last_started() {
+    let (again, beside, open) = ("a/implementer#0", "a/lens:sdet#0", "a/adversary#0");
+    let launches = launched_again(again).map(|(second, event)| dated(event, second));
+    let launches = &launches[..3];
+    let silent = stopped_for_silence(again);
+    let works = [
+        vec![(21, of_unit(TYPE_UNIT_STARTED, "a"))],
+        silent,
+        vec![(85, requested_spawn(beside)), (86, finding("f-2"))],
+    ];
+    let of_second = |spawns: u64, at_work: &[&str], findings: u64| {
+        json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
+            "spawns": spawns, "at_work": at_work, "findings": findings})
+    };
+    let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
+        json!({"spec": "", "name": "", "base": null,
+            "spawns": spawns, "at_work": at_work, "findings": findings})
+    };
+    // (the moment, the records that come by then, the run's launch records, its figures)
+    type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [Event], Value);
+    let rows: Vec<Row> = vec![
+        (
+            "the first run",
+            vec![
+                (10, start("r0", "specs/9-before.md", "before")),
+                (11, requested_spawn("z/implementer#0")),
+                (12, finding("f-0")),
+                (13, finding("f-1")),
+            ],
+            &[],
+            json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
+                "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2}),
+        ),
+        (
+            "the second at its start",
+            vec![(20, start("r1", "specs/325-the-frame.md", "main"))],
+            &[],
+            of_second(0, &[], 0),
+        ),
+        (
+            "with agents at work",
+            works.concat(),
+            launches,
+            of_second(2, &[again, beside], 1),
+        ),
+        (
+            "done with a request left open",
+            vec![
+                (100, of_unit(TYPE_UNIT_INTEGRATED, "a")),
+                (110, requested_spawn(open)),
+            ],
+            launches,
+            of_second(3, &[], 1),
+        ),
+        (
+            "the third at its start, which records no spec and no base",
+            vec![(200, start("r2", "", ""))],
+            &[],
+            of_third(0, &[], 0),
+        ),
+        (
+            "the third with an agent of its own",
+            vec![(201, requested_spawn(beside)), (202, finding("f-3"))],
+            &[],
+            of_third(1, &[beside], 1),
+        ),
+    ];
+    let now = UNIX_EPOCH + Duration::from_secs(300);
+    let none = HashMap::new();
+    let mut log = Vec::new();
+    for (moment, records, launches, want) in rows {
+        log.extend(records.into_iter().map(|(second, e)| dated(e, second)));
+        let read = positioned(log.clone());
+        let answer = figures(&read, launches, 3).expect("the log folds");
+        assert_eq!(json!(answer), want, "{moment}");
+
+        let started = read.iter().rposition(|e| e.type_ == TYPE_RUN_STARTED);
+        let run = OpenedRun {
+            events: read[started.unwrap()..].to_vec(),
+            archive: Archive::Read,
+            latest: true,
+        };
+        let brief = json!(BriefView::of(&run, launches, 3).expect("the run folds"));
+        let counted = want["at_work"].as_array().unwrap().len();
+        assert_eq!(
+            [&brief["name"], &brief["spawns"], &brief["at_work"]],
+            [&want["name"], &want["spawns"], &json!(counted)],
+            "the brief, {moment}"
+        );
+
+        let agents = json!(AgentsView::of(&run.events, launches, &none, now).unwrap());
+        let listed = agents["pieces"].as_array().unwrap().iter();
+        let states: HashMap<&str, &str> = listed
+            .flat_map(|piece| piece["agents"].as_array().unwrap())
+            .map(|agent| {
+                let [id, state] = ["id", "state"].map(|key| agent[key].as_str().unwrap());
+                (id, state)
+            })
+            .collect();
+        let mut working: Vec<&str> = (states.iter())
+            .filter(|(_, state)| **state == "working")
+            .map(|(id, _)| *id)
+            .collect();
+        working.sort_unstable();
+        assert_eq!(json!(working), want["at_work"], "the Agents view, {moment}");
+        if states.contains_key(open) {
+            let page = AgentPageView::of(open, &run.events, launches, &none, now).unwrap();
+            let page = json!(page)["state"].clone();
+            assert_eq!(
+                (states[open], page),
+                ("no-result", json!("no-result")),
+                "the request left open, {moment}"
+            );
+        }
+    }
+}
+
+/// The driver's `card`, what the rail's Run card holds beside every view: its rows as their names and what
+/// each says, in order, and the note in their place, or null. `shows` holds it to just those rows, and
+/// `says` to a note alone, which it answers.
+const CARD: &str = r#"
+const card = function(){
+  const list = document.getElementById("runCard"), rows = [];
+  if (list.within !== null || document.getElementById("dock").hidden) throw new Error("no Run card beside every view");
+  for (let at = 0; at < list.kids.length; at += 2) rows.push([list.kids[at].textContent, list.kids[at + 1].textContent]);
+  return [rows, saidBy(["runNone"])[0]]; };
+const shows = function(rows, when){ same(card(), [rows, null], when); };
+const says = function(when){ const [rows, note] = card(); same([rows, !!note], [[], true], when); return note; };
+const pathUnder = function(){ return document.getElementById("runCard").kids[1].title; };
+"#;
+
+/// The rows of the card of a run, in their order.
+fn rows(spec: &str, base: &str, [asked, at_work, findings]: [u64; 3]) -> Value {
+    json!([
+        ["spec", spec],
+        ["base", base],
+        ["agents asked for", asked.to_string()],
+        ["agents at work", at_work.to_string()],
+        ["findings", findings.to_string()],
+    ])
+}
+
+/// THE RUN CARD FOLLOWS THE RUN AND THE SLIDER: given a run of a clone that had one before, when its
+/// console is open on any view, though the project's workflow is not read, then the built dash's page
+/// shows, last in the rail, the run's spec, with its whole path under the pointer, its base and its figures;
+/// stepped back it shows those of that moment, and before the start that it had not started. WHEN another
+/// run starts while the page is stepped back, THEN that moment is one before the start, and live the card
+/// shows the new run's own base and figures as they come; AND a run whose start records neither spec nor
+/// base says so of each, though the dash has a base of its own to name.
+#[test]
+fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
+    let project = temp_store_project();
+    let root = project.path();
+    let seed = |events: Vec<Event>| {
+        for event in events {
+            seed_on_the_run(root, event);
+        }
+    };
+    let (builder, lens) = ("a/implementer#0", "a/lens:sdet#0");
+    seed(vec![
+        start("r0", "specs/9-before.md", "before"),
+        requested_spawn("z/implementer#0"),
+        finding("f-0"),
+        finding("f-1"),
+        start("r1", "specs/325-the-frame.md", "main"),
+        of_unit(TYPE_UNIT_STARTED, "a"),
+        requested_spawn(builder),
+        SpawnResult::ok(builder, "done").to_event().unwrap(),
+        finding("f-2"),
+        requested_spawn(lens),
+    ]);
+    let places: Vec<u64> = read_run_events(root).iter().map(|e| e.position).collect();
+    let (started, asked_once) = (places[4], places[6]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let head = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), head);
+    // Each record as the stream sends it, read before a later run takes the run's place.
+    let mut streamed = |events: Vec<Event>| -> Vec<String> {
+        let count = events.len();
+        seed(events);
+        (0..count)
+            .map(|_| next_frame(&mut stream, "event").data)
+            .collect()
+    };
+    let second = streamed(vec![
+        start("r2", "specs/10-more.md", "release/2"),
+        requested_spawn("b/implementer#0"),
+        finding("f-3"),
+    ]);
+    let bare = streamed(vec![start("r3", "", "")]);
+    let own = json_at(&served, "/api/console/snapshot")["base"].clone();
+    assert_ne!(own, json!(""), "premise: the dash names a base of its own");
+
+    let drive = format!(
+        r#"{CARD}
+        const comes = function(frame){{ source.on.event({{ data: frame }}); }};
+        const [START, ASKED, ...REST] = {second}, [BARE] = {bare}, LIVE = {live};
+        const places = ["nextHead", "next", "runHead", "runNone", "runCard", "scrub"].map(function(id){{
+          return __ALL.indexOf(document.getElementById(id)); }});
+        same(places, places.slice().sort(function(a, b){{ return a - b; }}), "the last section of the rail");
+        same(document.getElementById("runHead").textContent, "Run", "its heading");
+        same(askedWorkflow.length, 1, "the workflow is asked for and not answered");
+
+        shows(LIVE, "live");
+        same(pathUnder(), "specs/325-the-frame.md", "the whole path of the spec");
+        for (const view of ["agents", "theater", "brief"]) {{ tab(view); shows(LIVE, view); }}
+        slide({asked_once}); shows({at_first}, "stepped back to the first request");
+        slide({started}); shows({at_start}, "stepped back to the start");
+        slide({started} - 1); const before = says("a moment before the start");
+        key("End"); shows(LIVE, "live again");
+
+        slide({asked_once}); comes(START);
+        same(says("another run starts while the page is stepped back"), before, "it had not started then");
+        key("End"); shows({second_start}, "the new run at its start");
+        comes(ASKED); shows({second_asked}, "as its first agent is asked for");
+        REST.forEach(comes); shows({second_found}, "as its finding comes");
+        comes(BARE); shows({bare_start}, "a start with no spec and no base");
+        "#,
+        second = json!(second),
+        bare = json!(bare),
+        live = rows("325-the-frame", "main", [2, 1, 1]),
+        at_first = rows("325-the-frame", "main", [1, 1, 0]),
+        at_start = rows("325-the-frame", "main", [0, 0, 0]),
+        second_start = rows("10-more", "release/2", [0, 0, 0]),
+        second_asked = rows("10-more", "release/2", [1, 1, 0]),
+        second_found = rows("10-more", "release/2", [1, 1, 1]),
+        bare_start = rows("spec not recorded", "not recorded", [0, 0, 0]),
+    );
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page("", "UTC", true, &drive, "the rail shows the run's figures");
+}
+
+/// EACH FORM OF THE ANSWER reads as itself on the card: a run, whose words that hold markup show as text and
+/// whose spec has no short form, and, each in words of its own in the place of the rows, no run, one that
+/// had not started and one that could not be read, with why.
+#[test]
+fn the_card_says_each_form_of_the_answer() {
+    let started = json!({"run": "started", "spec": "specs/<b>.md", "name": "", "base": "<i>b</i>",
+        "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3});
+    // (the case, the core's answer, the rows, what the note in their place holds, null with none)
+    let cases = json!([
+        ["a run", started, rows("specs/<b>.md", "<i>b</i>", [12, 2, 3]), null],
+        ["no run", {"run": "none"}, [], "rigger run <spec>"],
+        ["not started", {"run": "not-started"}, [], ""],
+        ["not read", {"error": "fold_reset: <b>why</b>"}, [], "fold_reset: <b>why</b>"],
+    ]);
+    let drive = format!(
+        r#"{CARD}
+        const notes = [says("before the run is read")];
+        await settle();
+        for (const [what, answer, want, holds] of {cases}) {{
+          let asked = null;
+          CORE.view = function(given){{ asked = [given.name, given.position]; return answer; }};
+          slide(5);
+          same(asked, ["figures", 5], what + ": what the core is asked");
+          if (holds === null) {{ shows(want, what); continue; }}
+          const note = says(what);
+          same(note.includes(holds), true, what + ": " + note);
+          notes.push(note);
+        }}
+        same(new Set(notes).size, notes.length, "each note says another thing");
+        "#
+    );
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &drive,
+        "the card says each form of the answer",
+    );
+}
+
+/// A CONSOLE WHOSE RUN FAILED TO LOAD says on the card why it has no rows.
+#[test]
+fn the_card_says_why_the_run_cannot_be_told() {
+    let drive = format!(
+        r#"{CARD}
+        snapshotRefused = "dash: <b>no store</b>";
+        await settle();
+        const note = says("the run is not read");
+        same(note.includes("dash: <b>no store</b>"), true, note);
+        "#
+    );
+    drive_page("", "UTC", true, &drive, "the card says why it has no rows");
+}

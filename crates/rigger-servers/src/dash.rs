@@ -7569,40 +7569,48 @@ mod tests {
     /// a record names, which rigger-console-wasm's `WireEvent` restores so the page's fold tells another run's
     /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
     /// who asked as `rigger status` does (spec 231), and the mark of a question raised at a terminal, by which
-    /// the page lists it as the owner's (spec 241). None a record does not name is sent.
+    /// the page lists it as the owner's (spec 241), and the base on a run's start, which the page's Run card
+    /// shows (spec 325). None a record does not name is sent.
     #[test]
-    fn console_event_wire_carries_the_run_the_clone_the_host_the_actor_and_the_mark_a_record_names()
-    {
+    fn console_event_wire_carries_each_stamp_the_page_reads_that_a_record_names() {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
         let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
         let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
         let of_an_agent = decided().with_meta(crate::contextgraph::META_ACTOR, "rust-engineer");
         let of_the_owner = decided().with_meta(questions::META_TO_THE_OWNER, "true");
+        let start = || ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
+        let on_a_base = start().with_meta(run::META_BASE, "main");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host"), None, None],
+                [Some("r1"), Some("/work/a"), Some("host"), None, None, None],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None, None, None],
+                [None, Some("/work/a"), None, None, None, None],
             ),
             (
                 "of an agent",
                 of_an_agent,
-                [None, None, None, Some("rust-engineer"), None],
+                [None, None, None, Some("rust-engineer"), None, None],
             ),
             (
                 "of a question raised at a terminal",
                 of_the_owner,
-                [None, None, None, None, Some("true")],
+                [None, None, None, None, Some("true"), None],
             ),
-            ("from before the stamps", decided(), [None; 5]),
+            (
+                "a start on a base",
+                on_a_base,
+                [None, None, None, None, None, Some("main")],
+            ),
+            ("a start with no base", start(), [None; 6]),
+            ("from before the stamps", decided(), [None; 6]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host", "actor", "to_the_owner"];
+            let said = ["run", "clone", "host", "actor", "to_the_owner", "base"];
             let said = said.map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
@@ -8159,6 +8167,15 @@ mod tests {
             (
                 "no result, and its unit failed since",
                 asked(vec![of_unit("UnitFailed", "u")]),
+                opened,
+                "no-result",
+            ),
+            (
+                "no result, asked for since every unit landed",
+                vec![
+                    (40, of_unit("UnitIntegrated", "u")),
+                    (50, requested_spawn(AGENT)),
+                ],
                 opened,
                 "no-result",
             ),

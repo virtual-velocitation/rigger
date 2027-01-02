@@ -1444,6 +1444,34 @@ mod dispatch_tests {
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
     }
 
+    /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
+    /// sent with, an agent launched again after a silence stop among those at work from that launch on.
+    #[test]
+    fn the_figures_are_answered_at_the_position_they_are_asked_at() {
+        use serde_json::json;
+        let mut s = ConsoleSession::new();
+        let mut events = stopped("r1", 1, [10, 50, 70]);
+        events[0]["base"] = json!("main");
+        events[0]["data"]["spec"] = json!("specs/325-the-frame.md");
+        events.push(sent(5, 90, "ReviewFinding", json!({"id": "f-1"})));
+        let launches = [launch(1, 80, 1, false)];
+        let given = json!({"events": events, "launches": launches});
+        call(&mut s, "fold_reset", &given.to_string());
+        let figures = |spawns: u32, at_work: &[&str], findings: u32| {
+            json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
+                "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings})
+        };
+        for (position, want) in [
+            (0, json!({"run": "not-started"})),
+            (1, figures(0, &[], 0)),
+            (3, figures(1, &[AGENT], 0)),
+            (4, figures(1, &[], 0)),
+            (5, figures(1, &[AGENT], 1)),
+        ] {
+            assert_eq!(view_at(&mut s, "figures", position), want, "{position}");
+        }
+    }
+
     /// The agent every launch here is of, and what it works on.
     const AGENT: &str = "u/implementer#0";
 
@@ -1638,7 +1666,7 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (specs 302 and 323) the Theater and what is next say which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302, 323 and 325) the Theater, what is next and the figures say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
@@ -1666,19 +1694,19 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            for name in ["theater", "next"] {
+            for name in ["theater", "next", "figures"] {
                 assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
             }
         }
     }
 
-    /// The Theater, or what is next, asked without the position it is to be read at is refused, never
+    /// The Theater, what is next or the figures, asked without the position it is to be read at is refused, never
     /// answered live.
     #[test]
     fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        for name in ["theater", "next"] {
+        for name in ["theater", "next", "figures"] {
             let v = call(
                 &mut s,
                 "view",
