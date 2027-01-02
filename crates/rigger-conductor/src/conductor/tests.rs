@@ -3334,7 +3334,7 @@ fn the_checkin_prompt_carries_each_upheld_note_of_an_integrated_unit_once() {
             "{}{}{}{}",
             emit_protocol(),
             notes_block(&want),
-            run_plan_block(&SWEEP_CRITERIA.map(String::from), &pieces),
+            run_plan_block(&SWEEP_CRITERIA.map(String::from), &pieces, &[]),
             closers_contract(&rs.run_id)
         ),
         "the check-in prompt is today's, then each upheld note once, then the run its closing \
@@ -3371,7 +3371,7 @@ fn a_run_with_no_upheld_note_and_no_red_gate_tells_its_checkin_of_neither() {
         format!(
             "{}{}{}",
             emit_protocol(),
-            run_plan_block(&SWEEP_CRITERIA.map(String::from), &sweep_plan()),
+            run_plan_block(&SWEEP_CRITERIA.map(String::from), &sweep_plan(), &[]),
             closers_contract(&rs.run_id)
         )
     );
@@ -53392,7 +53392,7 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             landed: true,
             account: Some(an_account_of(&unit, "It reads faster.", "The docs.")),
         };
-        let plan = run_plan_block(&[SWEEP_CRITERIA[0].to_string()], &[landed]);
+        let plan = run_plan_block(&[SWEEP_CRITERIA[0].to_string()], &[landed], &[]);
         let written = &driver.prompts_for("worker")[1..];
         assert_eq!(written.len(), reviewed.len(), "{case}");
         for prompt in written {
@@ -59604,6 +59604,7 @@ fn the_conductors_one_event_authority_reports_a_write_the_store_lost() {
 #[test]
 fn the_conductor_protocols_are_their_groups_on_each_branch() {
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
+    use rigger_domain::run::part_accounts::Revised;
     let picks = GroupPicks::new(crate::prompt_surface::prompt_groups());
     let plan = |names: &[&str]| picks.rendered("conductor::render_plan_protocol", names);
     let plan_body = |told: &[&str]| {
@@ -59695,6 +59696,30 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
     let told = |not_done: &str| {
         let slots = [("summary", "It says more."), ("not_done", not_done)];
         fill(&run_plan(&["RUN_PLAN_ACCOUNT"]), &slots)
+    };
+    let revised = |unit: &str, part: &str, owners: &str, words: &str| Revised {
+        unit: unit.to_string(),
+        part: part.to_string(),
+        owners: owners.to_string(),
+        words: words.to_string(),
+    };
+    let over_his = |unit, part, owners, words| {
+        let slots = [
+            ("unit", unit),
+            ("part", part),
+            ("owners", owners),
+            ("words", words),
+        ];
+        fill(&run_plan(&["RUN_PLAN_REVISED"]), &slots)
+    };
+    let piece_told = |unit, serves| {
+        let slots = [
+            ("unit", unit),
+            ("stands", "landed"),
+            ("serves", serves),
+            ("account", &*run_plan(&["RUN_PLAN_NO_ACCOUNT"])),
+        ];
+        fill(&run_plan(&["RUN_PLAN_PIECE"]), &slots)
     };
     let files_of = |surface: &str| {
         let shape = picks.rendered(surface, &["FILES_SHAPE"]);
@@ -60083,7 +60108,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
         ),
         (
             "a run with no criterion and no piece",
-            run_plan_block(&[], &[]),
+            run_plan_block(&[], &[], &[]),
             fill(
                 &run_plan(&["RUN_PLAN"]),
                 &[
@@ -60102,6 +60127,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                     planned("u-2", "another", false, Some("the\ndocs")),
                     planned("u-3", "", false, None),
                 ],
+                &[],
             ),
             fill(
                 &run_plan(&["RUN_PLAN"]),
@@ -60125,6 +60151,39 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                                 ],
                             )
                         })
+                        .concat(),
+                    ),
+                ],
+            ),
+        ),
+        (
+            "a run of two pieces, the first of which wrote over two corrections of the owner's, and a \
+             unit that is no piece of its plan over one",
+            run_plan_block(
+                &[],
+                &[
+                    planned("u-1", "one", true, None),
+                    planned("u-2", "two", true, None),
+                ],
+                &[
+                    revised("u-1", "a\nb.rs", "It\n counts.", "It\n  sums."),
+                    revised("checks", "the system", "For us.", "For all."),
+                    revised("u-1", "c.rs", "It adds.", "It halves."),
+                ],
+            ),
+            fill(
+                &run_plan(&["RUN_PLAN"]),
+                &[
+                    ("criteria", &format!("{}\n", run_plan(&["PLAN_NO_CRITERIA"]))),
+                    (
+                        "pieces",
+                        &[
+                            piece_told("u-1", "one"),
+                            over_his("u-1", r"a\nb.rs", "It counts.", "It sums."),
+                            over_his("u-1", "c.rs", "It adds.", "It halves."),
+                            piece_told("u-2", "two"),
+                            over_his("checks", "the system", "For us.", "For all."),
+                        ]
                         .concat(),
                     ),
                 ],

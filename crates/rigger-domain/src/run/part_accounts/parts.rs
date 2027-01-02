@@ -1158,7 +1158,7 @@ fn listed(called: &str, told: &PartAnswer, share: Share, address: &str) -> Strin
 #[cfg(test)]
 mod tests {
     use super::super::tests::{began, landing, log, of, over, over_through, telling, tells};
-    use super::super::LIFE_TYPES;
+    use super::super::{revised, Revised, LIFE_TYPES};
     use super::*;
     use crate::code_facts::{FileFacts, Stamp};
     use crate::code_view::{DefRef, FactsView, FileRef, MentionRef};
@@ -1171,6 +1171,7 @@ mod tests {
     };
     use crate::run::accounts::Existed;
     use crate::run::accounts::Says;
+    use crate::run::live::records_of;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
     use crate::test_support::{
         ev_value, facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
@@ -2913,6 +2914,92 @@ mod tests {
         }
         let data = json!({"id": id, "summary": "s", "account": account});
         ev_value(TYPE_DECISION_MADE, data)
+    }
+
+    /// WHAT A RUN WROTE OVER THE OWNER'S WORDS on a part is told by what its writer called that, whichever part
+    /// its members are in by now, unless he corrected that part again: one that had mostly the members the other
+    /// had, each way, or the system.
+    #[test]
+    fn what_a_run_wrote_over_the_owners_words_on_a_part_is_told_till_he_corrects_that_again() {
+        let had = ["src/a", "src/b", "src/c", "src/d", "src/e"];
+        let others = ["src/a", "src/b", "src/c", "src/d", "src/f", "src/g"];
+        // (the case, the part, the members it had, the part corrected since and those of that, whether it is told)
+        let cases = [
+            ("none since", "group", &had[..], None, true),
+            ("itself", "group", &had, Some(("group", &had[..])), false),
+            (
+                "four of its five",
+                "group",
+                &had,
+                Some(("group", &had[..4])),
+                false,
+            ),
+            (
+                "three of its five",
+                "group",
+                &had,
+                Some(("group", &had[..3])),
+                true,
+            ),
+            (
+                "four and one more",
+                "group",
+                &had,
+                Some(("group", &others[..5])),
+                false,
+            ),
+            (
+                "four and two more",
+                "group",
+                &had,
+                Some(("group", &others)),
+                true,
+            ),
+            (
+                "a concept of its members",
+                "group",
+                &had,
+                Some(("concept", &had)),
+                true,
+            ),
+            (
+                "a concept itself",
+                "concept",
+                &had,
+                Some(("concept", &had)),
+                false,
+            ),
+            ("the system", "group", &had, Some(("system", &[])), true),
+            (
+                "the system itself",
+                "system",
+                &[],
+                Some(("system", &[])),
+                false,
+            ),
+        ];
+        for (case, kind, members, since, is_told) in cases {
+            let mut wrote = entry(kind, "anew", members);
+            wrote["over"] = json!({"correction": "one"});
+            let wrote = telling("r/u", ("parts", json!([wrote])), Some("a"));
+            let mut events = vec![corrects("one", kind, members, "m0"), began("r", "m0")];
+            events.extend(wrote);
+            events.extend(since.map(|(kind, members)| corrects("two", kind, members, "m0")));
+            let run = records_of(&events, "r");
+            let told = revised(&log(events), STREAM, &line(), &run).unwrap();
+            let called = match members {
+                [] => PART_SYSTEM.to_string(),
+                [member, ..] => with(kind, member),
+            };
+            let expected = Revised {
+                unit: "u".to_string(),
+                part: called,
+                owners: "one".to_string(),
+                words: "anew".to_string(),
+            };
+            let expected: Vec<Revised> = is_told.then_some(expected).into_iter().collect();
+            assert_eq!(told, expected, "{case}");
+        }
     }
 
     /// THE OWNER'S CORRECTION OF A PART is that part's by the rule an account's members go by, under the names the

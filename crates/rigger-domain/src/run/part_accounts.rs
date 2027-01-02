@@ -4170,6 +4170,233 @@ mod tests {
         }
     }
 
+    /// WHAT A RUN WROTE OVER THE OWNER'S WORDS is the account of each file he corrected that now exists for the
+    /// run, where a piece of it landed that over his correction, directly or through another account of the run;
+    /// by the name the file has now. Nothing is of one written over what another run had put in place of his words,
+    /// of a confirmation, or of a file he corrected again or whose account he accepted since.
+    #[test]
+    fn what_a_run_wrote_over_the_owners_words_is_told_while_he_has_not_spoken_again() {
+        let over_one = |id: &str| json!({"correction": id});
+        let c = |id: &str, path: &str| vec![corrects(id, path, "m0")];
+        let again = |path: &str| vec![ending(corrects("2", path, "m0"), "1")];
+        let wrote = |named: &str, over: Value, tip: Option<&str>| {
+            piece(named, ("account", json!(named)), over, tip)
+        };
+        let u = || wrote("r/u", over_one("1"), Some("b"));
+        let v = || wrote("r/v", over_through("r/u", "1"), Some("c"));
+        let taken_back = |unit: &str, tip: &str| {
+            let failed = ev_value(TYPE_UNIT_FAILED, json!({"id": unit, "attempts": 1}));
+            vec![of("r", failed.with_meta(META_COMPENSATED, tip))]
+        };
+        let line = || LineSeen {
+            history: vec!["m0", "a", "b", "c", "d"],
+            ..LineSeen::default()
+        };
+        // `v` named the file anew once `u` had landed.
+        let moved = || LineSeen {
+            in_tree: vec![
+                ("", vec![]),
+                ("v", vec![("new", FILE)]),
+                ("u", vec![]),
+                ("", vec![]),
+            ],
+            ..line()
+        };
+        let confirms = |path: &str| {
+            let over = over_through("r/u", "1");
+            let files = json!([{"path": path, "holds": true, "over": over}]);
+            telling("r/v", ("files", files), Some("c"))
+        };
+        let two_files = json!([
+            {"path": "z", "account": "of z", "over": over_one("1")},
+            {"path": FILE, "generated": "of f", "over": over_one("2")},
+        ]);
+        /// The piece, how the file is called, his words and those of the piece.
+        type Row<'t> = [&'t str; 4];
+        // (the case, what was recorded, git, what is told)
+        type Case<'t> = (&'t str, Vec<Event>, LineSeen, &'t [Row<'t>]);
+        let cases: Vec<Case> = vec![
+            ("none over it", c("1", FILE), line(), &[]),
+            (
+                "over it",
+                [c("1", FILE), u()].concat(),
+                line(),
+                &[["u", FILE, "1", "r/u"]],
+            ),
+            (
+                "over another that was",
+                [c("1", FILE), u(), v()].concat(),
+                line(),
+                &[["v", FILE, "1", "r/v"]],
+            ),
+            (
+                "of two files, in the order its piece tells of them",
+                [
+                    c("1", "z"),
+                    c("2", FILE),
+                    telling("r/u", ("files", two_files), Some("b")),
+                ]
+                .concat(),
+                line(),
+                &[["u", "z", "1", "of z"], ["u", FILE, "2", "of f"]],
+            ),
+            (
+                "not landed",
+                [c("1", FILE), wrote("r/u", over_one("1"), None)].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "over it and taken back",
+                [c("1", FILE), u(), taken_back("u", "b")].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "over another that was taken back since",
+                [c("1", FILE), u(), v(), taken_back("u", "b")].concat(),
+                line(),
+                &[["v", FILE, "1", "r/v"]],
+            ),
+            (
+                "over another and taken back",
+                [c("1", FILE), u(), v(), taken_back("v", "c")].concat(),
+                line(),
+                &[["u", FILE, "1", "r/u"]],
+            ),
+            (
+                "a confirmation",
+                [
+                    c("1", FILE),
+                    piece("r/u", ("holds", json!(true)), over_one("1"), Some("b")),
+                ]
+                .concat(),
+                line(),
+                &[],
+            ),
+            (
+                "what its writer knew of the file, which is no answer over it",
+                [
+                    c("1", FILE),
+                    piece("r/u", ("only", json!("x")), over_one("1"), Some("b")),
+                ]
+                .concat(),
+                line(),
+                &[],
+            ),
+            (
+                "without sight of it",
+                [c("1", FILE), wrote("r/u", over("q/x"), Some("b"))].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "over it in another run alone",
+                [c("1", FILE), wrote("s/w", over_one("1"), Some("d"))].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "over another run's that was",
+                [
+                    c("1", FILE),
+                    wrote("s/w", over_one("1"), Some("d")),
+                    wrote("r/u", over_through("s/w", "1"), Some("b")),
+                    v(),
+                ]
+                .concat(),
+                line(),
+                &[],
+            ),
+            (
+                "accepted since",
+                [c("1", FILE), u(), vec![accepts("a", "1")]].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "corrected again since",
+                [c("1", FILE), u(), again(FILE)].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "corrected again since, neither over the other",
+                [c("1", FILE), u(), c("2", FILE)].concat(),
+                line(),
+                &[],
+            ),
+            (
+                "corrected again since, and written over that",
+                [
+                    c("1", FILE),
+                    u(),
+                    again(FILE),
+                    wrote("r/v", over_one("2"), Some("c")),
+                ]
+                .concat(),
+                line(),
+                &[["v", FILE, "2", "r/v"]],
+            ),
+            (
+                "another file corrected since",
+                [c("1", FILE), u(), c("2", "g")].concat(),
+                line(),
+                &[["u", FILE, "1", "r/u"]],
+            ),
+            (
+                "named anew since by another piece, which confirmed it",
+                [c("1", FILE), u(), confirms("new")].concat(),
+                moved(),
+                &[["u", "new", "1", "r/u"]],
+            ),
+            (
+                "corrected again since by that name",
+                [c("1", FILE), u(), confirms("new"), c("2", "new")].concat(),
+                moved(),
+                &[],
+            ),
+            (
+                "where git does not tell what was renamed",
+                [c("1", FILE), u(), confirms("new")].concat(),
+                LineSeen {
+                    fails_on: vec!["r"],
+                    ..moved()
+                },
+                &[["u", FILE, "1", "r/u"]],
+            ),
+        ];
+        for (case, records, line, expected) in cases {
+            let events = [starts(&["q", "r", "s"]), tells("q/x", "a"), records].concat();
+            let run = records_of(&events, "r");
+            let log = log(events);
+            let told = revised(&log, STREAM, &line, &run).unwrap();
+            let told = told.iter();
+            let told: Vec<Row> = told
+                .map(|one| [&*one.unit, &one.part, &one.owners, &one.words])
+                .collect();
+            assert_eq!(told, expected, "{case}");
+        }
+    }
+
+    /// Where no piece of a run wrote over a correction, nothing more is read to say so.
+    #[test]
+    fn a_run_that_wrote_over_none_of_the_owners_words_reads_nothing_for_it() {
+        let confirms = piece(
+            "r/u",
+            ("holds", json!(true)),
+            json!({"correction": "1"}),
+            Some("b"),
+        );
+        let events = [starts(&["r"]), vec![corrects("1", FILE, "m0")], confirms].concat();
+        let run = records_of(&events, "r");
+        let log = log(events);
+        let counted = ReadCountingStore::new(&log);
+        let told = revised(&counted, STREAM, &LineSeen::default(), &run).unwrap();
+        assert!(told.is_empty(), "{told:?}");
+        assert_eq!(counted.reads(), []);
+    }
+
     /// WHO SAYS THAT A CORRECTION HOLDS, and who that a part of it does not, is told of it where that is on the
     /// main line, and to a writer where it landed in its own run too.
     #[test]

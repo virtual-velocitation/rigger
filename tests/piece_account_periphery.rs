@@ -6,7 +6,8 @@
 //! its own answers; one a second driver goes on with; one whose writer starts from a file with a disputed
 //! account, or from one the owner corrected (spec 249), and one whose writer changes such a file unasked, also on
 //! the host that reads a session's records once that has ended, where what it was told decides whether its refused
-//! account costs an attempt, and where another piece writes over the correction it was given; and one
+//! account costs an attempt, and where another piece writes over the correction it was given; one whose
+//! check-in is told which of the owner's words its pieces wrote over; and one
 //! lanes race for, which is told in the winner's words, and as not landed where its stage
 //! merges nothing, which a lane that leaves its file unanswered loses, and which is handed over saying so
 //! where every lane loses. `rigger emit`
@@ -43,9 +44,10 @@ use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_U
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::run_store::start_fresh;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
+use rigger::wave::unit_slug;
 use rigger_conductor::prompt_surface::{
-    FILE_ANSWERED_BEFORE, FILE_ON_RECORD, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ANSWER,
-    REVIEW_PART,
+    FILE_ANSWERED_BEFORE, FILE_ON_RECORD, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ACCOUNT_ALL_DONE,
+    REVIEW_ANSWER, REVIEW_PART, RUN_PLAN, RUN_PLAN_ACCOUNT, RUN_PLAN_PIECE, RUN_PLAN_REVISED,
 };
 use rigger_domain::prompt_surface::{
     fill, ACCOUNT_NOT_IT, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_NOT_RECORDED, PART_PENDING,
@@ -1062,7 +1064,9 @@ fn a_writer_is_not_charged_for_naming_a_correction_another_piece_wrote_over_sinc
 /// is given the account the first wrote, and not his words, while `--show` still reads those; and once the run is
 /// on the main line that reads the account, and his words as replaced. So on a host that reads what a
 /// session recorded once that has ended
-/// ([`a_host_that_reads_records_at_the_end_charges_a_writer_for_what_it_was_told`]).
+/// ([`a_host_that_reads_records_at_the_end_charges_a_writer_for_what_it_was_told`]). And a run's check-in is told
+/// which of his words the run wrote over
+/// ([`a_runs_check_in_and_its_reviewers_are_given_which_of_the_owners_words_it_wrote_over`]).
 #[test]
 fn a_writer_answers_for_a_corrected_file_with_the_owners_words_in_front_of_it() {
     let (starts, strays, later) = ("starts", "strays", "later");
@@ -1246,6 +1250,172 @@ fn a_writer_answers_for_a_corrected_file_with_the_owners_words_in_front_of_it() 
     }
 
     a_host_that_reads_records_at_the_end_charges_a_writer_for_what_it_was_told();
+    a_runs_check_in_and_its_reviewers_are_given_which_of_the_owners_words_it_wrote_over();
+}
+
+/// GIVEN a run whose first piece wrote over the owner's correction of three files and of the system and confirmed a
+/// fourth file's, and whose second wrote one of these accounts anew, WHEN he corrects another of them again and
+/// accepts what lies beside his words on the third while the last piece is at work, THEN the run's check-in and each
+/// of its reviewers are given, beside the piece whose account now exists for the run, that it wrote over his words
+/// on the first file and on the system, with his and with its own, and nothing of the others.
+fn a_runs_check_in_and_its_reviewers_are_given_which_of_the_owners_words_it_wrote_over() {
+    let criterion = "work can be asked for";
+    let last = unit_slug(1, criterion);
+    let workflow = r#"defaults:
+  grounder: nop
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  writes:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+  rewrites:
+    needs: [writes]
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+  implement:
+    needs: [rewrites]
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+  checkin:
+    needs: [implement]
+    agent: closer
+    gates: [ok]
+    on_pass: merge
+    review: { lenses: [lens], adjudicator: judge }
+"#;
+    let agents = [
+        ("worker", "Do the unit."),
+        ("closer", "Close the run."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    let files = ["twice.rs", "again.rs", "accepted.rs", "held.rs"];
+    for file in files {
+        std::fs::write(root.join(file), "// what was there\n").unwrap();
+        git_ok_with_identity(root, &["add", file]);
+    }
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    std::fs::write(
+        root.join("spec.md"),
+        format!("# Spec\n\n## Done when\n\n- [ ] {criterion}\n"),
+    )
+    .unwrap();
+    init_event_log(root);
+
+    let ids = files.map(|file| owner_corrects(root, file, &format!("His {file}.")).1);
+    let (_, system) = owner_corrects(root, ".", "It is for farmers.");
+    let [twice, again, accepted, held] = &ids;
+    let anew = |path: &str, words: &str, id: &str| json!({"path": path, "account": words, "correction": id});
+    let written = json!([
+        anew("twice.rs", "It counts.", twice),
+        anew("again.rs", "It sums.", again),
+        anew("accepted.rs", "It halves.", accepted),
+        {"path": "held.rs", "holds": true, "correction": held},
+    ]);
+    let of_system =
+        json!([{"of": "system", "account": "It is for shepherds.", "correction": system}]);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    case "$RIGGER_SPAWN" in
+    writes/*) for file in {files}; do echo more >> "$file"; done; {writes} ;;
+    rewrites/*) echo anew >> twice.rs; {rewrites} ;;
+    *)
+        : > "$here/last"
+        while [ ! -e "$here/spoken" ]; do sleep 0.05; done
+        echo "pub fn work() {{}}" > work.rs
+        {last} ;;
+    esac
+    ;;
+  *"Close the run."*)
+    own_account=1
+    run=$(account_asked "$first" run run)
+    "$RIGGER_TEST_BIN" emit DecisionMade '{{"id":"closing","summary":"Done.","account":{{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}}}' >&2
+    printf '%s\n' "$first" > "$here/closer"
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge"
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        files = files.join(" "),
+        writes = emit_answers_and_parts("writes", &written, &of_system),
+        rewrites = emit_answers(
+            "rewrites",
+            &json!([{"path": "twice.rs", "account": "It counts twice."}])
+        ),
+        last = emit_answers(
+            &last,
+            &json!([{"path": "work.rs", "account": "Where work is asked for."}])
+        ),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (fake, path) = install_fake_claude(&arms);
+    let bin = fake.path().join("bin");
+    let envs = fake_claude_env(&path, scratch.path());
+    let driver = LiveCall::start(root, &["run", "spec.md"], &envs);
+    let is_at_work = wait_until_for(2400, || bin.join("last").exists());
+    assert!(is_at_work, "the last piece is at work");
+    run_rigger_ok(root, &["correct", "again.rs", "It multiplies."]);
+    run_rigger_ok(root, &["correct", "accepted.rs", "--accept"]);
+    std::fs::write(bin.join("spoken"), "").unwrap();
+    let (out, err, ok) = driver.ended();
+    assert!(ok, "the run lands: {out}\n{err}");
+
+    let as_before = ("summary", "The system behaves as before.");
+    let account = fill(
+        RUN_PLAN_ACCOUNT,
+        &[as_before, ("not_done", REVIEW_ACCOUNT_ALL_DONE)],
+    );
+    let piece = |unit: &str, serves: &str| {
+        let slots = [
+            ("unit", unit),
+            ("stands", "landed"),
+            ("serves", serves),
+            ("account", &*account),
+        ];
+        fill(RUN_PLAN_PIECE, &slots)
+    };
+    let over_his = |unit, part, owners, words| {
+        let slots = [
+            ("unit", unit),
+            ("part", part),
+            ("owners", owners),
+            ("words", words),
+        ];
+        fill(RUN_PLAN_REVISED, &slots)
+    };
+    let pieces = [
+        piece("rewrites", ""),
+        over_his("rewrites", "twice.rs", "His twice.rs.", "It counts twice."),
+        piece(&last, criterion),
+        piece("writes", ""),
+        over_his(
+            "writes",
+            PART_SYSTEM,
+            "It is for farmers.",
+            "It is for shepherds.",
+        ),
+    ];
+    let criteria = format!("- {criterion}\n");
+    let slots = [("criteria", &*criteria), ("pieces", &pieces.concat())];
+    let plan = fill(RUN_PLAN, &slots);
+    for who in ["closer", "lens", "judge"] {
+        let told = recorded_task(&bin.join(who));
+        assert!(told.contains(&plan), "{who}: {plan}\nin\n{told}");
+    }
 }
 
 /// GIVEN two files whose accounts a piece of a run wrote, WHEN the driver ends, the owner corrects both and a second
