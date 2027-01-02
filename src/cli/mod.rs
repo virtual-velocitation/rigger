@@ -6806,8 +6806,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
         let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
-        let (kept, opened) = kept_over_stand_ins(3);
-        let mut bell = Bell::default();
+        // A first look at a record makes three calls, two that find where its reader stands and one
+        // for the messages, and each look after it one: the fourth look is one call too many.
+        let (kept, opened) = kept_over_stand_ins(3 + 2);
+        // A host that names no session, whatever this suite was started in.
+        let mut bell =
+            Bell::of(|| rigger::claude_typed::TypedInSession::of_a_hook(&serde_json::Value::Null));
         bell.store = kept;
         // (the record looked at, whether the look succeeds, what is opened by then)
         for (look, (record, succeeds, opens)) in [

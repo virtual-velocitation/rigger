@@ -5,7 +5,8 @@
 //! to that session once; and what a new session is sent of the decisions that governed the spec as it was
 //! launched (spec 314, [`at_launch`]). This module holds the one fold of what a session is still to be told
 //! ([`due`], for a [`Hearer`]), the words it is told ([`words`]) and the same for a program ([`view`]), the
-//! entry on the run's log that says it was told,
+//! entry on the run's log that says what it was told, where a call hands over a page of what is due
+//! ([`messages::hand_over`], spec 245) that page alone,
 //! and which answers a look left out ([`entry`]), the one test of whether a record is such an entry
 //! ([`is_a_telling`]) and the one rule of what is listed among what peers decided ([`is_listed`]). Where a
 //! session began is [`crate::progress::at_work`]'s to say, what its agent listens to
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
-use crate::eventstore::{utc, Event, Position, Revision};
+use crate::eventstore::{utc, Event, Place, Position, Revision, META_GROUP};
 use crate::labels::{any_meets, Label};
 use crate::listening::is_a_listening;
 use crate::messages::{self, message, Message};
@@ -35,7 +36,7 @@ use crate::run::accounts::is_an_account;
 use crate::run::graph_node_id;
 use crate::run::landing::is_a_landing;
 use crate::run::live::said_run;
-use crate::run::stamp::clone_of;
+use crate::run::stamp::{clone_of, group_key, is_made_by_rigger, made_by_rigger, CloneId};
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
 /// The key a [`TYPE_DECISION_MADE`] carries what a session was told under.
@@ -46,13 +47,36 @@ pub const TOLD_SUMMARY: &str = "Told";
 pub const LEFT_OUT_SUMMARY: &str = "Left out for";
 
 /// What an [`entry`] says a session has dealt with: the session, each record it was told, and apart from
-/// those each answer its look left out (spec 242).
+/// those each answer its look left out (spec 242). A [`receipt`] says the same of an orchestrator's reader,
+/// with how far that reader is (spec 245).
 #[derive(Serialize, Deserialize)]
 struct Told {
     session: String,
     records: Vec<ToldRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<ToldRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    read: Vec<ReadIn>,
+}
+
+/// HOW FAR A READER IS among the messages for one clone it has looked from (spec 245): messages are handed
+/// over oldest first, so it was given every message for that clone from where it started there up to where
+/// it is, there or in another clone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadIn {
+    pub clone: CloneId,
+    /// The message it started behind there, `None` for the record's start.
+    pub started: Option<Place>,
+    /// The last message it is past there, `None` before the first.
+    pub at: Option<Place>,
+}
+
+/// What a [`receipt`] says: its reader, and how far that is for each clone it has looked from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The session, by the id its host names it by; empty where the reader is the clone itself.
+    pub session: String,
+    pub read: Vec<ReadIn>,
 }
 
 /// One record a session was told, or one its look left out: its id, and the position that tells it from another record under
@@ -142,17 +166,12 @@ enum What {
     Decision(Box<Decision>),
 }
 
-impl Due {
-    /// Whether it is what others said or decided about its piece's files, and no ruling of the operator's.
-    pub fn is_of_others(&self) -> bool {
-        !matches!(self.what, What::Ruling(_))
-    }
-}
-
-/// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's record is one:
-/// the operator's says nothing of what a session was given.
+/// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's
+/// record is one, and one rigger marked its own ([`receipt`]): what the operator records, by `rigger emit`
+/// too, says nothing of what a session was given.
 fn told(event: &Event) -> Option<Told> {
-    if event.type_ != TYPE_DECISION_MADE || stamp(event).is_none() {
+    let is_an_entry = stamp(event).is_some() || is_made_by_rigger(event);
+    if event.type_ != TYPE_DECISION_MADE || !is_an_entry {
         return None;
     }
     let mut data: Value = event.decode()?;
@@ -160,9 +179,82 @@ fn told(event: &Event) -> Option<Told> {
 }
 
 /// Whether `event` is the entry that says what a session was told or what its look left out ([`entry`]),
-/// which rules nothing and is no agent's decision.
+/// or what an orchestrator's reader was given ([`receipt`]), which rules nothing and is no agent's decision.
 pub fn is_a_telling(event: &Event) -> bool {
     told(event).is_some()
+}
+
+/// What opens the id of every [`receipt`].
+const RECEIPT_ID_OPENS: &str = "receipt-";
+
+/// The group ([`META_GROUP`]) the receipts of one reader are entered in (spec 245): a session's is its
+/// id's, wherever it looks from, and that of `clone` itself, where `session` is none, its path's and
+/// host's.
+pub fn receipts_group(session: Option<&str>, clone: (&str, &str)) -> String {
+    match session {
+        Some(session) => format!("receipts/session/{session}"),
+        None => format!("receipts/clone/{}", group_key(clone)),
+    }
+}
+
+/// The group whose newest entry names the furthest reader of the messages for `clone` (spec 245).
+pub fn readers_group(clone: (&str, &str)) -> String {
+    format!("readers/{}", group_key(clone))
+}
+
+/// THE RECEIPT OF AN ORCHESTRATOR'S READER (spec 245), for the group `group`: a [`TYPE_DECISION_MADE`] rigger
+/// marks its own, which names the reader, `session` or with none the clone whose stamp it is appended
+/// under, each message of `given` handed over, by id and position, and how far the reader is for each clone
+/// it has looked from. It holds none of the words given. The entry that names a clone's furthest reader
+/// ([`readers_group`]) is one too, of no message.
+pub fn receipt(
+    group: &str,
+    session: &str,
+    given: &[(String, Position)],
+    read: Vec<ReadIn>,
+) -> Event {
+    let event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, group);
+    let records: Vec<ToldRecord> = (given.iter())
+        .map(|(id, position)| ToldRecord {
+            id: id.clone(),
+            position: *position,
+        })
+        .collect();
+    let reader = match session {
+        "" => "a terminal".to_string(),
+        session => format!("session {session}"),
+    };
+    let summary = match named(&records) {
+        named if named.is_empty() => format!("Where {reader} of an orchestrator reads from"),
+        named => format!("{TOLD_SUMMARY} {reader} of an orchestrator: {named}"),
+    };
+    let told = Told {
+        session: session.to_string(),
+        records,
+        left_out: Vec::new(),
+        read,
+    };
+    let id = format!("{RECEIPT_ID_OPENS}{}", event.id);
+    let data = json!({"id": id, "summary": summary, TOLD_KEY: told});
+    made_by_rigger(Event {
+        data: data.to_string().into_bytes(),
+        ..event
+    })
+}
+
+/// What the receipt `event` says ([`receipt`]); `None` for any record rigger did not mark its own, an
+/// agent's entry and one sent by `rigger emit` among them.
+pub fn receipt_of(event: &Event) -> Option<Receipt> {
+    let Told { session, read, .. } = told(event).filter(|_| is_made_by_rigger(event))?;
+    Some(Receipt { session, read })
+}
+
+/// `records`, each by its id and its position, as an entry's summary names them.
+fn named(records: &[ToldRecord]) -> String {
+    let named: Vec<String> = (records.iter())
+        .map(|record| format!("{} (position {})", record.id, record.position))
+        .collect();
+    named.join(", ")
 }
 
 /// Whether `event` is listed among what peers decided and found: every record but an obligation
@@ -186,9 +278,10 @@ pub fn is_listed(event: &Event) -> bool {
 }
 
 /// The positions of the records `events` say a session of `at` has dealt with, told it or left out: the
-/// one at work or one it continues.
+/// one at work or one it continues. Only a spawn's entry says so, never an orchestrator's [`receipt`].
 fn told_to(events: &[Event], at: &AtWork) -> HashSet<Position> {
-    (events.iter().filter_map(told))
+    let of_a_spawn = events.iter().filter(|event| stamp(event).is_some());
+    (of_a_spawn.filter_map(told))
         .filter(|told| at.sessions.contains(&told.session))
         .flat_map(|told| told.records.into_iter().chain(told.left_out))
         .map(|record| record.position)
@@ -323,7 +416,7 @@ pub fn at_launch(events: &[Event], spec: &str, root: &Path) -> String {
 /// What an agent at work is told of `due`: what the operator recorded, through [`TELLING`], each whole, on a
 /// row of its own, in order, an answer as an agent that starts later is given it and a decision as it was
 /// recorded; then, a blank line apart, what others said and decided, through [`TELLING_MESSAGES`], in order, a
-/// message whole ([`messages::whole`]) and a decision as the log holds it. These come last, so that nothing one
+/// message as [`messages::whole`] tells it and a decision as the log holds it. These come last, so that nothing one
 /// spells stands ahead of the words that say whose they are. A part with nothing in it is left out.
 pub fn words(due: &[Due]) -> String {
     let (mut rulings, mut said) = (String::new(), String::new());
@@ -372,14 +465,15 @@ pub fn view(due: &Due) -> Value {
 }
 
 /// THE ENTRY THAT SAYS WHAT A SESSION HAS DEALT WITH: a [`TYPE_DECISION_MADE`] of `hearer`'s spawn, naming
-/// its session at work, each of `due`, which it is told, and apart from those each answer still untold in
+/// its session at work, each of `given`, which it is told, and apart from those each answer still untold in
 /// `events` that `due` leaves out (spec 242), so that no later look reads the questions for it. `events` and
-/// `due` are what [`due`] read and answered. Its summary names the session and each record by id and
+/// `due` are what [`due`] read and answered, and `given` those of `due` this call hands over: one that waits
+/// for a later call is in neither part (spec 245). Its summary names the session and each record by id and
 /// position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words told, so nothing reads
 /// it as the ruling, the message or the decision it tells of. `None` when there is neither.
-pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
+pub fn entry(events: &[Event], due: &[Due], given: &[Due], hearer: &Hearer) -> Option<Event> {
     let Hearer { spawn, at, .. } = *hearer;
-    let records: Vec<ToldRecord> = (due.iter())
+    let records: Vec<ToldRecord> = (given.iter())
         .map(|due| ToldRecord {
             id: due.id.clone(),
             position: due.position,
@@ -400,17 +494,14 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
     };
     let session = &at.session;
     let id = format!("{kind}-{session}-{}", last.position);
-    let named = |lead: &str, records: &[ToldRecord]| {
-        let named: Vec<String> = (records.iter())
-            .map(|record| format!("{} (position {})", record.id, record.position))
-            .collect();
-        let named = named.join(", ");
+    let said = |lead: &str, records: &[ToldRecord]| {
+        let named = named(records);
         (!records.is_empty())
             .then(|| format!("{lead} session {session} of {spawn}, at work: {named}"))
     };
     let summary: Vec<String> = [
-        named(TOLD_SUMMARY, &records),
-        named(LEFT_OUT_SUMMARY, &left_out),
+        said(TOLD_SUMMARY, &records),
+        said(LEFT_OUT_SUMMARY, &left_out),
     ]
     .into_iter()
     .flatten()
@@ -419,6 +510,7 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
         session: session.clone(),
         records,
         left_out,
+        read: Vec::new(),
     };
     let data = json!({"id": id, "summary": summary.join(". "), TOLD_KEY: told});
     let entry = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
@@ -429,7 +521,7 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
 mod tests {
     use super::*;
     use crate::messages::{sent, Agent, Named, Saying};
-    use crate::run::stamp::Stamp;
+    use crate::run::stamp::{Stamp, META_RIGGERS_OWN};
     use crate::test_support::{answering, asking_about, ev_at};
 
     /// The session `s` of `u/implementer#1`, which continues `prior` of `u/implementer#0`, told the questions
@@ -456,7 +548,7 @@ mod tests {
             root: Path::new("/project"),
             listens: BTreeSet::new(),
         };
-        entry(&[], due, &hearer)
+        entry(&[], due, due, &hearer)
     }
 
     /// `event` at revision and position `at`, recorded at the epoch.
@@ -498,6 +590,11 @@ mod tests {
 
     /// The agent of another piece of the run `r`.
     const PEER: (&str, &str) = ("r", "v/implementer#0");
+
+    /// Whether `due` is what others said or decided, and no record of the operator's.
+    fn is_of_others(due: &Due) -> bool {
+        !matches!(due.what, What::Ruling(_))
+    }
 
     /// What the session [`at_work`] in the run `r`, started from `spec`, whose piece names `a.rs` and `b.rs`, is
     /// told of `events`.
@@ -625,7 +722,7 @@ mod tests {
         let assert_told = |record: Event, tells: bool, case: &str| {
             let due = told_of(&[record], "specs/x.md");
             let due: Vec<_> = (due.iter())
-                .map(|due| (&*due.id, due.is_of_others()))
+                .map(|due| (&*due.id, is_of_others(due)))
                 .collect();
             let expected = if tells { vec![("d", true)] } else { vec![] };
             assert_eq!(due, expected, "{case}");
@@ -663,7 +760,7 @@ mod tests {
         let both = told_of(&events, "specs/x.md");
         let kinds: Vec<_> = both
             .iter()
-            .map(|due| (&*due.id, due.is_of_others()))
+            .map(|due| (&*due.id, is_of_others(due)))
             .collect();
         assert_eq!(
             kinds,
@@ -671,7 +768,7 @@ mod tests {
         );
 
         let rows = |of_messages: bool| {
-            let its = both.iter().filter(|due| due.is_of_others() == of_messages);
+            let its = both.iter().filter(|due| is_of_others(due) == of_messages);
             its.map(view).collect::<Vec<_>>()
         };
         let ruled: Vec<String> = (rows(false).iter())
@@ -757,6 +854,7 @@ mod tests {
         };
         let mut unstamped = telling("s", 6);
         unstamped.meta.clear();
+        let riggers = made_by_rigger(unstamped.clone());
         // (the case, the record after the ruling, whether that is an entry, whether it tells)
         let rows = [
             ("the session at work", telling("s", 6), true, true),
@@ -764,6 +862,7 @@ mod tests {
             ("another session", telling("other", 6), true, false),
             ("another record of the id", telling("s", 5), true, false),
             ("no spawn's", unstamped, false, false),
+            ("no spawn's, marked rigger's own", riggers, true, false),
         ];
         for (case, record, is_entry, tells) in rows {
             assert_eq!(is_a_telling(&record), is_entry, "{case}");
@@ -772,5 +871,86 @@ mod tests {
         }
         assert!(!is_a_telling(&ruling), "a ruling is no entry");
         assert_eq!(entry_of(&[], "u/implementer#0", &at_work()), None);
+    }
+
+    /// A RECEIPT (spec 245) is an entry rigger marked its own, in the group it is entered for: it reads back
+    /// as the reader, a session or the clone itself, and the places it was entered with, is no decision to
+    /// list, and tells no agent's session of that id that a record was told. The same record without the
+    /// mark, as `rigger emit` sends one, is none, and neither is an agent's entry.
+    #[test]
+    fn a_receipt_reads_back_what_it_was_entered_with_and_only_under_riggers_mark() {
+        let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+        let place = |at: u64| Some((at, format!("e-{at}")));
+        let read = vec![
+            ReadIn {
+                clone: clone("a"),
+                started: None,
+                at: place(7),
+            },
+            ReadIn {
+                clone: clone("b"),
+                started: place(3),
+                at: place(3),
+            },
+        ];
+        let ruling = recorded(6, json!({"id": "d", "governs": ["specs/x.md"]}));
+        let given = [("d".to_string(), 6)];
+        for session in ["s", ""] {
+            let entered = standing(receipt("a-group", session, &given, read.clone()), 8);
+            let group = entered.meta.get(META_GROUP).map(String::as_str);
+            assert_eq!(group, Some("a-group"), "{session:?}");
+            let reads = Receipt {
+                session: session.to_string(),
+                read: read.clone(),
+            };
+            assert_eq!(receipt_of(&entered), Some(reads), "{session:?}");
+            assert!(is_a_telling(&entered), "{session:?}");
+            assert!(!is_listed(&entered), "{session:?}");
+            let still_due = ids(&[ruling.clone(), entered.clone()]);
+            assert_eq!(still_due, ["d"], "{session:?}: no agent's entry");
+
+            let mut emitted = entered;
+            emitted.meta.remove(META_RIGGERS_OWN);
+            assert_eq!(receipt_of(&emitted), None, "{session:?}, unmarked");
+            assert!(!is_a_telling(&emitted), "{session:?}, unmarked");
+        }
+        let [one, other] = [(); 2].map(|()| receipt("g", "s", &[], Vec::new()));
+        assert_ne!(
+            graph_node_id(&one),
+            graph_node_id(&other),
+            "each is a record"
+        );
+        let told = Due {
+            id: "d".to_string(),
+            position: 6,
+            what: What::Ruling(String::new()),
+        };
+        let agents = entry_of(&[told], "u/implementer#0", &at_work()).unwrap();
+        assert_eq!(receipt_of(&agents), None, "an agent's entry");
+    }
+
+    /// EACH READER HAS A GROUP OF ITS OWN (spec 245): a session's is its id's wherever it looks from, a
+    /// clone's own is its path's and host's, kept apart, and neither is another's or the group that names a
+    /// clone's furthest reader.
+    #[test]
+    fn each_reader_has_a_group_of_its_own_and_each_clone_one_for_its_furthest_reader() {
+        let (a, b) = (("/work/a", "host"), ("/work/b", "host"));
+        let groups = [
+            receipts_group(Some("s-1"), a),
+            receipts_group(Some("s-2"), a),
+            receipts_group(None, a),
+            receipts_group(None, b),
+            receipts_group(None, ("/work/a", "bhost")),
+            receipts_group(None, ("/work/ab", "host")),
+            readers_group(a),
+            readers_group(b),
+            crate::messages::GROUP.to_string(),
+        ];
+        let distinct: BTreeSet<&String> = groups.iter().collect();
+        assert_eq!(distinct.len(), groups.len(), "{groups:?}");
+        assert_eq!(receipts_group(Some("s-1"), b), groups[0], "a session's own");
+        // One whose id reads like a clone's group is still a session.
+        let like_a_clones = groups[2].rsplit('/').next().unwrap();
+        assert!(!groups.contains(&receipts_group(Some(like_a_clones), a)));
     }
 }

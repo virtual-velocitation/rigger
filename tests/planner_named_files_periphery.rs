@@ -162,7 +162,7 @@ fn units_naming_a_file_not_yet_written_share_it_run_apart_and_are_reviewed_by_wh
         };
         for (at, (unit, _)) in UNITS.into_iter().enumerate() {
             // What its prompt was seeded on, which no file that stands nowhere is, the files its
-            // planner named for it, by which two clones are told that their pieces meet, and its radius.
+            // planner named for it, by which two clones are told that their runs meet, and its radius.
             let radii: Vec<Value> = of_unit(unit, "BlastRadiusComputed")
                 .into_iter()
                 .map(|radius| json!([radius["precise"], radius["named"], radius["safe"]]))

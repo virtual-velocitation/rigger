@@ -1087,7 +1087,10 @@ then refolds `graph.db` from the record events alone into a shadow beside it and
 two: every live decision, finding and lesson node with its attributes, every live and retired
 record edge, every record assertion and every alias must survive, and no record may name a
 `community/` or `concept/` id. Otherwise setup refuses, keeps the old file and prints what is
-missing; when the comparison holds it swaps the shadow in. Once the migrated graph stands, setup
+missing; when the comparison holds it swaps the shadow in. Fold rule 8 folds the receipt of what an
+orchestrator's reader was given (spec 245) to nothing, so a file of an older rule owes the same refold
+once; the decision such a file holds of a receipt, which a clone of an older rigger folded from the record it
+shares, is left out of the refold and is not counted as missing. Once the migrated graph stands, setup
 deletes every derived event of the project's run stream in one transaction under the rebuild
 lock, then reclaims the file's free space. While a driver is at work on the store it deletes
 nothing, says so, and leaves the delete to `rigger reset --derived`, which runs the same
@@ -1155,7 +1158,8 @@ on the hearer's own piece (`Hearer::heeds`): a decision is what `rigger peers` l
 (`telling::is_listed`, the one rule both read), a piece is one of its run, and a decision of another run is
 given whatever has become of that run since: no run's liveness is read before a tool call.
 What the operator or rigger itself records is no agent's, so none is given twice.
-`telling::words` gives messages and decisions last, whole and in the order recorded, under a lead-in of their
+`telling::words` gives messages and decisions last, whole and in the order recorded, but for rigger's own notice
+that two runs meet, which is one line, under a lead-in of their
 own (`TELLING_MESSAGES`) that says they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
 what is due through the same `run_store::tell`, so whichever of the three gives a record, the others do not. An
 agent of a run started from no spec is told of no ruling and given the rest all the same: `AskedDriver`
@@ -1199,7 +1203,7 @@ the id the host put in its environment. The server of `rigger mcp` outlives a se
 the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
 summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
 recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
-lands, as it asks for a pair of pieces that meet. With `--answers` the same record also carries `answer`, his
+lands, as it asks which files two runs that meet were told of. With `--answers` the same record also carries `answer`, his
 line whole, so `questions::asked` reads it as it reads any answer, his (`questions::Answer`'s `his`) by when
 he typed it; that line is then sent once for each question, and never for an id that is no question's or for
 a question raised after he typed it. The console takes that record once: the Conference room tells it as an
@@ -1209,41 +1213,71 @@ back. `messages::words`, what a session is told however it
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
-him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any; it puts a
+him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any, and a message's labels to the whole ones within the same length
+and how many more there are; it puts a
 sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
 
-rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
-and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
-finds each such pair, over the files the pieces name (`metrics::named_files`) and never the wider set
-`BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
-with both runs and each shared file and given to the clone whose driver sent it too. A file that a
-glob under `list_files` in the sending driver's workflow matches is no shared file: the message names
-the others, and a pair that shares no other is neither sent nor recorded as told. A driver looks
-when it takes the run up and after each start and each radius of a piece it records. The message names
-the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
-lands, so two drivers that find a pair at once send one. The look decides nothing, and no piece is
+rigger itself sends one kind of message, a record marked its own: that started pieces of one live run
+and of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
+finds each run so met, with every file a piece of each names, over the files the pieces name
+(`metrics::named_files`) and never the wider set
+`BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends one message for each such
+run, labelled with both runs and each file it tells of and given to the clone whose driver sent it too. A
+file that a glob under `list_files` in the sending driver's workflow matches is no shared file: the message
+names the others, and where the two share no other none is sent. A driver looks
+when it takes the run up and after each start and each radius of a piece it records. Each file is told of
+once for two runs, whichever pieces name it: the message names the two runs in its key, and
+`messages::Saying::left_of` takes from it each file that a message of those two is labelled with already, one
+from a rigger that sent a message for each pair of pieces included, and says how many those are. What is told is
+read from the record alone, and `message_store::say` asks it as the message lands and sends none that is left
+with no file, so two drivers that look at once tell of no file twice and miss none. A file told of and no longer
+shared is not told of again. The look decides nothing, and no piece is
 stopped, held or reordered by it. One that fails is logged and made again as a piece or an attempt of
 the run next starts, or as the run is next taken up; where none does, only the other run's driver can
-still find the pair.
+still find what the two share.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
-`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
-yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
+`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what its reader was not given
+yet (`message_store::take`). How much of it one call hands over is one rule for that reader and for an agent at
+work (`messages::hand_over`): all of it, or, where the caller names the length of a page, the oldest that fit in
+it whole, behind how many stay unread. The length is the host's own and lives with its code in the agent-host
+crate; the hook alone passes one, and a host with none is given everything at once. What is not handed over is
+entered nowhere, so it stays unread, an answer to a question included. And `rigger watch` prints each as it arrives, or with `--notices` its
 `messages::notice`, which names its id, labels and sender and holds none of its words. Where the host of an
 orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
 while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
 a client by the name it gives itself, and the notification. Its one implementation is
 `rigger_agent_host::claude_push`. The server declares the push as it is initialized and has it begun once the
-client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
+client says it is ready; the look is the watch's own (`say::Bell`), less each message its session was given by
 then, and it marks nothing given, since no host says whether it took one. A client of any other name is
 answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
 whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
-`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
-(`EventStore::read_group`), never the log; where that message no longer stands at its place, the
-record was put back to an earlier copy and the group is read from its start. What a clone was given
-is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
-clone that changes its record or whose record is put back is given none twice.
+`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told.
+
+What an orchestrator's reader was given is on the project's record, as an agent's is (spec 245). The
+reader is the session, by the id its host names it by: the hook's payload holds it, and a command and the
+server ask `rigger_agent_host::claude_typed::TypedInSession`. Where the host names none, as at a bare
+terminal, the reader is the clone. A receipt (`telling::receipt`) is the entry an agent's telling is, a
+`DecisionMade` with `told`, marked rigger's own, which no emitted record can be, and stamped with its
+clone. It names the reader, each message handed over and, for each clone the reader has looked from,
+where it started there and how far it is. Each reader's receipts are a group of their own on the log
+(`telling::receipts_group`), so a look reads the reader's newest receipt and then the group `messages`
+past the place that names (`EventStore::read_group`), never the log; where that message no longer stands
+at its position, as on a record moved onto a server, it is found in the group by its id. A look with
+nothing unread appends nothing. A session's first look from a clone starts where that clone's furthest
+reader stands, which the newest entry of the clone's own group names (`telling::readers_group`), and
+enters a receipt of no message that says so; a hand-over that passes that reader enters the new one in the
+same append. So two sessions open at once are each given every message, a session that starts later is
+given what the ones before it left unread, and a terminal, which starts each look at the clone's furthest
+reader, prints nothing a session was given. A session that looks from two clones passes over, in the one,
+what it was given in the other; the watch and the push leave out what a look would, by the one rule
+(`message_store::Heard`). A receipt lists among no decisions (`telling::is_listed`), folds to no node of the
+graph, so its lookup ranks none, and does not make its clone one that has recorded (`messages::note`). Where the record names no furthest reader of a
+clone, its first look starts after the newest message its own `progress.db` marks as given, as a rigger
+from before the receipts left it (`message_store::marked_given`); nothing writes those marks any more, and
+`rigger reset --onto`, which begins that file afresh, first enters that start on the server
+(`message_store::start_behind_marks`).
 
 The dash answers every message on the record, and among them every question and each answer to one, a page
 at a time (`GET /api/console/messages`), from

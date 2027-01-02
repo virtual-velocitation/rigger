@@ -41338,7 +41338,7 @@ fn a_unit_whose_text_opens_with_no_criterion_names_no_file() {
 }
 
 /// The radius recorded of a unit names, beside its prompt's seed, each file its planner named for
-/// it, once and held by the tree or not: what tells two clones that their pieces meet at a file
+/// it, once and held by the tree or not: what tells two clones that their runs meet at a file
 /// neither has made yet.
 #[test]
 fn the_recorded_radius_names_each_file_the_planner_named() {
@@ -42884,7 +42884,8 @@ fn drive_as_ours(
     (run, said.into_inner().unwrap())
 }
 
-/// Each notice on `store` that two pieces meet, as `orchestrator/unit orchestrator/unit`, in the order sent.
+/// Each notice on `store` that two runs meet, as `orchestrator orchestrator` and each label about a file, in the
+/// order sent.
 fn notices(store: &Store) -> Vec<String> {
     let store = Namespaced::new(store, "p");
     let messages = store
@@ -42893,20 +42894,22 @@ fn notices(store: &Store) -> Vec<String> {
     let messages = messages.iter().filter_map(rigger_domain::messages::message);
     messages
         .filter_map(|message| {
-            let pieces = message.act.meets()?;
-            let [one, other] = pieces
-                .each_ref()
-                .map(|p| format!("{}/{}", p.orchestrator, p.unit));
-            Some(format!("{one} {other}"))
+            let [one, other] = message.act.meets()?;
+            let mut told = format!("{} {}", one.orchestrator, other.orchestrator);
+            let files = message.about.iter();
+            for file in files.filter(|label| label.kind() == rigger_domain::labels::Kind::File) {
+                told += &format!(" {file}");
+            }
+            Some(told)
         })
         .collect()
 }
 
-/// WHEREVER A PIECE'S FILES ARE RECORDED, ITS MEETING IS TOLD (spec 222): beside another clone's live run whose
-/// piece names `x.rs`, the driver of this one's says once that `u-a` meets it, whether the files of `u-a` were
-/// recorded before it started, for a piece that then pauses for a person among them, once it had, for a
-/// speculation group or by a later attempt that is the first to name that file; the same of `u-b`, which
-/// starts after `u-a` though the files of both were recorded before either did; and not where none names it.
+/// WHEREVER A PIECE'S FILES ARE RECORDED, ITS RUN'S MEETING IS TOLD (spec 222): beside another clone's live run
+/// whose piece names `x.rs`, the driver of this one's says once that the runs meet there, whether the files of
+/// `u-a` were recorded before it started, for a piece that then pauses for a person among them, once it had, for a
+/// speculation group or by a later attempt that is the first to name that file; not again for `u-b`, which names
+/// it too and starts after `u-a` (spec 245); and not where none names it.
 #[test]
 fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
     // (the case, the pieces, what each one's stage says, the file each read of a criterion names, the gates
@@ -42927,7 +42930,7 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
     };
     let speculates = |st: &mut Stage| st.speculation_width = 2;
     let as_it_is = |_: &mut Stage| {};
-    let met = &["ours/u-a theirs/u7"][..];
+    let met = &["ours theirs file:x.rs"][..];
     let one = &["u-a"][..];
     let rows: [Row; 7] = [
         ("before it started", one, &asks, &["x.rs"], &[], 1, met),
@@ -42947,7 +42950,7 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
             &["x.rs"],
             &[],
             2,
-            &["ours/u-a theirs/u7", "ours/u-b theirs/u7"],
+            met,
         ),
         ("once it started", one, &as_it_is, &["x.rs"], &[], 1, met),
         (
@@ -42995,7 +42998,8 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
 
 /// A RESUMED RUN LOOKS ONCE FOR ALL ITS PIECES (spec 222): given a process that ended with three pieces started
 /// and no look made since the other run's piece started, when the next process takes the run up, then it
-/// tells of each piece's meeting, at the cost of one look however many pieces it re-enters.
+/// tells of the file they all name in one notice (spec 245), at the cost of one look however many pieces it
+/// re-enters.
 #[test]
 fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
     let mut cfg = pieces_cfg(&["u-a", "u-b", "u-c"]);
@@ -43020,7 +43024,7 @@ fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
         "the first process ended before it"
     );
 
-    // A look that finds a meeting reads the messages from the first on: for the pairs told, and for each
+    // A look that finds a meeting reads the messages from the first on: for the files told, and for the
     // notice again as it lands.
     let costs = || {
         let counted = ReadCountingStore::new(&store);
@@ -43034,9 +43038,9 @@ fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
         let read = counted.reads();
         (read.iter().filter(whole).count(), notices(&store))
     };
-    let told = ["u-a", "u-b", "u-c"].map(|unit| format!("ours/{unit} theirs/u7"));
-    assert_eq!(costs(), (1 + 3, told.to_vec()));
-    assert_eq!(costs(), (1, told.to_vec()), "a third process");
+    let told = || vec!["ours theirs file:x.rs".to_string()];
+    assert_eq!(costs(), (1 + 1, told()));
+    assert_eq!(costs(), (1, told()), "a third process");
 }
 
 /// A LOOK THAT FAILS HOLDS NOTHING (spec 222): given a store that refuses the notice, when a piece meets
