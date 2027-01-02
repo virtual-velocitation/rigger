@@ -223,6 +223,22 @@ fn the_chip_shows_the_age_of_the_last_move_and_is_amber_while_nothing_moves() {
             "#,
         ),
         (
+            "nothing moves a done run, and the one started after it has its own age",
+            a_run(),
+            900,
+            r#"
+            stand([]); comes(16, 800, "UnitIntegrated", { id: "u", commit: "c0ffee" });
+            const done = untold("done"); same(done === LOADING, false, done);
+            beat(600); same(untold("time passes"), done, "the same");
+            slide(13); moved("stale", "5m", 60, "stepped back to before it was done");
+            key("End"); same(untold("live again"), done, "the same");
+            slide(16); comes(17, at, "DecisionMade", { id: "d-3" }); same(untold("done, at an earlier moment"), done, "the same");
+            key("End"); stand(["nothing_moving"]); moved("warn", "11m", 800, "a matter that stands comes first");
+            stand([]); same(untold("it ends"), done, "the same");
+            comes(18, at, "RunStarted", { run: "r2" }); const again = at; beat(60); moved("good", "1m", again, "another run starts");
+            "#,
+        ),
+        (
             "no run, and one that starts while the page is open",
             no_run,
             900,

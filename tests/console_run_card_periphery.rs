@@ -136,6 +136,8 @@ fn the_figures_are_those_of_the_run_that_last_started() {
         log.extend(records.into_iter().map(|(second, e)| dated(e, second)));
         let read = positioned(log.clone());
         let mut answer = json!(figures(&read, launches, 3).expect("the log folds"));
+        let done = answer.as_object_mut().unwrap().remove("done");
+        assert_eq!(done, Some(json!(moment == DONE)), "done, {moment}");
         for frontiers in ["moved", "newest"] {
             answer.as_object_mut().unwrap().remove(frontiers);
         }

@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 
+use super::next::{states_of, State};
 use super::{unix_seconds, RunRead};
 use crate::blocker;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
@@ -38,6 +39,8 @@ pub struct Figures {
     pub number: Option<String>,
     /// The base on its start record, `None` where that holds none.
     pub base: Option<String>,
+    /// Whether it is done, as what is next in it says ([`State::Done`]).
+    pub done: bool,
     /// How many agents it asked for.
     pub spawns: u64,
     /// The ids of its agents at work ([`progress::requests_at_work`]).
@@ -67,7 +70,9 @@ pub fn figures(
     progress_events: &[Event],
     configured_max_retries: u32,
 ) -> Result<Figures, serde_json::Error> {
-    let RunRead { events, run, .. } = RunRead::current(read, configured_max_retries)?;
+    let read = RunRead::current(read, configured_max_retries)?;
+    let done = states_of(&read).contains(&State::Done);
+    let RunRead { events, run, .. } = read;
     let at_work = progress::requests_at_work(&events, progress_events, &run)?;
     let findings = events.iter().filter(|e| e.type_ == TYPE_REVIEW_FINDING);
     let second = |event: &Event| unix_seconds(event.recorded_at);
@@ -82,6 +87,7 @@ pub fn figures(
         name: ledger::spec_stem(&run.spec_path),
         number: ledger::spec_number(&run.spec_path),
         base: run::current_run_base(&events),
+        done,
         spawns: metrics.spawns_requested(),
         tokens: metrics.tokens,
         at_work: at_work.into_iter().map(|agent| agent.id).collect(),

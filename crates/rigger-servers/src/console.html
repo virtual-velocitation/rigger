@@ -1192,8 +1192,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // HOW LONG AGO THE RUN LAST MOVED (spec 325), at the moment the slider is at: an earlier one is as old as
-  // its own record, and whether nothing moved then is not told. It is drawn again at each heartbeat, so the
-  // age grows with no record.
+  // its own record, and whether nothing moved then is not told. Of a done run no age is told. It is drawn
+  // again at each heartbeat, so the age grows with no record.
   function sayFrontier() {
     if (!NEEDS.stopped && storeFailure() === null) updatedAt = Date.now();
     var now = NOW.figures;
@@ -1208,6 +1208,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       state = ["stale", "Whether nothing moves is not read yet."];
     } else if (matterOf("nothing_moving")) {
       state = ["warn", "It is reported that nothing moves."];
+    }
+    if (now.done && state[0] !== "warn") {
+      return sayChip("frontier", "stale", "frontier", "The run is done, and nothing moves it any more.");
     }
     // The store's clock may be ahead of the page's.
     var age = minutesText(Math.max(0, Math.floor((until - now.moved) / 60)));

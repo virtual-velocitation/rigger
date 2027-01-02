@@ -1483,7 +1483,7 @@ mod dispatch_tests {
             json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
                 "number": "325", "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
                 "decisions": 0, "latest": null,
-                "awaiting_audit": 0,
+                "awaiting_audit": 0, "done": false,
                 "tokens": {"sum": 0, "reported": 0, "results": ended}})
         };
         let decided = |decisions: u32, id: &str, at: u64| {

@@ -971,7 +971,8 @@ pill, in this order:
   names. Red exactly while such a matter stands, else grey with no number while the run is held,
   else green. Green says only that no agent at work is reported without a sign of life.
 - `frontier <age> ago`: the time since the newest record that says the run moved, by the same list of
-  signs the matters go by. Amber exactly while a "Nothing moving" matter stands, else green.
+  signs the matters go by. Amber exactly while a "Nothing moving" matter stands, else grey with no
+  count on a done run, which nothing moves, else green.
 - `churn <N> awaiting audit`: the pieces that await a finding audit. Amber at one or more.
 - `dash`: grey before the stream first opens. Amber if that opening fails, until the page is loaded
   again. Once a stream has opened, green while the page is being updated and amber once it has
