@@ -18,7 +18,7 @@ use rigger::run::list::Archive;
 /// `stopped`, the rail's line that the page stopped updating, null while it shows none; `frame`, which
 /// streams one frame; `drop`, which drops the stream; `liveness`, which answers the one ask of `/liveness`
 /// that waits; and `HEALTHY`, `unread`, `REFUSED` and `LOST`, what it is answered with.
-const STRIP: &str = r#"
+pub const STRIP: &str = r#"
 const SAID = new Map();
 const chip = function(name){ const e = document.getElementById(name + "Chip"), said = e.getAttribute("aria-label");
   same([e.within, e.getAttribute("title")], [null, said], name + " says one thing under the pointer and to assistive technology");
