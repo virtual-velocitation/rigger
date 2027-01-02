@@ -2349,15 +2349,20 @@ mod tests {
                 &|_, _| {},
             )
             .unwrap();
-            let carried: Vec<(String, SpawnHost)> = driver
+            let values = |host: &SpawnHost| {
+                let host = host.clone();
+                let guarded = (host.grep_guard, host.helpers);
+                (guarded, host.producer_output, host.offered, host.spec)
+            };
+            let carried: Vec<_> = driver
                 .spawns()
                 .iter()
-                .map(|spawn| (spawn.role.clone(), spawn.host.clone()))
+                .map(|spawn| (spawn.role.clone(), values(&spawn.host)))
                 .collect();
-            let expected: Vec<(String, SpawnHost)> = driver
+            let expected: Vec<_> = driver
                 .spawned_roles()
                 .into_iter()
-                .map(|role| (role, host.clone()))
+                .map(|role| (role, values(&host)))
                 .collect();
             assert_eq!(expected.len(), 7, "grep_guard {grep_guard}: {expected:?}");
             assert_eq!(carried, expected, "grep_guard {grep_guard}");
