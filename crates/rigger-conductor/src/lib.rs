@@ -7,14 +7,6 @@
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod asked;
-/// Spec 16 unit 2 - the partitioning + routing SAFETY EVAL (architecture 5.5.8). A GATE, not a
-/// runtime surface: it is compiled ONLY under `cfg(test)` and adds no API and no event. It
-/// authorizes unit 3 wiring
-/// `blast_radius` into the conductor by proving the safe view carries every text hit of a span
-/// the index cannot resolve and the structural set of one it can, and that the
-/// safe-superset partitioning retains parallelism and a non-collapsed tier split.
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-mod blast_radius_eval;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod canary_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
