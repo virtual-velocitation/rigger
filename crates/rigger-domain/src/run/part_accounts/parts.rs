@@ -638,6 +638,19 @@ pub fn was_corrected_by(
     Ok(corrected.any(|(one, says)| one.correction.id == id && is_of_it(one, says)))
 }
 
+/// Whether the corrections `one` and `other` are of one part, each as that was when it was recorded: each had mostly
+/// the members of the other, or both are of the system.
+pub(super) fn are_of_one(one: &Corrected, other: &Corrected) -> bool {
+    let (Corrected::Part(one), Corrected::Part(other)) = (one, other) else {
+        return false;
+    };
+    let members =
+        |of: &PartAnswer| -> HashSet<String> { of.members.iter().flatten().cloned().collect() };
+    let (its, others) = (members(one), members(other));
+    let both = its.intersection(&others).count();
+    one.of == other.of && are_mostly(both, its.len()) && are_mostly(both, others.len())
+}
+
 impl<'l> PartAccounts<'l> {
     /// What the runs on `stream` of `store` tell of parts of the project, and the owner, `line` answering what
     /// git shows; `None` where no decision tells of any, by which alone that is read.

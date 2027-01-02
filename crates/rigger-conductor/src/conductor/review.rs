@@ -754,7 +754,7 @@ impl RunCtx<'_> {
             let Some(account) = accounts::of_run(events) else {
                 return Ok(String::new());
             };
-            let told = closing_block(&account) + &self.run_plan(st, events);
+            let told = closing_block(&account) + &self.run_plan(st, events, dir)?;
             (told, account.files, account.parts)
         } else {
             let lane = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);

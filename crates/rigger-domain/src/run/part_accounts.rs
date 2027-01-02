@@ -24,7 +24,8 @@
 //! left that ([`Writer::then`]). While it stands it is what exists for a writer, unless an
 //! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
 //! refused where it does not name that ([`refuse_unseen`]), which says too whether the id it names was ever a
-//! correction of that ([`was_corrected_by`]).
+//! correction of that ([`was_corrected_by`]). What a run wrote over his words is told for its closing account
+//! ([`revised`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -34,8 +35,8 @@ use std::slice;
 use std::time::SystemTime;
 
 use super::accounts::{
-    answers_of, correction_of, ended_by_the_owner, handed_back, refused_for, Answer, Corrected,
-    Correction, Existed, HandedBack, Review, Says, Whose,
+    answers_of, correction_of, ended_by_the_owner, handed_back, parts_of, refused_for, Answer,
+    Corrected, Correction, Existed, HandedBack, PartAnswer, Review, Says, Whose,
 };
 use super::landing::{self, landed_units, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
@@ -57,8 +58,9 @@ use crate::prompt_surface::{
     PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_UNORDERED, PART_UNSEEN,
     PART_UNSEEN_CORRECTION, PART_UNTOLD, PART_WHOLE, PART_WRITTEN,
 };
+use crate::questions::stamp;
 use crate::reply::unbroken;
-use crate::spawn::TYPE_SPAWN_RESULT;
+use crate::spawn::{unit_of, TYPE_SPAWN_RESULT};
 
 pub mod count;
 pub mod parts;
@@ -567,6 +569,18 @@ impl Writer {
         self
     }
 
+    /// The path in its tree now of the file that the piece `unit` of its run left at `path` as it landed there; that
+    /// path where git does not tell.
+    fn now(&self, unit: &str, path: &str) -> String {
+        let since = self.landing_of(unit).unwrap_or_default();
+        let since = self.steps()[..since].iter().rev();
+        since.fold(path.to_string(), |name, step| {
+            let renamed = pairs(&step.files).find(|(was, _)| *was == name);
+            let now = renamed.map(|(_, now)| now.to_string());
+            now.unwrap_or(name)
+        })
+    }
+
     fn steps(&self) -> &[Renames] {
         self.renamed.as_deref().unwrap_or_default()
     }
@@ -708,6 +722,118 @@ pub fn was_corrected_by(
     let corrections = Accounts::corrections_of(line, &decisions, Some(writer), &names);
     let is_it = |one: &OnRecord| one.correction.id == id && one.is_of(writer, &names);
     Ok(corrections.iter().any(is_it))
+}
+
+/// An account of a file or a part that a run wrote over the owner's correction of that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revised {
+    /// The piece of the run that wrote it.
+    pub unit: String,
+    /// How the file or the part is called.
+    pub part: String,
+    /// His words, and those of the account.
+    pub owners: String,
+    pub words: String,
+}
+
+/// WHAT THE RUN WHOSE RECORDS ARE `run` WROTE OVER THE OWNER'S WORDS (spec 249), for its closing account to say: of
+/// each file and part he corrected, the account that now exists for the run where a piece of it landed that over
+/// his correction, directly or through another account of the run ([`landed_over`]), in the order those landed.
+/// Nothing of one he has corrected again since, or accepted the account beside. A part whose members moved on is
+/// told of too, since his correction ends by that account all the same. `line` shows the tree of who is told, and
+/// is asked only where there is such an account.
+pub fn revised(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    run: &[Event],
+) -> Result<Vec<Revised>, Error> {
+    let landed = landed_over(run);
+    if landed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let decisions = read_decisions(store, stream)?;
+    let (all, writer) = (corrections(&decisions), Writer::of(line, run));
+    let told = |(unit, id, wrote): (String, String, Corrected)| {
+        let his = all.iter().find(|one| one.correction.id == id)?;
+        let is_since = |one: &OnRecord| one.place > his.place;
+        let (part, is_corrected_again) = match (&wrote, &his.correction.of) {
+            (Corrected::File(Answer { path, .. }), _) => {
+                let path = writer.now(&unit, path);
+                let names = writer.names(&path);
+                let of_it = Accounts::corrections_of(line, &decisions, Some(&writer), &names);
+                let is_again = |one: &OnRecord| is_since(one) && one.is_of(&writer, &names);
+                let is_corrected_again = of_it.iter().any(is_again);
+                (path, is_corrected_again)
+            }
+            (Corrected::Part(part), his) => {
+                let is_again =
+                    |one: &OnRecord| is_since(one) && parts::are_of_one(&one.correction.of, his);
+                (part.named(), all.iter().any(is_again))
+            }
+        };
+        (his.named.is_none() && !is_corrected_again).then(|| Revised {
+            unit,
+            part,
+            owners: his.correction.of.words().to_string(),
+            words: wrote.words().to_string(),
+        })
+    };
+    Ok(landed.into_iter().filter_map(told).collect())
+}
+
+/// The last account of each file and part that the run whose records are `run` landed over a correction of the
+/// owner's, in the order they landed: the piece, the id of the correction and what it says of which; but where it
+/// was written over what another run had put in place of his words, which this one then did not revise.
+fn landed_over(run: &[Event]) -> Vec<(String, String, Corrected)> {
+    let id = current_run_id(run).unwrap_or_default();
+    // Each piece whose latest account over a correction is over that itself or another such of the run.
+    let mut revising: BTreeSet<(String, String)> = BTreeSet::new();
+    for event in run {
+        let Some(unit) = stamp(event).and_then(unit_of) else {
+            continue;
+        };
+        for (correction, wrote) in over_his(answers_of(event), parts_of(event)) {
+            let is_through = |whose: &Whose| {
+                let of = (whose.unit.clone(), correction.clone());
+                whose.run == id && revising.contains(&of)
+            };
+            let is_revising = match wrote.over() {
+                Existed::Correction(_) => true,
+                over => over.whose().is_some_and(is_through),
+            };
+            let of = (unit.to_string(), correction);
+            match is_revising {
+                true => revising.insert(of),
+                false => revising.remove(&of),
+            };
+        }
+    }
+    if revising.is_empty() {
+        return Vec::new();
+    }
+    let mut landed: Vec<(String, String, Corrected)> = Vec::new();
+    let handed_back = handed_back(run, false);
+    for (unit, _) in landed_units(run) {
+        let its = handed_back.iter().filter(|of| of.unit == unit);
+        for (correction, wrote) in its.flat_map(|of| over_his(of.answers.clone(), of.parts.clone()))
+        {
+            landed.retain(|(_, before, _)| *before != correction);
+            landed.push((unit.clone(), correction, wrote));
+        }
+    }
+    landed.retain(|(unit, correction, _)| revising.contains(&(unit.clone(), correction.clone())));
+    landed
+}
+
+/// Each account among `answers` and `parts` that was written over a correction of the owner's, directly or through
+/// others, with the id of that.
+fn over_his(answers: Vec<Answer>, parts: Vec<PartAnswer>) -> Vec<(String, Corrected)> {
+    let answers = answers.into_iter().map(Corrected::File);
+    let each = answers.chain(parts.into_iter().map(Corrected::Part));
+    let over_his = each.filter(|of| of.says().is_whole());
+    let over_his = over_his.filter_map(|of| Some((of.over().correction()?.to_string(), of)));
+    over_his.collect()
 }
 
 /// A refusal of the emit guard.

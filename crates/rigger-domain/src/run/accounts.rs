@@ -176,8 +176,8 @@ pub struct Correction {
     pub made_at: Option<(String, String)>,
 }
 
-/// What a correction is of, and says of it in an account. Which account existed is the one that stood on the
-/// main line, the one he corrected.
+/// What a correction is of, and says of it in an account; or what an account written over one is. Which account
+/// existed for a correction is the one that stood on the main line, the one he corrected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Corrected {
     File(Answer),
@@ -185,14 +185,19 @@ pub enum Corrected {
 }
 
 impl Corrected {
-    /// What it is for, in the owner's words.
-    pub fn words(&self) -> &str {
+    /// What is said of it.
+    pub(super) fn says(&self) -> &Says {
         let (Corrected::File(Answer { says, .. }) | Corrected::Part(PartAnswer { says, .. })) =
             self;
-        says.told().1
+        says
     }
 
-    /// Which account of it stood as he corrected it.
+    /// What it is for, in the words of who says so.
+    pub fn words(&self) -> &str {
+        self.says().told().1
+    }
+
+    /// Which account of it stood as he corrected it, or existed for the writer.
     pub fn over(&self) -> &Existed {
         let (Corrected::File(Answer { over, .. }) | Corrected::Part(PartAnswer { over, .. })) =
             self;
@@ -248,6 +253,11 @@ pub enum Says {
 }
 
 impl Says {
+    /// Whether it says what the file or the part is for, which may take the place of any account.
+    pub(super) fn is_whole(&self) -> bool {
+        matches!(self, Says::Account(_) | Says::Generated(_))
+    }
+
     /// The key its entry of `files` gives it under, and its words, empty where it has none.
     pub fn told(&self) -> (&'static str, &str) {
         match self {

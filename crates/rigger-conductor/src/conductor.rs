@@ -63,11 +63,11 @@ use crate::prompt_surface::{
     REVIEW_PARTS_NONE, ROUND_CHECK_IN, ROUND_FINDINGS_ALL, ROUND_FINDINGS_YOURS, ROUND_LEAD_IN,
     ROUND_NO_FINDING, ROUND_OUTSIDE_DELTA, ROUND_PATTERN, ROUND_REQUIRED_HEADER,
     ROUND_REQUIRED_NONE, RUN_NOTES_CLOSING, RUN_NOTES_HEADER, RUN_PLAN, RUN_PLAN_ACCOUNT,
-    RUN_PLAN_NO_ACCOUNT, RUN_PLAN_PIECE, SPEC_LINE, TASK_BLOCK, UNTOLD_REFUSALS, UPHELD_NOTES,
-    UPHELD_PROTOCOL, WAITED, WAITED_APPROVED, WAITED_CONFLICT, WAITED_LEFT, WAITED_LEFT_NOTHING,
-    WAITED_NOT_APPROVED,
+    RUN_PLAN_NO_ACCOUNT, RUN_PLAN_PIECE, RUN_PLAN_REVISED, SPEC_LINE, TASK_BLOCK, UNTOLD_REFUSALS,
+    UPHELD_NOTES, UPHELD_PROTOCOL, WAITED, WAITED_APPROVED, WAITED_CONFLICT, WAITED_LEFT,
+    WAITED_LEFT_NOTHING, WAITED_NOT_APPROVED,
 };
-use crate::run::{accounts, fault_text, landing, Definition};
+use crate::run::{accounts, fault_text, landing, part_accounts, Definition};
 use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
@@ -4321,7 +4321,7 @@ impl RunCtx<'_> {
             None => return Ok((String::new(), String::new())),
             Some(AccountOf::Piece) => (String::new(), author_account(&st.name, wt.is_some())),
             Some(AccountOf::Run) => (
-                self.run_plan(st, run),
+                self.run_plan(st, run, wt.map_or("", |wt| wt.dir()))?,
                 closing_account(&self.run_id, wt.is_some()),
             ),
         };
@@ -4329,13 +4329,16 @@ impl RunCtx<'_> {
         Ok((plan, ask + &files.unwrap_or_default()))
     }
 
-    /// What this run set out to do and its pieces, for the check-in `st` and its reviewers
-    /// ([`run_plan_block`]).
-    fn run_plan(&self, st: &Stage, run: &[Event]) -> String {
+    /// What this run set out to do and its pieces, with what they wrote over the owner's words
+    /// ([`part_accounts::revised`]), for the check-in `st` at `dir` and its reviewers ([`run_plan_block`]).
+    fn run_plan(&self, st: &Stage, run: &[Event], dir: &str) -> Result<String, Error> {
         let mut pieces = accounts::plan(run);
         // A run whose workflow is not on record cannot tell its check-in from a piece.
         pieces.retain(|piece| piece.unit != st.name);
-        run_plan_block(&self.deps.criteria, &pieces)
+        let line = self.line_in(dir);
+        let revised = part_accounts::revised(self.deps.store, STREAM, &*line, run);
+        let revised = revised.map_err(infra_fault)?;
+        Ok(run_plan_block(&self.deps.criteria, &pieces, &revised))
     }
 
     /// Whether the hand-back of `st`'s writer that ran as `id` at `attempt` was taken before, by another
@@ -11913,13 +11916,27 @@ fn closing_account(run: &str, has_tree: bool) -> String {
 
 /// What the check-in and its reviewers are given of the run its closing account is of (spec 218): the
 /// `criteria` it set out to meet and each of the `pieces` of its plan, with what it serves, whether it
-/// landed and its writer's account of it.
-fn run_plan_block(criteria: &[String], pieces: &[accounts::Planned]) -> String {
+/// landed, its writer's account of it and what of `revised`, the owner's words the run wrote over (spec 249), is
+/// that piece's. What a unit wrote that is no piece of the plan, as another check-in, follows them.
+fn run_plan_block(
+    criteria: &[String],
+    pieces: &[accounts::Planned],
+    revised: &[part_accounts::Revised],
+) -> String {
     let asked: String = match criteria {
         [] => format!("{PLAN_NO_CRITERIA}\n"),
         _ => (criteria.iter())
             .map(|criterion| format!("- {}\n", normalize_ws(criterion)))
             .collect(),
+    };
+    let over_his = |one: &part_accounts::Revised| {
+        let slots = [
+            ("unit", &*one.unit),
+            ("part", &debug_escaped(&one.part)),
+            ("owners", &normalize_ws(&one.owners)),
+            ("words", &normalize_ws(&one.words)),
+        ];
+        fill(RUN_PLAN_REVISED, &slots)
     };
     let piece = |piece: &accounts::Planned| {
         let account = match &piece.account {
@@ -11938,9 +11955,12 @@ fn run_plan_block(criteria: &[String], pieces: &[accounts::Planned]) -> String {
             ("stands", if piece.landed { "landed" } else { "not landed" }),
             ("account", &account),
         ];
-        fill(RUN_PLAN_PIECE, &slots)
+        let its = revised.iter().filter(|one| one.unit == piece.unit);
+        fill(RUN_PLAN_PIECE, &slots) + &its.map(over_his).collect::<String>()
     };
-    let pieces: String = pieces.iter().map(piece).collect();
+    let is_of_none = |one: &&part_accounts::Revised| !pieces.iter().any(|of| of.unit == one.unit);
+    let others = revised.iter().filter(is_of_none).map(over_his);
+    let pieces: String = pieces.iter().map(piece).chain(others).collect();
     fill(RUN_PLAN, &[("criteria", &asked), ("pieces", &pieces)])
 }
 

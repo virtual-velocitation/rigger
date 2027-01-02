@@ -449,6 +449,10 @@ is who checked or refused it: no second record says so. This project's check-in,
 went before it; a check-in that declares none is reviewed by `defaults.review`, a meeting included. A refusal of the
 account holds in every round: every item of a check-in's reject holds it back, outside the delta a
 later round reviewed and marked no correctness defect too, and none goes to the operator.
+Where the run replaced the owner's words on a file or a part, the prompt and the review are also given that,
+beside the piece that wrote it (`RunCtx::run_plan`), and the closing account says that the run revised his
+words, one the check-in's own fixes wrote over included; its review judges whether it does, and nothing is
+refused for want of it.
 `run::accounts::closing` is the one read of it,
 and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
 workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
@@ -623,6 +627,12 @@ ends nothing. That it still holds, or in part no longer does, is shown with it a
 either. The reviewers of the piece are given his words beneath each answer about a file, and each account of a
 part, that was recorded over them, whatever became of them since (`RunCtx::answers_block`,
 `RunCtx::parts_block`).
+
+What a run made of his words is told for its closing account (`part_accounts::revised`): of each correction, the
+account that now exists for the run, where a piece of it landed that over the correction or over an account of
+the run that was. His words and its own are given with it, and a file under the path it has now. An account that
+only says that what he said still holds, or in part no longer does, replaced nothing and is not told of, nor is any
+once he has corrected the part again or accepted the account beside his words.
 
 **A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
 check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever

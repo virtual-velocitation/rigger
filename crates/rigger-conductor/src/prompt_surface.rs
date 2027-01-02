@@ -175,7 +175,9 @@ pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record th
      plain sentences for a person who does not read code, what this run as a whole does to the \
      system and why, never which files or functions changed. Write it from what the run set out to \
      do, its pieces with their accounts, and what you changed yourself, and write it where you had \
-     nothing to change. It is the one account you owe. Your reviewers check it, and the record says \
+     nothing to change. Where a piece wrote over the owner's correction of what a file or a part of the \
+     project is for, as you were told beside that piece, or you did so yourself, it says that the run revised \
+     the owner's words, on what, and what is said of it now. It is the one account you owe. Your reviewers check it, and the record says \
      who did. Every hand-back needs its own: record it again in this session where an earlier one \
      stands, in the same words where nothing it says has changed. Work handed over without one is \
      not taken, and you are run again.";
@@ -259,7 +261,7 @@ pub const FILE_ON_RECORD: &str = "- {path}\n{told}";
 
 /// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
 /// 218): what the run set out to do in `{criteria}`, one line each or [`PLAN_NO_CRITERIA`], and one
-/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`.
+/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`, with each [`RUN_PLAN_REVISED`] of the run.
 pub const RUN_PLAN: &str = "\n\nTHIS RUN, which its closing account is of, set out to do:\n\
      {criteria}Its plan's pieces, each with its writer's account:\n{pieces}";
 
@@ -272,6 +274,13 @@ pub const RUN_PLAN_ACCOUNT: &str = "{summary} Asked and not done: {not_done}";
 
 /// FRAMING: what [`RUN_PLAN_PIECE`] says of a piece that has no account.
 pub const RUN_PLAN_NO_ACCOUNT: &str = "No account of it is recorded.";
+
+/// FRAMING: after [`RUN_PLAN_PIECE`], each account the piece `{unit}` wrote over the owner's correction of a file
+/// or a part of the project (spec 249), which is `{part}`, that now exists for the run: his words in `{owners}` and
+/// the account's in `{words}`; left out where the run wrote over none.
+pub const RUN_PLAN_REVISED: &str =
+    "  {unit} wrote over the owner's correction of {part}. His words: \
+     {owners}\n  The account it wrote, which replaces them once it is on the main line: {words}\n";
 
 /// FRAMING: the task a rerun continues an author session with after that session's last result
 /// ended without its hand-over line, before [`AUTHOR_HANDOVER`].
@@ -615,13 +624,16 @@ pub const REVIEW_ACCOUNT_ALL_DONE: &str = "nothing.";
 
 /// FRAMING: the closing account of its run a check-in recorded with the change a review round judges
 /// (spec 218), where [`REVIEW_ACCOUNT`] stands for a piece's, ahead of the run it is of
-/// ([`RUN_PLAN`]), each of its words on one line.
+/// ([`RUN_PLAN`]), each of its words on one line. That it says where the run revised the owner's words (spec 249)
+/// is its round's to judge.
 pub const REVIEW_CLOSING_ACCOUNT: &str =
     "\n\nTHE RUN'S CLOSING ACCOUNT, recorded by the check-in under \
      review for a person who does not read code: {summary}\nPlanned: {planned}\nDelivered: \
      {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
-     something its reader would want to know, that is a finding.\n";
+     something its reader would want to know, that is a finding. So it is where a piece, as told beside it \
+     below, or the check-in itself wrote over the owner's correction of what a file or a part of the project is \
+     for, and the closing account does not say that the run revised his words.\n";
 
 /// FRAMING: what the writer of `{unit}` answered, in the account it recorded with the change a review
 /// round judges, about each file that leaves changed (spec 221), one [`REVIEW_ANSWER`] each in
@@ -1042,6 +1054,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             RUN_PLAN_ACCOUNT,
             REVIEW_ACCOUNT_ALL_DONE,
             RUN_PLAN_NO_ACCOUNT,
+            RUN_PLAN_REVISED,
         ],
         "conductor::ReviewPacket::block" => [
             REVIEW_PACKET_HEADER,
