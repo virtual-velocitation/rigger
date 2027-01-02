@@ -1,5 +1,6 @@
 //! The figures of a run (spec 325): which run it is and how big it is, as the Run card of the console's
-//! rail shows them beside every view. `core`, like the module above it.
+//! rail shows them beside every view, and what its agents spent, as the budget pill of its tab row does.
+//! `core`, like the module above it.
 
 use serde::Serialize;
 
@@ -43,6 +44,8 @@ pub struct Figures {
     pub decisions: usize,
     /// The newest of those, `None` where it took none.
     pub latest: Option<Decided>,
+    /// What its agents' results report of the tokens they spent, as its Briefing has it.
+    pub tokens: metrics::RunTokens,
 }
 
 /// The figures of the current run of `read`, over its records alone. `progress_events` and
@@ -61,10 +64,12 @@ pub fn figures(
         Some(Decided { id, at })
     });
     let decided: Vec<Decided> = marked.collect();
+    let metrics = metrics::project(&events);
     Ok(Figures {
         name: ledger::spec_stem(&run.spec_path),
         base: run::current_run_base(&events),
-        spawns: metrics::project(&events).spawns_requested(),
+        spawns: metrics.spawns_requested(),
+        tokens: metrics.tokens,
         at_work: at_work.into_iter().map(|agent| agent.id).collect(),
         findings: findings.count(),
         decisions: decided.len(),
