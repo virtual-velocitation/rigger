@@ -31,14 +31,12 @@ pub mod hooks;
 pub mod prompt_surface;
 
 // The modules the moved code names by their historical `crate::` paths.
-#[cfg(all(not(test), any(feature = "store", not(feature = "core"))))]
-use rigger_domain::config;
-#[cfg(all(not(test), any(feature = "store", not(feature = "core"))))]
-use rigger_domain::contextgraph;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_domain::retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{agent, failure, hold_probe, liveness, progress, run};
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_domain::{ledger, retention};
+#[cfg(any(feature = "store", not(feature = "core")))]
+use rigger_domain::{config, contextgraph};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_os::{child_tree, reap, spawn_files, subprocess};
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -52,17 +50,10 @@ mod eventstore {
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {
-    /// The minimal request the tests build, defined once with the shared fixtures.
-    #[cfg(test)]
-    pub(crate) use crate::test_support::test_request;
     pub use rigger_domain::spawn::*;
 }
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::test_cases;
-// The root-crate vocabulary the tests and the shared fixtures name (see the manifest's
-// `rigger-root` dev-dependency).
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_root::{conductor, config, config_store, contextgraph, gate, worktree};
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
 /// here from the same files. They name the crate as `rigger::...`, which
@@ -76,20 +67,15 @@ extern crate self as rigger;
 extern crate self as rigger_agent_host;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/conductor.rs"]
-mod conductor_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/config.rs"]
-mod config_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/events.rs"]
 mod event_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/git.rs"]
 mod git_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/parked_spawns.rs"]
+mod parked_spawns_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/progress_frames.rs"]
@@ -99,20 +85,20 @@ mod progress_frame_fixtures;
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
 mod prompt_surface_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/spawn_call.rs"]
+mod spawn_call_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
-// The config, git and spawn fixtures the conductor fixtures name through `super::`.
+// What the spawn-call and parked-spawn fixtures name through `super::`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use {
-    config_fixtures::{agent, gate_def, gate_def_inputs},
-    git_fixtures::git_out,
-    spawn_fixtures::test_spawn_host,
-};
+use spawn_fixtures::{test_request, test_spawn_host};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod test_support {
-    pub use crate::conductor_fixtures::*;
     pub use crate::event_fixtures::*;
+    pub use crate::parked_spawns_fixtures::*;
     pub use crate::progress_frame_fixtures::*;
+    pub use crate::spawn_call_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

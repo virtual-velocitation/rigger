@@ -132,6 +132,9 @@ mod event_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/fold.rs"]
 mod fold_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/spawn_call.rs"]
+mod spawn_call_fixtures;
 // The scratch fixture the fold fixtures name through `super::`, compiled here from the same
 // file as the root crate's tests.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -194,6 +197,7 @@ mod spawn_fixtures;
 use {
     config_fixtures::{agent, gate_def, gate_def_inputs},
     git_fixtures::git_out,
+    spawn_call_fixtures::hold_naming,
     spawn_fixtures::test_spawn_host,
 };
 // The needle the plan-critique fixtures name through `super::`.
@@ -218,5 +222,6 @@ mod test_support {
     pub use crate::ledger_fixtures::*;
     pub use crate::plan_critique_fixtures::*;
     pub use crate::questions_fixtures::*;
+    pub use crate::spawn_call_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

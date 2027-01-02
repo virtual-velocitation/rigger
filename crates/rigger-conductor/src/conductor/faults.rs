@@ -1,15 +1,9 @@
 use super::{
-    fault_text, fill, gate, ledger, spawn, store_fault, strip_failure_marker, unit_status_marks,
-    worktree, Error, Event, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER, EMIT_REFUSED_MARKER,
-    INTERRUPTED_MARKER, META_SPAWN, PARKED_MARKER, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER, STREAM,
+    fault_text, fill, gate, is_parked, ledger, spawn, store_fault, strip_failure_marker,
+    unit_status_marks, worktree, Error, Event, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER,
+    EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, META_SPAWN, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER,
+    STREAM,
 };
-
-/// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
-/// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
-/// review spawn sites, since the marker survives as a substring.
-pub fn is_parked(e: &Error) -> bool {
-    carries_marker(e, PARKED_MARKER)
-}
 
 /// Whether `e` carries the host's [`INTERRUPTED_MARKER`]: a launch the host closed `interrupted`,
 /// which the held-run decorator relaunches on the mark alone.

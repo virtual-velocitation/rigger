@@ -8384,7 +8384,7 @@ mod tests {
             "index_stamp": "h/v",
         });
         let mut e = Event::new(
-            crate::conductor::TYPE_BLAST_RADIUS_COMPUTED,
+            crate::metrics::TYPE_BLAST_RADIUS_COMPUTED,
             serde_json::to_vec(&payload).unwrap(),
         );
         e.position = 1;

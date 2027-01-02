@@ -517,7 +517,6 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
     (
         "crates/rigger-conductor/src/conductor/faults.rs",
         &[
-            "is_parked",
             "is_interrupted",
             "is_store_fault",
             "carries_marker",
@@ -835,49 +834,7 @@ const DEFERRED_ADAPTER_ITEMS: &[(&str, &str, &str)] = &[];
 /// something an adapter must not know (the conductor, a driver, the dash, the CLI),
 /// `(file, item, what it reaches for, lesson)`. The lesson records the move that removes the
 /// reach; the entry goes when the item stops declaring it at that location.
-const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "a_blast_radius_computed_event_folds_to_nothing_idempotently",
-        "metrics' TYPE_BLAST_RADIUS_COMPUTED, named through the conductor, through a \
-         dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-blast-radius-type",
-    ),
-    (
-        "crates/rigger-graph/src/contextgraph/sqlite.rs",
-        "consumers_read_the_log_not_the_dropped_machinery_nodes",
-        "metrics::project, through a dev-dependency on the root crate",
-        "lesson-split-graph-sqlite-test-metrics-project",
-    ),
-    (
-        "crates/rigger-agent-host/src/driver/replay.rs",
-        "tests",
-        "the conductor's run loop, Deps, park recognition and meta/event keys, the root Config and \
-         the gate runner, through a dev-dependency on the root crate",
-        "lesson-split-driver-replay-tests-drive-the-conductor",
-    ),
-    (
-        "crates/rigger-agent-host/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor and config fixtures' conductor, Config and gate vocabulary, through a \
-         dev-dependency on the root crate",
-        "lesson-split-driver-fixtures-name-the-conductor",
-    ),
-    (
-        "crates/rigger-worktree/src/worktree.rs",
-        "tests",
-        "the conductor's run STREAM and the SQLite store it reads the run log from, through a \
-         dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-    (
-        "crates/rigger-worktree/src/lib.rs",
-        "conductor_fixtures",
-        "the shared conductor, config, store and registry fixtures' conductor, Config, gate, \
-         ingest and registry vocabulary, through a dev-dependency on the root crate",
-        "lesson-split-worktree-git-tests-reach-the-root",
-    ),
-];
+const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
 
 // ---------------------------------------------------------------------------------------------
 // Rule 2: adapters are wired only in the composition root
