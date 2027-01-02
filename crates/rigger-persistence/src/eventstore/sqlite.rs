@@ -2628,10 +2628,9 @@ mod tests {
                         ExpectedRevision::Any,
                         &[Event::new("R", b"x".to_vec())],
                     ) {
-                        Ok(_) => {}
                         // A stale-expectation conflict is a legitimate optimistic outcome;
                         // a lock error is the regression this test guards against.
-                        Err(Error::Conflict { .. }) => {}
+                        Ok(_) | Err(Error::Conflict { .. }) => {}
                         Err(_) => hard_errs += 1,
                     }
                 }

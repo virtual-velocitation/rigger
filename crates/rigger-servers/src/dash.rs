@@ -4432,7 +4432,6 @@ impl Response {
 
     fn reason(&self) -> &'static str {
         match self.status {
-            200 => "OK",
             400 => "Bad Request",
             403 => "Forbidden",
             404 => "Not Found",

@@ -46863,7 +46863,6 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         };
         let planted = match step {
             Step::Make => strand_worktree_at(&repo_path, &unit_dir),
-            Step::Reassert => true,
             Step::Discard => {
                 let held = elsewhere.path().join("held");
                 run_git(
@@ -46876,7 +46875,7 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             Step::SeedBranch => run_git(&repo_path, &["branch", &format!("{pm_branch}/held")])
                 .status
                 .success(),
-            Step::Checkpoint | Step::Land | Step::BranchReset => true,
+            Step::Reassert | Step::Checkpoint | Step::Land | Step::BranchReset => true,
             Step::BranchTip => {
                 let quarantined = Event::new(
                     ledger::TYPE_UNIT_STATUS,

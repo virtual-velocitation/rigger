@@ -474,10 +474,9 @@ impl Commands {
         }
         self.command.reading = match (self.command.reading, word) {
             (Reading::Name, Some(word)) => self.name(word),
-            (Reading::Cat, Some("--")) => Reading::CatOperands,
+            (Reading::Cat, Some("--")) | (Reading::CatOperands, Some("-")) => Reading::CatOperands,
             (Reading::Cat, Some("--help" | "--version")) => Reading::Other,
             (Reading::Cat, Some(option)) if option.starts_with('-') => Reading::Cat,
-            (Reading::CatOperands, Some("-")) => Reading::CatOperands,
             _ => Reading::Other,
         };
     }
@@ -842,9 +841,8 @@ fn resolve_lexical_realpath(path: &Path, budget: &mut u32) -> PathBuf {
     let mut result = PathBuf::new();
     for comp in path.components() {
         match comp {
-            std::path::Component::Prefix(_) => {}
             std::path::Component::RootDir => result.push(std::path::MAIN_SEPARATOR.to_string()),
-            std::path::Component::CurDir => {}
+            std::path::Component::Prefix(_) | std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
                 result.pop();
             }

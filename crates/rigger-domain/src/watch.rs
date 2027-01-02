@@ -239,8 +239,7 @@ impl Signal {
         match self {
             Signal::Escalated => "rigger-handle-an-escalation",
             Signal::SpecDefect => "amend the spec and relaunch",
-            Signal::DeadDriver => "rigger-resume-a-run",
-            Signal::OrchestratorHold => "rigger-resume-a-run",
+            Signal::DeadDriver | Signal::OrchestratorHold => "rigger-resume-a-run",
             Signal::PersonHold => "a person decides, then runs rigger release",
             Signal::DashNotServing => "rigger-restore-the-dash",
             Signal::RejectRecurrence => "rigger-diagnose-churn",
