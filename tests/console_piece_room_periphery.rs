@@ -1852,6 +1852,36 @@ fn two_attempts_that_read_one_number_are_told_apart_by_when_each_began() {
     );
 }
 
+/// A MEETING SHOWN THAT THE LIST DOES NOT HOLD, as one nobody answered in once its run was followed, over answers of
+/// the dash's shape: its run stands unfolded where the list has it for another meeting and is named over the meeting
+/// shown, and no line of it reads as the one shown.
+#[test]
+fn the_run_of_a_meeting_shown_stands_unfolded_though_the_list_does_not_hold_that_meeting() {
+    let run = |run, spec| {
+        json!({"run": run, "spec": spec, "started": 1, "clone": null, "last": 1, "meetings": [
+        {"run": run, "piece": "solo", "attempt": 0, "stands": "settled", "began": 1, "reads_as": 1}]})
+    };
+    let room = json!({"meetings": [run("r-1", SPEC), run("r-2", ANOTHER)], "meeting":
+        {"run": "r-1", "piece": "solo", "attempt": 1, "stands": "left", "entries": []}});
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {room}); await settle();
+        same(list("roomList").map(function(li){{ return fold(li).open; }}), [true, false], "its run alone is unfolded");
+        same(links(list("roomList")[0]).map(function(a){{ return a.getAttribute("aria-current"); }}), [null], "no line is the one shown");
+        const of = saidBy(["roomOf"])[0];
+        same([of.includes("{SPEC}"), /attempt \d/.test(of)], [true, false], "its run is named, and no number it has not");
+        "##
+    ));
+    let address = "#/room/piece/r-1/solo/1";
+    drive_page(
+        address,
+        "UTC",
+        true,
+        &drive,
+        "a meeting the list does not hold",
+    );
+}
+
 /// AN ADDRESS NAMES A MEETING AND A MESSAGE OF IT: the list leads to each attempt's, a message leads to its own,
 /// which marks it; one the record does not hold says so, as an attempt that held no meeting and a message of
 /// another place do; and what names neither is said to, and asks for no meeting. The dash refuses a name that
