@@ -490,27 +490,31 @@ fn each_change_stands_between_the_turns_it_came_between_with_its_gates_verdicts(
     let answered = said(BUILDER, "answer", ANSWER);
     let begun = told(&root, &running);
     let first = change(broken, &[("ok", None)], true);
-    assert_eq!(begun[3..], [answered.clone(), first], "a gate at work");
+    let account = accounted(BUILDER, Some("turn"));
+    let expected = [account.clone(), answered.clone(), first];
+    assert_eq!(begun[3..], expected, "a gate at work");
     let room = room_of(&root, None);
     let whole = told(&root, &room);
     let expected = [
+        account.clone(),
         answered.clone(),
         change(broken, &[("ok", None), ("mended", Some(why))], false),
+        account,
         answered,
         change(mended, &[("ok", None), ("mended", None)], false),
     ];
-    assert_eq!(whole[3..7], expected);
-    let after = whole[7..10].iter().map(|entry| &entry["kind"]);
+    assert_eq!(whole[3..9], expected);
+    let after = whole[9..12].iter().map(|entry| &entry["kind"]);
     assert!(after.eq(["turn"; 3]), "{whole:?}");
-    assert_eq!(whole[10..], [ended()]);
+    assert_eq!(whole[12..], [ended()]);
 
     let drive = over_the_room(&format!(
         r##"
         askedRoom[askedRoom.length - 1](true, {running}); await settle();
-        const begun = drawn()[4];
+        const begun = drawn()[5];
         same(elapse(), [3000], "asked again by itself"); await settle();
         askedRoom[askedRoom.length - 1](true, {room}); await settle();
-        const red = drawn()[4], green = drawn()[6];
+        const red = drawn()[5], green = drawn()[8];
         same([begun, red, green].map(function(texts){{ return texts[0]; }}), Array(3).fill("{BUILDER}"), "the builder's");
         const holds = function(texts, words){{ return texts.some(function(said){{ return said.includes(words); }}); }};
         same([begun, red, green].map(function(texts){{ return [holds(texts, "{broken}"), holds(texts, "{mended}")]; }}),
@@ -1107,16 +1111,16 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
         const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
         const ids = function(){{ return list("roomDecisions").map(function(li){{
-          return ["d-1", "d-2", "a-1", "a-2", "q-1", "d-3", "account"].filter(function(id){{ return texts(li)[0].includes(id); }})[0] || "other"; }}); }};
+          return ["d-1", "d-2", "a-1", "a-2", "answer", "q-1", "d-3", "account"].filter(function(id){{ return texts(li)[0].includes(id); }})[0] || "other"; }}); }};
         const leadsTo = async function(at, answer){{
           links(list("roomDecisions")[3])[0].click(); await settle();
           same(location.hash, "#/room/piece/r-1/solo/0/" + at, "where the decider's decision leads"); await last(answer);
           same(saidBy(["roomSaid"]), [null], "a message of the meeting"); }};
         await last({waits});
-        same(ids(), ["d-1", "d-2", "other", "d-3"], "what was decided");
+        same(ids(), ["d-1", "d-2", "answer", "d-3"], "what was decided");
         await leadsTo({request}, {waits});
         location.hash = "#/room/piece/r-1/solo/0"; await settle(); await last({over});
-        same(ids(), ["d-1", "d-2", "other", "d-3", "other"], "and the ruling beside it");
+        same(ids(), ["d-1", "d-2", "answer", "d-3", "other"], "and the ruling beside it");
         await leadsTo({ruling}, {over});
         "##
     ));
