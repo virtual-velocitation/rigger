@@ -10,12 +10,12 @@ use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Local};
 use rigger_domain::eventstore::from_rfc3339;
 use rigger_domain::messages::{TypedLine, TypedLines};
 use rigger_os::home::non_empty;
 use rigger_os::os_process;
 use serde_json::Value;
+use time::{OffsetDateTime, UtcOffset};
 
 /// The variable Claude Code names its config directory by, `.claude` in the home where it is unset.
 const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -149,10 +149,19 @@ fn typed_line(row: &Value, content: &Value) -> Option<TypedLine> {
         id: row["uuid"].as_str()?.to_string(),
         text: words(content),
         at,
-        clock: DateTime::<Local>::from(at)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
+        clock: clock(at)?,
     })
+}
+
+/// `at` on this machine's own clock, in UTC where the machine names no zone; `None` where no clock shows it.
+fn clock(at: SystemTime) -> Option<String> {
+    let past = at.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let utc = OffsetDateTime::from_unix_timestamp(past.as_secs().try_into().ok()?).ok()?;
+    let zone = UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC);
+    let local = utc.checked_to_offset(zone)?;
+    let (hour, minute, second) = local.to_hms();
+    let day = local.date();
+    Some(format!("{day} {hour:02}:{minute:02}:{second:02}"))
 }
 
 /// The words of a row's `content`: a string, or a list of blocks, of which an image has none.
@@ -171,6 +180,15 @@ fn words(content: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A TIME NO CLOCK SHOWS, one before the epoch or past the year 9999, has no reading and stops nothing.
+    #[test]
+    fn a_time_no_clock_shows_has_no_reading() {
+        let second = Duration::from_secs(1);
+        let past_9999 = SystemTime::UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+        assert_eq!(clock(SystemTime::UNIX_EPOCH - second), None);
+        assert_eq!(clock(past_9999), None);
+    }
 
     /// A config directory whose project `p` holds `log` as the log of the session `s`.
     fn logged(log: &[u8]) -> tempfile::TempDir {
