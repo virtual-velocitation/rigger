@@ -62,11 +62,11 @@ fn the_figures_are_those_of_the_run_that_last_started() {
     ];
     let of_second = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
-            "spawns": spawns, "at_work": at_work, "findings": findings})
+            "spawns": spawns, "at_work": at_work, "findings": findings, "awaiting_audit": 0})
     };
     let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "", "name": "", "base": null,
-            "spawns": spawns, "at_work": at_work, "findings": findings})
+            "spawns": spawns, "at_work": at_work, "findings": findings, "awaiting_audit": 0})
     };
     // (the moment, the records that come by then, the run's launch records, its figures)
     type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [Event], Value);
@@ -81,7 +81,7 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             ],
             &[],
             json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
-                "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2}),
+                "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2, "awaiting_audit": 0}),
         ),
         (
             "the second at its start",
