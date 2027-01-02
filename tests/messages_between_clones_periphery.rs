@@ -486,7 +486,7 @@ fn of_two_calls_at_once_each_is_given_a_page_of_its_own() {
 /// A MESSAGE WHOSE LABELS ARE LONGER THAN A CALL SHOWS IS ONE LINE (spec 245): given an orchestrator and a builder at
 /// work in each of two clones, when a peer says something about labels that come to more than the host shows
 /// beside a call, then the orchestrator it is for is given it on one line, its labels cut to the whole ones
-/// within 480 bytes and how many more there are; and when the two runs come to share as many files, then
+/// within 480 bytes and how many more there are, and `rigger say --read --json` holds them all; and when the two runs come to share as many files, then
 /// each orchestrator and each builder is given rigger's own notice on one such line, and
 /// `rigger graph --show` holds the last of its files.
 #[test]
@@ -504,11 +504,17 @@ fn a_message_of_more_labels_than_a_call_shows_is_given_as_one_line() {
         .collect();
     let about = tags.iter().map(String::as_str).chain(["to:console"]);
     let about: Vec<&str> = about.collect();
+    assert_eq!(call_of(two.root(1), "s"), json!({}), "its first look");
     let id = say_about(two.root(0), "engine", &about, "hi");
     let cut =
         |labels: &[String], more: usize| format!("about {}, {more} not shown", labels.join(", "));
     let line = two.line(0, "engine", &id, &format!("{} | hi", cut(&tags[..11], 290)));
     assert_eq!(call(two.root(1)), given(&[line]));
+    let envs = [(rigger::claude_typed::SESSION_ENV, "s")];
+    let printed = run_rigger_envs_ok(two.root(1), &["say", "--read", "--json"], &envs);
+    let read: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(read[0]["about"], json!(about), "a program's");
+    assert_eq!(read.as_array().map(Vec::len), Some(1));
 
     let files: Vec<String> = (0..300)
         .map(|n| format!("src/{n:03}{}.rs", "x".repeat(25)))
@@ -4545,6 +4551,50 @@ fn a_word_of_the_owners_longer_than_a_call_shows_waits_for_the_command() {
     let his = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{text}");
     assert_eq!(read_by(to, "s"), format!("{his}\n\n{}\n", heard(&[behind])));
     assert_eq!(call_of(to, "s"), json!({}), "once it was read");
+}
+
+/// THE OWNER'S WORD WAITS ITS TURN (spec 245): given lines of his and peers' messages that come to three pages, sent
+/// in turns, when a session of another clone makes calls, then each is given the next page by when it was sent,
+/// how many stay unread ahead of all, his words in it ahead of the peers', and the call after the last nothing;
+/// and another session, given the first page by its hook, is given all the rest, longer than a call shows, by one
+/// `rigger_messages`, with no count, and then nothing by its hook.
+#[test]
+fn the_owners_words_and_peers_come_a_page_a_call_in_the_order_sent_or_all_by_the_tool() {
+    let two = Clones::on_one_record(2, 2);
+    let (seat, to, host) = (two.root(0), two.root(1), HostsRecord::new());
+    for session in ["by hook", "by tool"] {
+        assert_eq!(call_of(to, session), json!({}), "{session}: it opens");
+    }
+    let peers = |text| two.line(0, "engine", &say(seat, "engine", text), text);
+    let his = |minute: usize| {
+        let at = format!("2026-12-30T10:5{minute}:07Z");
+        let text = minute.to_string().repeat(3_000);
+        let id = passed_on(seat, &host, &at, &text);
+        format!("\n- message {id} | {}{text}", owners(seat, &at))
+    };
+    let (one, a, b, two_) = (peers("one"), his(1), his(2), peers("two"));
+    let (c, three, d, e) = (his(3), peers("three"), his(4), his(5));
+
+    let first = format!("{HEARD_OF_THE_OWNER}{a}{b}\n\n{}", heard(&[one, two_]));
+    let first = with_unread(4, &first);
+    let three = heard(&[three]);
+    let second = with_unread(1, &format!("{HEARD_OF_THE_OWNER}{c}{d}\n\n{three}"));
+    let third = format!("{HEARD_OF_THE_OWNER}{e}");
+    for page in [&first, &second, &third] {
+        assert!(units(page) <= 10_000);
+        assert_eq!(call_of(to, "by hook"), hook_adding(page));
+    }
+    assert_eq!(call_of(to, "by hook"), json!({}), "nothing is left");
+
+    assert_eq!(call_of(to, "by tool"), hook_adding(&first), "its own pages");
+    host.is_in("by tool");
+    let config = host.0.path().to_str().unwrap();
+    let mut server = tools_of(to, "console", &[("CLAUDE_CONFIG_DIR", config)]);
+    let rest = format!("{HEARD_OF_THE_OWNER}{c}{d}{e}\n\n{three}");
+    assert!(units(&rest) > 10_000, "more than a call shows");
+    assert_eq!(messages_given(&mut server), as_text(&rest));
+    assert_eq!(call_of(to, "by tool"), json!({}), "once it was read");
+    server.finish_cleanly();
 }
 
 /// THE OWNER'S WORD REACHES A SEAT WHATEVER IT LISTENS TO, WHEREVER IT WORKS (spec 227): given the seat he
