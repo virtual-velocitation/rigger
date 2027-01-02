@@ -861,8 +861,8 @@ fn dash_read_runs(
 }
 
 /// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
-/// `events_db` under `identity`, joined with those the episode archive beside it holds, as
-/// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
+/// `events_db` under `identity`, joined, where that may lack one ([`run_in_the_log`]), with those the
+/// episode archive beside it holds, as [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]), whose blocks
 /// of a sealed archive are left unopened.
 fn dash_read_opened_run(
     events_db: &str,
@@ -872,20 +872,37 @@ fn dash_read_opened_run(
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore, place: &RunPlace| place.read(store, conductor::STREAM);
     let found = with_project_store(events_db, identity, &sel, None, |store| {
-        let place = find_run(store, conductor::STREAM, id, clone_is_gone)?;
-        place
-            .map(|place| Ok((read(store, &place)?, place)))
-            .transpose()
+        run_in_the_log(store, &sel, id)
     })?;
-    Ok(found.flatten().map(|(live, place)| {
-        let (events, archive) =
-            joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place));
+    Ok(found.flatten().map(|(live, place, is_whole)| {
+        let (events, archive) = match is_whole {
+            true => (live, Archive::Read),
+            false => {
+                joined_with_archive(events_db, &sel, live, Some(id), |store| read(store, &place))
+            }
+        };
         OpenedRun {
             events,
             archive,
             latest: place.latest,
         }
     }))
+}
+
+/// The records of the run `id` the log `store`, under `sel`, holds, where they lie, and whether they are all there
+/// are of it: no reset moves any out of a server's, so whether one did is asked of the embedded log alone
+/// ([`RunPlace::is_whole`]).
+fn run_in_the_log(
+    store: &dyn EventStore,
+    sel: &StoreSelection,
+    id: &str,
+) -> Result<Option<(Vec<Event>, RunPlace, bool)>, rigger::eventstore::Error> {
+    let Some(place) = find_run(store, conductor::STREAM, id, clone_is_gone)? else {
+        return Ok(None);
+    };
+    let is_whole = !sel.is_sqlite() || place.is_whole(store, conductor::STREAM)?;
+    let live = place.read(store, conductor::STREAM)?;
+    Ok(Some((live, place, is_whole)))
 }
 
 /// The project's messages and the meetings on its specs and on the pieces of its runs, as the dash holds them
@@ -901,6 +918,16 @@ struct HeldMeetings {
 }
 
 impl HeldMeetings {
+    /// Nothing read yet, of the store `sel` selects, out of which a reset moves records where it is the embedded
+    /// log.
+    fn none_of(sel: &StoreSelection) -> Self {
+        HeldMeetings {
+            of: Some(sel.clone()),
+            runs: PieceMeetings::of_a_record(sel.is_sqlite()),
+            ..HeldMeetings::default()
+        }
+    }
+
     /// The store to read on from, of the log at `events_db`; `None` for an absent log, of which no file is
     /// created. What was read of it before it was gone, or of another store, is let go: one under another
     /// selection, or another record put at the same path, an earlier copy of the one read among them
@@ -910,10 +937,7 @@ impl HeldMeetings {
         events_db: &str,
     ) -> Result<Option<Box<dyn EventStore>>, Box<dyn std::error::Error>> {
         let sel = store_selection(None, None)?;
-        let nothing_read = || HeldMeetings {
-            of: Some(sel.clone()),
-            ..HeldMeetings::default()
-        };
+        let nothing_read = || HeldMeetings::none_of(&sel);
         let is_absent = sel.log_absent(events_db);
         if is_absent || self.of.as_ref() != Some(&sel) {
             *self = nothing_read();
@@ -1681,6 +1705,37 @@ mod tests {
     };
     use rigger::eventstore::ExpectedRevision;
     use rigger::retention::TYPE_GENERATION_INGESTED;
+
+    /// A RECORD NO RESET MOVES ANY OF IS NEVER ASKED whether one did: opening a latest run, and a look of the
+    /// Conference room, each read past the run's start for that in the embedded log alone, and on a server make no
+    /// read for it.
+    #[test]
+    fn whether_a_reset_moved_records_is_asked_of_the_embedded_log_alone() {
+        let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
+        // (the record, how many reads of a page an opened run makes, and a look of the room)
+        for (sel, opened, looked) in [(StoreSelection::Sqlite, 2, 1), (server, 1, 0)] {
+            let log = Store::open(":memory:").unwrap();
+            let events = [
+                run_started("r-1", &[]),
+                ev_value("SpawnRequested", serde_json::json!({"id": "u/lens:a#0"})),
+            ];
+            let events = events.map(|event| event.with_meta(runscope::META_RUN_ID, "r-1"));
+            log.append(conductor::STREAM, ExpectedRevision::Any, &events)
+                .unwrap();
+            let pages = |store: &ReadCountingStore| {
+                let is_page = |read: &&CountedRead| matches!(read, CountedRead::AllPage { .. });
+                store.reads().iter().filter(is_page).count()
+            };
+            let store = ReadCountingStore::new(&log);
+            let (live, _, is_whole) = run_in_the_log(&store, &sel, "r-1").unwrap().unwrap();
+            assert_eq!((live.len(), is_whole), (2, true), "{sel:?}");
+            assert_eq!(pages(&store), opened, "{sel:?}: an opened run");
+            let store = ReadCountingStore::new(&log);
+            let mut runs = HeldMeetings::none_of(&sel).runs;
+            runs.read(&store, &[], clone_is_gone).unwrap();
+            assert_eq!(pages(&store), looked, "{sel:?}: a look of the room");
+        }
+    }
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
     /// projection directly, not the records around `graph_seeds(events)`. So on an

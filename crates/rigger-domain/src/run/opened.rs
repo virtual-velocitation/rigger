@@ -4,10 +4,10 @@
 #![cfg(any(feature = "store", not(feature = "core")))]
 
 use crate::eventstore::{Error, Event, EventStore, Filter, Position, TypeSelection};
-use crate::retention::PERCEPTION_TYPES;
+use crate::retention::{EPISODIC_TYPES, PERCEPTION_TYPES};
 
 use super::list::Archive;
-use super::live::{said_run, standing_starts};
+use super::live::{said_run, standing_starts, started_run};
 use super::stamp::clone_of;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
@@ -24,7 +24,7 @@ pub struct RunPlace {
     id: String,
     spans: Vec<Span>,
     /// Whether no start ended it and its clone stands, so that `rigger reset --runs` moves none of its
-    /// records: it is the newest run of its clone.
+    /// records now: it is the newest run of its clone.
     pub latest: bool,
 }
 
@@ -43,9 +43,10 @@ struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedRun {
     pub events: Vec<Event>,
-    /// What stands of the archive its records were read from beside the log.
+    /// What stands of the archive its records were read from beside the log, as far as that may hold more of
+    /// it: [`Archive::Read`] where the log holds every one ([`RunPlace::is_whole`]).
     pub archive: Archive,
-    /// Whether it is its clone's latest run ([`RunPlace::latest`]), whose records are all in the log.
+    /// Whether it is its clone's latest run ([`RunPlace::latest`]).
     pub latest: bool,
 }
 
@@ -104,18 +105,48 @@ pub fn find_run(
     }))
 }
 
-impl OpenedRun {
-    /// What stands of the archive as far as it may hold what the log lacks of this run: nothing may,
-    /// so [`Archive::Read`], for the latest.
-    pub fn may_hold_more(&self) -> &Archive {
-        match self.latest {
-            true => &Archive::Read,
-            false => &self.archive,
+/// Whether `rigger reset --runs` may have moved records of the run that first began at `start` out of
+/// `stream` of `store`, while its clone was gone. A reset records nothing of what it moves, but each record it
+/// takes leaves a hole in the stream's revisions, and of a run it takes every episodic one
+/// ([`EPISODIC_TYPES`]) there is: so a hole stands before the first that is there, or before the head where
+/// none is. One there may be another run's, which nothing on the log tells. A record no reset moves any of,
+/// as a server's is, is never asked: its caller knows which it is.
+pub(crate) fn may_have_moved(
+    store: &dyn EventStore,
+    stream: &str,
+    start: &Event,
+) -> Result<bool, Error> {
+    let filter = Filter {
+        stream_prefix: Some(stream.to_string()),
+    };
+    let run = started_run(start);
+    let (mut past, mut last, mut max) = (start.position, start.revision, 1);
+    loop {
+        let page = store.read_all_page(past, &filter, max)?;
+        let Some(end) = page.last() else {
+            return Ok(false);
+        };
+        (past, max) = (end.position, PAGE.min(max * 2));
+        for e in page.iter().filter(|e| e.stream == stream) {
+            if e.revision != last + 1 {
+                return Ok(true);
+            }
+            last = e.revision;
+            let is_own = said_run(e).is_none_or(|said| said == run.as_deref());
+            if is_own && EPISODIC_TYPES.contains(&e.type_.as_str()) {
+                return Ok(false);
+            }
         }
     }
 }
 
 impl RunPlace {
+    /// Whether `stream` of `store`, the log it was found in, holds every record of it: it is the latest, and
+    /// none was moved while its clone was gone ([`may_have_moved`]).
+    pub fn is_whole(&self, store: &dyn EventStore, stream: &str) -> Result<bool, Error> {
+        Ok(self.latest && !may_have_moved(store, stream, &self.spans[0].start)?)
+    }
+
     /// The run's starts, each with the records after it that are of the run on `stream` of `store`, the
     /// log it was found in or the archive beside it, a page at a time and no page past the one that
     /// reaches its end. Every page is read from the position of a record already in hand, since a store
@@ -277,6 +308,41 @@ mod tests {
             let run = places[0].read(&log, STREAM).unwrap();
             assert_eq!(positions_of(&run), positions, "{id}");
             assert_eq!(runs_of(&run, &Archive::Read), [row], "{id}");
+        }
+    }
+
+    /// THE LOG HOLDS ALL OF a clone's latest run unless a reset moved a record of it while the clone was gone,
+    /// which a hole in the log before the first episodic record of it tells, wherever that run then stands and
+    /// whether or not any agent of it ended. One after that is another run's, and so the log lacks nothing.
+    #[test]
+    fn the_log_holds_all_of_the_latest_run_but_where_a_reset_may_have_moved_some() {
+        let moved = || of("Moved", "");
+        let a = |event: Event| of_run(event, "a-1", "/work/a");
+        let b = || of_run(run_started("b-1", &[]), "b-1", "/work/b");
+        let again = || of_run(run_started("a-2", &[]), "a-2", "/work/a");
+        let (begun, asked) = (
+            || a(of("UnitStarted", "u")),
+            || a(of("SpawnRequested", "s")),
+        );
+        // (the case, what follows the run's start, whether the log holds all of it)
+        let rows = [
+            ("begun last", vec![begun()], true),
+            ("with nothing episodic yet", vec![begun(), b()], true),
+            ("followed in another clone", vec![asked(), b()], true),
+            (
+                "moved, and nothing said",
+                vec![begun(), moved(), b()],
+                false,
+            ),
+            ("moved, and gone on", vec![moved(), b(), asked()], false),
+            ("another's moved", vec![asked(), moved(), b()], true),
+            ("no longer the latest", vec![asked(), again()], false),
+        ];
+        for (case, after, whole) in rows {
+            let log = [vec![a(run_started("a-1", &[]))], after].concat();
+            let log = HandBuiltLog::new(STREAM, log);
+            let place = find_run(&log, STREAM, "a-1", stands).unwrap().unwrap();
+            assert_eq!(place.is_whole(&log, STREAM).unwrap(), whole, "{case}");
         }
     }
 

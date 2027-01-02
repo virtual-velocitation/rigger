@@ -596,12 +596,12 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
     drive_page(&opened(), "UTC", true, &drive, claim);
 }
 
-/// WHERE THE ARCHIVE MAY HOLD MORE: given an earlier run whose archive is gone or cannot be read, its
+/// WHERE THE ARCHIVE MAY HOLD MORE: given a run whose archive is gone or cannot be read, its
 /// requests and its plan moved there, WHEN its brief is drawn, THEN it says what stands of the archive and
 /// tells no place of a piece, no count of agents asked for or of pieces landed of planned, and no time it
 /// took; the tokens its agents' results report (spec 324), what landed, what was rejected and what was
 /// decided, which no archive takes, stand. With the
-/// archive read, or for its clone's latest run, all of it is told.
+/// archive read all of it is told.
 #[test]
 fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
     let unreadable = || Archive::Unreadable {
@@ -637,7 +637,7 @@ fn no_figure_is_told_as_fact_where_the_archive_may_hold_more() {
     }
     let whole = [
         whole_brief_of(replaced(worked()), "", Archive::Read),
-        whole_brief_of(worked(), "", unreadable()),
+        whole_brief_of(worked(), "", Archive::Read),
     ];
     for brief in whole {
         let drive = over_a_brief(&format!(

@@ -1762,7 +1762,8 @@ fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
 
 /// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
 /// clone's latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
-/// agree, but that the latest run's count never waits on the archive ([`OpenedRun::may_hold_more`]).
+/// agree, but that the archive is what stands of it as far as it may hold more of that run
+/// ([`OpenedRun::archive`]), as it is beside each part of an open run.
 #[derive(Debug, Serialize)]
 pub struct OpenedRunView {
     pub latest: bool,
@@ -1774,10 +1775,7 @@ impl OpenedRunView {
     pub fn of(run: &OpenedRun) -> Self {
         OpenedRunView {
             latest: run.latest,
-            list: RunsView {
-                archive: run.archive.clone(),
-                ..RunsView::of(&run.events, run.may_hold_more().clone())
-            },
+            list: RunsView::of(&run.events, run.archive.clone()),
         }
     }
 }
@@ -4396,22 +4394,17 @@ fn filled(page: &str, project: &str, copy: &str) -> String {
 
 /// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
 /// ([`saved_copy`]) as of `project` at `saved`.
-/// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
-/// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
-/// read names where the project is on disk, so the file holds that it was. No launch record is read for
-/// its brief.
+/// A run that may have more in an archive that could not be read ([`OpenedRun::archive`]) is not
+/// saved: `Err` is why it could not. No launch record is read for its brief.
 fn saved_run(
-    mut run: OpenedRun,
+    run: OpenedRun,
     id: &str,
     project: &str,
     saved: SystemTime,
     configured_max_retries: u32,
 ) -> Result<String, String> {
-    if let Archive::Unreadable { reason } = run.may_hold_more() {
+    if let Archive::Unreadable { reason } = &run.archive {
         return Err(reason.clone());
-    }
-    if let Archive::Unreadable { .. } = run.archive {
-        run.archive = Archive::Read;
     }
     let answers = serde_json::json!({
         RUN_ROUTE: OpenedRunView::of(&run),

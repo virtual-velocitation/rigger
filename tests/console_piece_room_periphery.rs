@@ -38,7 +38,7 @@ use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{
     STATUS_ANSWERED, STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START, STATUS_SPECULATION_UNJUDGED,
-    TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED;
@@ -2550,6 +2550,75 @@ fn a_meeting_of_a_clone_that_is_there_again_opens_by_its_address_or_says_why_it_
         assert_eq!(listed(&room), Vec::from_iter(line));
         let unread = json!({"run": "r-theirs", "piece": "solo", "attempt": 0, "why": why});
         assert_eq!([&room["meeting"], &room["unread"]], [&Value::Null, &unread]);
+    }
+}
+
+/// THE RUN OF A CLONE THAT IS THERE AGAIN, whose plan a reset moved while it was gone, may have records in the
+/// archive though it is its clone's latest: where that cannot be read or is not there, the list of runs, the run's
+/// heading, its account, its story and its brief say so, and none says that an unreadable one holds no plan, whether or not an agent of it ended. The latest run of
+/// a clone that was there all along lacks nothing.
+#[test]
+fn a_run_of_a_clone_that_is_there_again_says_what_stands_of_the_archive_that_may_hold_more_of_it() {
+    for is_heard in [true, false] {
+        let (dir, ..) = a_run_under_way();
+        let root = dir.path();
+        let another = tempfile::tempdir().unwrap();
+        let theirs = another.path().join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        let (clone, name) = clone_at(&theirs);
+        let ours = ["r-theirs", &*clone, &this_host(), &*name];
+        let id = turn("lens:arch", 0, 1);
+        let plan = ev_value(TYPE_DAG_RECORDED, json!({"units": ["solo"]}));
+        record(root, ours, [starts("r-theirs", ANOTHER), plan, asks(&id)]);
+        record(root, ours, is_heard.then(|| says(&id, REMARK)));
+        record(root, OF_B, [starts("run-b", SPEC)]);
+        std::fs::remove_dir(&theirs).unwrap();
+        after_a_reset(root, Vec::new);
+        std::fs::create_dir(&theirs).unwrap();
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let of =
+            |run: &str, route: &str| json_at(&served, &format!("/api/console/run{route}?id={run}"));
+        let count = |list: &Value| {
+            let rows = list["runs"].as_array().unwrap().iter();
+            let row = rows.clone().find(|row| row["id"] == "r-theirs");
+            row.unwrap()["count"]["kind"].clone()
+        };
+        let says = |case: &str, archive: Value, [counted, plan]: [&str; 2]| {
+            for list in [json_at(&served, "/api/console/runs"), of("r-theirs", "")] {
+                assert_eq!(
+                    [&list["archive"], &count(&list)],
+                    [&archive, &json!(counted)],
+                    "{case}"
+                );
+            }
+            for route in ["/account", "/brief"] {
+                let told = of("r-theirs", route);
+                assert_eq!(
+                    [&told["archive"], &told["plan"]],
+                    [&archive, &json!(plan)],
+                    "{case}: {route}"
+                );
+                assert_eq!(told["latest"], true, "{case}: {route}");
+            }
+            assert_eq!(of("r-theirs", "/story")["archive"], archive, "{case}");
+            for route in ["", "/account", "/brief", "/story"] {
+                assert_eq!(
+                    of("run-b", route)["archive"],
+                    json!({"state": "read"}),
+                    "{case}: {route}"
+                );
+            }
+        };
+        says("read", json!({"state": "read"}), ["counted", "recorded"]);
+        drop(move_the_archive_aside(root));
+        let absent = json!({"state": "absent"});
+        says("absent", absent, ["plan-not-recorded", "not-recorded"]);
+        let kind = EpisodeArchive::NotADatabase;
+        let reason = kind.words(&kind.stands_beside(root));
+        let unreadable = json!({"state": "unreadable", "reason": reason});
+        says("unreadable", unreadable, ["plan-unreadable", "unreadable"]);
     }
 }
 

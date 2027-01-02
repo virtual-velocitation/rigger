@@ -713,15 +713,15 @@ fn a_saved_run_names_nothing_outside_its_file() {
     assert_whole_in_itself(&file);
 }
 
-/// WHAT CANNOT BE SAVED WHOLE IS NOT SAVED: a run not on record, a read that fails and an earlier
-/// run whose archive cannot be read each answer why and hand over no page. The latest run lacks
-/// nothing for want of the archive, so it is saved, and its file does not say where the archive is.
+/// WHAT CANNOT BE SAVED WHOLE IS NOT SAVED: a run not on record, a read that fails and a run
+/// that may have more in an archive that cannot be read each answer why and hand over no page.
 #[test]
 fn a_run_that_cannot_be_read_whole_makes_no_file() {
     let unreadable = || Archive::Unreadable {
         reason: "/home/mia/work/episodes.db is no database".to_string(),
     };
     let start = |latest| run_of(vec![ev("RunStarted", "{}")], unreadable(), latest);
+    let why = "dash: reading the store failed: /home/mia/work/episodes.db is no database";
     let failed = "HTTP/1.1 500 Internal Server Error";
     // (what the read answers, the status line, the body)
     let cases = [
@@ -735,11 +735,8 @@ fn a_run_that_cannot_be_read_whole_makes_no_file() {
             failed,
             "dash: reading the store failed: the log is no log",
         ),
-        (
-            Ok(Some(start(false))),
-            failed,
-            "dash: reading the store failed: /home/mia/work/episodes.db is no database",
-        ),
+        (Ok(Some(start(false))), failed, why),
+        (Ok(Some(start(true))), failed, why),
     ];
     for (read, status, said) in cases {
         let raw = get_raw_reading_run(&format!("{FILE}?id=r"), move |_| read.clone());
@@ -749,10 +746,6 @@ fn a_run_that_cannot_be_read_whole_makes_no_file() {
             (Some(status), said)
         );
     }
-    let file = file_of(start(true));
-    assert!(!all_text_of(&file).contains("episodes.db is no database"));
-    let archive = &copy_in(&file)["answers"][ANSWERS[1]]["archive"];
-    assert_eq!(archive, &json!({"state": "read"}));
 }
 
 /// GIVEN a project of two runs beside an archive that cannot be read or is another log's, WHEN its dash is
