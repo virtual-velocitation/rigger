@@ -2,20 +2,23 @@
 //! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
 //! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
-//! (spec 227), an agent's says the run it is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet and marks them given. What a
-//! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
+//! (spec 227), and once for each question on the record it answers (spec 241), an agent's says the run it
+//! is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet
+//! and marks them given. What a clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
 //! the last one read and those sent since ([`EventStore::read_group`]), never the record; and a page of
 //! them all asked for again and again costs what was recorded since the last asking ([`HeldMessages`],
 //! spec 321).
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::SystemTime;
 
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
 use rigger_domain::messages::{
     is_of_the_conversation, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
     GROUP,
 };
+use rigger_domain::questions::is_question;
 use rigger_domain::run::live::{meetings, piece_of, Piece};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
@@ -26,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::eventstore::{
-    newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Revision,
-    NO_STREAM,
+    newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Position,
+    Revision, NO_STREAM,
 };
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
@@ -38,10 +41,15 @@ const BATCH: usize = 500;
 /// What came of a message asked for ([`say`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// It is sent, under this id.
-    Sent(String),
+    /// It is sent, under this id, and landed at this place on the log.
+    Sent(String, Position),
     /// It answers no ask on the record, and is not sent.
     NoAsk,
+    /// It passes on the owner's answer to an id no question on the record has, and is not sent (spec 241).
+    NoQuestion,
+    /// The owner typed the line it passes on as his answer before the question was raised, which was then, and
+    /// it is not sent.
+    TypedBefore(SystemTime),
     /// It is an agent's whose run is not on the record, and is not sent.
     NoRun,
     /// The message of this id says it already, of what is said once ([`Act::is_said_once`]), and it is not
@@ -52,8 +60,11 @@ pub enum Said {
 /// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), for the agent of its run that is
 /// the spawn `spawn`, where one is named (spec 225), or for rigger itself, to each clone that listens to one of its labels, or with none to every clone that has recorded on the project. An
 /// answer goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`])
-/// is not sent. An ask stays one whatever closed it, so that is read once. Nor is a message of two pieces that
-/// meet, or of a line of the owner's, sent where the record holds one already: that is asked as it lands, since
+/// is not sent. An ask stays one whatever closed it, so that is read once. A line of the owner's that answers a
+/// question is sent where that question is on the record and was first raised by when he typed the line
+/// ([`raised_at`]), which no later record changes. Nor is a message of two pieces that
+/// meet, or of a line of the owner's, sent where the record holds one already, for the same question where it
+/// answers one: that is asked as it lands, since
 /// two may send it at once. An agent's run is read once, for the piece it works on ([`piece_of`]), and none is
 /// sent for an agent whose run is not on the record. A store that names nobody is refused.
 ///
@@ -86,6 +97,15 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
             asked => asked,
         },
     };
+    if let Act::Passes(passed) = &saying.act {
+        if let Some(question) = &passed.answers {
+            match raised_at(store, question)? {
+                None => return Ok(Said::NoQuestion),
+                Some(raised) if passed.at < raised => return Ok(Said::TypedBefore(raised)),
+                Some(_) => {}
+            }
+        }
+    }
     let (mut named, mut from) = named_by_the_newest(store)?;
     let mut last = NO_STREAM;
     let mut runs: Option<Vec<Event>> = None;
@@ -126,7 +146,7 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
         );
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
-            Ok(appended) => return appended.one("the message").map(|_| Said::Sent(id)),
+            Ok(appended) => return appended.one("the message").map(|at| Said::Sent(id, at)),
             Err(Error::Conflict { actual, .. }) => {
                 from = last + 1;
                 last = last.max(actual);
@@ -218,6 +238,13 @@ fn asker(store: &dyn EventStore, id: &str) -> Result<Option<CloneId>, Error> {
     let records = read_records(store, STREAM, id)?;
     let mut asks = records.iter().filter_map(message);
     Ok(asks.find(|sent| sent.act == Act::Asks).map(|ask| ask.clone))
+}
+
+/// When the question `id` was first raised; `None` where no question on the record has that id.
+fn raised_at(store: &dyn EventStore, id: &str) -> Result<Option<SystemTime>, Error> {
+    let records = read_records(store, STREAM, id)?;
+    let raised = records.iter().find(|record| is_question(record));
+    Ok(raised.map(|record| record.recorded_at))
 }
 
 /// Who has recorded on the project, each clone beside the name its orchestrator carries, read as [`say`]
@@ -436,7 +463,7 @@ mod tests {
         about: BTreeSet<Label>,
     ) -> Result<String, Error> {
         match say_to(store, text, about, Act::Tells)? {
-            Said::Sent(id) => Ok(id),
+            Said::Sent(id, _) => Ok(id),
             other => panic!("a message that answers nothing is sent: {other:?}"),
         }
     }
@@ -544,7 +571,7 @@ mod tests {
         say(&of(&backend, "a"), "first").unwrap();
         records(&backend, "b");
         let about = BTreeSet::new();
-        let Said::Sent(ask) = say_to(&of(&backend, "a"), "may I?", about, Act::Asks).unwrap()
+        let Said::Sent(ask, _) = say_to(&of(&backend, "a"), "may I?", about, Act::Asks).unwrap()
         else {
             panic!("an ask is sent");
         };
@@ -763,7 +790,7 @@ mod tests {
         let backend = memory();
         let about = || BTreeSet::from(["tag:nobodys".parse().unwrap()]);
         let ask = say_to(&of(&backend, "a"), "may I?", about(), Act::Asks);
-        let Said::Sent(ask) = ask.unwrap() else {
+        let Said::Sent(ask, _) = ask.unwrap() else {
             panic!("an ask is sent");
         };
         let told = say(&of(&backend, "a"), "hi").unwrap();
@@ -853,16 +880,114 @@ mod tests {
         }
     }
 
+    /// PASS ON, as `store` appends, the line `line` the owner typed at `at`, as the answer to `answers` where
+    /// that names a question.
+    fn pass_on_at(
+        store: &dyn EventStore,
+        line: &str,
+        at: std::time::SystemTime,
+        answers: Option<&str>,
+    ) -> Said {
+        let passed = Passed {
+            line: line.to_string(),
+            at,
+            answers: answers.map(String::from),
+        };
+        say_to(store, "go", BTreeSet::new(), Act::Passes(passed)).unwrap()
+    }
+
+    /// A LINE ANSWERS EACH QUESTION ONCE (spec 241): passed on plainly or as the answer to one question, it is
+    /// taken for each question it has not answered yet, by the clone that passed it on or another, and for none
+    /// twice; passed on in any way it is not sent plainly again, and another line answers the same question.
+    #[test]
+    fn a_line_of_the_owners_is_passed_on_once_for_each_question_it_answers() {
+        let backend = memory();
+        for id in ["q-1", "q-2"] {
+            let asks = raising(id, "wait?", &a_question());
+            append_decisions(&of(&backend, "b"), STREAM, [asks]);
+        }
+        let now = std::time::SystemTime::now();
+        let mut sent = Vec::new();
+        // (the clone, the line, the question, which of those sent before it repeats)
+        for (name, line, answers, repeats) in [
+            ("a", "l-1", None, None),
+            ("a", "l-1", Some("q-1"), None),
+            ("a", "l-1", Some("q-1"), Some(1)),
+            ("b", "l-1", Some("q-1"), Some(1)),
+            ("b", "l-1", Some("q-2"), None),
+            ("a", "l-1", Some("q-2"), Some(2)),
+            ("a", "l-1", None, Some(0)),
+            ("a", "l-2", Some("q-1"), None),
+            ("a", "l-2", None, Some(3)),
+        ] {
+            let case = format!("{line} for {answers:?} by {name}");
+            match (pass_on_at(&of(&backend, name), line, now, answers), repeats) {
+                (Said::Sent(id, _), None) => sent.push(id),
+                (said, Some(first)) => {
+                    assert_eq!(said, Said::Already(sent[first].clone()), "{case}");
+                }
+                (said, None) => panic!("{case} is sent: {said:?}"),
+            }
+        }
+        let messages = messages(&of(&backend, "a")).unwrap();
+        let ids: Vec<String> = messages.into_iter().map(|message| message.id).collect();
+        assert_eq!(ids, sent);
+    }
+
+    /// WHAT A LINE ANSWERS (spec 241): a question on the record, whoever asked it, where the line was typed no
+    /// earlier than that was first raised, its stating again counting for nothing. For an id no question has, a
+    /// decision's, an answer's or an ask's among them, and for a line from before the question, nothing is sent;
+    /// and what is sent says where on the log it landed.
+    #[test]
+    fn a_line_answers_a_question_on_the_record_raised_by_when_it_was_typed() {
+        let backend = memory();
+        let ask = say_to(&of(&backend, "b"), "may I?", BTreeSet::new(), Act::Asks);
+        let Said::Sent(ask, _) = ask.unwrap() else {
+            panic!("an ask is sent");
+        };
+        let asks = || raising("q-1", "wait?", &a_question());
+        append_decisions(&of(&backend, "b"), STREAM, [asks()]);
+        let others = [
+            json!({"id": "d-1", "summary": "s"}),
+            answering("a-1", "q-1", "go"),
+            raising("q-2", "wait?", &a_question()),
+        ];
+        append_decisions(&of(&backend, "b"), STREAM, others);
+        append_decisions(&of(&backend, "b"), STREAM, [asks()]);
+        let log = |store: &Store| of(store, "a").read_stream(STREAM, 0, Direction::Forward);
+        let before = log(&backend).unwrap();
+        let raised = before[1].recorded_at;
+        let (later, instant) = (
+            std::time::SystemTime::now(),
+            std::time::Duration::from_nanos(1),
+        );
+        for (answers, at, said) in [
+            ("q-none", later, Said::NoQuestion),
+            ("", later, Said::NoQuestion),
+            ("d-1", later, Said::NoQuestion),
+            ("a-1", later, Said::NoQuestion),
+            (&*ask, later, Said::NoQuestion),
+            ("q-1", raised - instant, Said::TypedBefore(raised)),
+        ] {
+            let refused = pass_on_at(&of(&backend, "a"), "l-1", at, Some(answers));
+            assert_eq!(refused, said, "{answers:?}");
+        }
+        assert_eq!(log(&backend).unwrap().len(), before.len(), "nothing landed");
+        for (line, at) in [("l-1", raised), ("l-2", raised + instant)] {
+            let said = pass_on_at(&of(&backend, "a"), line, at, Some("q-1"));
+            let landed = log(&backend).unwrap().pop().unwrap();
+            let id = rigger_domain::run::graph_node_id(&landed).unwrap();
+            assert_eq!(said, Said::Sent(id, landed.position), "{line}");
+        }
+    }
+
     /// A LINE OF THE OWNER'S IS PASSED ON ONCE (spec 227), known by its host's id for it: asked for again, by
     /// the clone that did or another, it is not sent and the first message is named; and so where another
     /// sends it between any two reads of this one's. The same words typed again are another line.
     #[test]
     fn a_line_of_the_owners_is_passed_on_once_however_two_sends_interleave() {
         let pass_on = |store: &dyn EventStore, line: &str| {
-            let at = std::time::SystemTime::UNIX_EPOCH;
-            let line = line.to_string();
-            let act = Act::Passes(Passed { line, at });
-            say_to(store, "go", BTreeSet::new(), act).unwrap()
+            pass_on_at(store, line, std::time::SystemTime::UNIX_EPOCH, None)
         };
         let sent = |store: &dyn EventStore| -> Vec<String> {
             let sent = messages(&of(store, "a")).unwrap().into_iter();
@@ -871,7 +996,7 @@ mod tests {
         let alone = memory();
         records(&alone, "b");
         let counted = ReadCountingStore::new(&alone);
-        let Said::Sent(first) = pass_on(&of(&counted, "a"), "l-1") else {
+        let Said::Sent(first, _) = pass_on(&of(&counted, "a"), "l-1") else {
             panic!("the first is sent");
         };
         let reads = counted.reads().len();
@@ -880,7 +1005,7 @@ mod tests {
             assert_eq!(again, Said::Already(first.clone()), "{name}");
         }
         assert_eq!(sent(&alone), std::slice::from_ref(&first));
-        let Said::Sent(second) = pass_on(&of(&alone, "a"), "l-2") else {
+        let Said::Sent(second, _) = pass_on(&of(&alone, "a"), "l-2") else {
             panic!("another line is sent");
         };
         assert_eq!(sent(&alone), [first, second]);
@@ -894,7 +1019,7 @@ mod tests {
                 tell.send(pass_on(&of(inner, "b"), "l-1")).unwrap();
             });
             let said = pass_on(&of(&counted, "a"), "l-1");
-            let Ok(Said::Sent(others)) = told.try_recv() else {
+            let Ok(Said::Sent(others, _)) = told.try_recv() else {
                 panic!("the other is sent behind read {at}");
             };
             assert_eq!(said, Said::Already(others.clone()), "behind read {at}");
@@ -990,7 +1115,7 @@ mod tests {
                 records(inner, "b");
                 overtaken.store(true, std::sync::atomic::Ordering::SeqCst);
             });
-            let Said::Sent(id) = says(&driver(&counted, "a"), spawn) else {
+            let Said::Sent(id, _) = says(&driver(&counted, "a"), spawn) else {
                 panic!("{spawn}: sent");
             };
             assert!(

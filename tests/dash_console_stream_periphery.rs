@@ -890,14 +890,14 @@ fn console_snapshot_base_prefers_the_runs_persisted_base_over_the_served_default
 
 /// THE SNAPSHOT's `asked_before` (spec 202): the records of questions from before the run the
 /// provider's [`dash::Questions`] holds reach a console tab over the real socket in the feed's own
-/// wire shape, a claim's spawn stamp included, so the page's fold reads them before the run's; a
-/// run with none serves an empty list.
+/// wire shape, a claim's spawn stamp and each decision's nanoseconds included, so the page's fold reads
+/// them before the run's; a run with none serves an empty list.
 #[test]
 #[serial(dash_console_stream_periphery)]
 fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feeds_wire_shape() {
     let at = |mut event: Event, position: u64| {
         event.position = position;
-        event.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_secs(position * 100);
+        event.recorded_at = SystemTime::UNIX_EPOCH + Duration::new(position * 100, position as u32);
         event
     };
     let question = at(ev("DecisionMade", r#"{"id":"q-1"}"#), 1);
@@ -909,9 +909,10 @@ fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feed
             "a question and a builder's claim on it",
             vec![question, claim],
             serde_json::json!([
-                {"type": "DecisionMade", "data": {"id": "q-1"}, "position": 1, "recorded_at": 100},
+                {"type": "DecisionMade", "data": {"id": "q-1"}, "position": 1, "recorded_at": 100,
+                 "nanos": 1},
                 {"type": "DecisionMade", "data": {"id": "c-1"}, "position": 3, "recorded_at": 300,
-                 "spawn": "u/implementer#0"},
+                 "nanos": 3, "spawn": "u/implementer#0"},
             ]),
         ),
     ] {

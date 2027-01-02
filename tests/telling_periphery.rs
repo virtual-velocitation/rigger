@@ -6,6 +6,7 @@
 //! and the `rigger_messages` tool give an agent at work each message about a file its piece's criteria
 //! name, and each decision about one that an agent of another piece records. And for spec 314: which of
 //! the operator's decisions on its spec a launch sends its session, so that each is given once. And for
+//! spec 241, criterion 2: the owner's answer, a line of his passed on or one emitted under his name. And for
 //! spec 242, criterion 3: an answer a call leaves out is entered for its session apart from what it was told.
 //!
 //! Most tests stand the launches of a session on the progress store themselves; those of a driven run
@@ -24,7 +25,7 @@ use common::cli::{
     write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 use common::fixtures::{
-    answering, append_decisions, asking_about, decision_line, ev_value, not_knowing,
+    answering, append_decisions, asking_about, decision_line, ev_value, handing_over, not_knowing,
     run_started_with_spec, stamped, told_line, wait_until_for, with_graph_locked, STAMPS,
 };
 use common::mcp::{as_text, messages_given, McpSession};
@@ -35,7 +36,7 @@ use std::process::Child;
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
-use rigger::messages::{sent, Named, Saying};
+use rigger::messages::{sent, Named, Saying, TypedLine};
 use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
 use rigger::run::live::{Meeting, Piece};
 use rigger::run::stamp::Stamp;
@@ -283,6 +284,16 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
             ],
         ),
         (
+            "a handing over to the owner settles nothing, and holds back no answer that follows it",
+            vec![
+                begins(),
+                Operator(handing_over("h-1", "q", "only he knows")),
+                Call(BUILDER, &[]),
+                answer("a-1", "wait"),
+                Call(BUILDER, &["a-1"]),
+            ],
+        ),
+        (
             "of two answers before the next call, the one that stands; a later one is told",
             vec![
                 begins(),
@@ -411,6 +422,62 @@ fn an_agent_at_work_is_given_each_answer_and_ruling_recorded_since_its_session_b
     for (case, steps) in cases {
         let project = a_run();
         run(project.path(), case, steps);
+    }
+}
+
+/// AN AGENT AT WORK IS GIVEN THE OWNER'S ANSWER (spec 241): given a question about its run's spec handed to the
+/// owner since its session began, when his answer is a line of his passed on, or is emitted under his name, then
+/// its next tool call gives it that answer, once, as his, in his words; and his "I don't know", and a word of
+/// his that answers nothing, give it nothing.
+#[test]
+fn an_agent_at_work_is_given_the_owners_answer_once_as_his() {
+    let passed = |text: &str, answers: Option<&str>| {
+        let line = TypedLine {
+            id: text.to_string(),
+            text: text.to_string(),
+            at: std::time::SystemTime::now(),
+            clock: String::new(),
+        };
+        let by = Stamp::of_clone("/work/b", "host-b", Some("engine".to_string()));
+        let saying = Saying::passing_on(line, answers.map(str::to_string));
+        let (id, event) = sent(&saying, &by, None, None, &Named::new(), &[].into());
+        (id, by.mark(event))
+    };
+    let emitted = |id: &str, data: Value| {
+        let data = common::fixtures::named(data, "The owner");
+        (id.to_string(), ev_value(TYPE_DECISION_MADE, data))
+    };
+    for (case, (id, event), is_told) in [
+        ("a line of his", passed("go on, both", Some("q")), true),
+        (
+            "under his name",
+            emitted("a-1", answering("a-1", "q", "go on")),
+            true,
+        ),
+        ("his I don't know", passed("I don't know", Some("q")), false),
+        (
+            "the same under his name",
+            emitted("a-1", not_knowing("a-1", "q")),
+            false,
+        ),
+        ("a word that answers nothing", passed("go on", None), false),
+    ] {
+        let project = a_run();
+        let root = project.path();
+        builder_starts(root);
+        operator(root, handing_over("h-1", "q", "only he knows"));
+        append(root, event);
+        let expected = match is_told {
+            true => adding(&words(root, &[&id])),
+            false => json!({}),
+        };
+        assert_eq!(call(root, BUILDER, case), expected, "{case}");
+        assert_eq!(call(root, BUILDER, case), json!({}), "{case}, again");
+        if is_told {
+            let said = expected.to_string();
+            let as_his = format!("{id} answered by the owner at ");
+            assert!(said.contains(&as_his), "{case}: {said}");
+        }
     }
 }
 

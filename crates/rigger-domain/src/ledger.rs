@@ -498,8 +498,10 @@ pub const ATTENTION_RELEASED: &str = "released";
 /// ([`AttentionEntry::escalation`]).
 pub const ATTENTION_SPEC_DEFECT: &str = "spec-defect";
 pub const ATTENTION_REJECT_RECURRENCE: &str = "reject-recurrence";
-/// A question about the run's spec is open (spec 231): run-scoped, its detail the question on one
-/// line ([`questions::one_line`]), one per question that no piece listed as handed back waits on.
+/// A question a person is to be shown is open: run-scoped, its detail the question on one line
+/// ([`questions::one_line`]), one per question about the run's spec that no piece listed as handed back
+/// waits on (spec 231), and one per question that is the owner's, whatever it is about and whoever waits on
+/// it, its line then saying who does ([`questions::owners_entry`], spec 241).
 pub const ATTENTION_QUESTION: &str = "question";
 
 /// The canonical kind order: held, escalated, spec-defect, reject-recurrence, question,

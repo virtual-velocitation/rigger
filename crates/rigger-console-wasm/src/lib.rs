@@ -30,6 +30,7 @@ use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
 use rigger_domain::run::META_RUN_ID;
@@ -149,7 +150,9 @@ thread_local! {
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
-/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
+/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
+/// `to_the_owner`, by which it says whose a question is (spec 241), and `nanos`, a decision's past its
+/// `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -176,6 +179,10 @@ struct WireEvent {
     // correctly; `scrub_track` degrades to no ticks rather than erroring on its absence.
     #[serde(default)]
     recorded_at: Option<u64>,
+    // The nanoseconds past that second, which a decision is sent with: the owner's "I don't know" gives a
+    // question back by when he typed it, which may be in the second the question was handed to him.
+    #[serde(default)]
+    nanos: Option<u32>,
     // The record's `META_SPAWN` stamp, absent on an unstamped one: a claim's piece is the piece
     // of the spawn that made it.
     #[serde(default)]
@@ -193,6 +200,9 @@ struct WireEvent {
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
     #[serde(default)]
     actor: Option<String>,
+    // The record's `META_TO_THE_OWNER` mark, on a question raised at a terminal alone.
+    #[serde(default)]
+    to_the_owner: Option<String>,
 }
 
 impl WireEvent {
@@ -204,8 +214,9 @@ impl WireEvent {
         let mut e = Event::new(self.type_, bytes);
         e.position = self.position;
         if let Some(secs) = self.recorded_at {
+            let nanos = self.nanos.unwrap_or_default();
             e.recorded_at =
-                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos);
         }
         for (key, said) in [
             (META_SPAWN, self.spawn),
@@ -214,6 +225,7 @@ impl WireEvent {
             (META_HOST, self.host),
             (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
+            (META_TO_THE_OWNER, self.to_the_owner),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
@@ -1028,6 +1040,38 @@ mod dispatch_tests {
         assert_eq!(v["units"]["u1"], "integrated", "{v:?}");
         assert_eq!(v["statusline"], "- . 1/1 units . done", "{v:?}");
         assert_eq!(v["blockers"], serde_json::json!([]), "{v:?}");
+    }
+
+    /// The page's fold orders the owner's "I don't know" against a handing over to the nanosecond (spec 241),
+    /// as the record does: typed in the second the question was handed to him, it gives it back only where it
+    /// was typed no earlier; and a record sent with its second alone is read at that second's start.
+    #[test]
+    fn the_owners_i_dont_know_is_ordered_within_a_second_as_on_the_record() {
+        use serde_json::json;
+        let wire = |position: u64, secs: u64, data: serde_json::Value| json!({"type": "DecisionMade", "position": position, "recorded_at": secs, "data": data});
+        let is_the_owners = |nanos: Option<u32>, typed: u32| {
+            let choices = json!([{"choice": "a", "leads_to": "b"}]);
+            let question =
+                json!({"spec": "x.md", "quote": "q", "choices": choices, "recommends": "a"});
+            let asks = wire(1, 90, json!({"id": "q-1", "question": question}));
+            let why = json!({"question": "q-1", "for_the_owner": "only he knows"});
+            let mut hands = wire(2, 100, json!({"id": "h-1", "answer": why}));
+            hands["nanos"] = json!(nanos);
+            let at = json!({"secs_since_epoch": 100, "nanos_since_epoch": typed});
+            let unsure = json!({
+                "id": "m-1", "answer": {"question": "q-1", "says": "I don't know"},
+                "message": {"passes": {"line": "l-1", "at": at}},
+            });
+            let read = [asks, hands, wire(3, 101, unsure)].map(|sent| {
+                let sent: WireEvent = serde_json::from_str(&sent.to_string()).unwrap();
+                sent.into_event()
+            });
+            let asked = rigger_domain::questions::asked(&read);
+            asked[0].the_owners_since().is_some()
+        };
+        for (nanos, typed, is_his) in [(Some(7), 6, true), (Some(7), 7, false), (None, 0, false)] {
+            assert_eq!(is_the_owners(nanos, typed), is_his, "{nanos:?} {typed}");
+        }
     }
 
     /// `fold_push` appends ONE event onto whatever `fold_reset` already loaded, and answers

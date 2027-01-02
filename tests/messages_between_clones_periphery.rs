@@ -13,6 +13,8 @@
 //! And for spec 227: `rigger say --owner`, and `rigger_say` with `owner`, post a line a person typed in the
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).
+//! And for spec 241: `rigger say --owner --answers`, and `rigger_say` with `owner` and `answers`, make that line
+//! his answer to a question as well, and an answer emitted under his name reads as his (criterion 2).
 //! And for spec 225: inside a run, `rigger say` and the `rigger_say` tool post the message of the agent at
 //! work, which says who it is and reaches the clone of its own run too (criterion 1); and a message about a file its
 //! piece names is given to an agent at work beside the orchestrators it is for, each for itself (criterion 2), and
@@ -26,12 +28,13 @@
 
 use crate::common;
 use common::cli::{
-    clone_at, copy_record, decided_row, emit_decision, failure_line, handed, hook_adding,
-    hook_handed, hook_printed, init_event_log, lines_of, message_line, moved_away, pin_identity,
-    read_run_events, refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts,
-    setup_ok, temp_rigger_project, this_host, two_at_once, with_store_file, write_store_conn,
-    ORCHESTRATOR, SAID_AT_WORK,
+    answered_text, answers_by_his_line, clone_at, copy_record, decided_row, emit_decision,
+    failure_line, handed, hook_adding, hook_handed, hook_printed, hours_ago, init_event_log,
+    lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
+    refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok,
+    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_starts, setup_ok,
+    temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer, typed_now,
+    unsure_text, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -39,8 +42,8 @@ use common::cli::{
 };
 use common::fixtures::commit_definitions;
 use common::fixtures::{
-    ev_value, git_ok_with_identity, stamped, temp_git_project_with_commit, with_kurrentdb,
-    OwnedChild,
+    a_harm, answering, asking_about, claiming, ev_value, git_ok_with_identity, handing_over, named,
+    not_knowing, on_piece, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
 };
 use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
@@ -51,10 +54,18 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::utc;
+use rigger::mcpserver::OWNER_BESIDE_ANOTHER;
+use rigger::operator_lines::{
+    answers_a_later_question, answers_no_question, owner_takes, ANSWERS_ONE_QUESTION,
+};
+use rigger_domain::prompt_surface::{
+    fill, ANSWER_LINE, ANSWER_UNKNOWN_LINE, CLAIM_HOLDS, QUESTION_THE_ORCHESTRATORS,
+    QUESTION_WAITED_ON,
+};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -65,9 +76,7 @@ const HEARD: &str = rigger_domain::prompt_surface::MESSAGES;
 const HEARD_OF_THE_OWNER: &str = rigger_domain::prompt_surface::OWNERS_WORDS;
 
 /// How `rigger say` says it is given.
-const USAGE: &str =
-    "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \"<text>\" | \
-                     rigger say [--json] --owner [<time>] | rigger say --read [--json]";
+const USAGE: &str = rigger::operator_lines::SAY_USAGE;
 
 /// Why nothing is sent from a gate, or from a session a run started for no agent.
 const SENT_FROM_NOWHERE: &str =
@@ -3342,63 +3351,6 @@ fn a_watch_goes_on_where_the_record_changes(unread_at_first: bool) {
     assert_eq!(watch.next(), two.line(0, "engine", &id, "second"));
 }
 
-/// What a host that records who began each turn keeps of its sessions, as Claude Code lays it out, in a
-/// directory of its own.
-struct HostsRecord(TempDir);
-
-impl HostsRecord {
-    fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
-    }
-
-    /// Have the host write `rows` at the end of its log of `session`.
-    fn writes(&self, session: &str, rows: &[Value]) {
-        let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
-        self.writes_text(session, &rows);
-    }
-
-    /// [`HostsRecord::writes`], of `text` as it stands.
-    fn writes_text(&self, session: &str, text: &str) {
-        let project = self.0.path().join("projects/-work-a");
-        std::fs::create_dir_all(&project).unwrap();
-        let log = project.join(format!("{session}.jsonl"));
-        let mut log = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(log)
-            .unwrap();
-        std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
-    }
-
-    /// Have the host say that this process, which starts the servers of a test, is in `session` now.
-    fn is_in(&self, session: &str) {
-        let sessions = self.0.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let of_this_process = sessions.join(format!("{}.json", std::process::id()));
-        let says = json!({"pid": std::process::id(), "sessionId": session});
-        std::fs::write(of_this_process, says.to_string()).unwrap();
-    }
-
-    /// What the host hands a command of the orchestrator `engine`'s in `session`, on a machine whose clock
-    /// stands five and a half hours ahead of UTC.
-    fn hands<'a>(&'a self, session: &'a str) -> [(&'a str, &'a str); 4] {
-        [
-            (ORCHESTRATOR, "engine"),
-            ("CLAUDE_CONFIG_DIR", self.0.path().to_str().unwrap()),
-            ("CLAUDE_CODE_SESSION_ID", session),
-            ("TZ", "IST-5:30"),
-        ]
-    }
-}
-
-/// The row by which the host records that a person typed `content` as `id` at `at`, beginning a turn.
-fn typed(id: &str, at: &str, content: impl Into<Value>) -> Value {
-    json!({
-        "type": "user", "uuid": id, "timestamp": at, "origin": {"kind": "human"},
-        "turnOrigin": "human", "message": {"role": "user", "content": content.into()},
-    })
-}
-
 /// [`typed`], while the seat was at work.
 fn typed_at_work(id: &str, at: &str, content: impl Into<Value>) -> Value {
     json!({
@@ -3636,12 +3588,7 @@ fn what_is_no_new_line_of_the_owners_is_refused_and_recorded_nowhere() {
     let first = serde_json::from_str::<Value>(&first).unwrap()["id"].take();
     let first = first.as_str().unwrap();
 
-    let took = |got: &str| {
-        format!(
-            "say: --owner takes a time of day, HH:MM or HH:MM:SS, or nothing, and no words: its words \
-             are the line a person typed, not {got:?}: {USAGE}"
-        )
-    };
+    let took = |got: &str| format!("say: {}: {USAGE}", owner_takes(got));
     let not_known =
         "say: rigger finds no record by this session's host of who began each turn, so it \
                      knows no line in it as a person's; it reads the one Claude Code keeps";
@@ -3661,7 +3608,7 @@ fn what_is_no_new_line_of_the_owners_is_refused_and_recorded_nowhere() {
             &["--answers", first, "--owner"],
             "said",
             &[],
-            took("--answers"),
+            answers_no_question(first),
         ),
         (
             &["--owner", "--about", "tag:a"],
@@ -3724,8 +3671,8 @@ fn what_is_no_new_line_of_the_owners_is_refused_and_recorded_nowhere() {
 /// THE SAME BY THE TOOL (spec 227): given a session's `rigger mcp`, which goes on through `/clear` with the
 /// environment it was started in, when it calls `rigger_say` with `owner`, then the line posted is one typed
 /// in the session its host is in now, the newest or that of the time given, and the answer is the command's;
-/// where the host does not say which session that is, or `owner` stands beside words, a label, an ask or an
-/// answer, or is no time, it is refused and nothing is recorded.
+/// where the host does not say which session that is, or `owner` stands beside words, a label or an ask, or is
+/// no time, it is refused and nothing is recorded.
 #[test]
 fn a_session_passes_on_the_owners_word_by_the_tool() {
     let two = Clones::on_one_record(2, 2);
@@ -3768,14 +3715,13 @@ fn a_session_passes_on_the_owners_word_by_the_tool() {
         assert_eq!(sent.last().unwrap()["summary"], summary);
     }
 
-    let alone = "rigger_say: `owner` stands beside no other argument: its words are the line a person typed";
+    let alone = format!("rigger_say: {OWNER_BESIDE_ANOTHER}");
     for (beside, value) in [
         ("text", json!("he said go")),
         ("about", json!(["tag:a"])),
         ("ask", json!(true)),
-        ("answers", json!("m")),
     ] {
-        let mut arguments = json!({"owner": true});
+        let mut arguments = json!({"owner": true, "answers": "q-1"});
         arguments[beside] = value;
         let why = (json!(-32602), json!(alone));
         assert_eq!(refused(&mut session, arguments), why, "{beside}");
@@ -3794,6 +3740,275 @@ fn a_session_passes_on_the_owners_word_by_the_tool() {
         let why = (json!(-32602), json!(format!("rigger_say: {why}")));
         assert_eq!(refused(&mut session, arguments), why);
     }
+    session.finish_cleanly();
+}
+
+/// The time of day at `moment` on the machine's clock in what a host hands a command ([`HostsRecord::hands`]).
+fn on_the_hosts_clock(moment: SystemTime) -> String {
+    let there = utc(moment + Duration::from_secs(19_800));
+    there["2026-12-30T".len()..][..5].to_string()
+}
+
+/// THE OWNER'S LINE IS HIS ANSWER (spec 241): given three clones and two questions, one handed to the owner and
+/// one nobody handed over, when a line he typed since is passed on plainly and then for each, then each reads as
+/// settled by him, in his words, with when and in which clone he typed them, and is owed no more; each other
+/// clone is given each message once as his own word, naming the question it answers, by words and by `--json`;
+/// and `rigger peers` lists each as it lists the plain one. Asked again for any of the three it is refused,
+/// naming the message that did it, and nothing is recorded.
+#[test]
+fn a_line_of_the_owners_answers_each_question_it_is_passed_on_for_as_his_word() {
+    let three = Clones::on_one_record(3, 3);
+    let (seat, shared, host) = (three.root(0), three.shared.path(), HostsRecord::new());
+    for id in ["q-1", "q-2"] {
+        let asks = asking_about(id, "specs/x.md");
+        seed_aged_decision(shared, &asks, Duration::from_secs(4 * 3600));
+    }
+    emit_decision(three.root(1), &handing_over("h-1", "q-2", "only he knows"));
+    let (at, text, on_one_line) = (hours_ago(2), "go on,\nwithout it", "go on, without it");
+    host.writes("s-1", &[typed("l-1", &at, text)]);
+    let pass_on = |answers: Option<&str>| {
+        let flag = answers.iter().flat_map(|id| ["--answers", id]);
+        let args: Vec<&str> = ["say", "--json", "--owner"]
+            .into_iter()
+            .chain(flag)
+            .collect();
+        run_rigger_envs(seat, &args, &host.hands("s-1"))
+    };
+    let (mark, mut ids) = (owners(seat, &at), Vec::new());
+    let (mut his, mut viewed, mut listed) = (HEARD_OF_THE_OWNER.to_string(), vec![], vec![]);
+    for answers in [None, Some("q-1"), Some("q-2")] {
+        let (out, err, ok) = pass_on(answers);
+        assert!(ok, "{answers:?}: {err}");
+        let said: Value = serde_json::from_str(&out).unwrap();
+        let id = said["id"].as_str().unwrap().to_string();
+        assert_eq!(said, json!({"id": id, "typed": at, "text": text}));
+        let named = answers.map_or(String::new(), |question| format!("answers {question} | "));
+        his += &format!("\n- message {id} | {mark}{named}{text}");
+        listed.push(format!("decision {id} | LIVE | {mark}{named}{on_one_line}"));
+        viewed.push(json!([id, answers, true, at, text]));
+        if let Some(question) = answers {
+            let shown = run_rigger_ok(three.root(2), &["graph", "--show", question]);
+            let settled = typed_answer(ANSWER_LINE, seat, &id, &at, on_one_line);
+            assert!(shown.contains(&format!("{settled}\n")), "{shown}");
+            assert!(!shown.contains("'s to answer"), "{shown}");
+        }
+        ids.push(id);
+    }
+    assert_eq!(owed(seat), ["nothing owed"], "no question is open");
+
+    let before = read_run_events(shared).len();
+    for (answers, first) in [None, Some("q-1"), Some("q-2")].into_iter().zip(&ids) {
+        let (out, err, ok) = pass_on(answers);
+        let why = refusal_line(&passed_on_already(first));
+        assert_eq!((&*out, failure_line(ok, &err)), ("", Some(why)));
+    }
+    assert_eq!(read_run_events(shared).len(), before);
+
+    assert_eq!(call(three.root(1)), hook_adding(&his));
+    assert_eq!(call(three.root(1)), json!({}), "given once");
+    let read = printed_json(three.root(2), &["say", "--read", "--json"]);
+    let keys = ["id", "answers", "owner", "typed", "text"];
+    let read: Vec<Value> = (read.as_array().unwrap().iter())
+        .map(|message| json!(keys.map(|key| &message[key])))
+        .collect();
+    assert_eq!(read, viewed);
+    assert_eq!(call(seat), json!({}), "the seat's own clone");
+    let peers = run_rigger_ok(three.root(1), &["peers"]);
+    let of_his: Vec<&str> = peers.lines().filter(|l| l.contains(&mark)).collect();
+    listed.reverse();
+    assert_eq!(of_his, listed);
+}
+
+/// WHAT A LINE OF THE OWNER'S CANNOT ANSWER (spec 241): given for an id no question has, a decision's among
+/// them, for a question raised after he typed the line, the newest he typed or one named by its time, for two
+/// questions or for none, it is refused, saying why, and nothing is recorded.
+#[test]
+fn a_line_of_the_owners_answers_no_question_raised_after_he_typed_it_and_no_other_record() {
+    let two = Clones::on_one_record(2, 2);
+    let (seat, shared, host) = (two.root(0), two.shared.path(), HostsRecord::new());
+    let asks = asking_about("q-1", "specs/x.md");
+    seed_aged_decision(shared, &asks, Duration::from_secs(2 * 3600));
+    emit_decision(two.root(1), &asking_about("q-2", "specs/x.md"));
+    let earlier = SystemTime::now() - Duration::from_secs(3 * 3600);
+    let (early, minute) = (utc(earlier), on_the_hosts_clock(earlier));
+    let late = hours_ago(1);
+    let lines = [
+        typed("l-1", &early, "an earlier one"),
+        typed("l-2", &late, "go on"),
+    ];
+    host.writes("s-1", &lines);
+    let raised = |id: &str| {
+        let events = read_run_events(shared);
+        let asked =
+            |e: &rigger::eventstore::Event| rigger::run::graph_node_id(e).as_deref() == Some(id);
+        utc(events.iter().find(|e| asked(e)).unwrap().recorded_at)
+    };
+    let too_early = |id: &str, typed: &str| answers_a_later_question(id, typed, &raised(id));
+    let usage = |why: &str| format!("say: {why}: {USAGE}");
+    let rows: [(&[&str], String); 7] = [
+        (&["--answers", "q-none"], answers_no_question("q-none")),
+        (&["--answers", "d-1"], answers_no_question("d-1")),
+        (&["--answers", ""], answers_no_question("")),
+        (&["--answers", "q-2"], too_early("q-2", &late)),
+        (&[&minute, "--answers", "q-1"], too_early("q-1", &early)),
+        (&["--answers"], usage(ANSWERS_ONE_QUESTION)),
+        (
+            &["--answers", "q-1", "--answers", "q-2"],
+            usage(ANSWERS_ONE_QUESTION),
+        ),
+    ];
+    let before = read_run_events(shared).len();
+    for (args, why) in rows {
+        let args = [&["say", "--owner"], args].concat();
+        let (out, err, ok) = run_rigger_envs(seat, &args, &host.hands("s-1"));
+        let refused = (&*out, failure_line(ok, &err));
+        assert_eq!(refused, ("", Some(refusal_line(&why))), "{args:?}");
+    }
+    assert_eq!(read_run_events(shared).len(), before);
+}
+
+/// AN ANSWER UNDER THE OWNER'S NAME (spec 241): given by `rigger emit` with `by` reading "owner" or "The owner",
+/// it reads as settled by him, when it was recorded, and under another name or none as by that one; whichever
+/// it is, no clone is given a message and `rigger peers` lists none.
+#[test]
+fn an_answer_emitted_under_the_owners_name_reads_as_his_and_sends_no_message() {
+    let two = Clones::on_one_record(2, 2);
+    let (seat, shared) = (two.root(0), two.shared.path());
+    let listed = run_rigger_ok(seat, &["peers"]);
+    for (n, (name, who)) in [
+        (Some("owner"), "the owner"),
+        (Some("The owner"), "the owner"),
+        (Some("lead"), "lead"),
+        (None, "no name given"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (question, id) = (format!("q-{n}"), format!("a-{n}"));
+        emit_decision(seat, &asking_about(&question, "specs/x.md"));
+        let answer = answering(&id, &question, "go on");
+        let answer = name.map_or(answer.clone(), |name| named(answer, name));
+        emit_decision(seat, &answer);
+        let shown = run_rigger_ok(two.root(1), &["graph", "--show", &question]);
+        let settled = answered_text(shared, &id, who, "go on");
+        assert!(shown.contains(&format!("{settled}\n")), "{name:?}: {shown}");
+    }
+    assert_eq!(messages_on(shared), Vec::<Value>::new());
+    assert_eq!(call(two.root(1)), json!({}));
+    assert_eq!(run_rigger_ok(seat, &["peers"]), listed);
+}
+
+/// THE OWNER DOES NOT KNOW (spec 241): given a question raised at a terminal, about another spec than the run's,
+/// that holds a piece of it, when the owner's "I don't know" is given by `rigger emit` under his name or by a
+/// line of his passed on, then whoever gives it is told the same of the piece, which waits still; the question
+/// is open and the orchestrator's and leaves the list of what needs a person; and handed over again it is his
+/// since then, and is listed again with the piece that waits.
+#[test]
+fn an_i_dont_know_of_the_owners_gives_the_question_back_until_it_is_handed_over_again() {
+    let mut told = Vec::new();
+    for by_emit in [true, false] {
+        let two = Clones::on_one_record(1, 0);
+        let (root, shared, host) = (two.root(0), two.shared.path(), HostsRecord::new());
+        let started = json!({"run": "r1", "spec": "specs/run.md"});
+        let records = [("RunStarted", started), ("UnitStarted", json!({"id": "u"}))];
+        two.run_records(0, "r1", "engine", &records);
+        emit_decision(root, &asking_about("q-1", "specs/other.md"));
+        let claim = claiming("c-1", "q-1", on_piece(a_harm(), "u"));
+        emit_decision(root, &claim);
+        let listed = || {
+            let status = run_rigger_ok(root, &["status"]);
+            let of_it = status.lines().filter(|line| line.contains("q-1 asked by"));
+            of_it.map(str::to_string).collect::<Vec<_>>()
+        };
+        let shown = || run_rigger_ok(root, &["graph", "--show", "q-1"]);
+        let raised = the_owners_since(&recorded_at(shared, "q-1"));
+        let waits = fill(QUESTION_WAITED_ON, &[("pieces", "u")]);
+        let his_entry = |since: &str| {
+            let listed = listed();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            let entry = &listed[0];
+            assert!(entry.contains(since) && entry.ends_with(&waits), "{entry}");
+        };
+        his_entry(&raised);
+
+        let unsure = if by_emit {
+            let unsure = named(not_knowing("a-1", "q-1"), "the owner").to_string();
+            let printed = run_rigger_ok(root, &["emit", "DecisionMade", &unsure]);
+            told.push(printed.lines().last().unwrap().to_string());
+            unsure_text(shared, "a-1", "the owner")
+        } else {
+            let said = answers_by_his_line(root, &host, typed_now("l-1", "I don't know"), "q-1");
+            told.push(said["told"].as_str().unwrap().to_string());
+            let (id, at) = (
+                said["id"].as_str().unwrap(),
+                said["typed"].as_str().unwrap(),
+            );
+            typed_answer(ANSWER_UNKNOWN_LINE, root, id, at, "")
+        };
+        let holds = fill(CLAIM_HOLDS, &[("piece", "u")]);
+        let back = shown();
+        let given_back = format!("{QUESTION_THE_ORCHESTRATORS}{unsure}");
+        assert!(
+            back.contains(&given_back) && back.contains(&holds),
+            "{back}"
+        );
+        assert_eq!(listed(), [""; 0], "the orchestrator's, about another spec");
+
+        emit_decision(root, &handing_over("h-1", "q-1", "only he knows"));
+        his_entry(&the_owners_since(&recorded_at(shared, "h-1")));
+        assert!(shown().contains(&holds));
+    }
+    assert_eq!(told[0], told[1]);
+}
+
+/// THE OWNER'S ANSWER BY THE TOOL (spec 241): given a session's `rigger mcp` and two lines he typed in it, when
+/// it calls `rigger_say` with `owner` and `answers`, then the newest line, or that of the time given, is his
+/// answer to that question, and the reply is the command's; for an id no question has, and for the same line
+/// again, it is refused and nothing is recorded.
+#[test]
+fn a_session_passes_on_the_owners_answer_by_the_tool() {
+    let two = Clones::on_one_record(2, 2);
+    let (seat, shared, host) = (two.root(0), two.shared.path(), HostsRecord::new());
+    for id in ["q-1", "q-2"] {
+        let asks = asking_about(id, "specs/x.md");
+        seed_aged_decision(shared, &asks, Duration::from_secs(4 * 3600));
+    }
+    let earlier = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let (early, minute) = (utc(earlier), on_the_hosts_clock(earlier));
+    let late = hours_ago(1);
+    let lines = [
+        typed("l-1", &early, "go on"),
+        typed("l-2", &late, "pass that on"),
+    ];
+    host.writes("s-1", &lines);
+    host.is_in("s-1");
+    let mut session = tools_of(seat, "engine", &host.hands("s-1"));
+    let asked = |owner: &Value, question: &str| json!({"owner": owner, "answers": question});
+    let (by_its_time, newest) = (json!(minute), json!(true));
+    let ids = [
+        ("q-1", &by_its_time, &early, "go on"),
+        ("q-2", &newest, &late, "pass that on"),
+    ]
+    .map(|(question, owner, at, text)| {
+        let said = answered(&mut session, "rigger_say", asked(owner, question));
+        let id = said["id"].as_str().unwrap().to_string();
+        assert_eq!(said, json!({"id": id, "typed": at, "text": text}));
+        let shown = run_rigger_ok(two.root(1), &["graph", "--show", question]);
+        let settled = typed_answer(ANSWER_LINE, seat, &id, at, text);
+        assert!(shown.contains(&format!("{settled}\n")), "{shown}");
+        id
+    });
+
+    let before = read_run_events(shared).len();
+    for (owner, question, why) in [
+        (&newest, "q-none", answers_no_question("q-none")),
+        (&by_its_time, "q-1", passed_on_already(&ids[0])),
+        (&newest, "q-2", passed_on_already(&ids[1])),
+    ] {
+        let error = session.tool_call("rigger_say", asked(owner, question))["error"].take();
+        assert_eq!(error["message"], why, "{question}");
+    }
+    assert_eq!(read_run_events(shared).len(), before);
     session.finish_cleanly();
 }
 

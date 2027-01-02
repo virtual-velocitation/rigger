@@ -43,10 +43,10 @@ impl Talk for ThisSession {
         view(say::send(saying, self.spawn.as_deref()))
     }
 
-    fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String> {
+    fn pass_on(&self, at: Option<&ClockTime>, answers: Option<&str>) -> Result<Value, String> {
         match self.spawn {
             Some(_) => Err(say::NO_OWNERS_WORD.to_string()),
-            None => view(say::pass_on(at, TypedInSession::of_a_server)),
+            None => view(say::pass_on(at, answers, TypedInSession::of_a_server)),
         }
     }
 

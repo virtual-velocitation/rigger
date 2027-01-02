@@ -90,7 +90,7 @@ use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::review::{Answered, Entry, EntryOf, Meeting, MeetingShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -1979,21 +1979,23 @@ const TERMINAL: &str = "terminal";
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stated {
-    /// A question, its words and choices, the ids of the `answers` given to it and of the one that `stands`,
-    /// and where it stands in the specs' meetings.
+    /// A question, its words and choices, the ids of the `answers` given to it, of the one that `stands` and of
+    /// those that `handed_over` the question to the owner, since when it is his to answer in UTC
+    /// ([`questions::Asked::the_owners_since`]), `None` for an open one that is the orchestrator's and a settled
+    /// one, and where it stands in the specs' meetings.
     Question {
         summary: String,
         #[serde(flatten)]
         asks: questions::Question,
         answers: Vec<String>,
+        handed_over: Vec<String>,
         stands: Option<String>,
+        the_owners_since: Option<String>,
         meetings: Stands,
     },
-    /// An answer to the question of this id, and what it says, `None` for an "I don't know".
-    Answer {
-        question: String,
-        says: Option<String>,
-    },
+    /// An answer that is no message, as the Conference room has it. One in a word of the owner's is a
+    /// [`MessageView`].
+    Answer(Answered),
 }
 
 impl From<messages::Row<'_>> for RowView {
@@ -2015,27 +2017,36 @@ impl From<messages::Row<'_>> for RowView {
                 asked,
                 by,
                 is_agents,
-            } => RowView::Stated(Box::new(StatedView {
-                place,
-                from: match is_agents {
-                    true => serde_json::json!(messages::Sender::Agent),
-                    false => TERMINAL.into(),
-                },
-                agent: is_agents.then(|| {
-                    let [run, role, piece] = [&asked.run, &by, &asked.piece].map(Option::as_deref);
-                    messages::agent_view(run, role, piece)
-                }),
-                by,
-                at: utc(asked.at),
-                stated: Stated::Question {
-                    answers: asked.answers.iter().map(|one| one.id.clone()).collect(),
-                    stands: asked.standing().map(|answer| answer.id.clone()),
-                    summary: asked.summary,
-                    asks: asked.question,
-                    meetings,
-                },
-                id: asked.id,
-            })),
+            } => {
+                let (handed_over, answers): (Vec<&questions::Answer>, Vec<_>) =
+                    (asked.answers.iter()).partition(|one| one.form.for_the_owner().is_some());
+                let [handed_over, answers] = [handed_over, answers]
+                    .map(|of| of.into_iter().map(|one| one.id.clone()).collect());
+                RowView::Stated(Box::new(StatedView {
+                    place,
+                    from: match is_agents {
+                        true => serde_json::json!(messages::Sender::Agent),
+                        false => TERMINAL.into(),
+                    },
+                    agent: is_agents.then(|| {
+                        let [run, role, piece] =
+                            [&asked.run, &by, &asked.piece].map(Option::as_deref);
+                        messages::agent_view(run, role, piece)
+                    }),
+                    by,
+                    at: utc(asked.at),
+                    stated: Stated::Question {
+                        stands: asked.standing().map(|answer| answer.id.clone()),
+                        the_owners_since: asked.the_owners_since().map(utc),
+                        answers,
+                        handed_over,
+                        summary: asked.summary,
+                        asks: asked.question,
+                        meetings,
+                    },
+                    id: asked.id,
+                }))
+            }
             Spoken::Answer {
                 question,
                 answer,
@@ -2046,10 +2057,7 @@ impl From<messages::Row<'_>> for RowView {
                 agent: None,
                 by,
                 at: utc(answer.at),
-                stated: Stated::Answer {
-                    question,
-                    says: answer.says,
-                },
+                stated: Stated::Answer(Answered::of(&question, &answer)),
                 id: answer.id,
             })),
         }
@@ -3849,7 +3857,10 @@ fn is_console_event(e: &Event) -> bool {
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
-/// which it says who asked a question (spec 231). The verdict of a gate at the run's end
+/// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
+/// terminal, by which it says whose the question is (spec 241), and a decision's `nanos`, those past its
+/// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
+/// handing over as `rigger status` does. The verdict of a gate at the run's end
 /// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
@@ -3885,10 +3896,15 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("clone", run::stamp::META_CLONE),
         ("host", run::stamp::META_HOST),
         ("actor", crate::contextgraph::META_ACTOR),
+        ("to_the_owner", questions::META_TO_THE_OWNER),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
         }
+    }
+    if e.type_ == crate::contextgraph::TYPE_DECISION_MADE {
+        let since = e.recorded_at.duration_since(std::time::UNIX_EPOCH);
+        wire["nanos"] = serde_json::json!(since.map_or(0, |since| since.subsec_nanos()));
     }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
     let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;
@@ -7144,6 +7160,27 @@ mod tests {
         assert_eq!(v["recorded_at"], 1_700_000_000);
     }
 
+    /// `console_event_wire` carries, of a decision, the nanoseconds past that second (spec 241), by which the
+    /// page's fold tells whether the owner typed an "I don't know" before a handing over or after it, as
+    /// `rigger status` does; no other record is sent them.
+    #[test]
+    fn console_event_wire_carries_a_decisions_nanoseconds_alone() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 7);
+        for (type_, nanos) in [
+            (
+                crate::contextgraph::TYPE_DECISION_MADE,
+                Some(serde_json::json!(7)),
+            ),
+            ("UnitIntegrated", None),
+        ] {
+            let mut e = ev(type_, r#"{"id":"u1"}"#);
+            e.recorded_at = at;
+            let v = console_event_wire(&e, "");
+            let said = (v["recorded_at"].as_u64(), v.get("nanos").cloned());
+            assert_eq!(said, (Some(1_700_000_000), nanos), "{type_}");
+        }
+    }
+
     /// `console_event_wire` carries a record's spawn stamp as `spawn` (spec 202), which
     /// rigger-console-wasm's `WireEvent` restores so the page's fold sees the piece a claim holds, and
     /// leaves the key out of an unstamped record's wire.
@@ -7169,33 +7206,42 @@ mod tests {
     /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
     /// a record names, which rigger-console-wasm's `WireEvent` restores so the page's fold tells another run's
     /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
-    /// who asked as `rigger status` does (spec 231). None a record does not name is sent.
+    /// who asked as `rigger status` does (spec 231), and the mark of a question raised at a terminal, by which
+    /// the page lists it as the owner's (spec 241). None a record does not name is sent.
     #[test]
-    fn console_event_wire_carries_the_run_the_clone_the_host_and_the_actor_a_record_names() {
+    fn console_event_wire_carries_the_run_the_clone_the_host_the_actor_and_the_mark_a_record_names()
+    {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
         let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
         let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
         let of_an_agent = decided().with_meta(crate::contextgraph::META_ACTOR, "rust-engineer");
+        let of_the_owner = decided().with_meta(questions::META_TO_THE_OWNER, "true");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host"), None],
+                [Some("r1"), Some("/work/a"), Some("host"), None, None],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None, None],
+                [None, Some("/work/a"), None, None, None],
             ),
             (
                 "of an agent",
                 of_an_agent,
-                [None, None, None, Some("rust-engineer")],
+                [None, None, None, Some("rust-engineer"), None],
             ),
-            ("from before the stamps", decided(), [None; 4]),
+            (
+                "of a question raised at a terminal",
+                of_the_owner,
+                [None, None, None, None, Some("true")],
+            ),
+            ("from before the stamps", decided(), [None; 5]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host", "actor"].map(|key| v.get(key).cloned());
+            let said = ["run", "clone", "host", "actor", "to_the_owner"];
+            let said = said.map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
         }

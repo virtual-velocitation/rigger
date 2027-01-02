@@ -451,10 +451,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                ask that is open no more, and each spec in whose
                                                meeting it stands; each question at the place it was
                                                first asked, with its words and choices as last
-                                               stated, who asked, its answers, the one that stands
-                                               and where it stands in the specs' meetings; and each
-                                               answer with who gave it, its question and what it
-                                               says. Beside a page after a place stands each of them
+                                               stated, who asked, its answers, the one that stands,
+                                               those that handed it to the owner, since when it is
+                                               his to answer and where it stands in the specs'
+                                               meetings; and each answer with who gave it, its
+                                               question and what it says, or why it hands that to
+                                               the owner. Beside a page after a place stands each of them
                                                at or before it that reads otherwise since; or why
                                                they could not be read. With `at`, a place on the
                                                log, all of it is as it stood there. The dash keeps
@@ -607,13 +609,17 @@ the last text a turn was asked on, with the seats that were asked then, so a wor
 past meeting; open says that the record holds no end, never that a call is running.
 
 The transcript holds, in the order they were recorded, each turn with its seat, its time and its words whole,
-and each request, decision, question and answer the seats are given, with who recorded it or that this is
-not recorded. Between them stand where the text changed and where the meeting ended. A turn made on an
-earlier text, or asked for before an end and recorded after it, says so. A lost session stands as its error,
-before the turn its seat was asked for again. A session its call ended, or whose call was killed, was not lost
-and leaves nothing to draw, and nor does one lost in a call made before such losses were recorded, of which only
-that call's terminal said why. While a meeting is open, a seat
-whose last request has no result reads as asked for, with no answer yet.
+and each request, decision, question and answer the seats are given, with who recorded it or that this is not
+recorded. A question that is open says whose it is to answer, the owner's with since when or the
+orchestrator's, by all that was recorded by the moment shown, also after the meeting ended; a settled one is
+nobody's. One handed over to the owner is told where that was recorded, with the reason. An answer of the
+owner's is told as his, whether an orchestrator passed on a line he typed or it was recorded under his name.
+Between them stand
+where the text changed and where the meeting ended. A turn made on an earlier text, or asked for before an end
+and recorded after it, says so. A lost session stands as its error, before the turn its seat was asked for
+again. A session its call ended, or whose call was killed, was not lost and leaves nothing to draw, and nor
+does one lost in a call made before such losses were recorded, of which only that call's terminal said why.
+While a meeting is open, a seat whose last request has no result reads as asked for, with no answer yet.
 
 The decisions stand in a list of their own, to the right of the transcript, under the meetings where the
 window is narrower: each decision, request, close and answer that says something, named for what it is, and
@@ -624,8 +630,8 @@ them.
 A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
 number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
 from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
-seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
-drawn.
+seats were not given it. An agent's message, rigger's own and a word of the owner's that
+answers no question are not drawn.
 
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
 it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
@@ -800,7 +806,8 @@ next round; a blocked unit unblocks when its needs land; the capstone runs; rele
 the current one highlighted. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
-listed as handed back waits on, plus release-ready and stale heartbeats; each item carries the
+listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it
+is about, with the pieces of the run that wait on it or that none does, plus release-ready and stale heartbeats; each item carries the
 exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
 "Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value
@@ -886,6 +893,13 @@ An ask leads to the message that answered it or by which its asker withdrew it, 
 closed it where that is no message, and otherwise says that it has no answer yet: the first record that
 closed it counts, as for `rigger owed`. An answer leads to its ask. A message that stands in the meeting on a
 spec leads to its place in the Conference room, in each meeting it stands in.
+
+Every question asked and each answer to one is a row among them. A question that is open says so, and whose it
+is to answer, the owner's with since when or the orchestrator's; it leads to its answers, the one that stands
+first, and to each record that handed it over to the owner. Such a record is a row of its own, which says that it
+hands the question over and why, and leads to it. A word of the owner's that answers a question is one row, drawn
+as his word is, which says that it is an answer and leads to its question, and to the meeting that answer is told
+in.
 
 `#/messages/<id>` is a message's address and opens the view with the reader on it, a fold it stands in
 opened; where no message on record has that id, the view says so and names it. With none named the reader is

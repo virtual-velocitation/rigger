@@ -1118,11 +1118,13 @@ is one read of the run's peer records (`sidecar::Sidecar::read`): the current ru
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
 out every obligation, a decision carrying `owed`, but an orchestrator's ask, a message too (below): what is
 owed is the operator's ledger, never a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
-whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, and
+whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, but a line of the
+owner's passed on as his, which is listed as any word of his, and
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph
 holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
 (`Sidecar::logged_site`), any of the three as the question whole: who asked, when and on
-which piece, each answer to it with who gave it, when, and whether a later one replaced it, and
+which piece, whether it is the owner's to answer or the orchestrator's while it is open, each answer to it with who gave it, when, and whether another replaced it,
+each handing over to the owner with who made it, when and why, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
@@ -1197,7 +1199,13 @@ the id the host put in its environment. The server of `rigger mcp` outlives a se
 the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
 summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
 recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
-lands, as it asks for a pair of pieces that meet. `messages::words`, what a session is told however it
+lands, as it asks for a pair of pieces that meet. With `--answers` the same record also carries `answer`, his
+line whole, so `questions::asked` reads it as it reads any answer, his (`questions::Answer`'s `his`) by when
+he typed it; that line is then sent once for each question, and never for an id that is no question's or for
+a question raised after he typed it. The console takes that record once: the Conference room tells it as an
+answer of his and shows no other word of his, and the Messages view has one row for it. An answer recorded by `rigger emit` is his by its `by` alone, and is no
+message. Whichever way an answer lands, `relaunch::take_answer` says which piece goes on and brings the run
+back. `messages::words`, what a session is told however it
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for

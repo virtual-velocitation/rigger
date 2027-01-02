@@ -1009,9 +1009,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       arrange: arrange,
       atTheLast: atTheLast,
       reads: reads,
-      // What a question of the record asks, what an answer to one says, and who a record names (questionWords,
-      // answerWords and byText, below).
+      // What a question of the record asks and whose it is to answer, what an answer to one says, and who a
+      // record names (questionWords, whoseText, answerWords and byText, below).
       questionWords: questionWords,
+      whoseText: whoseText,
       answerWords: answerWords,
       byText: byText,
       // What an address selects in the Conference room for a message of a meeting (messageAt, below).
@@ -1037,8 +1038,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
       textEl: textEl,
-      // The time `seconds` after the epoch in the reader's own zone and format.
+      // The time `seconds` after the epoch, and the record's time `at`, which it gives in words, in the
+      // reader's own zone and format.
       whenText: whenText,
+      timeText: timeText,
     };
   }
 
@@ -1221,9 +1224,16 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     );
   }
 
-  // What an answer says, `says` being null for one that does not know.
-  function answerWords(says) {
-    return says || "The answer is not known.";
+  // Whose an open question is to answer: the owner's, `since` being the time it became his, or the
+  // orchestrator's, `since` being null.
+  function whoseText(since) {
+    return since ? "It is the owner's to answer, since " + timeText(since) + "." : "It is the orchestrator's to answer.";
+  }
+
+  // What `answer` says, or, of one that hands its question to the owner, why, its `says` being null for that and
+  // for one that does not know.
+  function answerWords(answer) {
+    return answer.for_the_owner || answer.says || "The answer is not known.";
   }
 
   // What is said after the count of a list cut to its first `shown` of `total`, "" for a whole one.
@@ -1297,6 +1307,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       dateStyle: "medium",
       timeStyle: "short",
     });
+  }
+
+  // A time of the record, `at`, which it gives in words, for the reader.
+  function timeText(at) {
+    return whenText(Date.parse(at) / 1000);
   }
 
   // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in

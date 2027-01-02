@@ -7,9 +7,10 @@
 //! ([`Act`]). That two runs meet in a file is a message too, one no orchestrator sends: rigger itself does
 //! ([`Saying::of`]). And one passes on a line the owner typed in a session of its sender's clone (spec
 //! 227), his word and no peer's ([`Saying::passing_on`]), of the lines the session's host keeps
-//! ([`TypedLines`], [`chosen`]). The summary opens with the ask an answer names, with the labels and with
-//! the mark of the owner's word, so whatever shows a decision by its summary shows them. An agent of a run
-//! sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
+//! ([`TypedLines`], [`chosen`]), which may be his answer to a question too (spec 241): that message also
+//! carries the `answer` any answer does, which [`crate::questions`] reads. The summary opens with the ask an
+//! answer names, with the labels and with the mark of the owner's word and the question it answers, so
+//! whatever shows a decision by its summary shows them. An agent of a run sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
@@ -96,11 +97,14 @@ pub enum Act {
 }
 
 /// Which line of the owner's a message passes on (spec 227): the id its session's host recorded it under,
-/// and when he typed it.
+/// when he typed it, and the id of the question it answers, where it answers one (spec 241).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Passed {
     pub line: String,
     pub at: SystemTime,
+    /// Held by the record's own `answer`, which is read as any answer is.
+    #[serde(skip)]
+    pub answers: Option<String>,
 }
 
 impl Act {
@@ -132,25 +136,34 @@ impl Act {
     }
 
     /// The line of the owner's it passes on.
-    fn passes(&self) -> Option<&Passed> {
+    pub fn passes(&self) -> Option<&Passed> {
         match self {
             Act::Passes(line) => Some(line),
             Act::Tells | Act::Asks | Act::Answers(_) | Act::Meets(_) => None,
         }
     }
 
+    /// The question the line of the owner's it passes on answers (spec 241).
+    pub fn answers_question(&self) -> Option<&str> {
+        self.passes()?.answers.as_deref()
+    }
+
     /// Whether it is said once on a record, however often it is asked for: that two pieces meet, and a line
-    /// the owner typed.
+    /// the owner typed, once for each question that line answers.
     pub fn is_said_once(&self) -> bool {
         self.meets().is_some() || self.passes().is_some()
     }
 
     /// Whether it says once more what `said` says, of what is said once: a line of the owner's is known by
-    /// its host's id for it, since he may type the same words again.
+    /// its host's id for it, since he may type the same words again. Passed on for a question, it repeats only
+    /// that line passed on for that question; passed on plainly, that line passed on in any way.
     pub fn repeats(&self, said: &Act) -> bool {
         match (self, said) {
             (Act::Meets(pieces), Act::Meets(told)) => pieces == told,
-            (Act::Passes(passed), Act::Passes(before)) => passed.line == before.line,
+            (Act::Passes(passed), Act::Passes(before)) => {
+                let answers_anew = passed.answers.is_some() && passed.answers != before.answers;
+                passed.line == before.line && !answers_anew
+            }
             _ => false,
         }
     }
@@ -290,13 +303,17 @@ pub fn chosen(lines: Vec<TypedLine>, at: Option<&ClockTime>) -> Result<TypedLine
 
 impl Saying {
     /// THE OWNER'S WORD (spec 227): `line`, which he typed in a session of the sender's clone, for every
-    /// clone, so about nothing.
-    pub fn passing_on(line: TypedLine) -> Self {
+    /// clone, so about nothing, and his answer to the question `answers` where that is one (spec 241).
+    pub fn passing_on(line: TypedLine, answers: Option<String>) -> Self {
         let TypedLine { id, text, at, .. } = line;
         Saying {
             text,
             about: BTreeSet::new(),
-            act: Act::Passes(Passed { line: id, at }),
+            act: Act::Passes(Passed {
+                line: id,
+                at,
+                answers,
+            }),
         }
     }
 }
@@ -327,8 +344,8 @@ impl Agent {
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
 /// each with its name ([`Named`]), none on one from before labels; what one with labels adds; the two
 /// pieces one of rigger's own says meet, by which a pair is known as told; the line an owner's word
-/// passes on, by which that line is known as passed on; and the piece the agent that sent it works on,
-/// whose run and spawn its record is stamped with. `recorded` is written still
+/// passes on, by which that line is known as passed on, the question it answers standing in the record's own
+/// `answer`; and the piece the agent that sent it works on, whose run and spawn its record is stamped with. `recorded` is written still
 /// because a rigger from before labels reads whom a message is for from it alone.
 #[derive(Serialize, Deserialize)]
 struct Sent {
@@ -419,8 +436,9 @@ pub enum Sender {
 /// to each clone that listens to one of its labels ([`Listens::hears`]), by `listening`, what each listens to,
 /// and to `asker`, the clone whose ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
 /// by the others, says who asked and how it is answered; an answer supersedes its ask; what rigger says is
-/// marked its own; an owner's word says that it is his, and where and when he typed it; and an agent's says
-/// who that is, and carries its spawn and its run.
+/// marked its own; an owner's word says that it is his, and where and when he typed it, and carries his
+/// `answer` where it answers a question ([`questions::answer_saying`]); and an agent's says who that is, and
+/// carries its spawn and its run.
 pub fn sent(
     saying: &Saying,
     by: &Stamp,
@@ -454,7 +472,12 @@ pub fn sent(
         MESSAGE_KEY: sent,
     });
     match act {
-        Act::Tells | Act::Passes(_) => {}
+        Act::Tells => {}
+        Act::Passes(passed) => {
+            if let Some(question) = &passed.answers {
+                data[questions::ANSWER_KEY] = questions::answer_saying(question, text);
+            }
+        }
         Act::Asks => data["owed"] = json!(owed(&id, by)),
         Act::Answers(ask) => data["supersedes"] = json!(ask),
         Act::Meets(_) => event = made_by_rigger(event),
@@ -495,7 +518,10 @@ pub fn message(event: &Event) -> Option<Message> {
     let supersedes = data.get("supersedes").and_then(Value::as_str);
     let act = match (sent.meets, sent.passes, supersedes.and_then(superseded)) {
         (Some(pieces), _, _) => Act::Meets(pieces),
-        (None, Some(line), _) => Act::Passes(line),
+        (None, Some(line), _) => Act::Passes(Passed {
+            answers: questions::question_answered(&data),
+            ..line
+        }),
         (None, None, Some(ask)) => Act::Answers(ask.to_string()),
         (None, None, None) if is_obligation(event) => Act::Asks,
         (None, None, None) => Act::Tells,
@@ -557,18 +583,16 @@ fn summary_opening(
 }
 
 /// What stands ahead of the words of a message from `clone` that does `act` about `about`, wherever they are
-/// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask it answers
-/// ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
+/// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask, or for his word the question,
+/// it answers ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
 fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> String {
-    let opens = match act {
-        Act::Passes(Passed { at, .. }) => {
-            let typed = [("typed", &*utc(*at)), ("clone", clone), ("host", host)];
-            fill(MESSAGE_OWNERS, &typed)
-        }
-        Act::Answers(ask) => fill(MESSAGE_ANSWERS, &[("ask", ask)]),
-        Act::Tells | Act::Asks | Act::Meets(_) => String::new(),
-    };
-    opens + &about_labels(about)
+    let owners = act.passes().map(|Passed { at, .. }| {
+        let typed = [("typed", &*utc(*at)), ("clone", clone), ("host", host)];
+        fill(MESSAGE_OWNERS, &typed)
+    });
+    let answers = act.answers().or(act.answers_question());
+    let answers = answers.map(|id| fill(MESSAGE_ANSWERS, &[("ask", id)]));
+    owners.unwrap_or_default() + &answers.unwrap_or_default() + &about_labels(about)
 }
 
 /// The labels `about` as a message is shown with them ([`MESSAGE_ABOUT`]), nothing for none.
@@ -660,7 +684,8 @@ pub(crate) fn in_parts(parts: [(&str, String); 2]) -> String {
 
 /// `message` as a program reads it, its words whole: the agent that sent it, by its run, its role and the
 /// piece it works on, null where no agent did, beside its run's orchestrator, whether it asks, the id of the
-/// ask it answers, null for none, whether its words are the owner's own and when he typed them, null for any other's.
+/// ask it answers or, for an owner's word, of the question, null for none, whether its words are the owner's
+/// own and when he typed them, null for any other's.
 pub fn view(message: &Message) -> Value {
     let (clone, host) = &message.clone;
     let agent = message.agent.as_ref().map(|agent| {
@@ -676,7 +701,7 @@ pub fn view(message: &Message) -> Value {
         "at": utc(message.at),
         "about": message.about,
         "asks": message.act == Act::Asks,
-        "answers": message.act.answers(),
+        "answers": message.act.answers().or(message.act.answers_question()),
         "owner": message.is_the_owners(),
         "typed": message.act.passes().map(|passed| utc(passed.at)),
         "text": message.text,
@@ -761,7 +786,7 @@ pub enum Spoken<'a> {
         by: Option<String>,
         is_agents: bool,
     },
-    /// An answer to the question of this id, and who gave it ([`recorder_of`]).
+    /// An answer to the question of this id that is no message, and who gave it ([`recorder_of`]).
     Answer {
         question: String,
         answer: Answer,
@@ -787,7 +812,8 @@ pub enum ClosedBy {
 
 /// EVERY MESSAGE ON THE RECORD (spec 321), in the order sent, with what closed each ask by the fold
 /// `rigger owed` lists what is open by ([`Ledger`]), and among them every question and each answer to one, as
-/// [`questions::asked`] reads them.
+/// [`questions::asked`] reads them. A word of the owner's that is an answer too (spec 241) is one row, the
+/// message's.
 #[derive(Default)]
 pub struct Conversation {
     messages: Vec<(Position, Message)>,
@@ -833,7 +859,8 @@ impl Conversation {
             self.ledger.read(event);
             if let Some(message) = message(event) {
                 self.messages.push((event.position, message));
-            } else if question_on(event).is_some() {
+            }
+            if question_on(event).is_some() {
                 let by = (recorder_of(event), stamped_by(event).is_some());
                 self.stated_by.insert(event.position, by);
                 self.stated.push(event.clone());
@@ -850,8 +877,9 @@ impl Conversation {
             let answers = asked.answers.iter().enumerate();
             first.chain(answers.map(move |(m, answer)| (answer.position, Held::Answer(n, m))))
         });
-        self.held = messages.chain(questions).collect();
-        self.held.sort_unstable_by_key(|(place, _)| *place);
+        // Of a record that is both, the message, which comes last, takes the place.
+        let held: BTreeMap<Position, Held> = questions.chain(messages).collect();
+        self.held = held.into_iter().collect();
     }
 
     /// THE PAGE `sought`, of at most [`MESSAGES_PAGE`] rows, as the record stood once what was recorded at
@@ -990,8 +1018,9 @@ pub trait Talk {
     /// Say `saying`, as `rigger say --json` answers it.
     fn say(&self, saying: &Saying) -> Result<Value, String>;
     /// Pass on the newest line a person typed in this session, or the one typed at `at`, as the owner's
-    /// word, as `rigger say --json --owner` answers it (spec 227).
-    fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String>;
+    /// word, and as his answer to the question `answers` where that is one (spec 241), as `rigger say --json
+    /// --owner` answers it (spec 227).
+    fn pass_on(&self, at: Option<&ClockTime>, answers: Option<&str>) -> Result<Value, String>;
     /// Do what `asked` asks, as `rigger listen --json` answers it.
     fn listen(&self, asked: listening::Asked) -> Result<Value, String>;
     /// The [`words`] of the messages this clone was not given yet, given from now on, or in an agent's session
@@ -1029,6 +1058,7 @@ pub fn refuse_emit(event: &Event) -> Result<(), String> {
 pub(crate) mod tests {
     use super::*;
     use crate::obligations::{open, Obligation};
+    use crate::prompt_surface::{ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE};
     use crate::run::stamp::META_CLONE;
     use crate::test_support::{
         a_question, answering, decision, named, not_knowing, raising, QUESTION_ID,
@@ -1104,6 +1134,7 @@ pub(crate) mod tests {
         let passed = Passed {
             line: "row-1".to_string(),
             at: SystemTime::UNIX_EPOCH,
+            answers: None,
         };
         let piece = |unit: &str| Piece {
             run: "r-1".to_string(),
@@ -1558,37 +1589,91 @@ pub(crate) mod tests {
         }
     }
 
-    /// THE OWNER'S WORD (spec 227): its summary says it is his and where and when he typed it, ahead of his
-    /// words untouched; it reads back whole, for every clone that had recorded but its sender's; and it is about
-    /// nothing, owed by nobody and not rigger's own.
+    /// THE OWNER'S WORD (spec 227): its summary says it is his and where and when he typed it, and the
+    /// question it answers where it answers one (spec 241), ahead of his words untouched; it reads back whole,
+    /// for every clone that had recorded but its sender's; it says to a program which question it answers; and
+    /// it is about nothing, owed by nobody and not rigger's own.
     #[test]
     fn an_owners_word_is_marked_his_and_reads_back_as_he_typed_it() {
         let words = " one\n\n  two | three ";
-        let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", words);
-        let Saying { text, about, act } = Saying::passing_on(typed);
-        assert_eq!(about, labels(&[]));
-        let event = said_to(act, None, &[], &text);
-        let opens = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
-        let summary = event.decode::<Value>().unwrap()["summary"].take();
-        assert_eq!(summary, format!("{opens}{words}"));
-        let read = message(&event).unwrap();
-        let passed = Passed {
-            line: "l-1".to_string(),
-            at: SystemTime::UNIX_EPOCH + Duration::from_secs(61),
-        };
-        assert_eq!(
-            (&*read.text, &read.act, &read.about),
-            (words, &Act::Passes(passed), &labels(&[]))
-        );
-        let given = ["a", "b", "c"].map(|name| read.is_for(&clone(name)));
-        assert_eq!(given, [false, true, false]);
-        assert_eq!(riggers_own(&event), None);
-        assert_eq!(open(&[event], SystemTime::UNIX_EPOCH), []);
-        let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
-        assert_eq!(
-            line(&read),
-            format!("message {} | {sent} | {opens}one two | three", read.id)
-        );
+        for (answers, named) in [(None, ""), (Some("q-1".to_string()), "answers q-1 | ")] {
+            let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", words);
+            let Saying { text, about, act } = Saying::passing_on(typed, answers.clone());
+            assert_eq!(about, labels(&[]));
+            let event = said_to(act, None, &[], &text);
+            let mark = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
+            let opens = format!("{mark}{named}");
+            let data = event.decode::<Value>().unwrap();
+            assert_eq!(data["summary"], format!("{opens}{words}"));
+            let answer = (answers.as_ref()).map(|id| json!({"question": id, "says": words}));
+            assert_eq!(data["answer"], json!(answer));
+            let read = message(&event).unwrap();
+            let passed = Passed {
+                line: "l-1".to_string(),
+                at: SystemTime::UNIX_EPOCH + Duration::from_secs(61),
+                answers: answers.clone(),
+            };
+            assert_eq!(
+                (&*read.text, &read.act, &read.about),
+                (words, &Act::Passes(passed), &labels(&[]))
+            );
+            assert_eq!(view(&read)["answers"], json!(answers));
+            let given = ["a", "b", "c"].map(|name| read.is_for(&clone(name)));
+            assert_eq!(given, [false, true, false]);
+            assert_eq!(riggers_own(&event), None);
+            assert_eq!(open(&[event], SystemTime::UNIX_EPOCH), []);
+            let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
+            assert_eq!(
+                line(&read),
+                format!("message {} | {sent} | {opens}one two | three", read.id)
+            );
+        }
+    }
+
+    /// A WORD OF THE OWNER'S THAT ANSWERS IS HIS ANSWER (spec 241): passed on for a question, it is read as
+    /// said by him when he typed it, in the clone he typed it in, whenever it was recorded, and it settles the
+    /// question, or is an "I don't know" where that is what he typed; a word of his that answers nothing is no
+    /// answer.
+    #[test]
+    fn a_word_of_the_owners_that_answers_is_read_as_his_answer_typed_when_he_typed_it() {
+        let asked = raising("q-1", "wait?", &a_question()).to_string();
+        let mut asked = Event::new(TYPE_DECISION_MADE, asked.into_bytes());
+        (asked.recorded_at, asked.position) = (SystemTime::UNIX_EPOCH, 1);
+        let typed_in = [
+            ("at", "1970-01-01T00:01:01Z"),
+            ("clone", "/work/a"),
+            ("host", "host"),
+        ];
+        let at = fill(ANSWER_TYPED_IN, &typed_in);
+        for (answers, text, template) in [
+            (None, "wait", None),
+            (Some("q-1"), "wait", Some(ANSWER_LINE)),
+            (Some("q-1"), "I don't know.", Some(ANSWER_UNKNOWN_LINE)),
+        ] {
+            let typed = typed_line("l-1", 61, "1970-01-01 05:31:01", text);
+            let Saying { text, act, .. } = Saying::passing_on(typed, answers.map(str::to_string));
+            let mut word = said_to(act, None, &[], &text);
+            word.position = 2;
+            word.recorded_at = SystemTime::UNIX_EPOCH + Duration::from_secs(600);
+            let id = graph_node_id(&word).unwrap();
+            let question = &questions::asked(&[asked.clone(), word])[0];
+            let expected = template.map(|template| {
+                let slots = [
+                    ("id", &*id),
+                    ("by", "the owner"),
+                    ("at", &at),
+                    ("says", &text),
+                    ("replaced", ""),
+                ];
+                fill(template, &slots)
+            });
+            let shown = questions::line(question);
+            match &expected {
+                Some(answered) => assert!(shown.ends_with(answered.as_str()), "{text}: {shown}"),
+                None => assert_eq!(question.answers, [], "a word that answers nothing"),
+            }
+            assert_eq!(question.is_open(), template != Some(ANSWER_LINE), "{text}");
+        }
     }
 
     /// A MESSAGE IS ONE LINE whatever its sender is named: line breaks in the orchestrator's name or in its
@@ -1611,7 +1696,7 @@ pub(crate) mod tests {
         let his_words = format!(" one\n\n  two {} ", "x".repeat(481));
         let typed = |id: &str, text: &str| {
             let line = typed_line(id, 61, "1970-01-01 05:31:01", text);
-            let Saying { text, act, .. } = Saying::passing_on(line);
+            let Saying { text, act, .. } = Saying::passing_on(line, None);
             message(&said_to(act, None, &[], &text)).unwrap()
         };
         let mark = "the owner's word, typed 1970-01-01T00:01:01Z in /work/a on host | ";
@@ -1745,7 +1830,8 @@ pub(crate) mod tests {
         let passes = |line: &str, secs: u64| {
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
             let line = line.to_string();
-            Act::Passes(Passed { line, at })
+            let answers = None;
+            Act::Passes(Passed { line, at, answers })
         };
         let meets = |unit: &str| {
             Act::Meets(["r-1", "r-2"].map(|run| Piece {
@@ -2130,7 +2216,7 @@ pub(crate) mod tests {
                 by,
             } => {
                 assert_eq!(question, QUESTION_ID);
-                let says = format!("{:?}", answer.says);
+                let says = format!("{:?}", answer.form.says());
                 (row.place, answer.id.clone(), by.clone(), says)
             }
             Spoken::Message { .. } => panic!("no message is on record"),
@@ -2188,6 +2274,52 @@ pub(crate) mod tests {
             let page = page_of(&read, &Sought::EndingWith(id.to_string()), None);
             let counts = (page.held, page.older, page.rows.len(), page.newer);
             assert_eq!(counts, (4, 0, last, 4 - last), "{id}");
+        }
+    }
+
+    /// A WORD OF THE OWNER'S THAT ANSWERS IS ONE ROW (spec 241), his message, counted once and named by its id, and
+    /// the question he answered reads as answered by it, or, where he typed that he does not know, is open still
+    /// with that among its answers; by an earlier moment it has none.
+    #[test]
+    fn a_word_of_the_owners_that_answers_is_one_row_and_its_question_reads_as_answered() {
+        for (says, settles) in [("wait", true), ("I don't know", false)] {
+            let answers = Act::Passes(Passed {
+                line: "row-1".to_string(),
+                at: SystemTime::UNIX_EPOCH,
+                answers: Some(QUESTION_ID.to_string()),
+            });
+            let log = placed(vec![
+                decision(raising(QUESTION_ID, "wait?", &a_question())),
+                said_to(answers, None, &[], says),
+                said("after"),
+            ]);
+            let word = message(&log[1]).unwrap();
+            let read = read_of(&log);
+            // The answers the question of `row` has, and the one that stands.
+            let answered = |row: &Row| match &row.said {
+                Spoken::Question { asked, .. } => {
+                    let answers = asked.answers.iter().map(|one| one.id.clone());
+                    let stands = asked.standing().map(|one| one.id.clone());
+                    (row.place, answers.collect::<Vec<_>>(), stands)
+                }
+                other => panic!("a question: {other:?}"),
+            };
+            let now = (10, vec![word.id.clone()], settles.then(|| word.id.clone()));
+
+            let page = page_of(&read, &Sought::EndingWith(word.id.clone()), None);
+            let counts = (page.held, page.older, page.rows.len(), page.newer);
+            assert_eq!(counts, (3, 0, 2, 1), "{says}");
+            assert_eq!(answered(&page.rows[0]), now, "{says}");
+            assert_eq!(in_row(&page.rows[1]), (&word, None), "{says}");
+
+            let since = page_of(&read, &Sought::After(10), None);
+            let places: Vec<Position> = since.rows.iter().map(|row| row.place).collect();
+            assert_eq!(places, [20, 30], "{says}");
+            let changed: Vec<_> = since.changed.iter().map(answered).collect();
+            assert_eq!(changed, [now], "{says}");
+            let then = page_of(&read, &Sought::Newest, Some(19));
+            let then: Vec<_> = then.rows.iter().map(answered).collect();
+            assert_eq!(then, [(10, vec![], None)], "{says}");
         }
     }
 
@@ -2256,6 +2388,7 @@ pub(crate) mod tests {
         let passed = Passed {
             line: "row-1".to_string(),
             at: SystemTime::UNIX_EPOCH,
+            answers: None,
         };
         for (agent, act, sender) in [
             (None, Act::Tells, Sender::Orchestrator),

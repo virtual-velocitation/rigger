@@ -14,13 +14,13 @@ use crate::console_page::{
 
 use common::cli::{
     clone_at, copy_record, emit_decision, handed, init_event_log, pin_identity, read_run_events,
-    record_files, rigger_file, run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run,
-    seed_turn, temp_rigger_project, this_host, with_run_store, write_store_conn, SeatTurn,
-    ORCHESTRATOR,
+    record_files, recorded_at, rigger_file, run_rigger_envs_ok, run_rigger_ok, say_with,
+    seed_on_the_run, seed_turn, temp_rigger_project, this_host, typed_now, with_run_store,
+    write_store_conn, HostsRecord, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
-    a_question, answering, asking_about, decision, named, not_knowing, raising, sorted_dir_names,
-    stamped, started, NOTHING, REMARK,
+    a_question, answering, asking_about, decision, handing_over, named, not_knowing, raising,
+    sorted_dir_names, stamped, started, NOTHING, REMARK,
 };
 use common::served::{body_of, http_probe};
 use rigger::conductor::STREAM;
@@ -32,7 +32,7 @@ use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The route the page asks for the messages.
 const MESSAGES: &str = "/api/console/messages";
@@ -73,7 +73,8 @@ fn asked(root: &Path, served: &str, query: &str) -> Value {
 
 /// The `row` of a question or of an answer to one, first held to stand at the first of `events` under its id,
 /// at that record's time and as an agent's only where it names one: its id, who asked or answered, the agent,
-/// and what it asks or answers.
+/// and what it asks or answers. A question is held to be handed over by nobody, and to be the owner's since it
+/// was asked where that was at a terminal and no answer stands.
 fn of_a_question(events: &[Event], row: &Value) -> Value {
     let first = &events[places_in(events, row["id"].as_str().unwrap())[0].0];
     assert_eq!(row["place"], first.position, "{row}");
@@ -83,7 +84,14 @@ fn of_a_question(events: &[Event], row: &Value) -> Value {
         false => "agent",
     };
     assert_eq!(row["from"], from, "{row}");
-    let of = row.get("question").or(row.get("answer"));
+    let mut of = row.get("question").or(row.get("answer")).cloned().unwrap();
+    if row.get("question").is_some() {
+        let asks = of.as_object_mut().unwrap();
+        let is_his = from == "terminal" && asks["stands"].is_null();
+        let since = is_his.then(|| utc(first.recorded_at));
+        let whose = ["the_owners_since", "handed_over"].map(|key| asks.remove(key));
+        assert_eq!(whose, [Some(json!(since)), Some(json!([]))], "{row}");
+    }
     json!([row["id"], row["by"], row["agent"], of])
 }
 
@@ -180,6 +188,17 @@ fn said_in_turn(root: &Path, count: usize) -> Vec<Value> {
     (many.iter())
         .map(|event| event.decode::<Value>().unwrap()["id"].clone())
         .collect()
+}
+
+/// The critic's turn `attempt` on the text of `hash` of `spec`, in a meeting it holds alone.
+fn critics<'a>(spec: &'a str, hash: &'a str, attempt: u32) -> SeatTurn<'a> {
+    SeatTurn {
+        spec,
+        hash,
+        seats: &["critic"],
+        seat: "critic",
+        attempt,
+    }
 }
 
 /// The decision `id`, no message, that supersedes `closes`.
@@ -287,19 +306,12 @@ fn said_by_each(root: &Path) -> String {
     let (clone, host) = (clone_at(root).0, this_host());
     let whose = ["r-1", &*clone, &*host, "docs"];
     seed_on_the_run(root, started(whose));
-    let turn = |spec, hash, attempt| SeatTurn {
-        spec,
-        hash,
-        seats: &["critic"],
-        seat: "critic",
-        attempt,
-    };
     let say = |flags: &[&str], labels: &[&str], text: &str| {
         say_with(root, &[(ORCHESTRATOR, "docs")], flags, labels, text)
     };
     say(&[], &["spec:9"], "before");
-    seed_turn(root, turn(NINE, "00000000000000aa", 0), REMARK);
-    seed_turn(root, turn(TEN, "00000000000000bb", 0), REMARK);
+    seed_turn(root, critics(NINE, "00000000000000aa", 0), REMARK);
+    seed_turn(root, critics(TEN, "00000000000000bb", 0), REMARK);
     let ask = say(&["--ask"], &["spec:9", "spec:10"], "on both?");
     let answer = say(&["--answers", &ask], &["spec:9"], "no");
     say(&[], &["file:specs/10-b.md"], "on ten");
@@ -309,11 +321,12 @@ fn said_by_each(root: &Path) -> String {
     let passed = Passed {
         line: "row-1".to_string(),
         at: UNIX_EPOCH + Duration::from_secs(60),
+        answers: None,
     };
     seed_on_the_run(root, riggers_own(root, &["spec:9"], "rigger's own"));
     let passes = Act::Passes(passed);
     seed_on_the_run(root, sent(root, passes, None, &["spec:9"], "the owner's"));
-    seed_turn(root, turn(NINE, "00000000000000aa", 1), NOTHING);
+    seed_turn(root, critics(NINE, "00000000000000aa", 1), NOTHING);
     say(&[], &["spec:9", "spec:10"], "after nine");
     answer
 }
@@ -2591,6 +2604,343 @@ fn a_question_changes_its_row_as_others_state_and_answer_it() {
     let claim = "a question changes its row";
     let drive = over_the_messages(&opens, &drive);
     drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// WHOSE EACH QUESTION IS (spec 241) IS IN ITS ROW, as others hand it over and answer it: given one an agent asked
+/// and one asked at a terminal, the first is the orchestrator's and the second the owner's since then. Handed over
+/// by the built `rigger emit`, after an "I don't know" that moves nothing, the first is the owner's since that; the
+/// handing over is a row of its own, with its reason, told apart from that "I don't know", and the two rows lead to
+/// each other. Answered, the second is nobody's. Each earlier moment reads as it stood then.
+#[test]
+fn a_question_says_whose_it_is_and_a_handing_over_to_the_owner_is_a_row_with_its_reason() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = ["r-1", &*clone, &*host, "docs"];
+    seed_on_the_run(root, started(whose));
+    let (docs, agent) = ([(ORCHESTRATOR, "docs")], handed(whose, "u1/implementer#0"));
+    emit_as(root, &agent, &asking_about("q-1", NINE));
+    emit_as(root, &docs, &asking_about("q-2", NINE));
+    emit_as(root, &docs, &not_knowing("a-1", "q-1"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let at = |id: &str| places_of(root, id)[0];
+    let since = |id: &str| json!(recorded_at(root, id));
+    // Each question of `rows`: its id, the answers given to it, its handings over and since when it is the owner's.
+    let questions = |rows: &Value| -> Vec<Value> {
+        let rows = rows.as_array().unwrap().iter();
+        let asks = rows.filter(|row| row.get("question").is_some());
+        let keys = ["answers", "handed_over", "the_owners_since"];
+        asks.map(|row| json!([row["id"], keys.map(|key| &row["question"][key])]))
+            .collect()
+    };
+    let opens = answers_at(&served, &[""]);
+    let first = json!(["q-1", [["a-1"], [], null]]);
+    let second = json!(["q-2", [[], [], since("q-2")]]);
+    let raised = [first, second];
+    assert_eq!(questions(&opens[MESSAGES]["messages"]), raised, "asked");
+
+    let (by_a_1, because) = (at("a-1"), "only he\n<b>knows</b>");
+    let hands = named(handing_over("h-1", "q-1", because), "lead");
+    emit_as(root, &docs, &hands);
+    let after = |place: u64| format!("?after={place}");
+    let handed_over = answers_at(&served, &[&after(by_a_1)]);
+    let row = &handed_over[format!("{MESSAGES}{}", after(by_a_1))];
+    let now = json!(["q-1", [["a-1"], ["h-1"], since("h-1")]]);
+    let changed = questions(&row["changed"]);
+    assert_eq!(changed, std::slice::from_ref(&now), "handed over");
+    let own = &row["messages"][0];
+    assert_eq!(
+        json!([own["id"], own["from"], own["by"], own["answer"]]),
+        json!(["h-1", "terminal", "lead",
+            {"question": "q-1", "says": null, "for_the_owner": because}])
+    );
+    let by_h_1 = at("h-1");
+    emit_as(root, &docs, &answering("a-2", "q-2", "go on"));
+    let answered = answers_at(&served, &[&after(by_h_1)]);
+    let all = json_at(&served, MESSAGES)["messages"].take();
+    let settled = json!(["q-2", [["a-2"], [], null]]);
+    assert_eq!(questions(&all), [now.clone(), settled], "answered");
+    for (place, stood) in [(by_a_1, raised.clone()), (by_h_1, [now, raised[1].clone()])] {
+        let then = json_at(&served, &format!("{MESSAGES}?at={place}"));
+        assert_eq!(questions(&then["messages"]), stood, "at {place}");
+    }
+
+    let drive = format!(
+        r##"
+        await live(); await answered();
+        const hints = function(id){{ return rowOf(id).kids.filter(function(k){{ return k.className === "hint"; }}).map(function(k){{ return k.textContent; }}); }};
+        const head = function(id){{ return rowOf(id).kids[0].kids.map(function(k){{ return k.textContent; }}); }};
+        const [asked, typed] = [hints("q-1"), hints("q-2")], SINCE = when({since});
+        same([asked[0] === typed[0], asked[1] === typed[1], typed.length], [true, false, 2], "both are open, and whose each is reads apart");
+        await again({handed_over});
+        same([hints("q-1")[0] === asked[0], hints("q-1")[1] === asked[1], hints("q-1")[1].includes(SINCE)], [true, false, true], "the owner's, since when");
+        same([hints("q-2"), leads(rowOf("q-1")), leads(rowOf("h-1"))], [typed, ["#/messages/h-1", "#/messages/a-1"], ["#/messages/q-1"]], "each leads to the other");
+        same([head("h-1")[0], rowOf("h-1").kids[1].textContent], ["lead", {because}], "who handed it over, and why");
+        await again({answered});
+        same([head("h-1")[1] === head("a-1")[1], head("a-1")[1] === head("a-2")[1]], [false, true], "it reads as no answer");
+        same(hints("h-1")[0] === hints("a-1")[0], false, "nor says that it is one");
+        same(hints("q-2").filter(function(says){{ return says === typed[1]; }}), [], "a settled one is nobody's");
+        "##,
+        since = since("h-1"),
+        because = json!(because),
+    );
+    let drive = over_the_messages(&opens, &drive);
+    let claim = "a question says whose it is in its row";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// A WORD OF THE OWNER'S THAT ANSWERS IS ONE ROW (spec 241), with the view open: given two questions an agent
+/// asked, when a line he typed is passed on by the built `rigger say` for the first, an "I don't know" for the
+/// second and a word that answers nothing, each is counted once and is one row, his, with who passed it on; the
+/// first question reads as answered by it and the second as open, his answer among those given. In the view the
+/// first two read as answers, as the third does not, and each and its question lead to each other.
+#[test]
+fn a_word_of_the_owners_that_answers_is_one_row_that_its_question_leads_to() {
+    let dir = temp_rigger_project();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    init_event_log(root);
+    let whose = ["r-1", &*clone_at(root).0, &*this_host(), "docs"];
+    seed_on_the_run(root, started(whose));
+    let asks = ["q-1", "q-2"].map(|id| asking_about(id, NINE));
+    for asks in &asks {
+        emit_as(root, &handed(whose, "u1/implementer#0"), asks);
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let opens = answers_at(&served, &[""]);
+    let last = places_of(root, "q-2")[0];
+    let passes_on = |text: &str, answers: &[&str]| -> String {
+        host.writes("s-1", &[typed_now(text, text)]);
+        let args = [&["say", "--json", "--owner"], answers].concat();
+        let printed = run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+        let said: Value = serde_json::from_str(&printed).unwrap();
+        said["id"].as_str().unwrap().to_string()
+    };
+    let ids = [
+        passes_on("go <b>on</b>", &["--answers", "q-1"]),
+        passes_on("I don't know", &["--answers", "q-2"]),
+        passes_on("a word to all", &[]),
+    ];
+
+    let row = |n: usize, stands: Option<&str>| {
+        let agent = json!({"run": "r-1", "role": "implementer", "piece": "u1"});
+        question(
+            &asks[n],
+            ("implementer", agent),
+            (&[&ids[n]], stands),
+            json!({}),
+        )
+    };
+    let questions = [row(0, Some(&ids[0])), row(1, None)];
+    let his = ["go <b>on</b>", "I don't know", "a word to all"]
+        .map(|text| json!([text, "owner", null, []]));
+    let rows = [&questions[..], &his[..]].concat();
+    assert_eq!(asked(root, &served, ""), all_of(json!(rows)));
+    let since = format!("?after={last}");
+    assert_eq!(
+        asked(root, &served, &since),
+        json!({"held": 5, "older": 2, "newer": 0, "missing": null, "messages": his,
+            "changed": questions})
+    );
+
+    let drive = format!(
+        r##"
+        await live(); await answered();
+        const [HIS, UNKNOWN, WORD] = {ids};
+        same([rows().map(idOf), leads(rowOf("q-1"))], [["q-1", "q-2"], []], "premise: two open questions");
+        await again({since});
+        same(rows().map(idOf), ["q-1", "q-2", HIS, UNKNOWN, WORD], "a row each");
+        same(["q-1", "q-2", HIS, UNKNOWN, WORD].map(function(id){{ return leads(rowOf(id)); }}),
+          [["#/messages/" + HIS], ["#/messages/" + UNKNOWN], ["#/messages/q-1"], ["#/messages/q-2"], []], "each leads to the other");
+        const head = function(id){{ return rowOf(id).kids[0].kids.map(function(k){{ return k.textContent; }}); }};
+        same([HIS, UNKNOWN, WORD].map(function(id){{ return [head(id)[0], rowOf(id).kids[1].textContent]; }}),
+          [["the owner", "go <b>on</b>"], ["the owner", "I don't know"], ["the owner", "a word to all"]], "his words");
+        same([HIS, UNKNOWN, WORD].filter(function(id){{ return !head(id)[1].includes("engine"); }}), [], "who passed each on");
+        same([HIS, UNKNOWN, WORD].map(function(id){{ return head(id)[1].startsWith("answer"); }}), [true, true, false], "an answer reads apart");
+        const state = function(id){{ return rowOf(id).kids.find(function(k){{ return k.className === "hint"; }}).textContent; }};
+        same(state("q-1") === state("q-2"), false, "one is answered, and one is open");
+        links(rowOf("q-1"))[1].click(); await settle(); reached(HIS, "his answer");
+        "##,
+        ids = json!(ids),
+        since = answers_at(&served, &[&since]),
+    );
+    let drive = over_the_messages(&opens, &drive);
+    let claim = "a word of the owner's that answers is one row";
+    drive_page("#/messages", "UTC", true, &drive, claim);
+}
+
+/// ONE LINE OF THE OWNER'S THAT ANSWERS SEVERAL QUESTIONS is told in the room once for each asked there, and is a row
+/// of the messages each time it was passed on (spec 241): given three questions, two about the spec of a meeting
+/// under way and one about another spec, when the line he typed is passed on plainly, then for each question, the
+/// last once the meeting has ended, then the room tells neither the plain word nor the answer about another spec,
+/// the first answer, and the last once a turn is asked for again, each at the place, under the id and in the words
+/// the messages have it; by each earlier moment it tells what it told then. Each row of an answer told there names
+/// that meeting, as a message that stands in one does, and the others name none.
+#[test]
+fn a_line_of_the_owners_that_answers_several_questions_stands_in_the_room_where_it_answers_its_own()
+{
+    let dir = temp_rigger_project();
+    let (root, host) = (dir.path(), HostsRecord::new());
+    init_event_log(root);
+    let turn = |attempt: u32, words: &str| {
+        seed_turn(root, critics(NINE, "00000000000000aa", attempt), words);
+    };
+    turn(0, REMARK);
+    for (id, spec) in [("q-1", NINE), ("q-2", TEN), ("q-3", NINE)] {
+        emit_as(root, &[(ORCHESTRATOR, "docs")], &asking_about(id, spec));
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    host.writes("s-1", &[typed_now("row-1", "go on")]);
+    let passes_on = |answers: &[&str]| -> Value {
+        let args = [&["say", "--json", "--owner"], answers].concat();
+        let printed = run_rigger_envs_ok(root, &args, &host.hands("s-1"));
+        serde_json::from_str::<Value>(&printed).unwrap()["id"].take()
+    };
+    let in_the_room = |at: &str| -> Vec<Value> {
+        let room = json_at(&served, &format!("{ROOM}?spec={NINE}{at}"));
+        let entries = room["meeting"]["entries"].as_array().unwrap().iter();
+        let told = entries.filter(|entry| entry["kind"] == "answer" || entry["kind"] == "message");
+        told.map(|entry| {
+            let of = &entry["answers"];
+            let [question, says] = ["question", "says"].map(|key| &of[key]);
+            json!([entry["at"], entry["id"], entry["by"], question, says])
+        })
+        .collect()
+    };
+
+    let plain = passes_on(&[]);
+    assert!(in_the_room("").is_empty(), "a plain word is not told");
+    let first = passes_on(&["--answers", "q-1"]);
+    let other = passes_on(&["--answers", "q-2"]);
+    turn(1, NOTHING);
+    let ended = json_at(&served, &format!("{ROOM}?spec={NINE}"));
+    assert_eq!(ended["meeting"]["stands"], "settled", "premise");
+    let late = passes_on(&["--answers", "q-3"]);
+
+    let rows_now = || json_at(&served, MESSAGES)["messages"].take();
+    let rows = rows_now();
+    let his = rows.as_array().unwrap()[3..].iter();
+    let his: Vec<Value> = his
+        .map(|row| json!([row["id"], row["from"], row["text"], row["answers"]]))
+        .collect();
+    let row = |id: &Value, answers: Option<&str>| json!([id, "owner", "go on", answers]);
+    let expected = [
+        row(&plain, None),
+        row(&first, Some("q-1")),
+        row(&other, Some("q-2")),
+        row(&late, Some("q-3")),
+    ];
+    assert_eq!(his, expected, "a row each time it was passed on");
+
+    let place = |n: usize| rows[n]["place"].as_u64().unwrap();
+    let told = [(4, &first, "q-1"), (6, &late, "q-3")]
+        .map(|(n, id, question)| json!([place(n), id, "the owner", question, "go on"]));
+    assert_eq!(in_the_room(""), told[..1], "the meeting has ended");
+    turn(2, REMARK);
+    assert_eq!(in_the_room(""), told, "a turn was asked for again");
+    for (n, by_then) in [(3, 0), (4, 1), (5, 1), (6, 1)] {
+        let at = format!("&at={}", place(n));
+        assert_eq!(in_the_room(&at), told[..by_then], "the room by row {n}");
+    }
+
+    let rows = rows_now();
+    let meetings = [3, 4, 5, 6].map(|n| rows[n]["meetings"].clone());
+    let (its, none) = (json!([NINE]), json!([]));
+    assert_eq!(
+        meetings,
+        [none.clone(), its.clone(), none, its],
+        "each leads to the meeting it is told in"
+    );
+}
+
+/// WHOSE A QUESTION IS READS THE SAME IN THE ROOM AND IN THE MESSAGES (spec 241), whatever is recorded on it: given
+/// one an agent asked in a meeting, handed over, stated again at a terminal and handed over again with an "I don't
+/// know" between, both read it as the owner's since the first handing over, as `rigger owed` does, on each of its
+/// statements, and give both reasons. Answered once the meeting has ended, it is nobody's in either, with each
+/// handing over still told apart from the answer; and by each earlier moment both read it as it then stood.
+#[test]
+fn a_question_handed_over_twice_is_the_owners_since_the_first_in_the_room_and_in_the_messages() {
+    let dir = temp_rigger_project();
+    let root = dir.path();
+    init_event_log(root);
+    let whose = ["r-1", &*clone_at(root).0, &*this_host(), "docs"];
+    seed_on_the_run(root, started(whose));
+    let turn = |attempt: u32, words: &str| {
+        seed_turn(root, critics(NINE, "00000000000000aa", attempt), words);
+    };
+    turn(0, REMARK);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let docs = [(ORCHESTRATOR, "docs")];
+    let asks = asking_about("q-1", NINE);
+    let at_the_terminal = |payload: Value| emit_as(root, &docs, &payload);
+    // Whose the question is in the room, on each of its statements, and the reasons it gives for handing it over.
+    let in_the_room = |at: &str| -> Value {
+        let room = json_at(&served, &format!("{ROOM}?spec={NINE}{at}"));
+        let entries = room["meeting"]["entries"].as_array().unwrap();
+        let of = |kind: &'static str| entries.iter().filter(move |entry| entry["kind"] == kind);
+        let whose =
+            of("question").map(|entry| json!([entry["is_open"], entry["the_owners_since"]]));
+        let why = of("answer").map(|entry| &entry["answers"]["for_the_owner"]);
+        let why = why.filter(|why| !why.is_null());
+        json!([whose.collect::<Vec<_>>(), why.collect::<Vec<_>>()])
+    };
+    // The same in the messages, where its one row stands for its `statements`.
+    let in_the_messages = |at: &str, statements: usize| -> Value {
+        let answer = json_at(&served, &format!("{MESSAGES}?{at}"));
+        let rows = answer["messages"].as_array().unwrap();
+        let of = &rows.iter().find(|row| row["id"] == "q-1").unwrap()["question"];
+        let whose = json!([of["stands"].is_null(), of["the_owners_since"]]);
+        let why = of["handed_over"].as_array().unwrap().iter().map(|id| {
+            let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+            &row["answer"]["for_the_owner"]
+        });
+        json!([vec![whose; statements], why.collect::<Vec<_>>()])
+    };
+    let mut stood: Vec<(String, usize, Value)> = Vec::new();
+    let mut reads = |case: &str, statements: usize, whose: Value, why: &[&str]| {
+        let expected = json!([vec![whose; statements], why]);
+        assert_eq!(in_the_room(""), expected, "{case}, in the room");
+        assert_eq!(in_the_messages("", statements), expected, "{case}");
+        let last = read_run_events(root).last().unwrap().position;
+        stood.push((format!("&at={last}"), statements, expected));
+    };
+
+    emit_as(root, &handed(whose, "u1/implementer#0"), &asks);
+    reads("asked", 1, json!([true, null]), &[]);
+    at_the_terminal(handing_over("h-1", "q-1", "only he knows"));
+    let since = recorded_at(root, "h-1");
+    let his = json!([true, since]);
+    reads("handed over", 1, his.clone(), &["only he knows"]);
+    // The next records are each of a later second than the first handing over.
+    while utc(SystemTime::now()) <= since {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    at_the_terminal(asks.clone());
+    at_the_terminal(named(not_knowing("a-1", "q-1"), "sam"));
+    reads("stated again", 2, his.clone(), &["only he knows"]);
+    at_the_terminal(handing_over("h-2", "q-1", "it costs him"));
+    assert_ne!(recorded_at(root, "h-2"), since, "premise: a later time");
+    let both = ["only he knows", "it costs him"];
+    reads("handed over again", 2, his, &both);
+    let owed = run_rigger_ok(root, &["owed"]);
+    for part in [&*since, both[0], both[1]] {
+        assert!(owed.contains(part), "rigger owed says {part}: {owed}");
+    }
+
+    turn(1, NOTHING);
+    let ended = json_at(&served, &format!("{ROOM}?spec={NINE}"));
+    assert_eq!(ended["meeting"]["stands"], "settled", "premise");
+    at_the_terminal(answering("a-2", "q-1", "go on"));
+    reads("answered after the end", 2, json!([false, null]), &both);
+    for (at, statements, expected) in &stood {
+        assert_eq!(in_the_room(at), *expected, "the room{at}");
+        let messages = in_the_messages(at, *statements);
+        assert_eq!(messages, *expected, "the messages{at}");
+    }
 }
 
 /// A READER AT THE LAST STAYS THERE AS A ROW ABOVE IT GROWS: given a question above the last message, when it is
