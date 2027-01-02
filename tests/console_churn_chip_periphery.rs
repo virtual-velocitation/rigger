@@ -8,6 +8,7 @@ use crate::console_page::{drive_page, over_the_served_core};
 
 use common::cli::{dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project};
 use common::fixtures::{ev, ev_value, of_unit, positioned};
+use common::served::{next_frame, open_stream};
 use rigger::console::figures::figures;
 use rigger::console::fold;
 use rigger::eventstore::Event;
@@ -122,6 +123,77 @@ fn the_strip_counts_the_pieces_that_await_an_audit_at_the_moment_the_slider_show
         over_the_served_core(state.path(), &drive)
     );
     drive_page("", "UTC", true, &drive, "the churn chip over the run");
+}
+
+/// THE CHIP FOLLOWS WHAT COMES: given the console of a clone that has had no run, grey with no number, when a
+/// run starts and its pieces fail, each record as the dash streams it, then the chip counts a piece from
+/// its third failure and not its second, no longer counts it once it is resumed, keeps the count of the
+/// moment the slider is at while another piece fails, and keeps what it had while the page has stopped
+/// updating; AND once a second run starts it counts that run's pieces alone.
+#[test]
+fn the_churn_chip_follows_the_records_that_come_while_the_page_is_open() {
+    let project = temp_store_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let head = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), head);
+
+    let [a_started, a_second] = failing("a", 2);
+    let [_, a_third] = failing("a", 3);
+    let [b_started, b_third] = failing("b", 3);
+    let resumed = ev_value(TYPE_UNIT_RESUMED, json!({"unit": "a", "by": "operator"}));
+    let [c_started, c_third] = failing("c", 3);
+    // (the record that comes, how many pieces the chip counts once it has)
+    let records = [
+        (start("r0"), 0),
+        (a_started, 0),
+        (a_second, 0),
+        (a_third, 1),
+        (b_started, 1),
+        (b_third, 2),
+        (resumed, 1),
+        (c_started, 1),
+        (c_third, 2),
+        (start("r1"), 0),
+    ];
+    let comes: Vec<Value> = (records.into_iter())
+        .map(|(record, count)| {
+            seed_on_the_run(root, record);
+            json!([next_frame(&mut stream, "event").data, count])
+        })
+        .collect();
+    let drive = format!(
+        r#"{CHURN}
+        const counts = function(n){{ return ["sig " + (n ? "warn" : "good"), "churn " + n + " awaiting audit"]; }};
+        same(churn(), ["sig stale", "churn"], "no run");
+        same(says().includes(saidBy(["runNone"])[0]), true, "it says why: " + says());
+        source.onopen();
+        const COMES = {comes}, places = [], NEW_RUN = COMES.pop();
+        for (const [data, count] of COMES) {{
+          const back = count === 2;
+          if (back) slide(places[places.length - 2]);
+          const before = churn();
+          source.on.event({{ data: data }});
+          if (back) {{ same(churn(), before, "stepped back, as it comes: " + data); key("End"); }}
+          same(churn(), counts(count), "after " + data);
+          places.push(JSON.parse(data).position);
+        }}
+        source.readyState = 0; source.onerror();
+        same(chip("dash").state, "sig warn", "premise: the page has stopped updating");
+        same(churn(), counts(2), "it keeps what it had");
+        source.onopen(); source.on.event({{ data: NEW_RUN[0] }});
+        same(churn(), counts(NEW_RUN[1]), "the second run's alone");
+        slide(places[places.length - 1]); same(churn(), ["sig stale", "churn"], "a moment before the second run");
+        "#,
+        comes = json!(comes),
+    );
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page("", "UTC", true, &drive, "the churn chip as records come");
 }
 
 /// EACH FORM OF THE ANSWER reads as itself on the chip: before the run is read, none awaiting, two, no run,
