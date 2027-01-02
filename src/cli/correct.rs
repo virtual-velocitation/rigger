@@ -73,10 +73,10 @@ fn decision(
     let line = rigger::worktree::InRepo(&repo);
     let parts = graph.code_view().map(Parts::of);
     let parts = parts.as_ref();
-    let (tree, located) = (site.tree().ok(), graph.locate(part)?);
+    let (tree, located) = (site.tree()?, graph.locate(part)?);
     let told = |asked: &Asked| parts::show(store, conductor::STREAM, &line, parts, asked);
     let none = || format!("correct: {part:?} is no file, group, concept or system to say that of");
-    mcpserver::what_for(parts, tree.as_deref(), part, &located, told)?.ok_or_else(none)?;
+    mcpserver::what_for(parts, Some(&tree), part, &located, told)?.ok_or_else(none)?;
 
     let (base, chosen) = resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref());
     let base = recorded_run_base(&repo, &base, chosen);
@@ -93,7 +93,7 @@ fn decision(
         .then(|| called_now(&line, &base, part))
         .flatten();
     // Where this tree holds files at both, the one at `part` is another's that has not landed.
-    let holds = |path: &str| tree.as_ref().is_some_and(|tree| tree.join(path).is_file());
+    let holds = |path: &str| tree.join(path).is_file();
     let now = now.filter(|now| !(holds(part) && holds(now)));
     let asked = asked.unwrap_or(Asked::File(now.as_deref().unwrap_or(part)));
     let id = format!("correction-{}", store.new_id());
