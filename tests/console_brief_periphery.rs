@@ -1442,7 +1442,7 @@ fn the_brief_says_of_a_closing_account_what_the_records_left_can_tell() {
 /// WHAT A LANDED PIECE'S LINE HOLDS: given a landed piece, when the run's brief is asked for, then the dash
 /// answers the first sentence of its newest account, or, where it has none, that of its criterion as what
 /// was asked, or neither; the first 7 characters of its commit; and whether its account says that something
-/// was not done. A run from before accounts has no account to tell a landing by.
+/// was not done. An account that does not decode is none. A run from before accounts has no account to tell a landing by.
 #[test]
 fn a_landed_piece_is_told_in_the_first_sentence_of_its_account() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
@@ -1450,6 +1450,12 @@ fn a_landed_piece_is_told_in_the_first_sentence_of_its_account() {
     let mut from_before = our_start();
     from_before.meta.remove(META_ACCOUNTS);
     let of_a = |but: Value| landing_with(bare_landing("a", 50, 0), but);
+    // An account that names no piece, so none can be read of it.
+    let garbled_account = |unit: &str| {
+        let mut told = piece_account(unit, "Not to be told. More.", "");
+        told["account"].as_object_mut().unwrap().remove("unit");
+        by(decision(told), &format!("{unit}/implementer#0"))
+    };
     // (the case, the run's records, what landed)
     let rows: Vec<(&str, Records, Value)> = vec![
         (
@@ -1518,6 +1524,21 @@ fn a_landed_piece_is_told_in_the_first_sentence_of_its_account() {
                 accounted_landing("a", 50, 0, true),
                 accounted_landing("b", 51, 0, false),
                 accounted_landing("c", 52, 0, false),
+            ]),
+        ),
+        (
+            "an account that does not decode, alone and after one that does",
+            planned(vec![
+                (40, began_for("a", criterion)),
+                (41, garbled_account("a")),
+                (42, account("b", "the legend")),
+                (43, garbled_account("b")),
+                (50, landed("a")),
+                (51, landed("b")),
+            ]),
+            json!([
+                of_a(json!({"asked": "The alpha view is drawn!"})),
+                accounted_landing("b", 51, 0, true),
             ]),
         ),
         (
