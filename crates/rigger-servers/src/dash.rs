@@ -6563,9 +6563,9 @@ mod tests {
     use crate::test_support::positioned;
     use crate::test_support::serve_reply;
     use crate::test_support::star_graph;
+    use crate::test_support::writes_of;
     use crate::test_support::{KIND_UNIT, REL_DECIDED};
     use rigger_domain::community::{grain, DEFAULT_RESOLUTION};
-    use rigger_os::whole_line::writes_of;
 
     // GIVEN a line the dash, or the run that started it, says on the stderr they share, WHEN it
     // is said, THEN the line and its newline reach the stream in one write, which a pipe keeps
