@@ -65,15 +65,17 @@ fn the_figures_are_those_of_the_run_that_last_started() {
         silent,
         vec![(85, requested_spawn(beside)), (86, finding("f-2"))],
     ];
-    let of_second = |spawns: u64, at_work: &[&str], findings: u64| {
+    // No result here reports its tokens, so a run's figure of them says how many results it has.
+    let spent = |results: u64| json!({"sum": 0, "reported": 0, "results": results});
+    let of_second = |spawns: u64, at_work: &[&str], findings: u64, results: u64| {
         json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
             "spawns": spawns, "at_work": at_work, "findings": findings,
-            "decisions": 0, "latest": null})
+            "decisions": 0, "latest": null, "tokens": spent(results)})
     };
     let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "", "name": "", "base": null,
             "spawns": spawns, "at_work": at_work, "findings": findings,
-            "decisions": 0, "latest": null})
+            "decisions": 0, "latest": null, "tokens": spent(0)})
     };
     // (the moment, the records that come by then, the run's launch records, its figures)
     type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [Event], Value);
@@ -89,19 +91,19 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             &[],
             json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
                 "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2,
-                "decisions": 0, "latest": null}),
+                "decisions": 0, "latest": null, "tokens": spent(0)}),
         ),
         (
             "the second at its start",
             vec![(20, start("r1", "specs/325-the-frame.md", "main"))],
             &[],
-            of_second(0, &[], 0),
+            of_second(0, &[], 0, 0),
         ),
         (
             "with agents at work",
             works.concat(),
             launches,
-            of_second(2, &[again, beside], 1),
+            of_second(2, &[again, beside], 1, 1),
         ),
         (
             DONE,
@@ -110,7 +112,7 @@ fn the_figures_are_those_of_the_run_that_last_started() {
                 (110, requested_spawn(open)),
             ],
             launches,
-            of_second(3, &[], 1),
+            of_second(3, &[], 1, 1),
         ),
         (
             "the third at its start, which records no spec and no base",
@@ -311,7 +313,8 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
 fn the_card_says_each_form_of_the_answer() {
     let started = json!({"run": "started", "spec": "specs/<b>.md", "name": "", "base": "<i>b</i>",
         "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3,
-        "decisions": 4, "latest": {"id": "d-<b>", "at": 1_700_000_000}});
+        "decisions": 4, "latest": {"id": "d-<b>", "at": 1_700_000_000},
+        "tokens": {"sum": 0, "reported": 0, "results": 0}});
     let mut launched = started.clone();
     launched["at_work"] = json!(["v/implementer#0"]);
     // (the case, the core's answer, the rows, what the note in their place holds, null with none)

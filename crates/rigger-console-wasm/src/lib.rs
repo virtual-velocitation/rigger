@@ -1478,23 +1478,24 @@ mod dispatch_tests {
         let launches = [launch(1, 80, 1, false)];
         let given = json!({"events": events, "launches": launches});
         call(&mut s, "fold_reset", &given.to_string());
-        let figures = |spawns: u32, at_work: &[&str], findings: u32| {
+        let figures = |spawns: u32, at_work: &[&str], findings: u32, ended: u32| {
             json!({"run": "started", "spec": "specs/325-the-frame.md", "name": "325-the-frame",
                 "base": "main", "spawns": spawns, "at_work": at_work, "findings": findings,
-                "decisions": 0, "latest": null})
+                "decisions": 0, "latest": null,
+                "tokens": {"sum": 0, "reported": 0, "results": ended}})
         };
         let decided = |decisions: u32, id: &str, at: u64| {
-            let mut answer = figures(1, &[AGENT], 1);
+            let mut answer = figures(1, &[AGENT], 1, 1);
             answer["decisions"] = json!(decisions);
             answer["latest"] = json!({"id": id, "at": at});
             answer
         };
         for (position, want) in [
             (0, json!({"run": "not-started"})),
-            (1, figures(0, &[], 0)),
-            (3, figures(1, &[AGENT], 0)),
-            (4, figures(1, &[], 0)),
-            (5, figures(1, &[AGENT], 1)),
+            (1, figures(0, &[], 0, 0)),
+            (3, figures(1, &[AGENT], 0, 0)),
+            (4, figures(1, &[], 0, 1)),
+            (5, figures(1, &[AGENT], 1, 1)),
             (6, decided(1, "d-1", 95)),
             (8, decided(2, "d-2", 99)),
         ] {
