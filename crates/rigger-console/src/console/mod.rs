@@ -397,7 +397,8 @@ pub struct ScrubMark {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScrubTick {
     pub position: Position,
-    pub label: String,
+    /// The boundary itself, not the event's own time, in Unix seconds.
+    pub at: u64,
 }
 
 /// The scrubber's whole track for a recorded stream (spec 94 c3: `scrub_track`): the
@@ -488,7 +489,6 @@ pub fn unix_seconds(t: std::time::SystemTime) -> u64 {
 /// ticks itself, since it crosses nothing yet.
 fn hour_ticks(events: &[Event]) -> Vec<ScrubTick> {
     const HOUR_SECS: u64 = 3600;
-    const HOURS_PER_DAY: u64 = 24;
     let mut ordered: Vec<&Event> = events.iter().collect();
     ordered.sort_by_key(|e| e.position);
     let mut ticks = Vec::new();
@@ -500,10 +500,9 @@ fn hour_ticks(events: &[Event]) -> Vec<ScrubTick> {
         }
         let hour = secs / HOUR_SECS;
         if last_hour.is_some_and(|prev| hour > prev) {
-            let hour_of_day = (hour % HOURS_PER_DAY) as u32;
             ticks.push(ScrubTick {
                 position: e.position,
-                label: format!("{hour_of_day:02}:00"),
+                at: hour * HOUR_SECS,
             });
         }
         last_hour = Some(hour);
@@ -1403,8 +1402,8 @@ mod tests {
     }
 
     /// Events at positions 1.. recorded `secs` past the epoch (one per entry of `recorded`)
-    /// yield exactly the hour ticks `(position, label)` of `expected` (`why`).
-    fn assert_hour_ticks(recorded: &[u64], expected: &[(Position, &str)], why: &str) {
+    /// yield exactly the hour ticks `(position, at)` of `expected` (`why`).
+    fn assert_hour_ticks(recorded: &[u64], expected: &[(Position, u64)], why: &str) {
         use std::time::{Duration, SystemTime};
         let events: Vec<Event> = recorded
             .iter()
@@ -1419,10 +1418,7 @@ mod tests {
         let track = scrub_track(&events);
         let expected: Vec<ScrubTick> = expected
             .iter()
-            .map(|(position, label)| ScrubTick {
-                position: *position,
-                label: label.to_string(),
-            })
+            .map(|&(position, at)| ScrubTick { position, at })
             .collect();
         assert_eq!(track.ticks, expected, "{why}: {:?}", track.ticks);
     }
@@ -1430,7 +1426,7 @@ mod tests {
     crate::test_cases! {
         /// SCRUB_TRACK, hour ticks: consecutive events whose `recorded_at` crosses an hour
         /// boundary produce one tick per crossing, pinned to the position of the first event AT
-        /// OR AFTER that boundary, labelled by the UTC hour - never a tick at the very first
+        /// OR AFTER that boundary, each with the second of its hour - never a tick at the very first
         /// event (which only seeds the baseline, crossing nothing yet).
         scrub_track_ticks_one_per_hour_boundary_crossed: assert_hour_ticks(
             &[
@@ -1439,7 +1435,7 @@ mod tests {
                 70 * 60,  // 01:10 - crosses into hour 1: tick at position 3
                 3 * 3600, // 03:00 - crosses straight through hour 2 into hour 3
             ],
-            &[(3, "01:00"), (4, "03:00")],
+            &[(3, 3600), (4, 3 * 3600)],
             "one tick per hour boundary crossed",
         );
         /// SCRUB_TRACK, hour ticks, the `>` vs `>=` boundary: once a REAL (non-epoch-sentinel)
@@ -1457,7 +1453,7 @@ mod tests {
                 1800, // 00:30 - still hour 0: no tick (pins `>`, not `>=`)
                 3660, // 01:01 - crosses into hour 1: tick at position 3
             ],
-            &[(3, "01:00")],
+            &[(3, 3600)],
             "a same-hour event right after the seeded baseline must never tick",
         );
     }

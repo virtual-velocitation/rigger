@@ -123,13 +123,35 @@ fn the_knob_stands_at_the_moment_the_slider_is_at() {
         const knob = function(){ const k = document.getElementById("knob");
           return [k.hidden, k.style.left === document.getElementById("fill").style.width && k.style.left]; };
         await settle(); cursor("LIVE . event 5/5", "premise: live"); same(knob(), [false, "100%"], "live");
-        slide(1); same(knob(), [false, "20%"], "stepped back");
+        slide(1); same(knob(), [false, "0%"], "at the first event held");
     "#;
     let claim = "the knob stands at the moment the slider is at";
     drive_page("", "UTC", true, drive, claim);
     let drive =
         r#"await settle(); same(document.getElementById("knob").hidden, true, "with no moment");"#;
     drive_page("", "UTC", false, drive, "there is no knob with no moment");
+}
+
+/// ONE SCALE, from the first event held to the last, places the knob, the fill, the ticks, the marks and the
+/// slider's own range, wherever in the log the run begins.
+#[test]
+fn the_knob_stands_on_the_tick_it_is_at() {
+    let drive = r#"
+        Object.assign(SNAPSHOT, { events: [{ position: 9000 }, { position: 9100 }, { position: 9400 }], head: 9400 });
+        CORE.scrub_track = function(){ return { ticks: [{ position: 9100 }], marks: [{ position: 9100, kind: "verdict", color: "green" }] }; };
+        await settle(); slide(9100);
+        const get = function(id){ return document.getElementById(id); };
+        same(get("rail").kids.map(function(k){ return [k.className, k.style.left]; }), [["tick", "25%"], ["mark mark-verdict", "25%"]], "the tick and the mark");
+        same([get("knob").style.left, get("fill").style.width], ["25%", "25%"], "the knob is on them");
+        same([get("range").min, get("range").max], ["9000", "9400"], "and the slider runs from the first event to the last");
+    "#;
+    drive_page(
+        "",
+        "UTC",
+        true,
+        drive,
+        "the knob stands on the tick it is at",
+    );
 }
 
 /// The driver's `shows`, which fails unless the page says `said` of the address (of its view, of its

@@ -660,7 +660,8 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
         &format!(
             r##"
             const OPENING = {opening}, CLOSING = {closing};
-            const LIVE = "LIVE . event " + HEAD + "/" + HEAD;
+            const atTheNewest = function(isLive, when){{ const said = document.getElementById("cursor").textContent;
+              same([said.startsWith("LIVE "), said.includes("event " + HEAD + "/" + HEAD)], [isLive, true], when); }};
             const launched = function(launch){{ source.on.launch({{ data: JSON.stringify(launch) }}); }};
             const briefs = function(run){{ return fetched.filter(function(url){{ return url === "/api/console/run/brief?id=" + run; }}).length; }};
             const answerBriefs = async function(){{ askedRun.splice(0).forEach(function(ask){{ ask(false, "down"); }}); await settle(); }};
@@ -670,11 +671,11 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
             let asked = briefs("r1");
 
             launched(OPENING); same(drawn(), WORKS, "the launch arrives alone");
-            cursor(LIVE, "the slider stays");
+            atTheNewest(true, "the slider stays");
             same(briefs("r1"), ++asked, "the brief is asked again"); await answerBriefs();
             launched(OPENING); same([drawn(), briefs("r1")], [WORKS, asked], "the launch sent again");
             slide(FAULT); same(drawn(), AT_THE_FAULT, "stepped back to the fault");
-            location.hash = "#/brief?at=" + HEAD; await settle(); cursor("event " + HEAD + "/" + HEAD + " . replay", "stepped to the newest");
+            location.hash = "#/brief?at=" + HEAD; await settle(); atTheNewest(false, "stepped to the newest");
             same(drawn(), WORKS, "at the newest record, stepped to"); await answerBriefs(); asked = briefs("r1");
 
             launched(CLOSING); same(drawn(), NOBODY, "the launch closes");

@@ -1,5 +1,8 @@
 # 193 - The console prints local time
 
+The page's `whenText` and `clockText` replace this spec's clock, and the slider's readout and hour labels are built on
+them, the distance before live worked out on the page. Left here: the time in a mark's tooltip.
+
 ## Goal
 
 The console prints times in two ways and neither is the reader's: the scrubber's hour label is UTC
