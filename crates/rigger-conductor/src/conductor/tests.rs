@@ -54460,7 +54460,14 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
     type Says = &'static [(&'static str, &'static str)];
     // (the case, what he corrected before the run and as its first session works, what each session's account
     // names, the attempt and the uncharged reruns before it of each)
-    let rows: [(&str, Vec<Event>, Vec<Event>, Vec<Says>, &[(u32, u32)]); 10] = [
+    type Row = (
+        &'static str,
+        Vec<Event>,
+        Vec<Event>,
+        Vec<Says>,
+        &'static [(u32, u32)],
+    );
+    let rows: [Row; 10] = [
         (
             "told of one of the two it leaves out",
             vec![corrects("1", "a.rs", ""), corrects("2", "b.rs", "")],
@@ -54561,7 +54568,10 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
         let unit = &ended.expect(case).units["s"];
         assert_eq!(writers_of(&driver), ids, "{case}");
         let attempts = ran_at.iter().map(|(attempt, _)| *attempt);
-        let last = (ledger::Status::Integrated, attempts.clone().last().unwrap());
+        let last = (
+            ledger::Status::Integrated,
+            attempts.clone().next_back().unwrap(),
+        );
         assert_eq!((unit.status, unit.attempts), last, "{case}");
         let prompts = driver.prompts_for("worker");
         assert_eq!(refusals.len() + 1, prompts.len(), "{case}");
