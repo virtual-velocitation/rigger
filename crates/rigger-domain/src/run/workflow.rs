@@ -17,6 +17,11 @@ pub struct RecordedStage {
     pub test_author: String,
 }
 
+/// Whether `e` pins its run's definition: the run's start, or a later pin of it ([`META_DEFINITION`]).
+pub fn pins_definition(e: &Event) -> bool {
+    e.type_ == TYPE_RUN_STARTED || e.meta.contains_key(META_DEFINITION)
+}
+
 /// The workflows the run of `run_events`, one run's own records in order, was driven by: the one it
 /// started with, then each a later pin of its definition ([`META_DEFINITION`]) put in force, once per
 /// change of its stages. `None` stands for a workflow that was not recorded, or whose text this binary
@@ -25,10 +30,7 @@ pub struct RecordedStage {
 pub fn workflows_of(run_events: &[Event]) -> Vec<Option<Vec<RecordedStage>>> {
     let start = run_events.iter().find(|e| e.type_ == TYPE_RUN_STARTED);
     let mut in_force = vec![start.and_then(recorded_on)];
-    for pin in run_events {
-        if !pin.meta.contains_key(META_DEFINITION) {
-            continue;
-        }
+    for pin in run_events.iter().filter(|e| pins_definition(e)) {
         let workflow = recorded_on(pin);
         if in_force.last() != Some(&workflow) {
             in_force.push(workflow);

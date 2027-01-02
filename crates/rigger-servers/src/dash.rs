@@ -46,7 +46,7 @@ use serde::Serialize;
 
 use crate::console::agents::{self, about_agent, AgentPage};
 use crate::console::brief::{brief, is_a_decision, Brief};
-use crate::console::theater::DeclaredStage;
+use crate::console::theater::{DeclaredStage, META_STAGES};
 use crate::console::unix_seconds;
 use crate::contextgraph::{
     CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_FINDING,
@@ -102,6 +102,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::run::workflow::pins_definition;
 use rigger_domain::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_grounder::lookup::Parts;
@@ -1734,7 +1735,7 @@ impl RunsView {
 }
 
 /// The `/api/console/workflow` body (spec 302): the workflow the project declares, as much of it as
-/// the Theater draws a run in, its stages in the order of their names.
+/// the page is sent ([`DeclaredStage`]), its stages in the order of their names.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct WorkflowView {
     pub stages: Vec<DeclaredStage>,
@@ -1749,13 +1750,14 @@ impl WorkflowView {
     }
 }
 
-/// The stages of a workflow, `stages` by name, as a run is drawn in them, in the order of their names.
+/// The stages of a workflow, `stages` by name, as the page is sent them, in the order of their names.
 fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
     let template = first_stage_named(stages, is_fan_out_template);
     let declared = stages.iter().map(|(name, stage)| DeclaredStage {
         name: name.clone(),
         needs: stage.needs.clone(),
         fans_out: template.as_ref() == Some(name),
+        gates: stage.gates.clone(),
     });
     declared.collect()
 }
@@ -4125,9 +4127,12 @@ fn is_console_event(e: &Event) -> bool {
 /// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
 /// handing over as `rigger status` does. A record that is a decision of its run ([`is_a_decision`]) and whose
-/// body reads carries `decision`, its id, which the Run card counts and names (spec 325): the one mark here
-/// that the record does not itself carry. The verdict of a gate at the run's end
-/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
+/// body reads carries `decision`, its id, which the Run card counts and names (spec 325). A record that pins
+/// the run's definition, its start among them ([`pins_definition`]), carries the stages in force from there
+/// ([`META_STAGES`], spec 326), as [`declared`] makes them from what it recorded, `null` where that was none or
+/// cannot be read, and never the recorded text. Those two are the marks here that the record does not itself
+/// carry in that form. A gate's verdict carries its `replay_key`, by which the page's fold knows the one at
+/// the run's end (spec 312) and whose and of which tree each other is (spec 326), and so does
 /// the mark of a piece that ended unmerged, which names its attempt in that key alone (spec 323).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
@@ -4180,13 +4185,20 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     {
         wire["decision"] = serde_json::json!(decision.id);
     }
+    if pins_definition(e) {
+        let stages = stages_of(std::slice::from_ref(e)).map(|stages| declared(&stages));
+        // A list of names and flags always serializes.
+        if let Ok(stages) = serde_json::to_string(&stages) {
+            wire[META_STAGES] = serde_json::json!(stages);
+        }
+    }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
-    let is_read_by_it = |key: &&String| match e.type_.as_str() {
-        crate::contextgraph::TYPE_GATE_VERDICT => ledger::deferred_gate_of(key).is_some(),
+    let is_read_by_it = match e.type_.as_str() {
+        crate::contextgraph::TYPE_GATE_VERDICT => true,
         ledger::TYPE_UNIT_STATUS => wire["data"]["status"] == ledger::STATUS_ENDED_UNMERGED,
         _ => false,
     };
-    if let Some(key) = key.filter(is_read_by_it) {
+    if let Some(key) = key.filter(|_| is_read_by_it) {
         wire["replay_key"] = serde_json::json!(key);
     }
     wire
@@ -7760,7 +7772,11 @@ mod tests {
                 Some("null"),
             ),
             ("no pin", decided(), None),
-            ("no pin, though it holds one", carrying(decided(), &first), None),
+            (
+                "no pin, though it holds one",
+                carrying(decided(), &first),
+                None,
+            ),
         ] {
             let v = console_event_wire(&e, "");
             let said = v.get(META_STAGES).map(|said| said.as_str().unwrap_or(""));
