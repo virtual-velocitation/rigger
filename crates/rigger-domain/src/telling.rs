@@ -165,13 +165,6 @@ enum What {
     Decision(Box<Decision>),
 }
 
-impl Due {
-    /// Whether it is what others said or decided about its piece's files, and no ruling of the operator's.
-    pub fn is_of_others(&self) -> bool {
-        !matches!(self.what, What::Ruling(_))
-    }
-}
-
 /// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's
 /// record is one, and one rigger marked its own ([`receipt`]): what the operator records, by `rigger emit`
 /// too, says nothing of what a session was given.
@@ -422,7 +415,7 @@ pub fn at_launch(events: &[Event], spec: &str, root: &Path) -> String {
 /// What an agent at work is told of `due`: what the operator recorded, through [`TELLING`], each whole, on a
 /// row of its own, in order, an answer as an agent that starts later is given it and a decision as it was
 /// recorded; then, a blank line apart, what others said and decided, through [`TELLING_MESSAGES`], in order, a
-/// message whole ([`messages::whole`]) and a decision as the log holds it. These come last, so that nothing one
+/// message as [`messages::whole`] tells it and a decision as the log holds it. These come last, so that nothing one
 /// spells stands ahead of the words that say whose they are. A part with nothing in it is left out.
 pub fn words(due: &[Due]) -> String {
     let (mut rulings, mut said) = (String::new(), String::new());
@@ -471,14 +464,15 @@ pub fn view(due: &Due) -> Value {
 }
 
 /// THE ENTRY THAT SAYS WHAT A SESSION HAS DEALT WITH: a [`TYPE_DECISION_MADE`] of `hearer`'s spawn, naming
-/// its session at work, each of `due`, which it is told, and apart from those each answer still untold in
+/// its session at work, each of `given`, which it is told, and apart from those each answer still untold in
 /// `events` that `due` leaves out (spec 242), so that no later look reads the questions for it. `events` and
-/// `due` are what [`due`] read and answered. Its summary names the session and each record by id and
+/// `due` are what [`due`] read and answered, and `given` those of `due` this call hands over: one that waits
+/// for a later call is in neither part (spec 245). Its summary names the session and each record by id and
 /// position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words told, so nothing reads
 /// it as the ruling, the message or the decision it tells of. `None` when there is neither.
-pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
+pub fn entry(events: &[Event], due: &[Due], given: &[Due], hearer: &Hearer) -> Option<Event> {
     let Hearer { spawn, at, .. } = *hearer;
-    let records: Vec<ToldRecord> = (due.iter())
+    let records: Vec<ToldRecord> = (given.iter())
         .map(|due| ToldRecord {
             id: due.id.clone(),
             position: due.position,

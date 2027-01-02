@@ -16,7 +16,7 @@ use super::*;
 use rigger::claude_typed::TypedInSession;
 use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Reader, Said};
-use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
+use rigger::messages::{self, Act, ClockTime, Handed, Message, Saying, TypedLine, TypedLines};
 use rigger::operator_lines::{self, ANSWERS_ONE_QUESTION, SAY_USAGE};
 use rigger::questions;
 use rigger_domain::reply::one_line;
@@ -267,23 +267,20 @@ fn no_ask(id: &str) -> String {
 
 /// What the agent of a run whose session this is, or that of the spawn `bound` names, is to be told and was
 /// not ([`guard::due_at_work`]), or else the messages the orchestrator's session `session_here` finds was not
-/// given yet ([`untold_messages`]): given from now on. Refused where neither is there ([`whose_session`]), and
+/// given yet ([`untold_messages`]): all of it, given from now on. Refused where neither is there ([`whose_session`]), and
 /// for an agent with no session at work.
 pub(super) fn read(bound: Option<&str>, session_here: fn() -> TypedInSession) -> Did {
     if let Some(agent) = whose_session(bound).map_err(|_| NONE_GIVEN)? {
-        let due = guard::due_at_work(&agent)?.ok_or(NOT_AT_WORK)?;
+        let due = guard::due_at_work(&agent, None)?.ok_or(NOT_AT_WORK)?;
         return Ok(Done {
-            words: telling::words(&due),
-            view: due.iter().map(telling::view).collect(),
+            words: due.words,
+            view: due.given.iter().map(telling::view).collect(),
         });
     }
-    let untold = untold_messages(&session_here(), || Ok(()))?;
+    let untold = untold_messages(&session_here(), None, || Ok(()))?;
     Ok(Done {
-        words: match untold.is_empty() {
-            true => String::new(),
-            false => messages::words(&untold),
-        },
-        view: untold.iter().map(messages::view).collect(),
+        words: untold.words,
+        view: untold.given.iter().map(messages::view).collect(),
     })
 }
 
@@ -351,21 +348,24 @@ pub(super) fn marked_here(loc: &StoreLocation) -> Result<Vec<String>, rigger::ev
     message_store::marked_given(&Namespaced::new(&progress, &identity))
 }
 
-/// The messages the session `session` names, or this clone where it names none, was not given yet, given
+/// The messages the session `session` names, or this clone where it names none, was not given yet, a page
+/// of `page` units of them or, with none, all, given
 /// from now on ([`message_store::take`]); none where no record stands yet. What it was given is entered on
 /// the record, so a file whose record moved is refused ([`IfMoved::Refuse`]). `opened` is asked once the
 /// record is open, before anything is given: its error ends the look.
 fn untold_messages(
     session: &TypedInSession,
+    page: Option<usize>,
     opened: impl FnOnce() -> Res,
-) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+) -> Result<Handed<Message>, Box<dyn std::error::Error>> {
     let Some((loc, selection)) = if_any(require_store_dir(IfMoved::Refuse))? else {
-        return Ok(Vec::new());
+        return Ok(Handed::default());
     };
     over_the_run_store_at(&loc, &selection, |store| {
         opened()?;
         let reader = reader_at(&loc, session);
-        Ok(message_store::take(store, &reader, &|| marked_here(&loc))?)
+        let marked = || marked_here(&loc);
+        Ok(message_store::take(store, &reader, &marked, page)?)
     })
 }
 
@@ -378,11 +378,12 @@ const OPENS_WITHIN: Duration = Duration::from_secs(2);
 /// given up on gives nothing and its messages stay due.
 pub(super) fn untold_messages_in_time(
     session: TypedInSession,
-) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+    page: Option<usize>,
+) -> Result<Handed<Message>, Box<dyn std::error::Error>> {
     // Of no capacity: what is sent on it is taken by this one, or refused once this one is gone.
     let (open, opened) = sync_channel(0);
     let look = std::thread::spawn(move || {
-        untold_messages(&session, || Ok(open.send(())?)).map_err(|e| e.to_string())
+        untold_messages(&session, page, || Ok(open.send(())?)).map_err(|e| e.to_string())
     });
     if opened.recv_timeout(OPENS_WITHIN) == Err(RecvTimeoutError::Timeout) {
         return Err(format!(

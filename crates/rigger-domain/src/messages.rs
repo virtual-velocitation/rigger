@@ -14,7 +14,8 @@
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
-//! an agent at work, which [`crate::telling`] picks them for), the [`notice`] that names one without them,
+//! an agent at work, which [`crate::telling`] picks them for), how much of what is unread one call hands a
+//! reader ([`hand_over`], spec 245), the [`notice`] that names one without them,
 //! what a push of one needs of a session's host ([`HostPush`]), every message of the record a page at a time,
 //! with what closed each ask, and among them every question and each answer to one ([`Conversation`], spec 321),
 //! and the emit guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
@@ -36,13 +37,13 @@ use crate::listening::{self, LISTENING_KEY};
 use crate::obligations::{is_obligation, Ledger, Owed};
 use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
-    MESSAGE_ABOUT, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
+    MESSAGE_ABOUT, MESSAGE_ABOUT_MORE, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
     MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
     MESSAGE_MEETS_TOLD, MESSAGE_NOTICE, MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS,
-    OWNERS_WORD_ROW, TOLD_ROW,
+    OWNERS_WORD_ROW, TOLD_ROW, UNREAD_LEFT, UNREAD_TOO_LONG,
 };
 use crate::questions::{self, payload, question_on, recorder_of, stamp, stamped_by, Answer, Asked};
-use crate::reply::one_line;
+use crate::reply::{one_line, within_budget, LINE_BYTES};
 use crate::run::live::{said_run, LiveRun, Meeting};
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
@@ -633,29 +634,47 @@ fn summary_opening(
         let from = [("agent", &*agent.said()), ("clone", clone), ("host", host)];
         fill(MESSAGE_AGENTS, &from)
     });
-    from.unwrap_or_default() + &opening(act, about, (clone, host))
+    from.unwrap_or_default() + &opening(act, &about_labels(about), (clone, host))
 }
 
-/// What stands ahead of the words of a message from `clone` that does `act` about `about`, wherever they are
+/// What stands ahead of the words of a message from `clone` that does `act`, wherever they are
 /// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask, or for his word the question,
-/// it answers ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
-fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> String {
+/// it answers ([`MESSAGE_ANSWERS`]), then `about`, its labels as they are shown there ([`about_labels`],
+/// [`about_on_a_line`]), nothing for none of them.
+fn opening(act: &Act, about: &str, (clone, host): (&str, &str)) -> String {
     let owners = act.passes().map(|Passed { at, .. }| {
         let typed = [("typed", &*utc(*at)), ("clone", clone), ("host", host)];
         fill(MESSAGE_OWNERS, &typed)
     });
     let answers = act.answers().or(act.answers_question());
     let answers = answers.map(|id| fill(MESSAGE_ANSWERS, &[("ask", id)]));
-    owners.unwrap_or_default() + &answers.unwrap_or_default() + &about_labels(about)
+    owners.unwrap_or_default() + &answers.unwrap_or_default() + about
 }
 
-/// The labels `about` as a message is shown with them ([`MESSAGE_ABOUT`]), nothing for none.
+/// The labels `about` as a message is shown with them all ([`shown_about`]).
 fn about_labels(about: &BTreeSet<Label>) -> String {
-    if about.is_empty() {
-        return String::new();
+    shown_about(about.iter().map(Label::to_string).collect())
+}
+
+/// The labels `about` as a session's line shows them (spec 245), cut as its words are: the first of them that
+/// fit whole in [`LINE_BYTES`], and how many more there are ([`MESSAGE_ABOUT_MORE`]).
+fn about_on_a_line(about: &BTreeSet<Label>) -> String {
+    let labels = about.iter().map(Label::to_string);
+    let size = |label: &String| label.len() + LIST_SEP.len();
+    let mut shown = within_budget(labels, about.len(), LINE_BYTES + LIST_SEP.len(), size);
+    let more = about.len() - shown.len();
+    if more > 0 {
+        shown.push(fill(MESSAGE_ABOUT_MORE, &[("count", &more.to_string())]));
     }
-    let labels: Vec<String> = about.iter().map(Label::to_string).collect();
-    fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
+    shown_about(shown)
+}
+
+/// `labels` on [`MESSAGE_ABOUT`], nothing for none.
+fn shown_about(labels: Vec<String>) -> String {
+    match labels.is_empty() {
+        true => String::new(),
+        false => fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))]),
+    }
 }
 
 /// Who `message` is from, on one line: the agent that sent it ([`Agent::said`]), else its orchestrator's name,
@@ -678,27 +697,35 @@ pub fn notice(message: &Message) -> String {
 }
 
 /// `message` on one line: its id, who sent it from which clone and when, how it is answered where it asks
-/// ([`MESSAGE_ASKS`]), what it opens with ([`opening`]), and its words. Its sender's name, the clone's path and
+/// ([`MESSAGE_ASKS`]), what it opens with ([`opening`]), its labels cut ([`about_on_a_line`]), and its words.
+/// Its sender's name, the clone's path and
 /// the words are each as [`one_line`] clips them, so none lays out a line that reads as another's.
 pub fn line(message: &Message) -> String {
     let asks = fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]);
-    told(message, &asks, &one_line(&message.text))
+    let about = about_on_a_line(&message.about);
+    told(message, &asks, &about, &one_line(&message.text))
 }
 
-/// `message` as an agent of a run is told it (spec 225): as [`line`] tells it, but its words whole, their line
-/// breaks kept, and an ask as one it does not answer ([`MESSAGE_ASKS_OTHERS`]).
+/// `message` as an agent of a run is told it (spec 225): as [`line`] tells it, but its labels and its words
+/// whole, their line breaks kept, and an ask as one it does not answer ([`MESSAGE_ASKS_OTHERS`]). Rigger's own
+/// notice, whose files the record holds, is told as that line (spec 245).
 pub fn whole(message: &Message) -> String {
-    told(message, MESSAGE_ASKS_OTHERS, &message.text)
+    if message.act.is_riggers() {
+        return line(message);
+    }
+    let about = about_labels(&message.about);
+    told(message, MESSAGE_ASKS_OTHERS, &about, &message.text)
 }
 
-/// `message` on [`MESSAGE_LINE`], `asks` ahead of its words where it asks and `text` what is told of them.
-fn told(message: &Message, asks: &str, text: &str) -> String {
+/// `message` on [`MESSAGE_LINE`], `asks` ahead of its words where it asks, `about` its labels and `text` what is
+/// told of them.
+fn told(message: &Message, asks: &str, about: &str, text: &str) -> String {
     let (clone, host) = (&*one_line(&message.clone.0), &*message.clone.1);
     let asks = match message.act {
         Act::Asks => asks,
         Act::Tells | Act::Answers(_) | Act::Meets(_) | Act::Passes(_) => "",
     };
-    let opens = opening(&message.act, &message.about, (clone, host));
+    let opens = opening(&message.act, about, (clone, host));
     let slots = [
         ("id", &*message.id),
         ("sender", &sender(message)),
@@ -717,7 +744,8 @@ pub fn words(messages: &[Message]) -> String {
     let (owners, peers): (Vec<_>, Vec<_>) = messages.iter().partition(|m| m.is_the_owners());
     let whole = |message: &Message| {
         let (clone, host) = &message.clone;
-        let word = opening(&message.act, &message.about, (clone, host)) + &message.text;
+        let about = about_labels(&message.about);
+        let word = opening(&message.act, &about, (clone, host)) + &message.text;
         fill(OWNERS_WORD_ROW, &[("id", &message.id), ("word", &word)])
     };
     let on_a_line = |message: &Message| fill(TOLD_ROW, &[("told", &line(message))]);
@@ -734,6 +762,59 @@ pub(crate) fn in_parts(parts: [(&str, String); 2]) -> String {
         .map(|(lead_in, rows)| lead_in.to_string() + &rows)
         .collect();
     parts.join("\n\n")
+}
+
+/// What one call hands a reader of what it was not given yet ([`hand_over`]).
+#[derive(Debug)]
+pub struct Handed<T> {
+    /// What it is given, which alone counts as read.
+    pub given: Vec<T>,
+    /// The words it is told, empty where nothing is unread.
+    pub words: String,
+}
+
+impl<T> Default for Handed<T> {
+    /// Nothing, where nothing is unread.
+    fn default() -> Self {
+        Handed {
+            given: Vec::new(),
+            words: String::new(),
+        }
+    }
+}
+
+/// WHAT ONE CALL HANDS OVER of `unread`, oldest first, `words` telling any of them (spec 245): all of it where
+/// its host shows a text of any length, `page` being none, or where the words come to no more UTF-16 units
+/// than `page`; else as many of the oldest as come to no more behind [`UNREAD_LEFT`], which counts the
+/// others; and where not even the first does, none, and [`UNREAD_TOO_LONG`] with how many are unread.
+pub fn hand_over<T: Clone>(
+    unread: &[T],
+    words: impl Fn(&[T]) -> String,
+    page: Option<usize>,
+) -> Handed<T> {
+    let fits = |words: &str| page.is_none_or(|page| words.encode_utf16().count() <= page);
+    let counting = |text: &str, count: usize| fill(text, &[("count", &count.to_string())]);
+    let all = words(unread);
+    if fits(&all) {
+        let given = unread.to_vec();
+        return Handed { given, words: all };
+    }
+    let parts = (1..unread.len()).map(|given| {
+        let (given, left) = unread.split_at(given);
+        let words = counting(UNREAD_LEFT, left.len()) + "\n\n" + &words(given);
+        (given, words)
+    });
+    // One more record takes more than its count gives back, so the first part too long ends them.
+    match parts.take_while(|(_, words)| fits(words)).last() {
+        Some((given, words)) => Handed {
+            given: given.to_vec(),
+            words,
+        },
+        None => Handed {
+            given: Vec::new(),
+            words: counting(UNREAD_TOO_LONG, unread.len()),
+        },
+    }
 }
 
 /// `message` as a program reads it, its words whole: the agent that sent it, by its run, its role and the

@@ -3,8 +3,8 @@
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
 //! live runs meet, of each file once (spec 245), a line of the owner's is passed on once
 //! (spec 227), and once for each question on the record it answers (spec 241), an agent's says the run it
-//! is at work in and its piece there (spec 225), and [`take`] answers the messages a reader was not given yet
-//! and enters a receipt of them. What a reader was given is on the project's record, in a group of that
+//! is at work in and its piece there (spec 225), and [`take`] answers the messages a reader was not given yet,
+//! a page of them where its host shows no more, and enters a receipt of them. What a reader was given is on the project's record, in a group of that
 //! reader's own (spec 245): a session's by the id its host names it by, and the clone's own where the host
 //! names none ([`Reader`]). Every look for a reader's messages costs its newest receipt, the last message
 //! that names and those sent since ([`EventStore::read_group`]), never the record; and a page of
@@ -16,8 +16,8 @@ use std::time::SystemTime;
 
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
 use rigger_domain::messages::{
-    is_of_the_conversation, message, note, sent, Act, Agent, Conversation, Message, Named, Saying,
-    GROUP,
+    self, hand_over, is_of_the_conversation, message, note, sent, Act, Agent, Conversation, Handed,
+    Message, Named, Saying, GROUP,
 };
 use rigger_domain::questions::is_question;
 use rigger_domain::run::graph_node_id;
@@ -503,41 +503,53 @@ fn unread(read: &[Event], reader: &Reader, places: &[ReadIn]) -> Vec<(Position, 
 }
 
 /// WHAT A READER WAS NOT GIVEN YET, ENTERED AS GIVEN (spec 245): the messages for `reader`'s clone on
-/// `store` that it was not handed, oldest first, with a receipt of them in its own group on the record
-/// ([`receipt`]), which also says how far it now is for each clone it has looked from.
+/// `store` that it was not handed, oldest first, a page of `page` units or, with none, all of them
+/// ([`hand_over`]), with a receipt of those in its own group on the record
+/// ([`receipt`]), which also says how far it now is for each clone it has looked from: ahead of the first
+/// message left unread.
 ///
 /// A look reads the reader's newest receipt and the messages past the place that names ([`Standing`]), so
-/// one with nothing unread costs those and appends nothing, but for a session's first look from a clone,
+/// one that hands over nothing costs those and appends nothing, but for a session's first look from a clone,
 /// whose receipt of no message says where it starts there. A hand-over that takes the reader past the
 /// clone's furthest also enters, in the same append, that reader as the furthest ([`readers_group`]),
 /// unless it is the one named there.
 ///
 /// The append is pinned, so of looks made at once for one reader one is handed a message: a look overtaken
-/// reads again and is given what is then unread.
+/// reads again and is given a page of what is then unread.
 pub fn take(
     store: &dyn EventStore,
     reader: &Reader,
     marked: Marked,
-) -> Result<Vec<Message>, Error> {
+    page: Option<usize>,
+) -> Result<Handed<Message>, Error> {
     let mut pinned = None;
     loop {
         let stands = Standing::of(store, reader, marked)?;
         let read = past(store, stands.from.as_ref())?;
-        let given = unread(&read, reader, stands.read());
-        if given.is_empty() && !stands.is_new_here {
-            return Ok(Vec::new());
+        let (positions, sent): (Vec<_>, Vec<_>) =
+            unread(&read, reader, stands.read()).into_iter().unzip();
+        let handed = hand_over(&sent, messages::words, page);
+        if handed.given.is_empty() && !stands.is_new_here {
+            return Ok(handed);
         }
-        // Everything for the clone up to the last message read is given by now, here or elsewhere.
-        let at = match given.is_empty() {
+        // Everything for the clone ahead of the first message left unread is given by now, here or elsewhere.
+        let left = positions.get(handed.given.len());
+        let passed = left.map_or(read.len(), |left| {
+            read.partition_point(|sent| sent.position < *left)
+        });
+        let at = match handed.given.is_empty() {
             true => stands.from.clone(),
-            false => read.last().map(place),
+            false => read[..passed].last().map(place),
         };
+        let given: Vec<(String, Position)> = (handed.given.iter().zip(&positions))
+            .map(|(sent, position)| (sent.id.clone(), *position))
+            .collect();
         let entered = entries(store, reader, &stands, &read, &given, at)?;
         // shortcut: the first append is pinned behind the reader's own newest receipt, so a hand-over is sent
         // back once by whatever landed since; pin the record's head once a store answers it by itself
         let expected = ExpectedRevision::after(pinned.unwrap_or(stands.pinned()));
         match enter(store, expected, &entered, "what a reader was given") {
-            Ok(()) => return Ok(given.into_iter().map(|(_, sent)| sent).collect()),
+            Ok(()) => return Ok(handed),
             Err(Error::Conflict { actual, .. }) => pinned = Some(actual),
             Err(e) => return Err(e),
         }
@@ -561,7 +573,7 @@ fn enter(
     }
 }
 
-/// What a look of `reader` enters: its receipt of `given`, which says it is at `at` for its clone, having
+/// What a look of `reader` enters: its receipt of `given`, each message by its id and position, which says it is at `at` for its clone, having
 /// started there where `stands` says, and as far as before for every other clone; and, where that takes it
 /// past the clone's furthest reader, which is read now unless the look read it already, the entry that
 /// names it as the furthest. `read` holds the messages past where it stood.
@@ -570,9 +582,10 @@ fn entries(
     reader: &Reader,
     stands: &Standing,
     read: &[Event],
-    given: &[(Position, Message)],
+    given: &[(String, Position)],
     at: Option<Place>,
 ) -> Result<Vec<Event>, Error> {
+    let own_index = index_in(read, at.as_ref());
     let mut places = stands.read().to_vec();
     match places.iter_mut().find(|here| here.clone == reader.clone) {
         Some(here) => here.at = at,
@@ -582,13 +595,10 @@ fn entries(
             at,
         }),
     }
-    let named: Vec<(String, Position)> = (given.iter())
-        .map(|(position, sent)| (sent.id.clone(), *position))
-        .collect();
     let mut entered = vec![receipt(
         &reader.group(),
         reader.named(),
-        &named,
+        given,
         places.clone(),
     )];
     if !given.is_empty() {
@@ -597,11 +607,11 @@ fn entries(
             Some(furthest) => furthest.clone(),
             None => furthest(store, reader, own)?,
         };
-        // It is past a reader whose place is not the last message read, or is none of those read, which
-        // then stands no further than this look started.
+        // It is past a reader whose place is ahead of its own, or is none of those read, which then
+        // stands no further than this look started.
         let passes = |(named, at): &(String, Option<Place>)| {
             named != reader.named()
-                && index_in(read, at.as_ref()).is_none_or(|at| at + 1 < read.len())
+                && index_in(read, at.as_ref()).is_none_or(|theirs| Some(theirs) < own_index)
         };
         if furthest.as_ref().is_none_or(passes) {
             let group = readers_group(reader.clone_id());
@@ -2000,7 +2010,7 @@ mod tests {
         say(&of(&other, "a"), "one").unwrap();
         let elsewhere = || Ok(vec!["message-elsewhere".to_string()]);
         let given = take(&of(&other, "b"), &terminal("b"), &elsewhere, None).unwrap();
-        assert_eq!(texts(given), ["one"]);
+        assert_eq!(texts(given.given), ["one"]);
     }
 
     /// A MOVE BEGINS THE OLD FILE AFRESH (spec 245), so it first enters, as the clone's own, where the marks

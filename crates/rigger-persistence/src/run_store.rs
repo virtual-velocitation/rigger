@@ -19,6 +19,7 @@ use rigger_domain::agent::{
 };
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
+use rigger_domain::messages::{hand_over, Handed};
 use rigger_domain::run::landing::{self, Landed};
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::{made_by_rigger, marked_as};
@@ -709,35 +710,42 @@ pub(crate) fn append_at_head(
 
 /// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
 /// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
-/// answers what it is to be told now ([`telling::due`]), having recorded that it was, and which answers
+/// answers what it is told now of what is due ([`telling::due`]), a page of `page` units or, with none, all of
+/// it ([`hand_over`], spec 245), having recorded that it was, and which answers
 /// the look left out ([`telling::entry`], spec 242). What is told is decided in one compare-and-append
-/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record.
+/// ([`append_at_head`]) with its entry, so of calls made at once one tells a record, and the next its own page.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
 /// records that concern a question only while one of them is an answer still to be told, and reads the run
-/// only once something is due. An answer it leaves out with nothing due is entered with no read of the run,
-/// so one look reads the questions for it and no later one does. It never asks whether a run is live.
-pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
+/// only once something is handed over. An answer it leaves out with nothing handed over is entered with no read of the
+/// run, so one look reads the questions for it and no later one does. It never asks whether a run is live.
+pub fn tell(
+    store: &dyn EventStore,
+    hearer: &Hearer,
+    page: Option<usize>,
+) -> Result<Handed<Due>, Error> {
     let mut since = read_decisions_from(store, STREAM, hearer.at.began_at)?;
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
-    let mut due = telling::due(&since, hearer);
-    if due.is_empty() {
+    let due = telling::due(&since, hearer);
+    let mut handed = hand_over(&due, telling::words, page);
+    if handed.given.is_empty() {
         // Nothing to compare against: calls made at once enter the same answers left out, which is harmless.
-        if let Some(entry) = telling::entry(&since, &due, hearer) {
+        if let Some(entry) = telling::entry(&since, &due, &handed.given, hearer) {
             let appended = store.append(STREAM, ExpectedRevision::Any, &[entry])?;
             appended.one("the answers a session at work left out")?;
         }
-        return Ok(due);
+        return Ok(handed);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        due = telling::due(read, hearer);
-        Ok(telling::entry(read, &due, hearer))
+        let due = telling::due(read, hearer);
+        handed = hand_over(&due, telling::words, page);
+        Ok(telling::entry(read, &due, &handed.given, hearer))
     })?;
-    Ok(due)
+    Ok(handed)
 }
 
 /// RECORD THAT RIGGER FOUND `landed` ([`landing::entry`]), of the run `start` starts, unless one is on
