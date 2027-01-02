@@ -32,6 +32,7 @@ fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
         name: name.to_string(),
         needs: needs.iter().map(|need| need.to_string()).collect(),
         fans_out,
+        gates: Vec::new(),
     }
 }
 
@@ -56,9 +57,9 @@ fn started(records: &[(&str, &str)], declared: Vec<DeclaredStage>) -> Value {
 
 /// GIVEN a project whose workflow file is written, changed, broken and gone, WHEN its one dash is
 /// asked for the workflow each time, THEN it answers what the file says at that moment: every stage
-/// with its needs, and the one the conductor fans out into pieces marked - an agent's own stage,
-/// not the planner that produces the plan, not a review by lenses, and the first of two - or why
-/// there is none to read.
+/// with its needs and its gates in declared order, and the one the conductor fans out into pieces
+/// marked - an agent's own stage, not the planner that produces the plan, not a review by lenses,
+/// and the first of two - or why there is none to read.
 #[test]
 fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
     let project = temp_rigger_project();
@@ -66,10 +67,13 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
 
-    let whole = "stages:
+    let whole = "gates:
+  build: {run: make}
+  style: {run: tidy}
+stages:
   draft: {agent: p, strategy: fan-out, produces: dag}
   critique: {agents: [x], strategy: fan-out, adjudicator: a, needs: [draft]}
-  implement: {agent: i, strategy: Fan-Out, needs: [critique]}
+  implement: {agent: i, strategy: Fan-Out, needs: [critique], gates: [style, build]}
   rework: {agent: i, strategy: fan-out, needs: [implement]}
   checkin: {agent: c, needs: [rework, implement]}
 ";
@@ -86,16 +90,16 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
         (
             Some(whole),
             Ok(json!([
-                {"name": "checkin", "needs": ["rework", "implement"], "fans_out": false},
-                {"name": "critique", "needs": ["draft"], "fans_out": false},
-                {"name": "draft", "needs": [], "fans_out": false},
-                {"name": "implement", "needs": ["critique"], "fans_out": true},
-                {"name": "rework", "needs": ["implement"], "fans_out": false},
+                {"name": "checkin", "needs": ["rework", "implement"], "fans_out": false, "gates": []},
+                {"name": "critique", "needs": ["draft"], "fans_out": false, "gates": []},
+                {"name": "draft", "needs": [], "fans_out": false, "gates": []},
+                {"name": "implement", "needs": ["critique"], "fans_out": true, "gates": ["style", "build"]},
+                {"name": "rework", "needs": ["implement"], "fans_out": false, "gates": []},
             ])),
         ),
         (
             Some("stages:\n  build: {agent: b}\n"),
-            Ok(json!([{"name": "build", "needs": [], "fans_out": false}])),
+            Ok(json!([{"name": "build", "needs": [], "fans_out": false, "gates": []}])),
         ),
         (Some("defaults: {}\n"), Ok(json!([]))),
         (Some("stages:\n  build: {agnet: b}\n"), Err(&unknown_key)),
@@ -137,7 +141,10 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
 fn the_workflow_route_reads_the_workflow_alone() {
     let read = || {
         Ok(WorkflowView {
-            stages: vec![stage("build", &["plan"], true)],
+            stages: vec![DeclaredStage {
+                gates: vec!["style".to_string(), "build".to_string()],
+                ..stage("build", &["plan"], true)
+            }],
         })
     };
     let raw = get_raw_reading_workflow(WORKFLOW, read);
@@ -149,7 +156,9 @@ fn the_workflow_route_reads_the_workflow_alone() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(body).unwrap(),
-        json!({"stages": [{"name": "build", "needs": ["plan"], "fans_out": true}]})
+        json!({"stages": [
+            {"name": "build", "needs": ["plan"], "fans_out": true, "gates": ["style", "build"]}
+        ]})
     );
 
     let raw = get_raw_reading_workflow(WORKFLOW, || Err("why".to_string()));

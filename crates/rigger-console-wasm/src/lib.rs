@@ -2584,12 +2584,51 @@ mod dispatch_tests {
                 r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":true}},"position":4{key}}}"#
             )
         };
+        // A piece's own verdict, one on the merged tree, a skip and one of a piece named `deferred`,
+        // none of which is the run's end, each with its key or with none (spec 326).
+        let of_pieces = |pass: bool, keyed: bool| {
+            let keys = [
+                "u/gate:late#0",
+                "u/postmerge-gate:late#0",
+                "u/gate-skip:late#0",
+                "deferred/gate:late#0",
+            ];
+            let verdict = |(at, key): (usize, &str)| {
+                let key = format!(r#","replay_key":"{key}""#);
+                let key = if keyed { key } else { String::new() };
+                format!(
+                    r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":{pass}}},"position":{}{key}}}"#,
+                    5 + at
+                )
+            };
+            keys.into_iter()
+                .enumerate()
+                .map(verdict)
+                .collect::<String>()
+        };
+        let passed = pass(r#","replay_key":"deferred/gate:late""#);
         for (case, verdict, statusline) in [
             ("not run", String::new(), "- . 1/1 units . healthy"),
             ("no key", pass(""), "- . 1/1 units . healthy"),
+            ("passed", passed.clone(), "- . 1/1 units . done"),
             (
-                "passed",
-                pass(r#","replay_key":"deferred/gate:late""#),
+                "pieces' passes",
+                of_pieces(true, false),
+                "- . 1/1 units . healthy",
+            ),
+            (
+                "pieces' passes with their keys",
+                of_pieces(true, true),
+                "- . 1/1 units . healthy",
+            ),
+            (
+                "pieces' fails after the pass",
+                passed.clone() + &of_pieces(false, false),
+                "- . 1/1 units . done",
+            ),
+            (
+                "pieces' fails after the pass, with their keys",
+                passed + &of_pieces(false, true),
                 "- . 1/1 units . done",
             ),
         ] {
@@ -2600,6 +2639,35 @@ mod dispatch_tests {
                 &format!(r#"{{"events":[{run}{verdict}]}}"#),
             );
             assert_eq!(v["statusline"], statusline, "{case}: {v}");
+        }
+    }
+
+    /// A wire event's `stages`, which a record that pins the run's definition is sent with, and a
+    /// verdict's `replay_key` both reach the event the core folds (spec 326): a pin that holds no
+    /// stages on record is told apart from a record that pins nothing, which has no such key.
+    #[test]
+    fn the_stages_in_force_and_a_verdicts_key_reach_the_event_the_core_folds() {
+        let stages = r#"[{"name":"build","needs":[],"fans_out":true,"gates":["style","build"]}]"#;
+        for (case, type_, said, key) in [
+            ("a pin", "RunStarted", Some(stages), None),
+            ("a pin that holds none", "DecisionMade", Some("null"), None),
+            ("no pin", "DecisionMade", None, None),
+            ("a verdict", "GateVerdict", None, Some("u/gate:style#0")),
+        ] {
+            let mut sent = serde_json::json!({ "type": type_ });
+            for (name, value) in [(META_STAGES, said), ("replay_key", key)] {
+                if let Some(value) = value {
+                    sent[name] = serde_json::json!(value);
+                }
+            }
+            let sent: WireEvent = serde_json::from_str(&sent.to_string()).unwrap();
+            let read = sent.into_event();
+            let read = [META_STAGES, META_REPLAY_KEY].map(|name| read.meta.get(name).cloned());
+            assert_eq!(
+                read,
+                [said, key].map(|value| value.map(str::to_string)),
+                "{case}"
+            );
         }
     }
 

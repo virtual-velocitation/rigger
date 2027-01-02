@@ -7667,37 +7667,105 @@ mod tests {
         }
     }
 
-    /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), which
-    /// rigger-console-wasm's `WireEvent` restores so the page's fold knows the pass a run is done by, and of
-    /// the mark of a piece that ended unmerged (spec 323), by which it knows the attempt that did, and of no
-    /// other record.
+    /// `console_event_wire` carries the replay key of every gate verdict that has one (specs 312 and
+    /// 326), a piece's own, the merged tree's, a skip's and the run's end's alike, which rigger-console-wasm's
+    /// `WireEvent` restores so the page knows whose and of which tree a verdict is, and of the mark of a piece
+    /// that ended unmerged (spec 323), by which it knows the attempt that did, and of no other record.
     #[test]
-    fn console_event_wire_carries_the_replay_key_of_the_two_records_the_page_reads_by_it() {
+    fn console_event_wire_carries_the_replay_key_of_a_verdict_and_of_an_end_unmerged() {
         use crate::test_support::unit_status;
         let verdict = || ev(crate::contextgraph::TYPE_GATE_VERDICT, r#"{"gate":"late"}"#);
         let landed = || ev("UnitIntegrated", r#"{"id":"u"}"#);
-        let of_the_end = "deferred/gate:late~reverify1";
-        for (case, e, key, want) in [
-            ("at the run's end", verdict(), of_the_end, Some(of_the_end)),
-            ("of a piece", verdict(), "u/gate:late#0", None),
-            ("no verdict", landed(), of_the_end, None),
+        for (case, e, key, sent) in [
+            (
+                "at the run's end",
+                verdict(),
+                "deferred/gate:late~reverify1",
+                true,
+            ),
+            ("of a piece", verdict(), "u/gate:late#0", true),
+            (
+                "on the merged tree",
+                verdict(),
+                "u/postmerge-gate:late#0",
+                true,
+            ),
+            ("a skip", verdict(), "u/gate-skip:late#0", true),
+            ("no verdict", landed(), "deferred/gate:late", false),
             (
                 "ended unmerged",
                 unit_status("u", ledger::STATUS_ENDED_UNMERGED),
                 "u/ended-unmerged#1",
-                Some("u/ended-unmerged#1"),
+                true,
             ),
             (
                 "another status",
                 unit_status("u", "verified"),
                 "u/verified#1",
-                None,
+                false,
             ),
         ] {
             let e = e.with_meta(crate::eventstore::META_REPLAY_KEY, key);
             let v = console_event_wire(&e, "");
             let said = v.get("replay_key").cloned();
-            assert_eq!(said, want.map(|key| serde_json::json!(key)), "{case}: {v}");
+            let want = sent.then(|| serde_json::json!(key));
+            assert_eq!(said, want, "{case}: {v}");
+        }
+        let v = console_event_wire(&verdict(), "");
+        assert_eq!(v.get("replay_key"), None, "a verdict with no key: {v}");
+    }
+
+    /// `console_event_wire` marks each record that pins the run's definition, its start among them,
+    /// with the stages in force from there, as [`declared`] makes them, their gates in declared order,
+    /// or with `null` where none is on record (spec 326), and marks no other record. The recorded
+    /// workflow's own text is sent with none.
+    #[test]
+    fn console_event_wire_marks_each_pinning_record_with_the_stages_it_put_in_force() {
+        use rigger_console::console::theater::META_STAGES;
+        use rigger_domain::run::workflow::RecordedStage;
+        let recorded = |stages: Vec<(&str, Stage)>| {
+            let stages = stages.into_iter().map(|(name, stage)| RecordedStage {
+                name: name.to_string(),
+                stage,
+                test_author: String::new(),
+            });
+            serde_json::to_string(&stages.collect::<Vec<_>>()).unwrap()
+        };
+        let stage = |needs: &[&str], strategy: &str, gates: &[&str]| Stage {
+            agent: "worker".to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            strategy: strategy.to_string(),
+            gates: gates.iter().map(|gate| gate.to_string()).collect(),
+            ..Stage::default()
+        };
+        let first = recorded(vec![
+            ("implement", stage(&["plan"], "fan-out", &["tests", "fmt"])),
+            ("plan", stage(&[], "", &[])),
+        ]);
+        let later = recorded(vec![("only", stage(&[], "", &["clippy"]))]);
+        let of_first = r#"[{"name":"implement","needs":["plan"],"fans_out":true,"gates":["tests","fmt"]},{"name":"plan","needs":[],"fans_out":false,"gates":[]}]"#;
+        let of_later = r#"[{"name":"only","needs":[],"fans_out":false,"gates":["clippy"]}]"#;
+        let start = || ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
+        let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"d"}"#);
+        let pin = || decided().with_meta(run::META_DEFINITION, "h2");
+        let carrying = |e: Event, workflow: &str| run::carrying_workflow(e, workflow);
+        for (case, e, want) in [
+            ("a start", carrying(start(), &first), Some(of_first)),
+            ("a later pin", carrying(pin(), &later), Some(of_later)),
+            ("a start with no workflow", start(), Some("null")),
+            ("a pin with no workflow", pin(), Some("null")),
+            (
+                "a text that cannot be read",
+                carrying(pin(), "not a workflow"),
+                Some("null"),
+            ),
+            ("no pin", decided(), None),
+            ("no pin, though it holds one", carrying(decided(), &first), None),
+        ] {
+            let v = console_event_wire(&e, "");
+            let said = v.get(META_STAGES).map(|said| said.as_str().unwrap_or(""));
+            assert_eq!(said, want, "{case}: {v}");
+            assert_eq!(v.get(run::META_WORKFLOW), None, "{case}: {v}");
         }
     }
 
