@@ -84,6 +84,8 @@ pub struct Play<'a> {
     /// What the decider answers, and its first session in place of that where it is some.
     pub verdict: &'a str,
     pub first_verdict: Option<&'a str>,
+    /// The decision, as JSON, that the decider's first session records before it answers.
+    pub first_records: Option<&'a str>,
     /// Whether `arch` claims as it is first seated that a question holds the piece.
     pub claims: bool,
     /// The type of event the log refuses, or the replay key of one, whose first holds the run and ends its
@@ -135,6 +137,7 @@ pub fn set_up(play: Play) -> Met {
         says,
         verdict,
         first_verdict,
+        first_records,
         claims,
         refused,
         api_refuses,
@@ -248,10 +251,11 @@ gates:
         end_critique_stub_after_each_turn(seats.path(), StubEnds::Answered);
     }
     init_event_log(root);
+    let emits = |data: &str| format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{data}' >&2"#);
+    let first_records = first_records.map_or(":".to_string(), emits);
     let claim = if claims {
         emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
-        let claim = claiming("c-x", QUESTION_ID, a_harm());
-        format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{claim}' >&2"#)
+        emits(&claiming("c-x", QUESTION_ID, a_harm()).to_string())
     } else {
         ":".to_string()
     };
@@ -266,7 +270,7 @@ gates:
     case "$RIGGER_SPAWN" in
 {takes_its_turn}    base/implementer#*) own_account=1; echo base > base.rs; {founded} ;;
     solo/implementer#*) echo "// built by $RIGGER_SPAWN" >> feature.rs; {builds} ;;
-    'solo/adjudicator#0') echo '{first_verdict}' ;;
+    'solo/adjudicator#0') {first_records}; echo '{first_verdict}' ;;
     solo/adjudicator#*) echo '{verdict}' ;;
     *) exit 1 ;;
     esac

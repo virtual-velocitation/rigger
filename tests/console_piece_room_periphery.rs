@@ -1128,6 +1128,90 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
     drive_page(address, "UTC", true, &drive, "what the decider decided");
 }
 
+/// WHAT THE DECIDER RECORDS LEADS TO ITS RULING, in a run of the built `rigger`: one whose first session decides
+/// something and then blames the infrastructure, and which rules when asked again.
+#[test]
+fn what_the_decider_of_a_run_decides_itself_leads_to_its_ruling() {
+    let decision = json!({"id": "d-1", "summary": IT_IS_SO}).to_string();
+    let met = meet(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[HELD])],
+        verdict: APPROVES,
+        first_verdict: Some(BLAMES),
+        first_records: Some(&decision),
+        ..Play::default()
+    });
+    assert!(met.landed(), "{}", met.output);
+    let root = met.project.path();
+    let whole = told(root, &room_of(root, None));
+    let judged = [
+        decided(DECIDER, "d-1", Some("ruling")),
+        ruled(true, APPROVES),
+        ended(),
+    ];
+    assert_eq!(whole[3..], judged);
+}
+
+/// WITH THE PAGE OPEN, by a dash up all along: a decision made while its turn has no words appears and leads to
+/// the request, in the transcript and in the list, an orchestrator's message and the answer to it appear after
+/// it, and once the turn's words are recorded the decision drawn there already leads to those, all with no reload. A
+/// slider moved back to before the words has it lead to the request again.
+#[test]
+fn a_decision_in_the_open_room_leads_to_its_turns_words_once_those_are_recorded() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let arch = turn("lens:arch", 0, 1);
+    record(root, ours, begun("solo", "src/solo.rs"));
+    record(root, ours, [asks(&arch)]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let url = asked_for("r-1", 0);
+
+    let decision = json!({"id": "d-1", "summary": IT_IS_SO});
+    let decision = ev_value(TYPE_DECISION_MADE, decision).with_meta(META_SPAWN, &arch);
+    record(root, ours, [decision]);
+    let waits = json_at(&served, &url);
+    let says_as = |who: &str, flags: &[&str], labels: &[&str]| {
+        say_with(root, &[(ORCHESTRATOR, who)], flags, labels, "is it seven?")
+    };
+    let ask = says_as("docs", &["--ask"], &["file:src/solo.rs"]);
+    says_as("engine", &["--answers", &ask], &[]);
+    let spoken_to = json_at(&served, &url);
+    record(root, ours, [says(&arch, REMARK)]);
+    let heard = json_at(&served, &url);
+    let place = |room: &Value, kind: &str| {
+        let entries = room["meeting"]["entries"].as_array().unwrap();
+        let of_it = entries.iter().find(|entry| entry["kind"] == kind);
+        of_it.expect(kind)["at"].as_u64().unwrap()
+    };
+    let (request, words) = (place(&waits, "asked"), place(&heard, "turn"));
+
+    let drive = over_the_room(&format!(
+        r##"
+        const WAITS = {waits}, SPOKEN = {spoken_to}, HEARD = {heard};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        const next = async function(answer){{ same(elapse(), [3000], "asked again by itself"); await settle(); await last(answer); }};
+        const by = function(){{ return drawn().map(function(texts){{ return texts[0]; }}); }};
+        const leads = function(li){{ const to = links(li); return to[to.length - 1].getAttribute("href").split("?")[0]; }};
+        const both = function(nth){{ return [leads(list("roomTranscript")[nth]), leads(list("roomDecisions")[0])]; }};
+        const to = function(at){{ return Array(2).fill("#/room/piece/r-1/solo/0/" + at); }};
+        await last(WAITS);
+        same([by(), both(1)], [["lens:arch", "lens:arch"], to({request})], "it leads to the request");
+        await next(SPOKEN);
+        same([by(), both(1)], [["lens:arch", "lens:arch", "docs", "engine"], to({request})], "the messages appear");
+        await next(HEARD);
+        same([by(), both(0)], [["lens:arch", "docs", "engine", "lens:arch"], to({words})], "and then to the words");
+        same(list("roomDecisions").length, 1, "listed once");
+        slide(1); await settle(); await last(SPOKEN);
+        same([by(), both(1)], [["lens:arch", "lens:arch", "docs", "engine"], to({request})], "as it stood before them");
+        "##
+    ));
+    let claim = "a decision leads to the words once they are recorded";
+    drive_page("#/room/piece/r-1/solo/0", "UTC", true, &drive, claim);
+}
+
 /// THE ORCHESTRATORS' MESSAGES TO A PIECE, sent by the built `rigger say` in mid meeting: one labelled with a file
 /// the piece's criterion names is drawn with the answer to it, whatever that is about, and the page says of none
 /// that the seats were not given it. Not drawn: one sent before the first turn was asked for, one after the end,
@@ -1138,14 +1222,6 @@ fn an_orchestrators_message_on_a_file_the_piece_names_is_drawn_with_the_answer_t
     let (dir, clone, name) = a_run_under_way();
     let (root, host) = (dir.path(), this_host());
     let ours = ["r-1", &*clone, &*host, &*name];
-    let begun = |piece: &str, file: &str| {
-        let started = json!({"id": piece, "spec_criterion": "it works"});
-        let radius = json!({"id": piece, "precise": [file], "safe": ["wide.rs"]});
-        [
-            ev_value(TYPE_UNIT_STARTED, started),
-            ev_value(TYPE_BLAST_RADIUS_COMPUTED, radius),
-        ]
-    };
     record(root, ours, begun("solo", "src/solo.rs"));
     record(root, ours, begun("other", "src/other.rs"));
     let says_of = |who: &str, flags: &[&str], labels: &[&str], text: &str| {
@@ -1327,6 +1403,16 @@ fn says(id: &str, words: &str) -> Event {
 /// The result of the spawn `id`, whose session ended in an error.
 fn loses(id: &str) -> Event {
     SpawnResult::failed(id, "it ended").to_event().unwrap()
+}
+
+/// The start of the piece `piece` for a criterion that names `file`, which might touch `wide.rs` too.
+fn begun(piece: &str, file: &str) -> [Event; 2] {
+    let started = json!({"id": piece, "spec_criterion": "it works"});
+    let radius = json!({"id": piece, "precise": [file], "safe": ["wide.rs"]});
+    [
+        ev_value(TYPE_UNIT_STARTED, started),
+        ev_value(TYPE_BLAST_RADIUS_COMPUTED, radius),
+    ]
 }
 
 /// The record that the piece `solo` is at `status`, which names `attempt`.
