@@ -604,7 +604,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
   // list `rigger status` prints under "needs you". `fold` is what the core answered fold_reset or
   // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
-  // has stopped or finished in the run (spec 322), null until it has; and `stopped` is what is said of
+  // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
+  // another has since started after; and `stopped` is what is said of
   // the page having stopped updating, "" while it has not.
   var NEEDS = { fold: null, matters: null, stopped: "" };
 
@@ -1081,8 +1082,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       openRun: openRun,
       // The whole id of the clone's current run, or why there is none (currentRun, above).
       currentRun: currentRun,
-      // The matters of that run as the dash last sent them (keepMatters, above), none until it has, and
-      // none in a saved copy.
+      // The matters as the dash last sent them (NEEDS, above), none until it has, and none in a saved
+      // copy.
       matters: function () {
         return NEEDS.matters || [];
       },
@@ -1844,6 +1845,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       if (wire.type === "RunStarted") {
         // The stream sends the records of the clone's current run, so its start is that run's.
         if (wire.data) RUN.id = wire.data.run || "";
+        // The run before's finished work is not this run's to hand over, and a run just started has none
+        // until the dash says its matters.
+        if (NEEDS.matters) {
+          NEEDS.matters = NEEDS.matters.filter(function (matter) {
+            return matter.kind !== "ready_to_merge";
+          });
+          keepNeeds(NEEDS.fold);
+        }
         askWorkflow();
       }
       tell("recorded " + wire.type);
