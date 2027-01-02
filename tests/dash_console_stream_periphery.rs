@@ -1194,6 +1194,27 @@ fn a_stream_tells_how_its_first_read_of_the_run_went_and_each_change_after() {
     }
 }
 
+/// A STREAM WHOSE RUN CANNOT BE READ IS STILL OPEN (spec 325), and says so at each heartbeat, by which the
+/// page tells that it is being updated though the record is not read: the failure is told once, and the
+/// heartbeats go on.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_whose_reads_of_the_run_keep_failing_goes_on_sending_heartbeats() {
+    let _poll = EnvGuard::set("RIGGER_DASH_STREAM_POLL_MS", "5");
+    let _heartbeat = EnvGuard::set("RIGGER_DASH_STREAM_HEARTBEAT_MS", "30");
+    let addr = serve_dash_with_provider(|_: Option<&str>| Err("the store is locked".to_string()));
+    let mut stream = open_stream(addr, 0);
+    let frames = std::iter::from_fn(|| read_any_frame(&mut stream)).take(4);
+    let said: Vec<(String, String)> = frames.map(|f| (f.event, f.data)).collect();
+    let told = [
+        ("period", r#"{"heartbeat_ms":30}"#),
+        ("read", r#"{"failed":"the store is locked"}"#),
+        ("heartbeat", "{}"),
+        ("heartbeat", "{}"),
+    ];
+    assert_eq!(said, told.map(|(of, data)| (of.into(), data.into())));
+}
+
 /// WHAT THE STREAM SAYS OF THE RUN'S MATTERS (spec 322), over a dash whose liveness period is 200 ms and
 /// whose reads each answer the next of `answers` and then its last again: what a page that connects is
 /// sent of them, `count` frames, and how long after it set out to connect each was read.
