@@ -1455,7 +1455,8 @@ mod dispatch_tests {
     }
 
     /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
-    /// sent with, an agent launched again after a silence stop among those at work from that launch on.
+    /// sent with, an agent launched again after a silence stop among those at work from that launch on, and
+    /// with when the run had last moved by then and when its newest record was made.
     #[test]
     fn the_figures_are_answered_at_the_position_they_are_asked_at() {
         use serde_json::json;
@@ -1478,7 +1479,16 @@ mod dispatch_tests {
             (4, figures(1, &[], 0)),
             (5, figures(1, &[AGENT], 1)),
         ] {
-            assert_eq!(view_at(&mut s, "figures", position), want, "{position}");
+            let mut answer = view_at(&mut s, "figures", position);
+            for apart in ["moved", "newest"] {
+                answer.as_object_mut().unwrap().remove(apart);
+            }
+            assert_eq!(answer, want, "{position}");
+        }
+        for (position, moved, newest) in [(1, 10, 10), (3, 50, 50), (4, 70, 70), (5, 70, 90)] {
+            let answer = view_at(&mut s, "figures", position);
+            let times = [&answer["moved"], &answer["newest"]];
+            assert_eq!(times, [&json!(moved), &json!(newest)], "{position}");
         }
     }
 

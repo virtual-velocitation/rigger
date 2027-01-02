@@ -75,6 +75,7 @@ mod console_agents_periphery;
 mod console_brief_page_periphery;
 mod console_brief_periphery;
 mod console_fleet_list_periphery;
+mod console_frontier_chip_periphery;
 mod console_groups_periphery;
 mod console_health_strip_periphery;
 mod console_map_explore_rail_wire_shape_periphery;
