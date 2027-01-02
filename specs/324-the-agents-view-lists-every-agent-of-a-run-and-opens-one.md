@@ -16,21 +16,21 @@ counts it. It builds the Agents view of the approved drawing
 ## What exists today
 
 - `agents.html` draws one table of the agents at work: piece, role, last reported doing, when,
-  sign of life (`crates/rigger-dash/src/console/agents.html:13`, `:37`). It asks
+  sign of life (`crates/rigger-servers/src/console/agents.html:13`, `:37`). It asks
   `/api/console/agents` again while shown (`:63`) and says the slider does not move it (`:9`).
 - `AgentsView::of` answers that route from `progress::consolidate`, which takes every request
-  with no result (`crates/rigger-dash/src/dash.rs:1534`, `:4722`;
+  with no result (`crates/rigger-servers/src/dash.rs:1534`, `:4722`;
   `crates/rigger-domain/src/progress.rs:706`). It is the clone's current run only and takes no
   parameter.
 - The palette lists every recorded spawn of the run and opens `#/agents/<unit>/<role#n>`
-  (`crates/rigger-console/src/console/mod.rs:550`, `crates/rigger-dash/src/console.html:1749`).
+  (`crates/rigger-console/src/console/mod.rs:550`, `crates/rigger-servers/src/console.html:1749`).
   `agents.html` ignores that selection.
 - A request is recorded whole: `prompt`, `system_prompt`, `unit`, `title`, `max_wall_clock`
   (`crates/rigger-domain/src/spawn.rs:765`, `:771`, `:816`). A launch that continues a session
   is sent other words, which no record holds; `SpawnLaunched.resumed_from` says it continued one
   (`crates/rigger-domain/src/progress.rs:186`, `:387`).
 - A result holds `output` or `error`, and from the headless host `meta.usage` with four counts
-  and `meta.turns` (`spawn.rs:938`, `crates/rigger-driver/src/driver/claude_code.rs:2361`).
+  and `meta.turns` (`spawn.rs:938`, `crates/rigger-agent-host/src/driver/claude_code.rs:2361`).
   Nothing reads the counts. A session that stays silent past its `max_wall_clock` is stopped and
   answered by a liveness fault, which is not an end (`claude_code.rs:1646`, `spawn.rs:1282`). In a
   run that is not held the host's error is then recorded over the fault
@@ -49,7 +49,7 @@ counts it. It builds the Agents view of the approved drawing
   `src/cli/mod.rs:4491`). The host writes a launch record before a session starts and closes it
   when the session ends (`claude_code.rs:406`, `:1654`); an open launch of a dead process is
   closed at the next start of `rigger run` (`src/cli/run.rs:1196`). The page is sent no launch
-  record, and the core holds no progress record (`crates/console-core/src/lib.rs:157`).
+  record, and the core holds no progress record (`crates/rigger-console-wasm/src/lib.rs:157`).
 
 ## Constraints
 
@@ -91,8 +91,8 @@ Landing order: 1 to 7. Every criterion needs specs 322 and 323 on main.
     report and its sign of life, and a test of `rigger status` holds its line and its age.
 - [ ] Spec 322's matters and the Briefing count an agent launched again (`requests_at_work`,
   `matters`, `brief`). This criterion OWNS the launch records `requests_at_work` takes, and the
-  passing of them by `matters` in `crates/rigger-driver`, by its callers, and by the brief's route
-  in `crates/rigger-dash/src/dash.rs`. The rail is the next criterion's.
+  passing of them by `matters` in `crates/rigger-agent-host`, by its callers, and by the brief's route
+  in `crates/rigger-servers/src/dash.rs`. The rail is the next criterion's.
   - `requests_at_work` answers what `open_requests` answers, less the three kinds spec 322 names,
     and answers none in a run stopped on a spec defect.
   - `brief` also takes its run's launch records. Its route reads them for the clone's current run
@@ -105,7 +105,7 @@ Landing order: 1 to 7. Every criterion needs specs 322 and 323 on main.
     for the same run, and for an opened earlier run, which is given no launch.
 - [ ] The rail's Next counts an agent launched again (`next`, `ConsoleSnapshotView`). This
   criterion OWNS the launch records in the console's snapshot and stream in `dash.rs`, their
-  listener in `console.html`, and the core's holding of them in `crates/console-core/src/lib.rs`.
+  listener in `console.html`, and the core's holding of them in `crates/rigger-console-wasm/src/lib.rs`.
   - The page is sent, of each launch record of the current run, its spawn, its number, whether it
     closes a launch, and when it was recorded, and nothing else of it.
   - `next` takes the launch records with what it takes today. At the position of the newest run
@@ -124,7 +124,7 @@ Landing order: 1 to 7. Every criterion needs specs 322 and 323 on main.
   (`tokens_of`, `project`, `brief`). This criterion OWNS the function `tokens_of` in
   `crates/rigger-domain/src/spawn.rs`, the run's sum in `metrics::project`, and the token figure
   of the figures line in `crates/rigger-console/src/console/brief.rs` and
-  `crates/rigger-dash/src/console/brief.html`. It lands as one piece, because the figure has no
+  `crates/rigger-servers/src/console/brief.html`. It lands as one piece, because the figure has no
   reader until that line draws it. The Agents view is the next criteria's.
   - `tokens_of` takes a result and answers the sum of its four usage counts, or nothing where
     the result holds no `usage`.
@@ -170,7 +170,7 @@ Landing order: 1 to 7. Every criterion needs specs 322 and 323 on main.
     a newer agent appears, the empty run, and the list still the present after stepping back.
 - [ ] The dash answers one agent's page (`AgentPage`, `about_agent`). This criterion OWNS the
   function `about_agent` in `crates/rigger-console/src/console/agents.rs`, the route
-  `/api/console/agent` in `crates/rigger-dash/src/dash.rs` and its place among the routes the
+  `/api/console/agent` in `crates/rigger-servers/src/dash.rs` and its place among the routes the
   dash counts as polled. Drawing it is the next criterion's.
   - The route takes the agent's id as `?id=`, of the current run. An id no request of the run
     has is answered 404, saying that no request of the run has that id.
