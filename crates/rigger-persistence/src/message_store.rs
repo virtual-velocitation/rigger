@@ -538,20 +538,29 @@ pub fn take(
         // shortcut: the first append is pinned behind the reader's own newest receipt, so a hand-over is sent
         // back once by whatever landed since; pin the record's head once a store answers it by itself
         let expected = ExpectedRevision::after(pinned.unwrap_or(stands.pinned()));
-        match store.append(STREAM, expected, &entered) {
-            Ok(appended) if appended.written() == entered.len() => {
-                return Ok(given.into_iter().map(|(_, sent)| sent).collect())
-            }
-            Ok(_) => return Err(not_entered("what a reader was given")),
+        match enter(store, expected, &entered, "what a reader was given") {
+            Ok(()) => return Ok(given.into_iter().map(|(_, sent)| sent).collect()),
             Err(Error::Conflict { actual, .. }) => pinned = Some(actual),
             Err(e) => return Err(e),
         }
     }
 }
 
-/// The error of an append that did not write `what`.
-fn not_entered(what: &str) -> Error {
-    Error::Backend(format!("reported writing nothing for {what}"))
+/// THE ONE APPEND OF RECEIPTS: `entered`, the entries that say `what`, on the project's stream of `store`
+/// at `expected`, each of them or an error.
+fn enter(
+    store: &dyn EventStore,
+    expected: ExpectedRevision,
+    entered: &[Event],
+    what: &str,
+) -> Result<(), Error> {
+    let appended = store.append(STREAM, expected, entered)?;
+    match appended.written() == entered.len() {
+        true => Ok(()),
+        false => Err(Error::Backend(format!(
+            "reported writing nothing for {what}"
+        ))),
+    }
 }
 
 /// What a look of `reader` enters: its receipt of `given`, which says it is at `at` for its clone, having
@@ -627,11 +636,8 @@ pub fn start_behind_marks(
         at: Some(at),
     }];
     let entered = [&itself.group(), &furthest].map(|group| receipt(group, "", &[], places.clone()));
-    let appended = store.append(STREAM, ExpectedRevision::Any, &entered)?;
-    match appended.written() == entered.len() {
-        true => Ok(()),
-        false => Err(not_entered("where a clone's old marks say it stands")),
-    }
+    let what = "where a clone's old marks say it stands";
+    enter(store, ExpectedRevision::Any, &entered, what)
 }
 
 /// A READER THAT MARKS NOTHING, as the bell of a `rigger watch` is: how far it is through the messages of

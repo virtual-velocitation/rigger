@@ -1195,6 +1195,7 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
     "crates/rigger-persistence/src/listening_store.rs:record",
+    "crates/rigger-persistence/src/message_store.rs:enter",
     "crates/rigger-persistence/src/message_store.rs:say",
     "crates/rigger-persistence/src/run_store.rs:append_at_head",
     "crates/rigger-persistence/src/run_store.rs:record_rebase",
