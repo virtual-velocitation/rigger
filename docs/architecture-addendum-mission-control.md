@@ -765,10 +765,11 @@ no run is recorded or why the run could not be read. In order it holds:
 - a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
   and how many of its pieces landed of those it planned;
 - a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
-  makes it, and how many agents are at work by the record. Under it stand the closing account, with who
-  checked or refused it, or that none was told, written or can be told of, and each piece's account in its
-  writer's words, with what it left undone;
-- Landed: each piece with its criterion, when it landed, its commit and how many rejects came before;
+  makes it, and how many agents are at work by the record. Under it stands the closing account, with who
+  checked or refused it, or that none was told, written or can be told of;
+- Landed: one line for each piece that landed, with the first sentence of its account, or, of a piece with
+  none, of its criterion, said to be what was asked; when it landed; the first 7 characters of its commit;
+  how many rejects came before; and that something was not done where its account says so;
 - Rejects and why: every failed attempt in the order recorded, with what the review required, git's
   refusal, the check it failed, or its cause;
 - Decisions taken: each decision of the run with who recorded it, its words whole and what replaced it;
@@ -778,6 +779,8 @@ no run is recorded or why the run could not be read. In order it holds:
 - Release, of the clone's current run alone: the commands and the caution of the "ready to merge"
   matter the stream holds, else the lines `rigger status` prints of its hand-over, as they are; with
   neither, no block, and where the run's state cannot be read and no matter stands, why;
+- each piece's account, landed or not, whole in its writer's words, with what it left undone, and how many
+  accounts could not be read;
 - a footer that says the page is made from the run's records.
 
 A block with nothing to show is left out, but What happens next always stands. The brief is asked for by

@@ -23,6 +23,7 @@ use crate::metrics;
 use crate::obligations::Decision;
 use crate::progress;
 use crate::questions;
+use crate::reply::first_sentence;
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
 use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
@@ -121,15 +122,20 @@ impl From<accounts::Closing> for Closing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Landed {
     pub unit: String,
-    /// The criterion it serves, empty where its start names none.
-    pub criterion: String,
-    /// The commit of its work ([`UnitIntegrated::branch_commit`]), an earlier run's where that run landed it
-    /// and empty where there is none.
+    /// The first sentence of its account ([`first_sentence`]), empty where it has none.
+    pub account: String,
+    /// What was asked of a piece with no account: the first sentence of its criterion. Empty where it has an
+    /// account, or its start names no criterion.
+    pub asked: String,
+    /// The first 7 characters of the commit of its work ([`UnitIntegrated::branch_commit`]), an earlier
+    /// run's where that run landed it and empty where there is none.
     pub commit: String,
     /// When, in Unix seconds, by the time the run's story gives it.
     pub at: u64,
     /// How many of its attempts were rejected before.
     pub rejects: usize,
+    /// Whether its account says that something was not done.
+    pub left_undone: bool,
 }
 
 /// An attempt of a unit that failed.
@@ -190,14 +196,15 @@ pub fn brief(
     };
     let (at, elapsed) = lasted(run);
 
-    let (mut landed, failed) = came(&read.events)?;
+    let accounts = accounts::pieces(run);
+    let (mut landed, failed) = came(&read.events, accounts.as_deref().unwrap_or_default())?;
     landed.retain(|landed| {
         let is_it = |piece: Piece| piece.id == landed.unit;
         read.run.landed(&landed.unit) && units_at(Place::Piece).any(is_it)
     });
     let unread_of = |type_: &str| left_out.iter().filter(|e| e.type_ == type_).count();
     let decisions = decisions(run);
-    let accounts = accounts::pieces(run).map(|entries| Part {
+    let accounts = accounts.map(|entries| Part {
         entries,
         unread: decisions.unread,
     });
@@ -259,8 +266,11 @@ impl Brief {
 }
 
 /// The last landing of each unit of the run whose records are `events`, one taken back since included, and
-/// each of its failed attempts, both in log order.
-fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Error> {
+/// each of its failed attempts, both in log order. `accounts` are those of its pieces.
+fn came(
+    events: &[Event],
+    accounts: &[PieceAccount],
+) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Error> {
     let mut state = RunState::new();
     let (mut landed, mut failed) = (Vec::<Landed>::new(), Vec::<Failed>::new());
     for event in events {
@@ -285,13 +295,20 @@ fn came(events: &[Event]) -> Result<(Vec<Landed>, Vec<Failed>), serde_json::Erro
         let landing: UnitIntegrated = serde_json::from_slice(&event.data)?;
         let unit = &state.units[&landing.id];
         let rejected = |of: &&Failed| of.unit == unit.id && of.cause == CAUSE_REJECT;
+        let account = accounts.iter().find(|account| account.unit == unit.id);
+        let asked = match account {
+            Some(_) => "",
+            None => &unit.spec_criterion,
+        };
         landed.retain(|earlier| earlier.unit != unit.id);
         landed.push(Landed {
             unit: unit.id.clone(),
-            criterion: unit.spec_criterion.clone(),
-            commit: landing.branch_commit().to_string(),
+            account: account.map_or_else(String::new, |of| first_sentence(&of.summary)),
+            asked: first_sentence(asked),
+            commit: landing.branch_commit().chars().take(7).collect(),
             at: unix_seconds(event.valid_from),
             rejects: failed.iter().filter(rejected).count(),
+            left_undone: account.is_some_and(|of| !of.not_done.trim().is_empty()),
         });
     }
     Ok((landed, failed))

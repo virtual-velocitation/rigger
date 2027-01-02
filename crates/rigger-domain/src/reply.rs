@@ -1,6 +1,7 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by; and the one line a record's words are told on
-//! ([`one_line`], [`normalize_ws`], [`unbroken`]) or a list is ([`escaped_list`]).
+//! ([`one_line`], [`normalize_ws`], [`unbroken`], and its first sentence, [`first_sentence`]) or a
+//! list is ([`escaped_list`]).
 
 use crate::prompt_surface::debug_escaped;
 
@@ -16,6 +17,18 @@ pub const LINE_BYTES: usize = 480;
 /// criterion will not match, and is correctly treated as a new sub-unit on top of the baseline).
 pub fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first sentence of `text` on one line ([`normalize_ws`]): up to and with its first `.`, `?` or
+/// `!` that a space follows, however long. A text with no such mark is whole.
+pub fn first_sentence(text: &str) -> String {
+    let mut line = normalize_ws(text);
+    let mark =
+        (line.as_bytes().windows(2)).position(|two| matches!(two, [b'.' | b'?' | b'!', b' ']));
+    if let Some(at) = mark {
+        line.truncate(at + 1);
+    }
+    line
 }
 
 /// `text` on one line: its whitespace collapsed ([`normalize_ws`]), and clipped at [`LINE_BYTES`],
