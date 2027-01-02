@@ -48,6 +48,7 @@ use crate::questions::{
 use crate::reply::{unbroken, words_of};
 use crate::run::accounts::is_an_account;
 use crate::run::live::{heard_by, runs_on_record, said_run, OnRecord, PIECE_TYPES};
+use crate::run::opened::may_have_moved;
 use crate::run::stamp::clone_of;
 use crate::run::TYPE_RUN_STARTED;
 use crate::spawn::{
@@ -3062,6 +3063,8 @@ struct HeldRun {
 /// is one that stands again whose agents' starts a reset moved while its clone was gone, which is listed by what is
 /// kept of it.
 pub struct PieceMeetings {
+    /// Whether a reset moves records out of the record these are read of.
+    is_moved_from: bool,
     /// The log's head as the last reading that succeeded found it.
     head: Option<Position>,
     /// Of each run, what it is listed by ([`LISTED_TYPES`]), the results as [`may_be_of_a_piece`] has them.
@@ -3083,10 +3086,18 @@ pub struct PieceMeetings {
 }
 
 impl Default for PieceMeetings {
-    /// None read yet.
+    /// None read yet, of a record a reset moves records out of.
     fn default() -> Self {
+        Self::of_a_record(true)
+    }
+}
+
+impl PieceMeetings {
+    /// None read yet, of a record out of which a reset moves records, or moves none.
+    pub fn of_a_record(is_moved_from: bool) -> Self {
         let listed = Kept::new(crate::run::STREAM, LISTED_TYPES, may_be_of_a_piece);
         PieceMeetings {
+            is_moved_from,
             head: None,
             listed,
             whole: Self::whole_from(0),
@@ -3098,9 +3109,7 @@ impl Default for PieceMeetings {
             opened: BTreeMap::new(),
         }
     }
-}
 
-impl PieceMeetings {
     /// The records of [`WHOLE_TYPES`], none read yet, from the revision `from` on.
     fn whole_from(from: Revision) -> Kept {
         Kept::new(crate::run::STREAM, WHOLE_TYPES, may_be_of_a_piece).beginning_at(from)
@@ -3150,8 +3159,8 @@ impl PieceMeetings {
                 let known = known.filter(|event| said_run(event) == Some(Some(id)));
                 unrequested(known.chain(&held.records)).is_empty()
             });
+            self.whole_runs = self.all_kept(project, &runs)?;
             (self.runs, self.read) = (runs, read);
-            self.whole_runs = self.all_kept();
             self.shown = self.at(heard, Position::MAX);
         }
         Ok(&self.shown)
@@ -3194,26 +3203,22 @@ impl PieceMeetings {
         shown.collect()
     }
 
-    /// The ids of the runs that stand, but those a result of which has no request kept where a reset may have moved
-    /// that, as it did if the run's clone was gone then and is there again: of a run no start has come after each
-    /// such result only stands ahead of its request.
-    fn all_kept(&self) -> BTreeSet<String> {
-        let lacking = unrequested(self.listed.events().iter().chain(self.whole.events()));
-        let lacking: BTreeSet<&str> = lacking.iter().map(|(run, _)| *run).collect();
-        let is_kept = |run: &&OnRecord| {
-            let is_all = self.began_last(run) || !lacking.contains(&*run.started.run);
-            is_all && run.stood_at(Position::MAX)
-        };
-        let all_kept = self.runs.iter().filter(is_kept);
-        all_kept.map(|run| run.started.run.clone()).collect()
-    }
-
-    /// Whether no start stands after the first of `run`: a reset moves no record from past the newest start, so it
-    /// has moved none of that run.
-    fn began_last(&self, run: &OnRecord) -> bool {
-        let mut latest = self.listed.events().iter().rev();
-        let newest = latest.find(|event| event.type_ == TYPE_RUN_STARTED);
-        newest.is_some_and(|newest| newest.position == run.start.position)
+    /// The ids of those of `runs` that stand and of which a reset moved nothing out of the log of `project`
+    /// ([`may_have_moved`]).
+    fn all_kept(
+        &self,
+        project: &dyn EventStore,
+        runs: &[OnRecord],
+    ) -> Result<BTreeSet<String>, StoreError> {
+        let mut all_kept = BTreeSet::new();
+        for run in runs.iter().filter(|run| run.stood_at(Position::MAX)) {
+            let may_lack =
+                self.is_moved_from && may_have_moved(project, crate::run::STREAM, &run.start)?;
+            if !may_lack {
+                all_kept.insert(run.started.run.clone());
+            }
+        }
+        Ok(all_kept)
     }
 
     /// What is kept of each run by its id, with what was `heard` in its meetings, and what was heard outside any,
@@ -3245,8 +3250,7 @@ impl PieceMeetings {
     }
 
     /// OPEN THE MEETING ON `on`, a piece's, as it stood at the place `at`, where one is given, of the runs last read,
-    /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]), or that a reset may
-    /// have moved the meeting of as nothing kept speaks of it, `read` is handed the id and answers all its records,
+    /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]) `read` is handed the id and answers all its records,
     /// with why some may be missing. It is asked as a meeting of the run is opened, and at no later asking while that
     /// is held: [`HELD_FOR`] from the last, by `now`, the time since a moment of the caller's that stays, whichever other run is opened meanwhile, but only
     /// [`TRIED_AGAIN_AFTER`] from the read where the meeting asked for is not told whole.
@@ -3279,8 +3283,7 @@ impl PieceMeetings {
             let mut met = runs.iter().flat_map(|run| &run.meetings);
             met.find(|one| one.on == *on).cloned()
         };
-        let is_known = || self.began_last(run) || here(&self.shown).is_some();
-        if self.whole_runs.contains(id) && is_known() {
+        if self.whole_runs.contains(id) {
             opened.meeting = match at {
                 None => here(&self.shown),
                 Some(at) => here(&self.at(heard, at)),
@@ -8560,13 +8563,15 @@ mod tests {
             let now = meetings.read(&store, &[], is_gone).unwrap().to_vec();
             let reads = store.reads();
             assert_eq!(reads[0], CountedRead::LogHead, "{n}");
-            let typed = reads[1..].iter().map(|read| match read {
+            let typed = reads[1..].iter().filter_map(|read| match read {
                 CountedRead::Typed {
                     from,
                     types,
                     materialized,
                     ..
-                } => (*from, types == LISTED_TYPES, *materialized),
+                } => Some((*from, types == LISTED_TYPES, *materialized)),
+                // Whether a reset moved any of a run that stands is read from its start on.
+                CountedRead::AllPage { from, .. } if *from > gone.len() as Position => None,
                 _ => panic!("{n}: no other read is made: {read:?}"),
             });
             let typed: Vec<_> = typed.collect();
@@ -8846,7 +8851,10 @@ mod tests {
             let expected = [CountedRead::LogHead]
                 .into_iter()
                 .chain(read.into_iter().map(typed));
-            assert_eq!(store.reads(), expected.collect::<Vec<_>>(), "asking {n}");
+            let mut reads = store.reads();
+            // Whether a reset moved any of a run that stands is read from its start on.
+            reads.retain(|read| !matches!(read, CountedRead::AllPage { from, .. } if *from > 3));
+            assert_eq!(reads, expected.collect::<Vec<_>>(), "asking {n}");
         }
     }
 
@@ -8991,18 +8999,23 @@ mod tests {
         }
     }
 
-    /// A RESULT AHEAD OF ITS REQUEST in a run no start has come after is waited for: no reset can have moved that, so
-    /// nothing is listed or read until the turn is asked for. Once one has, the meeting is listed by the words.
+    /// A RESULT AHEAD OF ITS REQUEST in a run of which no reset moved any is waited for, whether or not a start has
+    /// come after: nothing is listed or read until the turn is asked for. Where one moved the request, the meeting
+    /// is listed by the words.
     #[test]
-    fn a_result_ahead_of_its_request_is_waited_for_in_the_run_begun_last() {
+    fn a_result_ahead_of_its_request_is_waited_for_where_no_reset_moved_that() {
         let ahead = a_run("a-1", A, vec![says_at(1)]);
         let asked = [ahead.clone(), vec![of_run(asks_at(1), "a-1", A)]].concat();
         let followed = [ahead.clone(), a_run("b-1", B, Vec::new())].concat();
+        let gone = of_run(ev_value("Moved", json!({})), "a-1", A);
+        let mut moved = followed.clone();
+        moved.insert(1, gone);
         // (the record, how many entries the meeting is listed with, whether its run is read as it is opened)
         let rows = [
             (ahead, None, false),
             (asked, Some(1), false),
-            (followed, Some(0), true),
+            (followed, None, false),
+            (moved, Some(0), true),
         ];
         for (n, (events, listed, is_read)) in rows.into_iter().enumerate() {
             let log = HandBuiltLog::new(crate::run::STREAM, events);
@@ -9197,8 +9210,7 @@ mod tests {
 
     /// THE ADDRESS OF A MEETING NOBODY ANSWERED IN opens it in a run that stands whose agents' starts a reset moved
     /// while its clone was gone, by one read of the run, though nothing in the log speaks of the meeting; and of an
-    /// attempt there never was it opens nothing. In the run begun last, of which no reset has moved any, and for a
-    /// meeting that had not begun by the moment asked for, nothing is read.
+    /// attempt there never was it opens nothing. Of a run of which no reset has moved any nothing is read.
     #[test]
     fn a_meeting_only_the_archive_holds_is_opened_by_its_address_in_a_run_that_stands() {
         let moved = || of_run(ev_value("Moved", json!({})), "a-1", A);
@@ -9209,9 +9221,9 @@ mod tests {
         let whole = [whole, next(), since].concat();
         // (the meeting opened, as of where, where its seat was asked, how often its run has been read by then)
         let askings = [
-            (on_u("a-1", 2), None, Some(4), 0),
-            (on_u("a-1", 2), Some(3), None, 0),
             (on_u("b-1", 1), None, None, 0),
+            (on_u("a-1", 2), None, Some(4), 1),
+            (on_u("a-1", 2), Some(3), None, 1),
             (on_u("a-1", 1), None, Some(2), 1),
             (on_u("a-1", 1), None, Some(2), 1),
             (on_u("a-1", 3), None, None, 1),

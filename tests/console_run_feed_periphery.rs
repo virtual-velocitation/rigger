@@ -126,7 +126,12 @@ fn the_built_dash_answers_the_feed_of_a_run_from_its_log_and_its_archive() {
     ];
     let reads = |state_of: Value, earlier: &[Value], when: &str| {
         let (_dash, served) = dash_over(root, state.path());
-        for (id, last, lines) in [("r1", false, earlier), ("r2", true, &latest[..])] {
+        let read = json!({"state": "read"});
+        let of_each = [
+            ("r1", false, &state_of, earlier),
+            ("r2", true, &read, &latest[..]),
+        ];
+        for (id, last, state_of, lines) in of_each {
             let feed = json_at(&served, &format!("{FEED}?id={id}"));
             assert_eq!(said(&feed), lines, "{when}: {id}");
             assert_eq!(
@@ -760,10 +765,10 @@ fn a_run_opened_again_shows_its_feed_from_the_start() {
     }
 }
 
-/// WHAT STANDS OF THE ARCHIVE is said beside an earlier run's feed, whose checks, holds and plan are
-/// kept there, and never beside the latest run's.
+/// WHAT STANDS OF THE ARCHIVE is said beside the feed of a run it may hold more of, its clone's latest
+/// or not.
 #[test]
-fn an_earlier_runs_feed_says_what_stands_of_the_archive() {
+fn a_runs_feed_says_what_stands_of_an_archive_that_may_hold_more_of_it() {
     let gone = format!("The archive of earlier runs' checks, holds and plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so this shows what the log holds.");
     let broken =
         "The archive of earlier runs' checks, holds and plans could not be read: <b>why</b>";
@@ -775,8 +780,9 @@ fn an_earlier_runs_feed_says_what_stands_of_the_archive() {
         (Archive::Read, false, Value::Null),
         (Archive::Absent, false, json!(gone)),
         (unreadable(), false, json!(broken)),
-        (Archive::Absent, true, Value::Null),
-        (unreadable(), true, Value::Null),
+        (Archive::Read, true, Value::Null),
+        (Archive::Absent, true, json!(gone)),
+        (unreadable(), true, json!(broken)),
     ];
     for (archive, latest, said) in cases {
         let claim = format!("latest {latest}, archive {archive:?}");

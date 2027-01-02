@@ -944,13 +944,15 @@ pub struct HandBuiltLog {
 }
 
 impl HandBuiltLog {
-    /// `stream` holding `events` in this order.
+    /// `stream` holding `events` in this order, but each of the type `Moved`, whose place stays empty as that
+    /// of a record a reset moved does.
     pub fn new(stream: &str, mut events: Vec<Event>) -> Self {
         for (i, e) in events.iter_mut().enumerate() {
             e.stream = stream.to_string();
             e.position = (i + 1) as u64;
             e.revision = i as Revision;
         }
+        events.retain(|e| e.type_ != "Moved");
         HandBuiltLog {
             stream: stream.to_string(),
             events,
