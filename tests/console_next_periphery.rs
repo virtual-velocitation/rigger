@@ -268,7 +268,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
             archive: Archive::Read,
             latest: true,
         };
-        let brief = json!(BriefView::of(&run, 3).expect("the run folds"));
+        let brief = json!(BriefView::of(&run, &[], 3).expect("the run folds"));
         let entries = next["entries"].as_array().unwrap().iter();
         let busy =
             entries.filter(|entry| entry["kind"] == "at-work" || entry["kind"] == "judge-rules");

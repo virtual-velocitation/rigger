@@ -1162,6 +1162,108 @@ mod tests {
         }
     }
 
+    /// WHICH REQUESTS ARE AT WORK (spec 324): the open ones, an agent launched again among them, but one
+    /// a later request replaced, one from before its unit last failed and one of a unit the latest plan
+    /// does not name; and none while the run is stopped on a spec defect, until an agent is asked for
+    /// again.
+    #[test]
+    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_stopped() {
+        use crate::test_support::{
+            dated, ev_value, launched_again, of_unit, requested_spawn, stopped_for_silence,
+        };
+        const AGENT: &str = "u/implementer#0";
+        const RETRY: &str = "u/implementer#0~retry1";
+        const OTHER: &str = "v/implementer#0";
+        let silent = |rest: Vec<Event>| {
+            let silent = stopped_for_silence(AGENT).into_iter();
+            let silent = silent.map(|(second, event)| dated(event, second));
+            let rest = rest.into_iter().map(|event| dated(event, 100));
+            silent.chain(rest).collect::<Vec<Event>>()
+        };
+        let launches = launched_again(AGENT).map(|(second, event)| dated(event, second));
+        let [before, open, closed] = [2, 3, 4].map(|records| &launches[..records]);
+        let defect = || ev_value(ledger::TYPE_SPEC_DEFECT, serde_json::json!({"reason": "r"}));
+        let plan = |units: &[&str]| {
+            ev_value(
+                ledger::TYPE_DAG_RECORDED,
+                serde_json::json!({"units": units}),
+            )
+        };
+        // (case, the run's records, its launch records, the open requests, those at work)
+        type Row<'a> = (
+            &'static str,
+            Vec<Event>,
+            &'a [Event],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "before it is launched again",
+                silent(vec![]),
+                before,
+                &[],
+                &[],
+            ),
+            ("launched again", silent(vec![]), open, &[AGENT], &[AGENT]),
+            ("that launch closed", silent(vec![]), closed, &[], &[]),
+            (
+                "launched again, and replaced by a later request",
+                silent(vec![requested_spawn(RETRY)]),
+                open,
+                &[AGENT, RETRY],
+                &[RETRY],
+            ),
+            (
+                "launched again, and its unit failed since",
+                silent(vec![of_unit(TYPE_UNIT_FAILED, "u")]),
+                open,
+                &[AGENT],
+                &[],
+            ),
+            (
+                "launched again, and its unit dropped from the plan",
+                silent(vec![plan(&["v"])]),
+                open,
+                &[AGENT],
+                &[],
+            ),
+            (
+                "launched again beside one with no result, in the latest plan both",
+                silent(vec![plan(&["u", "v"]), requested_spawn(OTHER)]),
+                open,
+                &[AGENT, OTHER],
+                &[AGENT, OTHER],
+            ),
+            (
+                "the same two, the run stopped on a spec defect",
+                silent(vec![requested_spawn(OTHER), defect()]),
+                open,
+                &[AGENT, OTHER],
+                &[],
+            ),
+            (
+                "an agent asked for since the defect",
+                silent(vec![defect(), requested_spawn(OTHER)]),
+                open,
+                &[AGENT, OTHER],
+                &[AGENT, OTHER],
+            ),
+        ];
+        let ids = |agents: Vec<WaveItem>| -> Vec<String> {
+            agents.into_iter().map(|agent| agent.id).collect()
+        };
+        for (case, run_events, launches, open, at_work) in rows {
+            let run = ledger::project(&run_events).unwrap();
+            let answered = (
+                ids(open_requests(&run_events, launches).unwrap()),
+                ids(requests_at_work(&run_events, launches, &run).unwrap()),
+            );
+            let want = [open, at_work].map(|ids| ids.iter().map(|id| id.to_string()).collect());
+            assert_eq!(answered, want.into(), "{case}");
+        }
+    }
+
     /// An agent launched again after a silence stop is in the view with its last report, from before
     /// the stop, and the sign of life its marker gives, and is out of it once that launch closes.
     #[test]

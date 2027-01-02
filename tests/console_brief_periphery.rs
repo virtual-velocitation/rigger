@@ -14,14 +14,15 @@ use crate::common;
 
 use common::fixtures::{
     a_harm, a_question, answering, claiming, closing_account, dated, decision, ended_unmerged, ev,
-    ev_value, obligation, of_run, of_unit, piece_account, raising, requested_spawn, stamped,
-    unit_status, waiting_on, HandBuiltLog,
+    ev_value, launched_again, obligation, of_run, of_unit, piece_account, raising, requested_spawn,
+    stamped, stopped_for_silence, unit_status, waiting_on, HandBuiltLog,
 };
-use common::served::{get_raw_reading_run, split_response};
+use common::served::{get_raw_reading_run_beside, split_response};
 use rigger::blocker::{Blocker, Kind};
 use rigger::conductor::{META_COMPENSATED, META_CONTRADICTION, REVIEW_ONLY_NO_ARTIFACT, STREAM};
 use rigger::config::Stage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::dash::{DashInputs, Questions};
 use rigger::eventstore::Event;
 use rigger::ledger::{
     TYPE_DAG_RECORDED, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
@@ -196,13 +197,27 @@ pub fn replaced(records: Records) -> Records {
     [records, vec![(100, later)]].concat()
 }
 
-/// What the dash answers the brief's route about [`RUN`], `read` being its read of that run: the status
-/// line and the body.
-fn route_over(read: Result<Option<OpenedRun>, String>) -> (String, String) {
-    let raw = get_raw_reading_run(&format!("{BRIEF}?id={RUN}"), move |id| {
+/// The current run of the clone a dash is started in, as the dash reads it: its start and its progress,
+/// or why it cannot be read.
+type Current = Result<(Event, Vec<Event>), String>;
+
+/// What the dash answers the brief's route about [`RUN`], `read` being its read of that run and `current`
+/// that of its own clone's current run: the status line and the body. Only for a run that is its clone's
+/// latest may the second be read.
+fn route_over(read: Result<Option<OpenedRun>, String>, current: Current) -> (String, String) {
+    let is_latest = matches!(&read, Ok(Some(run)) if run.latest);
+    let inputs = move |instance: Option<&str>| -> Result<DashInputs, String> {
+        assert!(is_latest, "no earlier run is the clone's current one");
+        assert_eq!(instance, None, "the dash's own project");
+        let (start, progress) = current.clone()?;
+        let ages = Default::default();
+        Ok((vec![start], progress, ages, Questions::none(), None))
+    };
+    let read = move |id: &str| {
         assert_eq!(id, RUN);
         read.clone()
-    });
+    };
+    let raw = get_raw_reading_run_beside(&format!("{BRIEF}?id={RUN}"), read, inputs);
     let (headers, body) = split_response(&raw);
     let status = headers.lines().next().unwrap_or_default().to_string();
     (status, String::from_utf8(body.to_vec()).unwrap())
@@ -227,9 +242,21 @@ fn came_of(records: Records, gone: &str, archive: Archive) -> Value {
     Value::Object(CAME.into_iter().map(part).collect())
 }
 
-/// The brief the dash answers of [`RUN`], found by its id on the log of `records`, the clone at `gone`
-/// no longer there, `archive` being what stands of the archive.
+/// The brief the dash answers of [`RUN`], the current run of the clone the dash is started in, with no
+/// progress ([`brief_beside`]).
 pub fn whole_brief_of(records: Records, gone: &str, archive: Archive) -> Value {
+    brief_beside(records, gone, archive, (our_start(), Vec::new()))
+}
+
+/// The brief the dash answers of [`RUN`], found by its id on the log of `records`, the clone at `gone`
+/// no longer there, `archive` being what stands of the archive and `current` the current run of the
+/// clone the dash is started in, as its start and its progress.
+fn brief_beside(
+    records: Records,
+    gone: &str,
+    archive: Archive,
+    current: (Event, Vec<Event>),
+) -> Value {
     let dated = (records.into_iter()).map(|(second, event)| dated(event, FROM + second));
     let log = HandBuiltLog::new(STREAM, dated.collect());
     let place = find_run(&log, STREAM, RUN, |clone, _| clone == gone).unwrap();
@@ -239,7 +266,7 @@ pub fn whole_brief_of(records: Records, gone: &str, archive: Archive) -> Value {
         archive,
         latest: place.latest,
     };
-    let (status, body) = route_over(Ok(Some(run)));
+    let (status, body) = route_over(Ok(Some(run)), Ok(current));
     assert_eq!(status, "HTTP/1.1 200 OK", "{body}");
     serde_json::from_str(&body).unwrap()
 }
@@ -581,6 +608,52 @@ fn the_brief_says_where_a_run_stands() {
     ];
     for (case, records, but) in rows {
         assert_eq!(brief_of(records, "", Archive::Read), told(but), "{case}");
+    }
+}
+
+/// AN AGENT LAUNCHED AGAIN IS COUNTED IN THE CLONE'S CURRENT RUN ALONE (spec 324): given a run whose
+/// agent was stopped for silence, when a later driver launched that agent again, then the brief of the
+/// run counts it at work while that launch is open, where the run is the current one of the clone the
+/// dash is started in; before the launch, once it closes and once the run stops on a defect of its spec
+/// it counts none. A run that is another clone's latest, or an earlier one of this clone, is given no
+/// launch of the run that is current here, though that one launched an agent of the same id.
+#[test]
+fn the_brief_counts_an_agent_launched_again_in_the_clones_current_run_alone() {
+    let agent = "a/implementer#0";
+    let silent = |rest: Records| {
+        let began = vec![(40, began("a"))];
+        planned([began, stopped_for_silence(agent), rest].concat())
+    };
+    let launches = launched_again(agent).map(|(second, event)| dated(event, FROM + second));
+    let another = || start("run-other", THEIRS, "specs/10-more.md", "");
+    let later = || start("run-later", OURS, "specs/10-more.md", "");
+    let defect = ev(TYPE_SPEC_DEFECT, r#"{"reason":"no stage covers it"}"#);
+    // (the case, the log, the current run of the dash's clone, how many of the launch records it holds,
+    // how many agents are at work)
+    let rows = [
+        (
+            "before it is launched again",
+            silent(vec![]),
+            our_start(),
+            2,
+            0,
+        ),
+        ("while it works", silent(vec![]), our_start(), 3, 1),
+        ("once that launch closed", silent(vec![]), our_start(), 4, 0),
+        (
+            "stopped on a defect of its spec since",
+            silent(vec![(92, defect)]),
+            our_start(),
+            3,
+            0,
+        ),
+        ("another clone's latest", silent(vec![]), another(), 3, 0),
+        ("an earlier run", replaced(silent(vec![])), later(), 3, 0),
+    ];
+    for (case, records, current, held, at_work) in rows {
+        let current = (current, launches[..held].to_vec());
+        let brief = brief_beside(records, "", Archive::Read, current);
+        assert_eq!(brief["at_work"], json!(at_work), "{case}");
     }
 }
 
@@ -1416,23 +1489,39 @@ fn the_brief_says_of_a_closing_account_what_the_records_left_can_tell() {
 }
 
 /// THE BRIEF IS ASKED FOR AS THE RUN'S OTHER ANSWERS ARE: an id no run has is a 404, and a read of the
-/// record that fails a 500 carrying its reason.
+/// record that fails a 500 carrying its reason, the read of the clone's current run among them.
 #[test]
 fn the_briefs_route_answers_no_run_and_a_failed_read_as_its_siblings_do() {
-    // (what the read answers, the status line, the body)
+    let latest = OpenedRun {
+        events: vec![our_start()],
+        archive: Archive::Read,
+        latest: true,
+    };
+    let current = || Ok((our_start(), Vec::new()));
+    let no_log = || "the log is no log".to_string();
+    // (what the read answers, what that of the current run does, the status line, the body)
     let cases = [
         (
             Ok(None),
+            current(),
             "HTTP/1.1 404 Not Found",
             "dash: no run of this project has that id",
         ),
         (
-            Err("the log is no log".to_string()),
+            Err(no_log()),
+            current(),
+            "HTTP/1.1 500 Internal Server Error",
+            "dash: reading the store failed: the log is no log",
+        ),
+        (
+            Ok(Some(latest)),
+            Err(no_log()),
             "HTTP/1.1 500 Internal Server Error",
             "dash: reading the store failed: the log is no log",
         ),
     ];
-    for (read, status, said) in cases {
-        assert_eq!(route_over(read), (status.to_string(), said.to_string()));
+    for (read, current, status, said) in cases {
+        let answer = route_over(read, current);
+        assert_eq!(answer, (status.to_string(), said.to_string()));
     }
 }

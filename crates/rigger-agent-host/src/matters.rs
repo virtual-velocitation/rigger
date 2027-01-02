@@ -422,8 +422,8 @@ mod tests {
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult};
     use crate::test_support::{
-        self, answering, asking_about, at, dated, ended_unmerged, ev_value, requested_spawn,
-        run_started, unit_status, verdict_at_the_end,
+        self, answering, asking_about, at, dated, ended_unmerged, ev_value, launched_again,
+        requested_spawn, run_started, stopped_for_silence, unit_status, verdict_at_the_end,
     };
     use rigger_domain::config::AllowedTime;
     use rigger_domain::questions;
@@ -452,6 +452,7 @@ mod tests {
             waiting: const { &BTreeMap::new() },
             now: at(now),
             touched: const { &BTreeMap::new() },
+            progress: &[],
             beats,
             release: None,
             way_on: WAY_ON,
@@ -885,6 +886,36 @@ mod tests {
         assert_eq!(at_work(&no_plan), names(&[first]), "a run with no plan yet");
     }
 
+    /// AN AGENT LAUNCHED AGAIN after it was stopped for silence is at work while that launch is open
+    /// (spec 324): nothing moving does not stand, and with no driver there it is the agent that shows no
+    /// sign of life. Before that launch, and once it closes, nothing moves.
+    #[test]
+    fn nothing_moving_does_not_stand_while_an_agent_launched_again_works() {
+        let agent = "u/implementer#0";
+        let silent = stopped_for_silence(agent).into_iter();
+        let events = run(silent.map(|(secs, event)| dated(event, secs)).collect());
+        let launches = launched_again(agent).map(|(secs, event)| dated(event, secs));
+        let still = || vec![(Kind::NothingMoving, About::Run)];
+        let silent = vec![(Kind::NoSignOfLife, About::Agents(names(&[agent])))];
+        // (the case, its launch records, the matters with no driver there, those with one)
+        let rows = [
+            ("before it is launched again", 2, still(), still()),
+            ("while it works", 3, silent, vec![]),
+            ("once that launch closed", 4, still(), still()),
+        ];
+        for (case, records, with_none, with_one) in rows {
+            for (beats, expected) in [(vec![], with_none), (beating(30, 5000), with_one)] {
+                let reading = Reading {
+                    progress: &launches[..records],
+                    ..reading(&events, &beats, 5000)
+                };
+                let matters = of(&reading).unwrap().into_iter();
+                let read: Vec<(Kind, About)> = matters.map(|m| (m.kind, m.about)).collect();
+                assert_eq!(read, expected, "{case}, {} beats", beats.len());
+            }
+        }
+    }
+
     /// WHICH RECORDS ARE SIGNS: each a driver leaves as it moves a run says it moved then, and no other
     /// does.
     #[test]
@@ -1102,11 +1133,13 @@ mod tests {
             let agent = format!("{unit}/implementer#0");
             vec![requested(&agent, 98), answered(&agent, 99)]
         };
-        let rows: [(&str, Vec<Event>, &[Kind]); 10] = [
+        let defect = || dated(ev_value(TYPE_SPEC_DEFECT, defect.clone()), 99);
+        let rows: [(&str, Vec<Event>, &[Kind]); 11] = [
             ("nothing says why", run(vec![]), &[Kind::NothingMoving]),
+            ("a spec defect", run(vec![defect()]), &[]),
             (
-                "a spec defect",
-                run(vec![dated(ev_value(TYPE_SPEC_DEFECT, defect), 99)]),
+                "a spec defect, an agent's request left open",
+                run(vec![requested("u/implementer#0", 98), defect()]),
                 &[],
             ),
             (

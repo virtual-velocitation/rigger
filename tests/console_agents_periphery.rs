@@ -9,10 +9,11 @@ use crate::console_page::{dash_over, drive_page, json_at};
 use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED, STARTING};
 
 use common::cli::{
-    another_project_records, append_run_events, backdate_store_file_by, configure_workdir,
-    current_run_id_of, init_event_log, liveness_fault_body, one_unanswered_spawn, plant_marker,
-    record_launch, rigger_file, run_rigger_ok, seed_owned, seed_released_hold, seed_run_events,
-    start_run, status_agents, temp_rigger_project, with_run_store, with_store_file, SPAWN,
+    another_project_records, append_run_events, backdate_store_file_by, beside_the_agents,
+    configure_workdir, current_run_id_of, init_event_log, liveness_fault_body,
+    one_unanswered_spawn, plant_marker, record_launch, rigger_file, run_rigger_ok, seed_owned,
+    seed_released_hold, seed_run_events, start_run, status_agents, temp_rigger_project,
+    with_run_store, with_store_file, SPAWN,
 };
 use common::fixtures::{dated_ago, run_held_event, subdirectory_of, temp_git_project_with_commit};
 use common::git::{nested_worktree, relocated_worktree};
@@ -134,7 +135,9 @@ fn the_built_dash_lists_the_agents_rigger_status_prints() {
 /// GIVEN a run held, its agent stopped for silence, and released, and one dash running all along, WHEN a
 /// later driver launches that agent again under its id, which writes no record of the run, THEN the dash
 /// lists it as `rigger status --json` does, with its last report and its sign of life outside a hold
-/// since; AND before that launch, and once it closes, both list nobody.
+/// since, the run's brief counts it at work, and the run's one matter is that the agent shows no sign of
+/// life; AND before that launch, and once it closes, both list nobody, the brief counts nobody and the
+/// matter is that nothing moves.
 #[test]
 fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
     let project = temp_rigger_project();
@@ -175,9 +178,20 @@ fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
             status_agents(root),
         )
     };
+    // What each matter of the run is and is about, and how many agents its brief counts at work.
+    let counted = || {
+        let matters = beside_the_agents(root).into_iter();
+        let matters = matters.map(|matter| json!([matter["kind"], matter["about"]]));
+        let brief = json_at(&served, "/api/console/run/brief?id=r1");
+        (matters.collect::<Vec<_>>(), brief["at_work"].clone())
+    };
+    let nothing_moves = || (vec![json!(["nothing_moving", "run"])], json!(0));
     assert_eq!(listed(), (vec![], vec![]), "before it is launched again");
+    assert_eq!(counted(), nothing_moves(), "before it is launched again");
 
     record_launch(root, "r1", &opens(1));
+    let silent = json!(["no_sign_of_life", {"agents": [SPAWN]}]);
+    assert_eq!(counted(), (vec![silent], json!(1)), "while it works");
     let (agents, by_status) = listed();
     let mut row = json!({"id": SPAWN, "unit": "a", "stage": "implement",
         "latest_activity": "ran the tests", "activity_age_s": "aged", "liveness_age_s": "aged",
@@ -195,6 +209,7 @@ fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
 
     record_launch(root, "r1", &closes(1, ENDED_COMPLETED));
     assert_eq!(listed(), (vec![], vec![]), "once that launch closed");
+    assert_eq!(counted(), nothing_moves(), "once that launch closed");
 }
 
 /// GIVEN a log that is no database, WHEN the built dash is asked for the agents, THEN it answers a

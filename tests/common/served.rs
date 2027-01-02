@@ -53,6 +53,11 @@ pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<HandOver> {
     Some(HandOver::PullRequest)
 }
 
+/// A provider of the run-scoped inputs for a route that reads none of them.
+pub fn inputs_unread(_: Option<&str>) -> Result<DashInputs, String> {
+    panic!("the served route reads no run-scoped store input")
+}
+
 /// A whole-graph provider no request but one for a view of the graph may consult.
 pub fn graph_unread(_: Option<&str>, _: rigger::code_view::Tests, _: f64) -> GraphRead {
     panic!("the served route opens no whole-graph projection")
@@ -220,6 +225,28 @@ pub fn get_raw_reading_run(
     )
 }
 
+/// [`get_raw_reading_run`] against a dash whose provider of the run-scoped inputs answers too, with
+/// `inputs`.
+pub fn get_raw_reading_run_beside(
+    target: &str,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+    inputs: impl Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+) -> Vec<u8> {
+    let addr = serving(
+        inputs,
+        graph_unread,
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory_unread,
+        places_unread,
+    );
+    raw_answer(addr, target)
+}
+
 /// [`get_raw`] against a dash whose workflow provider alone answers, with `workflow`.
 pub fn get_raw_reading_workflow(
     target: &str,
@@ -328,6 +355,7 @@ fn get_raw_reading(
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     let addr = serving(
+        inputs_unread,
         graph_unread,
         runs,
         owed,
@@ -346,6 +374,7 @@ pub fn serving_run(
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
     serving(
+        inputs_unread,
         graph_unread,
         runs_unread,
         owed_unread,
@@ -369,6 +398,7 @@ pub fn serving_understanding(
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
     serving(
+        inputs_unread,
         graph,
         runs,
         owed,
@@ -381,9 +411,10 @@ pub fn serving_understanding(
     )
 }
 
-/// The address of a dash served on an ephemeral loopback port over the whole-graph provider `graph`
-/// and the providers [`get_raw_reading`] names, every other one panicking.
+/// The address of a dash served on an ephemeral loopback port over the provider of the run-scoped inputs
+/// `provider`, the whole-graph provider `graph` and the providers [`get_raw_reading`] names, every other one panicking.
 fn serving(
+    provider: impl Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     graph: impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> GraphRead + Send + Sync + 'static,
     runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
@@ -394,9 +425,6 @@ fn serving(
     memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
-    let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
-        panic!("the served route reads no run-scoped store input")
-    };
     let state_graph_provider = |_instance: Option<&str>, _events: &[Event]| -> GraphRead {
         panic!("the served route draws no run-seeded graph")
     };
