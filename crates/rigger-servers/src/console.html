@@ -174,7 +174,12 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .track .rail .mark{position:absolute;top:14px;width:6px;height:10px;border-radius:2px;transform:translateX(-50%);z-index:1}
 .track .rail .mark.tall{top:8px;height:22px;width:4px}
 .track .rail .tick{position:absolute;top:0;width:1px;height:4px;background:var(--line2);transform:translateX(-50%)}
-.cursor{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:230px;text-align:right}
+.track .ticks{position:absolute;left:0;right:0;top:0;font-family:var(--mono);font-size:10.5px;line-height:1;color:var(--muted)}
+.track .ticks span{position:absolute;transform:translateX(-50%)}
+/* As wide as its longest text, of ten-digit positions, so that the track stays still under the pointer that
+   slides along it while the text changes. */
+.cursor{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:60ch;text-align:right}
+@media (max-width:600px){footer.scrub{grid-template-columns:auto 1fr}.cursor{grid-column:1/-1;min-width:0}}
 .statusline{display:flex;align-items:center;gap:12px;padding:6px 18px;border-top:1px solid var(--line);background:var(--bg);font-family:var(--mono);font-size:12px;color:var(--muted)}
 
 /* ---------- palette (spec 94 c4, THE PALETTE) ---------- */
@@ -292,6 +297,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     <div class="track" id="track">
       <div class="rail" id="rail"></div><div class="fill" id="fill"></div>
       <div class="knob" id="knob" hidden></div>
+      <div class="ticks" id="ticks"></div>
       <input type="range" id="range" min="1" max="1" value="1" aria-label="Time scrubber" disabled>
     </div>
     <div class="cursor mono" id="cursor"></div>
@@ -559,6 +565,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // may skip.
   var STATE = {
     head: 0,
+    headAt: 0, // when the event at the head was recorded, in Unix seconds, 0 where that is not known
     positions: [],
     cursor: 0,
     live: true,
@@ -1198,6 +1205,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
   }
 
+  // `seconds` as minutesText has its whole minutes, or as seconds under one.
+  function spanText(seconds) {
+    return seconds < 60 ? seconds + "s" : minutesText(Math.floor(seconds / 60));
+  }
+
   // HOW LONG AGO THE RUN LAST MOVED (spec 325), at the moment the slider is at: an earlier one is as old as
   // its own record, and whether nothing moved then is not told. Of a done run no age is told. It is drawn
   // again at each heartbeat, so the age grows with no record.
@@ -1259,14 +1271,17 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
+  // What the readout beside the track says of the moment the slider is at: the time of the run's newest record
+  // then, and how far before live that is. Where either time is not known it says nothing of it.
   function renderCursor() {
+    var at = NOW.figures && NOW.figures.newest;
+    var place = "event " + STATE.cursor + "/" + STATE.head;
+    var time = at ? clockText(at, true) + " . " : "";
+    var ago = at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
     var el = document.getElementById("cursor");
-    if (!el) return;
-    if (STATE.live) {
-      el.textContent = "LIVE . event " + STATE.cursor + "/" + STATE.head;
-    } else {
-      el.textContent = "event " + STATE.cursor + "/" + STATE.head + " . replay";
-    }
+    el.textContent = STATE.live ? "LIVE " + (time || ". ") + place : time + place + " . " + ago;
+    el.title = at ? whenText(at) : "";
+    document.getElementById("range").setAttribute("aria-valuetext", (at ? el.title + " . " : "") + place);
   }
 
   var MARK_COLOR_VAR = {
@@ -1288,15 +1303,31 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return Math.min(1, Math.max(0, (position - lo) / (hi - lo)));
   }
 
+  // How far apart two labels of the track stand at least, in pixels: one is five characters, about 32 wide.
+  var LABEL_ROOM = 40;
+
+  // The ticks, each under the time of its hour, and the marks. A label with no room after the one kept before
+  // it is left out.
   function paintTrack(track) {
     var rail = document.getElementById("rail");
     rail.replaceChildren();
+    var labels = document.getElementById("ticks");
+    labels.replaceChildren();
+    var width = labels.clientWidth;
+    var kept = -Infinity;
     (track.ticks || []).forEach(function (t) {
       var el = document.createElement("div");
       el.className = "tick";
       el.style.left = alongTrack(t.position) * 100 + "%";
-      el.title = t.label;
+      el.title = whenText(t.at);
       rail.appendChild(el);
+      var x = alongTrack(t.position) * width;
+      if (x - kept < LABEL_ROOM) return;
+      kept = x;
+      var label = textEl("span", "", clockText(t.at));
+      label.style.left = el.style.left;
+      label.title = el.title;
+      labels.appendChild(label);
     });
     (track.marks || []).forEach(function (m) {
       var el = document.createElement("div");
@@ -1878,12 +1909,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     });
   }
 
-  // That time's hours and minutes alone. What shows them has whenText's under the pointer.
-  function clockText(seconds) {
+  // That time's hours and minutes alone, with the zone where `isZoned`. What shows them has whenText's under
+  // the pointer.
+  function clockText(seconds, isZoned) {
     return new Date(seconds * 1000).toLocaleTimeString(undefined, {
       hour: "2-digit",
       minute: "2-digit",
       hourCycle: "h23",
+      timeZoneName: isZoned ? "short" : undefined,
     });
   }
 
@@ -2231,6 +2264,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           })
         );
         STATE.head = snapshot.head || 0;
+        STATE.headAt = events.length ? events[events.length - 1].recorded_at || 0 : 0;
         STATE.positions = events
           .map(function (e) {
             return e.position;
@@ -2253,7 +2287,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     on("event", function (evt) {
       var wire = JSON.parse(evt.data);
       var fold = callOp("fold_push", wire);
-      STATE.head = Math.max(STATE.head, wire.position);
+      if (wire.position >= STATE.head) {
+        STATE.head = wire.position;
+        STATE.headAt = wire.recorded_at || 0;
+      }
       if (STATE.positions.indexOf(wire.position) === -1) {
         // An event sent twice is answered with the moment the slider shows, so only a new one is
         // read; and one the core could not fold is missing from every later fold, so none is.
@@ -2269,6 +2306,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         // A record that comes makes the newest one before it an earlier moment, at which only the
         // launches made by then count.
         sayRunNow();
+        renderCursor();
         renderTrack();
       }
       if (wire.type === "RunStarted") {
@@ -2341,7 +2379,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         .then(function () {
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
-          else sayRunNow();
+          else {
+            sayRunNow();
+            renderCursor();
+          }
           connectStream(STATE.head);
           askWorkflow(); // the start of a run may have been missed
           tell("shown");
@@ -2700,6 +2741,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         goTo(pos, pos >= STATE.head);
       });
     }
+    window.addEventListener("resize", renderTrack); // which labels fit follows the width
     var play = document.getElementById("play");
     if (play) {
       play.addEventListener("click", togglePlay);

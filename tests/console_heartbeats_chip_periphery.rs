@@ -108,7 +108,7 @@ fn the_heartbeats_chip_counts_the_agents_at_work_no_matter_names() {
         for (const [matters, state, text] of [[[], "good", "heartbeats 2 of 2"], [[BOTH], "crit", "heartbeats 0 of 2"]]) {{
           tell(matters);
           key("ArrowLeft"); const past = grey("stepped back, " + state);
-          key("ArrowRight"); cursor("event {head}/{head} . replay", "premise: stepped to the newest"); beats(state, text, "the newest record, stepped to");
+          key("ArrowRight"); same(document.getElementById("range").value, "{head}", "premise: stepped to the newest"); beats(state, text, "the newest record, stepped to");
           slide({started} - 1); const before = grey("before the start, " + state);
           key("End"); beats(state, text, "live again");
           drop(); const dropped = grey("the page has stopped updating, " + state);
