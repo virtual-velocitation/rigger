@@ -448,16 +448,16 @@ pub(super) mod tests {
         of_unit(TYPE_UNIT_INTEGRATED, unit)
     }
 
-    fn escalated(unit: &str) -> Event {
+    pub(in crate::console) fn escalated(unit: &str) -> Event {
         of_unit(TYPE_UNIT_ESCALATED, unit)
     }
 
-    fn paused(unit: &str) -> Event {
+    pub(in crate::console) fn paused(unit: &str) -> Event {
         of_unit(TYPE_MANUAL_REVIEW, unit)
     }
 
     /// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
-    fn failed(unit: &str, attempt: u32) -> Event {
+    pub(in crate::console) fn failed(unit: &str, attempt: u32) -> Event {
         let failed = json!({
             "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
             "max_retries": 2,
@@ -465,7 +465,7 @@ pub(super) mod tests {
         ev_value(TYPE_UNIT_FAILED, failed)
     }
 
-    fn resumed(unit: &str) -> Event {
+    pub(in crate::console) fn resumed(unit: &str) -> Event {
         let grant = json!({"unit": unit, "attempts_granted": 1, "by": "operator"});
         ev_value(TYPE_UNIT_RESUMED, grant)
     }
@@ -476,11 +476,11 @@ pub(super) mod tests {
         ev_value(TYPE_UNIT_STATUS, mark)
     }
 
-    fn asked(id: &str) -> Event {
+    pub(in crate::console) fn asked(id: &str) -> Event {
         requested_spawn(id)
     }
 
-    fn answered(id: &str) -> Event {
+    pub(in crate::console) fn answered(id: &str) -> Event {
         SpawnResult::ok(id, "done").to_event().unwrap()
     }
 
@@ -492,7 +492,7 @@ pub(super) mod tests {
         held.to_event().unwrap()
     }
 
-    fn defect() -> Event {
+    pub(in crate::console) fn defect() -> Event {
         ev_value(TYPE_SPEC_DEFECT, json!({"reason": "no stage covers it"}))
     }
 
@@ -530,7 +530,7 @@ pub(super) mod tests {
     }
 
     /// [`run`], its plan made and approved.
-    fn planned(rest: Vec<Event>) -> Vec<Event> {
+    pub(in crate::console) fn planned(rest: Vec<Event>) -> Vec<Event> {
         run([vec![landed("plan"), landed("critique")], rest].concat())
     }
 
@@ -567,7 +567,7 @@ pub(super) mod tests {
         Entry::GoesBack { unit, attempt }
     }
 
-    fn waits(unit: &str, needs: &[&str]) -> Entry {
+    pub(in crate::console) fn waits(unit: &str, needs: &[&str]) -> Entry {
         let (unit, needs) = (unit.to_string(), names(needs));
         Entry::Waits { unit, needs }
     }
@@ -577,7 +577,7 @@ pub(super) mod tests {
         Entry::MergeNext { unit, attempt }
     }
 
-    fn ready(unit: &str) -> Entry {
+    pub(in crate::console) fn ready(unit: &str) -> Entry {
         let unit = unit.to_string();
         Entry::ReadyToBuild { unit }
     }

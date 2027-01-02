@@ -7632,7 +7632,8 @@ mod tests {
     /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
     /// who asked as `rigger status` does (spec 231), and the mark of a question raised at a terminal, by which
     /// the page lists it as the owner's (spec 241), and the base on a run's start, which the page's Run card
-    /// shows (spec 325). None a record does not name is sent.
+    /// shows (spec 325), and the contradiction on the failure that took a landing back, by which the page
+    /// counts it among its piece's rejects (spec 326). None a record does not name is sent.
     #[test]
     fn console_event_wire_carries_each_stamp_the_page_reads_that_a_record_names() {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
@@ -7642,37 +7643,68 @@ mod tests {
         let of_the_owner = decided().with_meta(questions::META_TO_THE_OWNER, "true");
         let start = || ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
         let on_a_base = start().with_meta(run::META_BASE, "main");
+        let taken_back = ev(ledger::TYPE_UNIT_FAILED, r#"{"id":"u"}"#)
+            .with_meta(ledger::META_CONTRADICTION, "the list is empty");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host"), None, None, None],
+                [
+                    Some("r1"),
+                    Some("/work/a"),
+                    Some("host"),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None, None, None, None],
+                [None, Some("/work/a"), None, None, None, None, None],
             ),
             (
                 "of an agent",
                 of_an_agent,
-                [None, None, None, Some("rust-engineer"), None, None],
+                [None, None, None, Some("rust-engineer"), None, None, None],
             ),
             (
                 "of a question raised at a terminal",
                 of_the_owner,
-                [None, None, None, None, Some("true"), None],
+                [None, None, None, None, Some("true"), None, None],
             ),
             (
                 "a start on a base",
                 on_a_base,
-                [None, None, None, None, None, Some("main")],
+                [None, None, None, None, None, Some("main"), None],
             ),
-            ("a start with no base", start(), [None; 6]),
-            ("from before the stamps", decided(), [None; 6]),
+            (
+                "a landing taken back",
+                taken_back,
+                [
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("the list is empty"),
+                ],
+            ),
+            ("a start with no base", start(), [None; 7]),
+            ("from before the stamps", decided(), [None; 7]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host", "actor", "to_the_owner", "base"];
+            let said = [
+                "run",
+                "clone",
+                "host",
+                "actor",
+                "to_the_owner",
+                "base",
+                "contradiction",
+            ];
             let said = said.map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");

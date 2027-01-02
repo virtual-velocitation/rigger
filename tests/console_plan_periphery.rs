@@ -1,11 +1,12 @@
 //! Periphery tests for spec 326: what a person reads in the console's Plan tab. The served page's own
 //! script is run under node, over the stand-in browser of `console_page`, for the boxes and the arrows
-//! it draws of an answer of the core, the words that stand there at each moment of a run, and that
-//! both follow the slider. What the core answers the page there is its own reading
+//! it draws of an answer of the core, what each box says of its piece and in which colour, the words that
+//! stand there at each moment of a run, and that all of it follows the slider. What the core answers the page there is its own reading
 //! (`rigger::console::plan`) of the records each case names; one test has the records from the built dash
 //! and the answer from the core it serves.
 //!
-//! NOT OWNED HERE: which pieces, needs, columns and rows a run has (`rigger-console`'s `plan.rs` tests).
+//! NOT OWNED HERE: which pieces, needs, columns and rows a run has, and how each of its pieces stands
+//! (`rigger-console`'s `plan.rs` tests).
 
 use crate::common;
 use crate::console_next_periphery::WORKFLOW;
@@ -15,13 +16,25 @@ use common::cli::{
     dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
 };
 use common::fixtures::{ev_value, of_unit};
-use rigger::console::plan::plan;
+use rigger::console::plan::{self, Plan};
+use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::eventstore::Event;
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
 use serde_json::json;
 
-/// `drive` with `said`, the words over the graph, and `drawn`, the graph: the size it takes, each box as
-/// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
+/// What the core answers of the Plan of `read`, of no launch record.
+fn plan(
+    read: &[Event],
+    max_retries: u32,
+    declared: Vec<DeclaredStage>,
+) -> Result<Plan, serde_json::Error> {
+    plan::plan(read, &[], max_retries, declared)
+}
+
+/// `drive` with `said`, the words over the graph, `boxes`, the box of each piece, whose first line is its
+/// id, and `drawn`, the graph: the size it takes, each box as
+/// its id, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
 /// hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
 /// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
 /// of a run; and `planIs`, by which the core answers the Plan with what it is
@@ -32,10 +45,13 @@ fn over_the_plan(drive: &str) -> String {
         const at = function(id){{ const e = document.getElementById(id);
           if (!e || e.within !== "plan") throw new Error("the Plan holds no element " + id); return e; }};
         const said = function(){{ return at("planSaid").kids.map(function(p){{ return p.textContent; }}); }};
+        const boxes = function(){{ return at("planPieces").kids.filter(function(kid){{
+          return kid.tagName === "foreignObject"; }}).map(function(kid){{ return kid.kids[0]; }}); }};
         const WIDE = 230, HIGH = 64, COLUMN = 330, ROW = 120, EDGE = 24;
         const drawn = function(){{
           if (at("planGraph").hidden) return null;
           const svg = at("planDrawn"), kids = at("planPieces").kids;
+          const idOf = function(box){{ return box.kids[0].kids[0].textContent; }};
           const number = function(e, name){{ return Number(e.getAttribute(name)); }};
           kids.forEach(function(kid){{ same(kid.namespaceURI, svg.namespaceURI, "an element of the drawing"); }});
           const boxes = kids.filter(function(kid){{ return kid.tagName === "foreignObject"; }});
@@ -44,13 +60,12 @@ fn over_the_plan(drive: &str) -> String {
           same(inOrder, kids.map(function(kid, n){{ return n; }}), "the arrows stand under the boxes");
           const side = function(x, y, along){{ const found = boxes.filter(function(box){{
               return number(box, "x") + along === x && number(box, "y") + HIGH / 2 === y; }});
-            same(found.length, 1, "one box at " + x + "," + y); return found[0].textContent; }};
+            same(found.length, 1, "one box at " + x + "," + y); return idOf(found[0]); }};
           return {{
             size: [number(svg, "width"), number(svg, "height")],
             boxes: boxes.map(function(box){{
               same([number(box, "width"), number(box, "height")], [WIDE, HIGH], "the size of a box");
-              same(box.kids.map(function(kid){{ return kid.title; }}), [box.textContent], "its id whole under the pointer");
-              return [box.textContent, (number(box, "x") - EDGE) / COLUMN, (number(box, "y") - EDGE) / ROW]; }}),
+              return [idOf(box), (number(box, "x") - EDGE) / COLUMN, (number(box, "y") - EDGE) / ROW]; }}),
             arrows: arrows.map(function(arrow){{
               same(arrow.getAttribute("marker-end"), "url(#planArrow)", "its head");
               const way = arrow.getAttribute("d").match(/-?[\d.]+/g).map(Number);
@@ -150,6 +165,75 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         ),
     ));
     let claim = "the Plan draws the pieces of the run and their needs";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
+/// EACH BOX SAYS HOW ITS PIECE STANDS: under its id the state's short tag and, each only where there is
+/// one, that it is ready to build or what it waits for, its rejects and its commit, in the colour of that
+/// tag, with all of it whole, the state's line and what the piece needs besides, as its accessible name
+/// and under the pointer, text of the record that holds markup shown as text. The keyboard reaches each
+/// box.
+#[test]
+fn each_box_says_how_its_piece_stands_in_words_and_by_its_colour() {
+    let drive = over_the_plan(&format!(
+        r#"
+        const piece = function(id, needs, column, row, stands){{ return Object.assign({{ id: id, needs: needs, column: column,
+          row: row, state: "not started", tag: "not started", before_start: null, rejects: 0, commit: null }}, stands); }};
+        planIs(function(){{ return {{ run: "started", is_recorded: true, is_being_made: false, pieces: [
+          piece("a", [], 0, 0, {{}}),
+          piece("b", [], 0, 1, {{ before_start: {{ kind: "ready-to-build", unit: "b" }}, rejects: 1 }}),
+          piece("<b>c</b>", ["a", "b"], 1, 0, {{ state: "reject-recurrence #1/2 (<i>reject</i>)", tag: "reject-recurrence",
+            before_start: {{ kind: "waits", unit: "<b>c</b>", needs: ["a", "b"] }}, rejects: 2, commit: "0123456" }}),
+          piece("d", ["a"], 1, 1, {{ state: "integrated", tag: "integrated", commit: "89abcde" }}),
+        ] }}; }});
+        await settle();
+        askedWorkflow.forEach(function(answer){{ answer(true, {{ stages: {stages} }}); }}); await settle();
+        // (the lines of the box, its colour, its accessible name)
+        const want = [
+          [["a", "not started"], "is-not-started", "a; not started"],
+          [["b", "not started · ready to build · 1 reject"], "is-not-started", "b; not started; ready to build; 1 reject"],
+          [["<b>c</b>", "reject-recurrence · waits for a, b · 2 rejects · 0123456"], "is-reject-recurrence",
+            "<b>c</b>; reject-recurrence #1/2 (<i>reject</i>); waits for a, b; needs a, b; 2 rejects; commit 0123456"],
+          [["d", "integrated · 89abcde"], "is-integrated", "d; integrated; needs a; commit 89abcde"],
+        ];
+        same(boxes().map(function(box){{
+          same([box.title, box.getAttribute("role"), box.getAttribute("tabindex")], [box.getAttribute("aria-label"), "group", "0"],
+            "one text under the pointer and as its name, on a box the keyboard reaches");
+          const [is, colour] = box.className.split(" "); same(is, "piece", "a box");
+          return [box.kids.map(function(line){{ return line.textContent; }}), colour, box.getAttribute("aria-label")];
+        }}), want, "what each box says");
+        "#,
+        stages = json!(three_stages("plan")),
+    ));
+    let claim = "each box says how its piece stands";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
+/// THE BOX THE KEYBOARD IS AT keeps it as the Plan is drawn anew, by an event or by the slider, for as long
+/// as its piece is drawn, and nothing takes it where no box had it.
+#[test]
+fn the_box_the_keyboard_is_at_keeps_it_as_the_plan_is_drawn_anew() {
+    let both = ("DagRecorded", r#"{"units":["a","b"]}"#);
+    let only_a = ("DagRecorded", r#"{"units":["a"]}"#);
+    let drive = over_the_plan(&format!(
+        r#"
+        const AT = {{ 1: {{ run: "not-started" }}, 3: {only_a}, 5: {both}, 6: {both} }};
+        planIs(function(given){{ return AT[given.position]; }});
+        let taken = []; El.prototype.focus = function(){{ document.activeElement = this; taken.push(this.kids[0].textContent); }};
+        await settle();
+        askedWorkflow.forEach(function(answer){{ answer(true, {{ stages: {stages} }}); }}); await settle();
+        same([boxes().length, taken], [2, []], "drawn with the keyboard elsewhere");
+        const before = boxes()[1]; document.activeElement = before;
+        push("DagRecorded"); await settle();
+        same([taken, document.activeElement === boxes()[1], before === boxes()[1]], [["b"], true, false], "after an event");
+        taken = []; slide(3); await settle();
+        same([boxes().length, taken], [1, []], "its piece is drawn no more");
+        "#,
+        both = started(plan, &[both], three_stages("plan")),
+        only_a = started(plan, &[only_a], three_stages("plan")),
+        stages = json!(three_stages("plan")),
+    ));
+    let claim = "the box the keyboard is at keeps it";
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
 

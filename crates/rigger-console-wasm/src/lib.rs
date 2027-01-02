@@ -1471,8 +1471,9 @@ mod dispatch_tests {
 
     /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with:
     /// before the run set out it says so, then that no plan is recorded, then the pieces of the plan that
-    /// stands by then, still being made until its planning landed; and a scrub made or a record pushed
-    /// since changes nothing of an earlier moment.
+    /// stands by then, each as it stood, still being made until its planning landed, when what is next of
+    /// one that has not started is said too; and a scrub made or a record pushed since changes nothing of
+    /// an earlier moment.
     #[test]
     fn the_plan_is_answered_at_the_position_it_is_asked_at() {
         use serde_json::json;
@@ -1482,10 +1483,14 @@ mod dispatch_tests {
             json!({"run": "started", "is_recorded": is_recorded, "is_being_made": is_being_made,
                 "pieces": pieces})
         };
-        let u = json!({"id": "u", "needs": [], "column": 0, "row": 0});
+        let u = |state: &str| {
+            json!({"id": "u", "needs": [], "column": 0, "row": 0, "state": state, "tag": state,
+                "before_start": null, "rejects": 0, "commit": null})
+        };
         let not_started = json!({"run": "not-started"});
         let unplanned = started(false, false, json!([]));
-        let first = started(true, true, json!([u]));
+        let first = started(true, true, json!([u("not started")]));
+        let landed = started(true, true, json!([u("integrated")]));
         let replanned = r#"{"type":"DagRecorded","position":100,
             "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
         for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
@@ -1494,18 +1499,44 @@ mod dispatch_tests {
                 (4, &not_started),
                 (5, &unplanned),
                 (6, &first),
-                (99, &first),
+                (99, &landed),
             ] {
                 let answer = view_at(&mut s, "plan", position);
                 assert_eq!(&answer, want, "{position}, after {op}");
             }
         }
-        let v = json!({"id": "v", "needs": ["u"], "column": 1, "row": 0});
+        let v = |before_start: serde_json::Value| {
+            json!({"id": "v", "needs": ["u"], "column": 1, "row": 0, "state": "not started",
+                "tag": "not started", "before_start": before_start, "rejects": 0, "commit": null})
+        };
         let landed = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":101}"#;
         call(&mut s, "fold_push", landed);
-        for (position, is_being_made) in [(100, true), (101, false)] {
-            let want = started(true, is_being_made, json!([u, v]));
+        let ready = json!({"kind": "ready-to-build", "unit": "v"});
+        for (position, is_being_made, next_of_v) in [(100, true, json!(null)), (101, false, ready)]
+        {
+            let pieces = json!([u("integrated"), v(next_of_v)]);
+            let want = started(true, is_being_made, pieces);
             assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
+        }
+    }
+
+    /// A wire event's `contradiction`, the stamp of the failure that took a landing back, reaches the event
+    /// the core folds (spec 326): that failure counts among the rejects of its piece in the Plan, and the
+    /// same one without the stamp, which no review on record made, does not.
+    #[test]
+    fn a_landing_a_review_took_back_counts_as_a_reject_in_the_plan() {
+        for (stamp, rejects) in [(r#","contradiction":"the list is empty""#, 1), ("", 0)] {
+            let mut s = ConsoleSession::new();
+            call(&mut s, "fold_reset", A_RUN);
+            let taken_back = format!(
+                r#"{{"type":"UnitFailed","position":10{stamp},
+                    "data":{{"id":"u","attempts":1,"attempt":0,"cause":"reject","max_retries":3}}}}"#
+            );
+            call(&mut s, "fold_push", &taken_back);
+            let u = view_at(&mut s, "plan", 10)["pieces"][0].clone();
+            let stands = serde_json::json!([u["tag"], u["rejects"]]);
+            let want = serde_json::json!(["reject-recurrence", rejects]);
+            assert_eq!(stands, want, "{stamp:?}: {u}");
         }
     }
 
