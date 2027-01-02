@@ -712,12 +712,16 @@ view("brief", function (page) {
   // A landed piece in one line: what its account says it changed, else what was asked of it, and, where
   // its account says so, that something was not done. The words of that stand whole in its account below.
   function landedLine(landed) {
+    // The line goes on after the sentence, so its full stop is left out.
+    function open(sentence) {
+      return said(sentence.replace(/\.$/, ""));
+    }
     return lineOf(
       "li",
       landed.asked ? "landed-asked" : "landed",
       [page.fact(landed.unit)].concat(
-        landed.account ? [" - ", said(landed.account)] : [],
-        landed.asked ? [" - asked: ", said(landed.asked)] : [],
+        landed.account ? [" - ", open(landed.account)] : [],
+        landed.asked ? [" - asked: ", open(landed.asked)] : [],
         ", landed at ",
         said(whenText(landed.at)),
         landed.commit ? [", commit ", page.fact(landed.commit)] : ", with no commit on record",
