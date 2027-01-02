@@ -1383,8 +1383,8 @@ mod dispatch_tests {
                 stands.map(piece).into_iter().collect()
             };
             serde_json::json!({"run": "started", "unplaced": [], "stages": [
-                {"name": "plan", "needs": [], "fans_out": false, "pieces": pieces("plan", plan)},
-                {"name": "implement", "needs": ["plan"], "fans_out": true, "pieces": pieces("u", u)},
+                {"name": "plan", "needs": [], "fans_out": false, "gates": [], "pieces": pieces("plan", plan)},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "gates": [], "pieces": pieces("u", u)},
             ]})
         };
         // (the position, what is drawn there)
