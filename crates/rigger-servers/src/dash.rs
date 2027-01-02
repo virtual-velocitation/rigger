@@ -45,7 +45,7 @@ use rigger_os::xml_text::xml_text;
 use serde::Serialize;
 
 use crate::console::agents::{self, about_agent, AgentPage};
-use crate::console::brief::{brief, Brief};
+use crate::console::brief::{brief, is_a_decision, Brief};
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
@@ -4126,7 +4126,9 @@ fn is_console_event(e: &Event) -> bool {
 /// terminal, by which it says whose the question is (spec 241), and `base`, the one a run's start
 /// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
-/// handing over as `rigger status` does. The verdict of a gate at the run's end
+/// handing over as `rigger status` does. A record that is a decision of its run ([`is_a_decision`]) and whose
+/// body reads carries `decision`, its id, which the Run card counts and names (spec 325): the one mark here
+/// that the record does not itself carry. The verdict of a gate at the run's end
 /// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
 /// the mark of a piece that ended unmerged, which names its attempt in that key alone (spec 323).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
@@ -4173,6 +4175,12 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     if e.type_ == crate::contextgraph::TYPE_DECISION_MADE {
         let since = e.recorded_at.duration_since(std::time::UNIX_EPOCH);
         wire["nanos"] = serde_json::json!(since.map_or(0, |since| since.subsec_nanos()));
+    }
+    if let Some(decision) = is_a_decision(e)
+        .then(|| e.decode::<obligations::Decision>())
+        .flatten()
+    {
+        wire["decision"] = serde_json::json!(decision.id);
     }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
     let is_read_by_it = |key: &&String| match e.type_.as_str() {

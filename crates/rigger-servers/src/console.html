@@ -130,6 +130,7 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .kv dt{color:var(--muted)}
 .kv dd{margin:0;font-family:var(--mono);font-size:12.5px;text-align:right;overflow-wrap:anywhere}
 #needsStopped{color:var(--crit);font-size:12.5px}
+.dock #runLatest{margin-top:10px}
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
   #app{grid-template-columns:minmax(0,1fr)}
@@ -274,6 +275,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       <h2 id="runHead">Run</h2>
       <p class="hint" id="runNone">Cannot tell yet which run it is: the page is loading</p>
       <dl class="kv" id="runCard"></dl>
+      <p class="hint" id="runLatest" hidden></p>
     </aside>
   </main>
 
@@ -933,8 +935,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // WHICH RUN IT IS AND HOW BIG IT IS (spec 325), beside every view, at the moment the slider is at: the
-  // core's figures as the rows of the Run card, or why there are none in their place. They wait for the
-  // run alone, since no stage of the workflow changes them.
+  // core's figures as the rows of the Run card and the latest decision under them, or why there are no rows
+  // in their place. They wait for the run alone, since no stage of the workflow changes them.
   function sayFigures() {
     var now = (NOW.figures = runNow("figures"));
     var untold = whyUntold(now, CANNOT_TELL_RUN);
@@ -944,17 +946,25 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       figureRow("base", now.base || "not recorded"),
       figureRow("agents asked for", now.spawns),
       figureRow("agents at work", now.at_work.length),
+      figureRow("decisions", now.decisions, "Every decision of the run is counted, whoever made it"),
       figureRow("findings", now.findings),
-    ]);
+    ], now.latest);
   }
 
   var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
 
-  // `said` stands over the `rows` of the Run card.
-  function drawFigures(said, rows) {
+  // `said` stands over the `rows` of the Run card, and under them the `latest` decision, where there is one.
+  function drawFigures(said, rows, latest) {
     sayAt("runNone", said);
     var card = document.getElementById("runCard");
     card.replaceChildren.apply(card, rows.flat());
+    var line = document.getElementById("runLatest");
+    line.hidden = !latest;
+    line.replaceChildren();
+    if (!latest) return;
+    var clock = new Date(latest.at * 1000).toLocaleTimeString(undefined, { timeStyle: "short" });
+    partsIn(line, ["Latest decision ", fact(latest.id), " \u00b7 " + clock]);
+    line.title = whenText(latest.at);
   }
 
   // A row of that card: its name and what it says, with `whole`, where given, under the pointer.

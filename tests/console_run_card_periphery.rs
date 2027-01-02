@@ -5,22 +5,27 @@
 //! for each form of the answer.
 
 use crate::common;
+use crate::console_messages_periphery::sent;
 use crate::console_page::{drive_page, over_the_served_core};
 
 use common::cli::{dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project};
 use common::fixtures::{
-    dated, ev_value, launched_again, of_unit, positioned, requested_spawn, stopped_for_silence,
+    dated, decision, ev, ev_value, launched_again, of_unit, piece_account, positioned,
+    requested_spawn, stopped_for_silence,
 };
 use common::served::{next_frame, open_stream};
 use rigger::console::figures::figures;
-use rigger::contextgraph::TYPE_REVIEW_FINDING;
+use rigger::console::unix_seconds;
+use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use rigger::dash::{AgentPageView, AgentsView, BriefView};
 use rigger::eventstore::Event;
 use rigger::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::messages::{Act, Agent};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
 use rigger::run::{RunStarted, TYPE_RUN_STARTED};
-use rigger::spawn::{SpawnEvent, SpawnResult};
+use rigger::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
+use rigger_domain::telling::receipt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
@@ -62,11 +67,13 @@ fn the_figures_are_those_of_the_run_that_last_started() {
     ];
     let of_second = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
-            "spawns": spawns, "at_work": at_work, "findings": findings})
+            "spawns": spawns, "at_work": at_work, "findings": findings,
+            "decisions": 0, "latest": null})
     };
     let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "", "name": "", "base": null,
-            "spawns": spawns, "at_work": at_work, "findings": findings})
+            "spawns": spawns, "at_work": at_work, "findings": findings,
+            "decisions": 0, "latest": null})
     };
     // (the moment, the records that come by then, the run's launch records, its figures)
     type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [Event], Value);
@@ -81,7 +88,8 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             ],
             &[],
             json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
-                "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2}),
+                "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2,
+                "decisions": 0, "latest": null}),
         ),
         (
             "the second at its start",
@@ -183,12 +191,13 @@ const pathUnder = function(){ return document.getElementById("runCard").kids[1].
 "#;
 
 /// The rows of the card of a run, in their order.
-fn rows(spec: &str, base: &str, [asked, at_work, findings]: [u64; 3]) -> Value {
+fn rows(spec: &str, base: &str, [asked, at_work, decisions, findings]: [u64; 4]) -> Value {
     json!([
         ["spec", spec],
         ["base", base],
         ["agents asked for", asked.to_string()],
         ["agents at work", at_work.to_string()],
+        ["decisions", decisions.to_string()],
         ["findings", findings.to_string()],
     ])
 }
@@ -279,13 +288,13 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
         "#,
         second = json!(second),
         bare = json!(bare),
-        live = rows("325-the-frame", "main", [2, 1, 1]),
-        at_first = rows("325-the-frame", "main", [1, 1, 0]),
-        at_start = rows("325-the-frame", "main", [0, 0, 0]),
-        second_start = rows("10-more", "release/2", [0, 0, 0]),
-        second_asked = rows("10-more", "release/2", [1, 1, 0]),
-        second_found = rows("10-more", "release/2", [1, 1, 1]),
-        bare_start = rows("spec not recorded", "not recorded", [0, 0, 0]),
+        live = rows("325-the-frame", "main", [2, 1, 0, 1]),
+        at_first = rows("325-the-frame", "main", [1, 1, 0, 0]),
+        at_start = rows("325-the-frame", "main", [0, 0, 0, 0]),
+        second_start = rows("10-more", "release/2", [0, 0, 0, 0]),
+        second_asked = rows("10-more", "release/2", [1, 1, 0, 0]),
+        second_found = rows("10-more", "release/2", [1, 1, 0, 1]),
+        bare_start = rows("spec not recorded", "not recorded", [0, 0, 0, 0]),
     );
     let drive = format!(
         "Object.assign(SNAPSHOT, {snapshot});\n{}",
@@ -301,12 +310,13 @@ fn the_rail_shows_the_figures_of_the_run_at_the_moment_the_slider_shows() {
 #[test]
 fn the_card_says_each_form_of_the_answer() {
     let started = json!({"run": "started", "spec": "specs/<b>.md", "name": "", "base": "<i>b</i>",
-        "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3});
+        "spawns": 12, "at_work": ["u/<b>x</b>#0", "v/implementer#0"], "findings": 3,
+        "decisions": 4, "latest": {"id": "d-<b>", "at": 1_700_000_000}});
     let mut launched = started.clone();
     launched["at_work"] = json!(["v/implementer#0"]);
     // (the case, the core's answer, the rows, what the note in their place holds, null with none)
     let cases = json!([
-        ["a run", started, rows("specs/<b>.md", "<i>b</i>", [12, 2, 3]), null],
+        ["a run", started, rows("specs/<b>.md", "<i>b</i>", [12, 2, 4, 3]), null],
         ["no run", {"run": "none"}, [], "rigger run <spec>"],
         ["not started", {"run": "not-started"}, [], ""],
         ["not read", {"error": "fold_reset: <b>why</b>"}, [], "fold_reset: <b>why</b>"],
@@ -320,6 +330,9 @@ fn the_card_says_each_form_of_the_answer() {
           CORE.view = function(given){{ asked = [given.name, given.position]; return answer; }};
           slide(5);
           same(asked, ["figures", 5], what + ": what the core is asked");
+          const clock = new Date(1700000000000).toLocaleTimeString(undefined, {{ timeStyle: "short" }});
+          same(saidBy(["runLatest"]), [holds === null ? "Latest decision d-<b> \u00b7 " + clock : null],
+            what + ": the line under the rows");
           if (holds === null) {{ shows(want, what); continue; }}
           const note = says(what);
           same(note.includes(holds), true, what + ": " + note);
@@ -332,7 +345,7 @@ fn the_card_says_each_form_of_the_answer() {
         source.on.launch({{ data: "{{}}" }});
         shows({at_work}, "an agent is launched again, which makes no record of the run");
         "#,
-        at_work = rows("specs/<b>.md", "<i>b</i>", [12, 1, 3]),
+        at_work = rows("specs/<b>.md", "<i>b</i>", [12, 1, 4, 3]),
     );
     drive_page(
         "",
@@ -355,4 +368,108 @@ fn the_card_says_why_the_run_cannot_be_told() {
         "#
     );
     drive_page("", "UTC", true, &drive, "the card says why it has no rows");
+}
+
+/// THE CARD COUNTS THE RUN'S DECISIONS AND NAMES THE LATEST: given a run in which its planner, the
+/// operator and another agent each decided one thing, and then a message, a receipt, an account and a
+/// decision whose body cannot be read were recorded, when its console is open, then the built dash's page
+/// shows three decisions, and under the rows the id and clock time, in the reader's zone, of the other
+/// agent's, with its date under the pointer; stepped back to before that one it shows two and names the
+/// operator's, and at the run's start none and no line. WHEN another run starts, THEN the card shows its
+/// count of none and no line, and then its decisions alone.
+#[test]
+fn the_card_counts_the_decisions_and_names_the_latest() {
+    let project = temp_store_project();
+    let root = project.path();
+    let seed = |events: Vec<Event>| {
+        for event in events {
+            seed_on_the_run(root, event);
+        }
+    };
+    let decided = |id: &str| decision(json!({"id": id, "summary": "chosen"}));
+    // One of an agent of the run: one that names no run is the project's, and the page is not sent it.
+    let sender = Agent {
+        run: "r1".to_string(),
+        spawn: "a/implementer#0".to_string(),
+        piece: None,
+    };
+    let message = sent(root, Act::Tells, Some(&sender), &[], "the list moves");
+    seed(vec![
+        start("r0", "specs/9-before.md", "before"),
+        decided("d-before"),
+        start("r1", "specs/325-the-frame.md", "main"),
+        decided("d-plan").with_meta(META_SPAWN, "plan/implementer#0"),
+        decided("d-operator"),
+        decided("d-<lens>").with_meta(META_SPAWN, "a/lens:sdet#0"),
+        message,
+        receipt("1", "receipts/session/s", "s", &[], Vec::new()),
+        decision(piece_account("a", "drawn", "")).with_meta(META_SPAWN, "a/implementer#0"),
+        ev(TYPE_DECISION_MADE, "{"),
+    ]);
+    let log = read_run_events(root);
+    let (started, operator, lens) = (log[2].position, &log[4], &log[5]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let fed = snapshot["events"].as_array().unwrap().iter();
+    let fed: Vec<u64> = fed.map(|e| e["position"].as_u64().unwrap()).collect();
+    let of_the_run: Vec<u64> = log[2..].iter().map(|e| e.position).collect();
+    assert_eq!(fed, of_the_run, "premise: the page is sent each record");
+    let head = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), head);
+    seed(vec![
+        start("r2", "specs/10-more.md", "release/2"),
+        decided("d-next"),
+    ]);
+    let second = [(); 2].map(|()| next_frame(&mut stream, "event").data);
+    let next_at = unix_seconds(read_run_events(root).last().unwrap().recorded_at);
+
+    let drive = format!(
+        r#"{CARD}
+        const inZone = function(secs, form, style){{
+          return new Date(secs * 1000)[form](undefined, Object.assign({{ timeZone: process.env.TZ }}, style)); }};
+        const latest = function(id, secs, when){{
+          const clock = inZone(secs, "toLocaleTimeString", {{ timeStyle: "short" }});
+          const date = inZone(secs, "toLocaleString", {{ dateStyle: "medium", timeStyle: "short" }});
+          same([saidBy(["runLatest"])[0], document.getElementById("runLatest").title],
+            ["Latest decision " + id + " \u00b7 " + clock, date], when); }};
+        const noLine = function(when){{ same(saidBy(["runLatest"]), [null], when); }};
+
+        shows({live}, "live"); latest("d-<lens>", {lens_at}, "live");
+        same(document.getElementById("runCard").kids[9].title !== "", true, "what is counted, under the pointer");
+        slide({before_lens}); shows({two}, "stepped back to before the last decision");
+        latest("d-operator", {operator_at}, "stepped back to before the last decision");
+        slide({started}); shows({at_start}, "a run with no decision yet"); noLine("no decision");
+        key("End"); latest("d-<lens>", {lens_at}, "live again");
+        slide({started} - 1); says("a moment before the start"); noLine("before the start");
+        key("End");
+
+        const [START, DECIDED] = {second};
+        source.on.event({{ data: START }}); shows({new_start}, "the new run at its start");
+        noLine("the new run has decided nothing");
+        source.on.event({{ data: DECIDED }}); shows({new_one}, "the new run's decision alone");
+        latest("d-next", {next_at}, "the new run's decision");
+        "#,
+        second = json!(second),
+        live = rows("325-the-frame", "main", [0, 0, 3, 0]),
+        two = rows("325-the-frame", "main", [0, 0, 2, 0]),
+        at_start = rows("325-the-frame", "main", [0, 0, 0, 0]),
+        new_start = rows("10-more", "release/2", [0, 0, 0, 0]),
+        new_one = rows("10-more", "release/2", [0, 0, 1, 0]),
+        before_lens = lens.position - 1,
+        lens_at = unix_seconds(lens.recorded_at),
+        operator_at = unix_seconds(operator.recorded_at),
+    );
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive)
+    );
+    drive_page(
+        "",
+        "Asia/Kolkata",
+        true,
+        &drive,
+        "the card counts the run's decisions",
+    );
 }
