@@ -793,8 +793,8 @@ itself and again as any record arrives, that of the clone's current run as an ag
 closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
 run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
-could not be read it says so and tells neither where a piece stood, how many agents were asked for, the
-tokens they spent, how many pieces landed of those planned nor how long it took; the records the rest is told from are never
+could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
+many pieces landed of those planned nor how long it took; the records the rest is told from are never
 moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
 Release block.
 

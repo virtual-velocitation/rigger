@@ -515,8 +515,9 @@ view("brief", function (page) {
   }
 
   // Each block of a run's brief in order, one with nothing to show left out. Where the archive may hold
-  // more of the run, no place of a piece, no count and no length of time is told. What came of the run
-  // is told all the same, since no archive takes the records that say it.
+  // more of the run, no place of a piece, no count of agents asked for or of pieces landed and no length
+  // of time is told. What came of the run, and the tokens its agents spent, are told all the same, since
+  // no archive takes the records that say them.
   function drawBrief(answer) {
     var lacks = openArchiveText(answer);
     var release = releaseLines();
@@ -537,7 +538,7 @@ view("brief", function (page) {
   }
 
   var NOT_TOLD =
-    "Where its pieces stood, how many agents it asked for, the tokens they spent and how long it took are not told here.";
+    "Where its pieces stood, how many agents it asked for and how long it took are not told here.";
 
   function headlineBlock(answer, isReady) {
     var name = answer.name ? said(answer.name) : "This run";
@@ -579,10 +580,10 @@ view("brief", function (page) {
     if (!mayLack) {
       figures.push(
         ["elapsed", [said(ageText(answer.elapsed_s)), " elapsed"]],
-        ["spawns", ["agents asked for: ", page.fact(answer.spawns)]],
-        tokensFigure(answer.tokens)
+        ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
       );
     }
+    figures.push(tokensFigure(answer.tokens));
     if (!mayLack && answer.tally) {
       var tally = answer.tally;
       figures.push(["landed", [page.fact(tally.landed), " of ", page.fact(tally.planned), " pieces landed"]]);
