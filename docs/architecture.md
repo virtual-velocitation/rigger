@@ -1557,8 +1557,7 @@ structurally.
 ## 10. Repo layout & `cargo install` usage  **[AS-BUILT]**
 
 A Cargo workspace whose crates sit in Clean Architecture rings, innermost first; a crate
-depends only on crates in its own ring or an inner one, pinned by `deny.toml`, save the edges it marks as owed for
-removal.
+depends only on crates in its own ring or an inner one, pinned by `deny.toml`.
 
 - Ring 1, entities and interfaces: `rigger-domain` holds the entities, the use-case rules and the
   interfaces, and knows no file, process, network, clock, store or agent host.

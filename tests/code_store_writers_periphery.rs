@@ -182,6 +182,7 @@ fn the_conductor_advances_the_store_after_a_landed_merge() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            clone_is_gone: rigger_os::host::clone_is_gone,
             trees: &rigger_worktree::trees::GitTrees,
             definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
