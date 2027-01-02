@@ -25,11 +25,12 @@ use crate::prompt_surface::{
     OBLIGATION_REFUSED_CLOSED, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
     OBLIGATION_REFUSED_SPAWN, OBLIGATION_REFUSED_UNSTATED,
 };
+use crate::questions::stamp;
 use crate::reply::normalize_ws;
 use crate::run::accounts::is_an_account;
 use crate::run::live::said_run;
 use crate::run::{current_run_id, graph_node_id};
-use crate::spawn::{unit_role_of, META_SPAWN};
+use crate::spawn::unit_role_of;
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
@@ -105,8 +106,7 @@ struct Author {
 impl Author {
     /// The agent of `run` that recorded `event`, `None` for the operator.
     fn of(event: &Event, run: Option<String>) -> Option<Self> {
-        let spawn = event.meta.get(META_SPAWN).filter(|id| !id.is_empty())?;
-        let seat = unit_role_of(spawn).to_string();
+        let seat = unit_role_of(stamp(event)?).to_string();
         Some(Author { run, seat })
     }
 }

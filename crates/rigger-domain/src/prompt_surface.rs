@@ -8,7 +8,7 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
-//! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
+//! emit guard's obligation refusals, of a malformed `owed` and of what an agent of a run may not write of the
 //! ledger, its refusals of an account of a piece or a run, what an account of a file or of a part of the project and the owner's correction of one read as, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
@@ -1345,8 +1345,9 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
-/// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then its refusals of an account of a piece or a
+/// decider are given, then the emit guard's six obligation refusals: two of a malformed `owed`, and four of an
+/// agent's record that takes or closes an open obligation not its own, opens a closed one again, says
+/// something else under its own open one's id, or is an account carrying `owed`; then its refusals of an account of a piece or a
 /// run, of its answers about files and of its accounts of parts, then what an account of either reads as, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
 /// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, six answer
