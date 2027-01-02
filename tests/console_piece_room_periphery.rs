@@ -29,8 +29,8 @@ use rigger::conductor::{strip_failure_marker, META_WORKTREE_SHA};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{
-    STATUS_ANSWERED, STATUS_CHECKS_START, STATUS_SPECULATION_UNJUDGED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    STATUS_ANSWERED, STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START, STATUS_SPECULATION_UNJUDGED,
+    TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{
@@ -200,6 +200,9 @@ fn a_pieces_whole_meeting_is_told_in_order_and_drawn_as_a_specs_is() {
     );
 }
 
+/// What a change holds that git is never given: the marks of a merge left unresolved.
+const CONFLICTED: &str = "<<<<<<< HEAD\nseven\n=======\neight\n>>>>>>> other\n";
+
 /// What `met`'s meeting at `attempt` holds by its run's record: each turn as its seat and its words, in the
 /// order those were recorded, and when its first turn was asked for.
 fn heard_at(met: &Met, attempt: u32) -> (Vec<(String, String)>, u64) {
@@ -221,7 +224,8 @@ fn heard_at(met: &Met, attempt: u32) -> (Vec<(String, String)>, u64) {
 }
 
 /// EACH ATTEMPT IS A MEETING OF ITS OWN, in runs of the built `rigger`: one sent back and the next, and the two
-/// lanes of a group, each told by its own turns alone, by how it ended and by when it began. One attempt rerun
+/// lanes of a group, the first left red or its change refused by git, each told by its own turns alone, by how it
+/// ended, with the cause the record gives, and by when it began. One attempt rerun
 /// after an outage, a seat's session lost twice running, is one meeting. Each reads, in the list and where it is
 /// shown, as the number `rigger status` printed while it was being built, which both lanes share, and the first
 /// read so too before the next meeting began.
@@ -234,7 +238,7 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
     };
     // (the case, the run, how each attempt's meeting stands with its cause, and the number it reads as)
     type Stands<'a> = (&'a str, Value, u32);
-    let rows: [(&str, Play, &[Stands]); 3] = [
+    let rows: [(&str, Play, &[Stands]); 4] = [
         (
             "sent back, then settled",
             Play {
@@ -265,6 +269,16 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
                 ("failed", json!("gate:mended"), 1),
                 ("settled", Value::Null, 1),
             ],
+        ),
+        (
+            "two lanes, git refusing the change of the first",
+            Play {
+                says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+                leaves: &[(BUILDER, 0, "change.rs", CONFLICTED)],
+                is_raced: true,
+                ..once
+            },
+            &[("failed", Value::Null, 1), ("settled", Value::Null, 1)],
         ),
     ];
     for (case, play, stands) in rows {
@@ -508,6 +522,145 @@ fn each_change_stands_between_the_turns_it_came_between_with_its_gates_verdicts(
     ));
     let address = format!("#/room/piece/{}/solo/0", the_run(&root).1);
     drive_page(&address, "UTC", true, &drive, "each change with its checks");
+}
+
+/// A CHANGE, ITS CHECKS AND THE RULING APPEAR IN THE OPEN ROOM AS THEY ARE RECORDED, by a dash up all along and
+/// with no reload of the page, and the room asked for an earlier moment shows each as it stood then: a change
+/// whose gates run still, one that is red, a decider asked and not heard. What gates say after the end, at the
+/// door and on the merged tree, is on the record and changes nothing of it.
+#[test]
+fn a_change_its_checks_and_the_ruling_appear_as_recorded_and_stand_as_they_were_at_a_moment() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let (arch, builds) = (turn("lens:arch", 0, 1), turn(BUILDER, 0, 1));
+    let again = turn(BUILDER, 0, 2);
+    let judge = format!("solo/{DECIDER}#0");
+    record(
+        root,
+        ours,
+        [
+            asks(&arch),
+            says(&arch, HELD),
+            asks(&builds),
+            says(&builds, ANSWER),
+        ],
+    );
+    let begins = |commit: &str| status(STATUS_CHECKS_START, 0).with_meta(META_WORKTREE_SHA, commit);
+    // As the driver keys a gate's run on each change of a meeting, at the door and on the merged tree.
+    let [on_first, on_next, at_door] = [1, 2, 3].map(|nth| format!("solo/gate:ok~reverify{nth}#0"));
+    let merged = "solo/postmerge-gate:ok#0";
+    let ran = |key: &str, red: Option<&str>| {
+        let pass = red.is_none();
+        let verdict = json!({"gate": "ok", "pass": pass, "evidence": red.unwrap_or("fine")});
+        ev_value(TYPE_GATE_VERDICT, verdict).with_meta(META_REPLAY_KEY, key)
+    };
+    let red = [("ok", Some("it is red"))];
+    let first = |gates, running| change("c-1", gates, running);
+    let mended = |gates, running| change("c-2", gates, running);
+    let answered = || said(BUILDER, "answer", ANSWER);
+    let (broken, green) = (first(&red, false), mended(&[("ok", None)], false));
+    let whole = [broken.clone(), answered(), green.clone()].into_iter();
+    let whole: Vec<Value> = whole.chain([ruled(true, APPROVES), ended()]).collect();
+    // (the case, what is recorded, what stands after the builder's first answer)
+    type Step<'a> = (&'a str, Event, Vec<Value>);
+    let steps: [Step; 11] = [
+        ("its checks begin", begins("c-1"), vec![first(&[], true)]),
+        (
+            "one is red",
+            ran(&on_first, Some("it is red")),
+            vec![first(&red, true)],
+        ),
+        (
+            "the builder is asked",
+            asks(&again),
+            vec![broken.clone(), asked(BUILDER)],
+        ),
+        (
+            "it answers",
+            says(&again, ANSWER),
+            vec![broken.clone(), answered()],
+        ),
+        (
+            "the next one's begin",
+            begins("c-2"),
+            vec![broken.clone(), answered(), mended(&[], true)],
+        ),
+        (
+            "it is green",
+            ran(&on_next, None),
+            vec![broken.clone(), answered(), mended(&[("ok", None)], true)],
+        ),
+        (
+            "every gate is",
+            status(STATUS_REVIEW_ROUND_START, 0),
+            vec![broken.clone(), answered(), green.clone()],
+        ),
+        (
+            "the decider is asked",
+            asks(&judge),
+            vec![broken.clone(), answered(), green.clone(), asked(DECIDER)],
+        ),
+        ("it rules", says(&judge, APPROVES), whole.clone()),
+        (
+            "a gate is red at the door",
+            ran(&at_door, Some("it is red there")),
+            whole.clone(),
+        ),
+        (
+            "and on the merged tree",
+            ran(merged, Some("it is red there")),
+            whole,
+        ),
+    ];
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let url = asked_for("r-1", 0);
+    let mut stood = Vec::new();
+    for (case, recorded, stands_there) in steps {
+        record(root, ours, [recorded]);
+        let room = json_at(&served, &url);
+        assert_eq!(told(root, &room)[2..], stands_there, "{case}");
+        let at = read_run_events(root).last().unwrap().position;
+        stood.push((case, at, room));
+    }
+    for (case, at, room) in &stood {
+        let then = json_at(&served, &format!("{url}&at={at}"));
+        assert_eq!(then, *room, "{case}: as it stood then");
+    }
+
+    let rooms: Vec<&Value> = stood.iter().map(|(.., room)| room).collect();
+    let drive = over_the_room(&format!(
+        r##"
+        const ROOMS = {rooms}, URL = "{url}";
+        const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        const live = [];
+        for (const room of ROOMS) {{
+          if (live.length) {{ same(elapse(), [3000], "asked again by itself"); await settle(); }}
+          await last(room);
+          live.push(drawn());
+        }}
+        const B = "{BUILDER}", D = "{DECIDER}";
+        same(live.slice(0, 8).map(function(texts){{ return texts.slice(2).map(function(said){{ return said[0]; }}); }}),
+          [[B], [B], [B, B], [B, B], [B, B, B], [B, B, B], [B, B, B], [B, B, B, D]], "by whom");
+        same(list("roomDecisions").length, 1, "and the ruling is what was decided");
+        for (const [nth, at] of [[1, 2], [0, 1]]) {{
+          slide(at); await settle();
+          same(askedRoom[askedRoom.length - 1].url, URL + "&at=" + at, "the moment is asked for");
+          await last(ROOMS[nth]);
+          same(drawn(), live[nth], "drawn as it was then");
+          same(list("roomDecisions").length, 0, "with nothing decided");
+        }}
+        "##,
+        rooms = json!(rooms),
+    ));
+    drive_page(
+        "#/room/piece/r-1/solo/0",
+        "UTC",
+        true,
+        &drive,
+        "a change, its checks and the ruling appear",
+    );
 }
 
 /// THE DECIDER READS AS ASKED UNTIL IT HAS RULED, by a dash up all along: where it was last asked, whatever its
