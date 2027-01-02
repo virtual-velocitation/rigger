@@ -1615,19 +1615,25 @@ impl AgentsView {
         }
         let mut requests: Vec<(&Event, SpawnRequest)> = requests.into_values().collect();
         requests.sort_by_key(|(event, _)| Reverse((event.recorded_at, event.position)));
-        let is_at_work = |id: &str| at_work.iter().any(|agent| agent.id == id);
-        let newest = (requests.iter().find(|(_, request)| is_at_work(&request.id)))
-            .or(requests.first())
-            .map(|(_, request)| request.id.clone());
+        let states: Vec<agents::State> = (requests.iter())
+            .map(|(_, request)| {
+                let results = results.get(&request.id).map_or(&[][..], Vec::as_slice);
+                agents::state_of(&request.id, &at_work, results, progress_events)
+            })
+            .collect();
+        let is_at_work = |state: &agents::State| *state == agents::State::Working;
+        let newest = requests.get(states.iter().position(is_at_work).unwrap_or(0));
+        let newest = newest.map(|(_, request)| request.id.clone());
 
         let mut pieces: Vec<AgentsPieceView> = Vec::new();
-        for (event, request) in requests {
-            let results = results.remove(&request.id).unwrap_or_default();
+        for ((event, request), state) in requests.into_iter().zip(states) {
             let agent = AgentView {
                 role: spawn::spawn_role(&request.id).to_string(),
-                state: agents::state_of(&request.id, &at_work, &results, progress_events),
+                state,
                 requested_at: unix_seconds(event.recorded_at),
-                activity: (activities.remove(&request.id)).filter(|agent| is_at_work(&agent.id)),
+                activity: activities
+                    .remove(&request.id)
+                    .filter(|_| is_at_work(&state)),
                 id: request.id,
             };
             match pieces.iter_mut().find(|piece| piece.unit == request.unit) {

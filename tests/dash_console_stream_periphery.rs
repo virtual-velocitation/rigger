@@ -1382,14 +1382,20 @@ fn until_a_heartbeat(stream: &mut impl BufRead) -> Vec<Frame> {
     frames.filter(|f| f.event == "event").collect()
 }
 
-/// The list of agents the dash at `served` gives, without what the time of asking puts in it.
+/// What the dash at `served` answers of the run's agents, without what the time of asking puts in it: the
+/// moment it is of, and the ages of each agent at work.
 fn agents_at(served: &str) -> Value {
-    let mut agents = json_at(served, "/api/console/agents")["agents"].take();
-    for agent in agents.as_array_mut().unwrap() {
-        let agent = agent.as_object_mut().unwrap();
-        agent.retain(|part, _| !part.ends_with("_age_s"));
+    let mut answer = json_at(served, "/api/console/agents");
+    assert!(answer["as_of"].take().is_u64());
+    for piece in answer["pieces"].as_array_mut().unwrap() {
+        for agent in piece["agents"].as_array_mut().unwrap() {
+            if let Some(activity) = agent.get_mut("activity") {
+                let activity = activity.as_object_mut().unwrap();
+                activity.retain(|part, _| !part.ends_with("_age_s"));
+            }
+        }
     }
-    agents
+    answer
 }
 
 /// What a page that opens now is given by the dash at `served`: its snapshot, the records that come over
