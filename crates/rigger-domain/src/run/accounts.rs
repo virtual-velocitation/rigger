@@ -892,15 +892,15 @@ fn checked(
     Checked::Nobody
 }
 
-/// Whether `since` holds the answer of an adjudicator of the hand-back of the session `by`, which
-/// `rigger reset --runs` leaves on the log, as it does not the request.
+/// Whether `since` holds the request of an adjudicator of the hand-back of the session `by`, or its
+/// answer, which `rigger reset --runs` leaves on the log, as it does not the request.
 fn was_judged(since: &[Event], by: &str) -> bool {
     let of_it = |id: &String| {
         spawn_role(id) == ROLE_ADJUDICATOR
             && unit_of(id) == unit_of(by)
             && attempt_of(id) == attempt_of(by)
     };
-    latest_results_lenient(since).keys().any(of_it)
+    recorded_lenient(since).keys().any(of_it) || latest_results_lenient(since).keys().any(of_it)
 }
 
 /// The agent that judges `unit`, on the panel its last review was routed to ([`reviewers`]); its role
