@@ -1878,6 +1878,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       if (STATE.live) {
         goTo(STATE.head, true);
       } else {
+        // A record that comes makes the newest one before it an earlier moment, at which only the
+        // launches made by then count.
+        sayNext();
         renderTrack();
       }
       if (wire.type === "RunStarted") {
