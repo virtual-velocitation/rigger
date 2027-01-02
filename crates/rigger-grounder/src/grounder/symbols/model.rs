@@ -3,7 +3,6 @@
 //! direction the extractors, the code store's facts, and (spec 16) blast-radius all rely on.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// The languages the registry can extract. A rigger-owned enum so the model never names a
 /// tree-sitter type; per-language scoping keys the cross-reference graph on it (a `parse` in
@@ -350,35 +349,6 @@ pub const GRAMMAR_TAGS_VERSION: &str = concat!(
     ",",
     python_tags_generation!(),
 );
-
-/// The whole-project index, held in memory while an emit pass lowers it. Deterministic containers
-/// only (`BTreeMap`): iterating it is stable across processes, unlike a `HashMap` whose
-/// iteration order is per-process randomized.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SymbolIndex {
-    /// rel-path -> that file's symbols.
-    files: BTreeMap<String, FileSymbols>,
-}
-
-impl SymbolIndex {
-    /// Insert (or replace) a file's symbols under its normalized relative path.
-    pub fn insert_file(&mut self, rel_path: String, fs: FileSymbols) {
-        self.files.insert(rel_path, fs);
-    }
-
-    /// Drop a file's symbols from the index (a no-op when no entry is held for `rel_path`). The
-    /// per-file indexing path calls this when a file can no longer be read or extracted (it was
-    /// deleted or became unreadable), so the index matches a fresh whole-tree `build_index`, which
-    /// never visits the gone file.
-    pub fn remove_file(&mut self, rel_path: &str) {
-        self.files.remove(rel_path);
-    }
-
-    /// The whole file map (rel-path -> symbols), for consumers that iterate the index.
-    pub fn files(&self) -> &BTreeMap<String, FileSymbols> {
-        &self.files
-    }
-}
 
 /// The nearest-rank percentile cutoff over a distribution of per-name counts (spec 92 criterion
 /// 3): the cutoff the `symbols` grounder's tree-wide-ambiguity gate draws from. Sorts `counts` in
