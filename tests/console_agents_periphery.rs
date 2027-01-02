@@ -512,7 +512,7 @@ fn agent(id: &str, role: &str, state: &str, activity: Option<Value>) -> Value {
 
 /// `drive` with what it reads and answers: `held`, an element of the Agents view by its id; `groups`,
 /// what each group of the list holds, as the piece, its criterion or null, and each row as its state,
-/// its role, its id, what stands at its end and, where the row has one, what its agent last reported;
+/// its role with its attempt, what stands at its end and, where the row has one, what its agent last reported;
 /// `titles`, what each row at work says under the pointer, by id; `marked`, the ids of the rows marked
 /// as selected; `place`, what stands in the view as `[the groups or null with no list shown, whether it
 /// says that none was started, why it could not be read or null, whether it says the moment it is of]`;
@@ -563,7 +563,7 @@ fn over_the_answers(drive: &str) -> String {
           return [group.kids[0].textContent, group.kids[1].hidden ? null : group.kids[1].textContent,
             rowsOf(group).map(function(a){{ return [a.getAttribute("data-state")].concat(spans(a)); }})]; }}); }};
         const links = function(){{ return held("agentsList").kids.flatMap(rowsOf); }};
-        const idOf = function(a){{ return spans(a)[1]; }};
+        const idOf = function(a){{ return a.getAttribute("href").replace("#/agents/", "").replace(/\?.*$/, ""); }};
         const titles = function(){{ return Object.fromEntries(links().filter(function(a){{ return a.title; }})
           .map(function(a){{ return [idOf(a), a.title]; }})); }};
         const marked = function(){{ return links().filter(function(a){{ return a.getAttribute("aria-current") === "true"; }}).map(idOf); }};
@@ -586,7 +586,7 @@ fn over_the_answers(drive: &str) -> String {
             return [e.id, items ? items.kids.map(facts) : e.kids.length ? facts(e) : e.textContent]; }}); }};
         const when = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
         const folds = function(){{ return [held("agentTask").open, held("agentInstructions").open]; }};
-        const ONE_GROUP = [["a", "It <b>works</b>", [["working", "implementer", "a/implementer#0", "0s ago", "ran the tests"]]]];
+        const ONE_GROUP = [["a", "It <b>works</b>", [["working", "implementer #0", "0s ago", "ran the tests"]]]];
         {drive}
         "##,
         answer(None, json!([])),
@@ -596,7 +596,7 @@ fn over_the_answers(drive: &str) -> String {
 }
 
 /// WHAT THE LIST HOLDS: each piece in the order answered, named with its criterion where it has one, and
-/// under it each agent in that order, as text: its state, role and id, and at its end the state in a word
+/// under it each agent in that order, as text: its state, its role with its attempt, and at its end the state in a word
 /// or, for one at work, how long ago it last reported, a dash where it has not, over what it last reported
 /// doing. An agent that ended shows no report. Each row leads to its agent's address, and a row that
 /// stood keeps its element in the next answer, so that a reader loses no focus in it.
@@ -609,13 +609,13 @@ fn the_view_lists_each_agent_under_its_piece_with_its_state() {
         const M = "<img src=x onerror=alert(1)>";
         same(place(), [[
           ["b", "crit " + M, [
-            ["done", "lens:sdet", "b/lens:sdet#1", "done"],
-            ["working", "role " + M, "b/" + M, "86410s ago", "doing " + M],
-            ["silent", "adversary", "b/adversary#0", "silent"],
-            ["no-result", "implementer", "b/implementer#0", "no result"]]],
+            ["done", "lens:sdet #1", "done"],
+            ["working", M, "86410s ago", "doing " + M],
+            ["silent", "adversary #0", "silent"],
+            ["no-result", "implementer #0", "no result"]]],
           ["plan", null, [
-            ["working", "planner", "plan/planner#1", "-", "starting"],
-            ["failed", "planner", "plan/planner#0", "failed"]]],
+            ["working", "planner #1", "-", "starting"],
+            ["failed", "planner #0", "failed"]]],
         ], false, null, true], "every agent");
         same(links().map(function(a){ return a.getAttribute("href"); }),
           ["#/agents/b/lens:sdet#1", "#/agents/b/" + M, "#/agents/b/adversary#0", "#/agents/b/implementer#0",
@@ -623,7 +623,7 @@ fn the_view_lists_each_agent_under_its_piece_with_its_state() {
         elapse(); askedAgents[1](true, ONE); await settle();
         const stood = links()[0], group = held("agentsList").kids[0];
         elapse(); askedAgents[2](true, ENDED); await settle();
-        same(groups(), [["a", "It <b>works</b>", [["done", "implementer", "a/implementer#0", "done"]]]], "once it ended");
+        same(groups(), [["a", "It <b>works</b>", [["done", "implementer #0", "done"]]]], "once it ended");
         same([links()[0] === stood, held("agentsList").kids[0] === group], [true, true], "in the same elements");
         same(titles(), {}, "and nothing of its last sign of life");
         "##,
@@ -765,8 +765,8 @@ fn the_view_reads_the_built_dashs_own_answer() {
         r##"
         const [WORKING, ENDED_PAGE] = {};
         askedAgents[0](true, {answer}); await settle();
-        same([place(), marked()], [[[["u-a", "crit", [["working", "lens:sdet", "{working}", "-", "{STARTING}"],
-          ["done", "implementer", "{ended}", "done"]]]], false, null, true], ["{working}"]], "the built dash's answer");
+        same([place(), marked()], [[[["u-a", "crit", [["working", "lens:sdet #0", "-", "{STARTING}"],
+          ["done", "implementer #0", "done"]]]], false, null, true], ["{working}"]], "the built dash's answer");
         const asked = function(page){{ return [["agentAsked", [["when", when(page.requested_at)], ["criterion", "crit"]]],
           ["agentTaskText", [["said", "go"]]], ["agentInstructionsText", [["none"]]]]; }};
         askedAgent[0](true, WORKING); await settle();
@@ -1373,7 +1373,7 @@ fn the_pane_says_why_it_cannot_show_an_agent_and_keeps_the_list() {
     );
     let drive = over_the_answers(&format!(
         r##"
-        const DONE = {ended}, GROUPS = [["a", "It <b>works</b>", [["done", "implementer", "{id}", "done"]]]];
+        const DONE = {ended}, GROUPS = [["a", "It <b>works</b>", [["done", "implementer #0", "done"]]]];
         let lists = 0, pages = 0;
         const list = async function(given){{ elapse(); askedAgents[lists++](true, given); await settle(); }};
         const next = async function(act){{ act(askedAgent[pages++]); await settle(); }};
@@ -1502,9 +1502,9 @@ fn the_view_says_what_rigger_status_prints_of_the_current_run_of_the_open_projec
             const aged = function(words){ return words.replace(/\d+s ago/g, "Ns ago"); };
             askedAgents[0](true, REAL); await settle();
             same(groups().map(function(group){ return [group[0], group[2].map(function(row){ return row[1]; })]; }),
-              [["b", ["lens:sdet"]], ["a", ["implementer"]]], "each piece and role");
-            same(groups().flatMap(function(group){ return group[2]; }).map(function(row){
-                return [row[2], aged(row[4] + " (" + row[3] + ") | " + titles()[row[2]])]; }).reverse(),
+              [["b", ["lens:sdet #1"]], ["a", ["implementer #0"]]], "each piece and role");
+            same(groups().flatMap(function(group){ return group[2]; }).map(function(row, n){ const id = idOf(links()[n]);
+                return [id, aged(row[3] + " (" + row[2] + ") | " + titles()[id])]; }).reverse(),
               SAID.map(function(said){ return [said[0], aged(said[1])]; }), "as rigger status prints them");
             same(SAID.map(function(said){ return aged(said[1]); }), [NOTHING + " (-) | heartbeat -",
               "read <b>the diff</b> (Ns ago) | heartbeat Ns ago outside holds"], "of this run alone");

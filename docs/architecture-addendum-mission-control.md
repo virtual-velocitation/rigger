@@ -620,7 +620,7 @@ no run it says so.
 #### 6.2 Agents
 
 Left: every agent asked for in the clone's current run, grouped by piece under the piece's name and
-its criterion, newest first. A row holds the agent's role, its id and its state: at work, stopped
+its criterion, newest first. A row holds the agent's role with its attempt and its state: at work, stopped
 for silence, failed, done, or with no result. A row of one at work says how long ago it last
 reported and what it said it was doing. Each row leads to its agent's address, and the view opens on
 the newest agent at work, or else the newest, where the address names none. With no agent asked for

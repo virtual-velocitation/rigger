@@ -18,7 +18,6 @@
     #agentsList [data-state="failed"] i{background:var(--crit)}
     #agentsList [data-state="no-result"] i{background:none;border:1px solid var(--muted)}
     #agentsList .role{font-weight:600;overflow-wrap:anywhere}
-    #agentsList .id{grid-column:2/-1;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
     #agentsList .end{grid-area:1/3;color:var(--muted);font-size:12px;white-space:nowrap}
     #agentsList .doing{grid-column:2/-1;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     /* In its own place where the list is hidden too. */
@@ -190,7 +189,8 @@ view("agents", function (page) {
   function fill(a, agent) {
     var dot = document.createElement("i");
     var state = agent.state.replace("-", " ");
-    var parts = [dot, textEl("span", "role", agent.role), textEl("span", "id mono", agent.id)];
+    // Its heading names the piece, so the rest of the id is all that tells it from the others there.
+    var parts = [dot, textEl("span", "role", agent.id.split("/").pop().replace("#", " #"))];
     a.setAttribute("data-state", agent.state);
     a.title = "";
     if (agent.state === "working") {
