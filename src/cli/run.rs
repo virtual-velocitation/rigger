@@ -1569,7 +1569,7 @@ fn run_cli(
         &cwd,
         spec_root,
     );
-    step_record.keep(parsed, &cwd, &loc.dir, &run);
+    step_record.keep(parsed, &cwd, &loc.dir, &run, &|var| std::env::var_os(var));
     // The orphan sweep runs behind `--fresh`'s mint, so a superseded run's scratch reads as dead.
     if let Some((root, ..)) = &item {
         reclaim_orphans_at_start(

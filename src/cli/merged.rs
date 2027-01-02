@@ -6,8 +6,8 @@
 //! ([`Landings::record_found`]).
 
 use crate::cli::{
-    conductor, hand_over, joined_with_archive, ledger, on_the_run, runscope, Archive, Event,
-    HandOver, KeptStore, Res, StoreLocation, StoreSelection,
+    conductor, hand_over, handed_stamp, joined_with_archive, ledger, on_the_run, runscope, Archive,
+    Event, HandOver, KeptStore, Res, StoreLocation, StoreSelection,
 };
 use rigger::worktree::{Error, Landing};
 use rigger_domain::run::landing::{self, Landed, Shown};
@@ -226,7 +226,7 @@ impl Landings {
     ) -> Res {
         let done = runscope::landing::DONE_TYPES;
         let done = rigger::eventstore::TypeSelection::Only(&done);
-        let (awaited, events) = store.over(loc, selection, |store| {
+        let (awaited, events) = store.over(loc, selection, handed_stamp(), |store| {
             let awaited = landing::read_awaited(store, conductor::STREAM)?;
             let events = match awaited.first() {
                 None => Vec::new(),

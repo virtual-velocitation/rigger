@@ -863,7 +863,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 rigger::whole_line::say(format_args!("note: {note}"));
             }
             moved = now;
-            let polled = watch_poll(&mut store, &loc, &selection, |run_events| {
+            let polled = watch_poll(&mut store, &loc, &selection, handed_stamp(), |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
                 if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {

@@ -484,7 +484,7 @@ impl Bell {
             store,
             ..
         } = self;
-        store.over(loc, selection, |store| {
+        store.over(loc, selection, handed_stamp(), |store| {
             if read_before.as_ref() != Some(&reads) {
                 let mut from = Heard::of(store, &reads.1, &marked)?;
                 if read_before
