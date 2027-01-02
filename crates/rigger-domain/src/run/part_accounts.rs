@@ -2998,48 +2998,31 @@ mod tests {
     /// since; none of a path it holds, of a file it deleted or gave another's place, or of a base that is none.
     #[test]
     fn a_path_a_file_left_is_that_file_by_the_name_it_has_now() {
-        let base = "main";
-        let item = "rigger/item/x";
-        // (the case, the base, the path, the last commit that held it, what the main line changed, its name now)
+        // (the case, the last commit that held `f`, what the main line changed, the name of its file now)
         type Changed<'c> = &'c [(&'static str, &'c [(&'static str, &'static str)])];
-        let cases: [(&str, &str, &str, Option<&str>, Changed, Option<&str>); 8] = [
-            ("there", base, "f", None, &[("m1", &[("", "f")])], None),
+        let cases: [(&str, Option<&str>, Changed, Option<&str>); 7] = [
+            ("there", None, &[("m1", &[("", "f")])], None),
             (
                 "renamed",
-                base,
-                "f",
                 Some("m1"),
                 &[("m1", &[("h", "f")]), ("m2", &[("f", "g")])],
                 Some("g"),
             ),
             (
                 "renamed twice",
-                base,
-                "f",
                 Some("m0"),
                 &[("m1", &[("f", "g")]), ("m2", &[("g", "h")])],
                 Some("h"),
             ),
             (
                 "renamed, and another written where it was between",
-                base,
-                "f",
                 Some("m0"),
                 &[("m1", &[("f", "g")]), ("m2", &[("g", "h"), ("", "g")])],
                 Some("h"),
             ),
-            (
-                "deleted",
-                base,
-                "f",
-                Some("m0"),
-                &[("m1", &[("", "f")])],
-                None,
-            ),
+            ("deleted", Some("m0"), &[("m1", &[("", "f")])], None),
             (
                 "renamed, and another moved to its place since",
-                base,
-                "f",
                 Some("m0"),
                 &[
                     ("m1", &[("f", "g")]),
@@ -3050,22 +3033,12 @@ mod tests {
             ),
             (
                 "last held by a commit git does not know",
-                base,
-                "f",
                 Some("gone"),
                 &[("m1", &[("f", "g")])],
                 None,
             ),
-            (
-                "on no main line",
-                item,
-                "f",
-                Some("m0"),
-                &[("m1", &[("f", "g")])],
-                None,
-            ),
         ];
-        for (case, base, path, held, touched, now) in cases {
+        for (case, held, touched, now) in cases {
             let line = LineSeen {
                 history: vec!["m0", "m1", "m2", "m3"],
                 touched: (touched.iter())
@@ -3074,7 +3047,8 @@ mod tests {
                 held: held.map(|held| ("f", held)).into_iter().collect(),
                 ..LineSeen::default()
             };
-            assert_eq!(called_now(&line, base, path).as_deref(), now, "{case}");
+            assert_eq!(called_now(&line, "main", "f").as_deref(), now, "{case}");
+            assert_eq!(called_now(&line, "rigger/item/x", "f"), None, "{case}");
         }
     }
 
