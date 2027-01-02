@@ -46,10 +46,10 @@ pub fn render(pb: &Playbook) -> String {
         triggers: &pb.triggers,
         lessons: pb.lessons,
     };
-    // serde_yaml emits the mapping with a trailing newline, so the closing delimiter and
+    // yaml_serde emits the mapping with a trailing newline, so the closing delimiter and
     // body attach directly. An unserializable struct is impossible here (all fields are
     // owned primitives), so the fallback is inert.
-    let yaml = serde_yaml::to_string(&fm).unwrap_or_default();
+    let yaml = yaml_serde::to_string(&fm).unwrap_or_default();
     format!("---\n{yaml}---\n{}\n", pb.summary)
 }
 
@@ -181,7 +181,7 @@ mod tests {
             triggers: Vec<String>,
             lessons: usize,
         }
-        let parsed: FrontOwned = serde_yaml::from_str(front).expect("frontmatter is valid YAML");
+        let parsed: FrontOwned = yaml_serde::from_str(front).expect("frontmatter is valid YAML");
         assert_eq!(parsed.id, pb.id);
         assert_eq!(
             parsed.triggers, pb.triggers,
