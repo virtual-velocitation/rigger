@@ -290,7 +290,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                stopped or finished in the run, on connect and
                                                when it changes, asked for every 5 s and never of
                                                another project, `attention` when an
-                                               entry first appears, `heartbeat` every 15 s
+                                               entry first appears, `heartbeat` every 15 s,
+                                               `period`, how often that is, as the stream
+                                               opens, and `read`, whether the run was read and
+                                               why not, on connect and when it changes
    GET /api/console/agents              --->  every agent asked for in the current run, by piece,
                                                newest first: its role, its state (at work, stopped
                                                for silence, failed, done, or with no result), when
@@ -567,8 +570,8 @@ status` does, and whose each matter is. A matter that is the reader's stands aft
 any other in a list under it, and until a first frame was read the page says that it cannot tell yet.
 While the stream is down it also says since when the page has not been
 updated, and when the snapshot cannot be read or the run cannot be folded it says why, never that
-nothing needs anyone. A read that fails under an open stream is tried again without a word: the list
-stands as it was until one succeeds.
+nothing needs anyone. A read that fails under an open stream is tried again and told with its reason,
+which the strip's `store` dot shows: the list stands as it was until one succeeds.
 
 ### 6. The views
 

@@ -21,7 +21,7 @@
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until the
    first read is answered the header and the footer say nothing of a run, the scrubber
-   is disabled and the health strip shows dash and store only; the snapshot, the stream
+   is disabled and the dots of the health strip are grey; the snapshot, the stream
    and the position-addressed fold of the script below replace it, never this file re-deriving
    it. */
 :root{
@@ -99,12 +99,13 @@ header.top{display:flex;align-items:center;gap:18px;padding:10px 18px;border-bot
 .themebtn{padding:5px 10px;border:1px solid var(--line2);border-radius:8px;font-size:12px;color:var(--ink2)}
 .themebtn:hover{background:var(--surface2)}
 
-nav.tabs{display:flex;align-items:stretch;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+nav.tabs{display:flex;flex-wrap:wrap;align-items:stretch;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface)}
 nav.tabs button{font-family:var(--ui);font-size:13px;padding:10px 14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
 nav.tabs button:hover{color:var(--ink)}
 nav.tabs button[aria-current="page"]{color:var(--ink);border-bottom-color:var(--accent)}
-nav.tabs .health{margin-left:auto;display:flex;align-items:center;gap:14px;font-family:var(--ui);font-size:12px;color:var(--muted)}
-.sig{display:inline-flex;align-items:center;gap:6px}
+/* The strip stands at the right end of the tabs' row, or of a row under it where it has no room there. */
+nav.tabs .health{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px 14px;padding:6px 0;font-family:var(--ui);font-size:12px;color:var(--muted)}
+.sig{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .sig i{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--good)}
 .sig.warn i{background:var(--warn)} .sig.crit i{background:var(--crit)} .sig.stale i{background:var(--stale)}
 
@@ -133,7 +134,7 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 /* Too narrow for the dock beside the view: it stands above the view, within the window. */
 @media (max-width:1100px){
   #app{grid-template-columns:minmax(0,1fr)}
-  header.top,nav.tabs{flex-wrap:wrap}
+  header.top{flex-wrap:wrap}
   main.body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   aside.dock{order:-1;max-height:30vh;padding:10px 18px;border-left:0;border-bottom:1px solid var(--line)}
 }
@@ -248,8 +249,8 @@ function view(name, start) {
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
     <div class="health" id="health">
-      <span class="sig stale"><i></i>dash</span>
-      <span class="sig stale"><i></i>store</span>
+      <span class="sig stale" id="dashChip" role="img"><i></i>dash</span>
+      <span class="sig stale" id="storeChip" role="img"><i></i>store</span>
     </div>
   </nav>
 
@@ -618,7 +619,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
   // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
   // that is no longer the current one (keepRun); and `stopped` is what is said of
-  // the page having stopped updating, "" while it has not.
+  // the page having stopped updating, "" while it has not: the one condition that says so, for the
+  // rail's line and the strip's dots both.
   var NEEDS = { fold: null, matters: null, stopped: "" };
 
   // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
@@ -963,6 +965,99 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     NEEDS.stopped = words;
     sayAt("needsStopped", words);
     sayRun();
+    sayDots();
+  }
+
+  // The page stopped updating at `at`, in milliseconds after the epoch. Where that is said already, it
+  // stays said since when it first did.
+  function stopUpdating(at) {
+    if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(at / 1000) + ".");
+  }
+
+  // THE STREAM THAT UPDATES THE PAGE (spec 325): whether it `isOpen`, whether the page's opening `failed`
+  // before there was one, the `period` in milliseconds the dash sends a heartbeat by, null until it told
+  // that, and the `wait` for the next frame.
+  var STREAM = { isOpen: false, failed: false, period: null, wait: null };
+
+  // A frame came, or the stream opened. Its frames have ceased, and the page with them, once none has come
+  // by the time a second heartbeat is due; one that comes on an open stream ends that.
+  function heard() {
+    var at = Date.now();
+    clearTimeout(STREAM.wait);
+    if (STREAM.period !== null) {
+      STREAM.wait = setTimeout(function () {
+        stopUpdating(at);
+      }, 2 * STREAM.period);
+    }
+    if (STREAM.isOpen && NEEDS.stopped) sayStopped("");
+  }
+
+  // WHETHER THE RECORD CAN BE READ (spec 325): why each of the three reads that tell failed, null where the
+  // last word of it was not that it did: the page's own `opening` read, the `stream`'s of the run and the
+  // dash's `liveness`. `unasked` is why the last asking of that one brought no word, null where it did,
+  // and `asked` counts the askings, so an older answer is dropped.
+  var STORE = { opening: null, stream: null, liveness: null, unasked: null, asked: 0 };
+
+  // Ask the dash whether the record can be read. A 503 is its word that it cannot, and why.
+  function askStore() {
+    var mine = ++STORE.asked;
+    function told(failed, unasked) {
+      if (mine !== STORE.asked) return;
+      if (unasked === null) STORE.liveness = failed;
+      STORE.unasked = unasked;
+      sayDots();
+    }
+    askDash("/liveness").then(
+      function () {
+        told(null, null);
+      },
+      function (err) {
+        if (err.status === 503) told(err.message, null);
+        else told(null, err.message);
+      }
+    );
+  }
+
+  // What the word of each chip of the strip means.
+  var CHIP_MEANS = {
+    dash: "The dash is the dashboard, which sends this page what changes.",
+    store: "The store is where the record of the project's runs is kept, which the dashboard reads.",
+  };
+
+  // THE FORM OF EVERY CHIP OF THE STRIP: the element `<name>Chip` is a dot, green for `good`, amber for
+  // `warn`, red for `crit` and grey for `stale`, which is not known, beside `text`. Under the pointer and to
+  // assistive technology it is its text, its state in `words` and what its own word means.
+  function sayChip(name, state, text, words) {
+    var chip = document.getElementById(name + "Chip");
+    chip.className = "sig " + state;
+    chip.replaceChildren(document.createElement("i"), textEl("span", "", text));
+    var said = text + ": " + words + " " + CHIP_MEANS[name];
+    chip.setAttribute("title", said);
+    chip.setAttribute("aria-label", said);
+  }
+
+  // Why the last word of a read of the record is that it failed, null where none says so.
+  function storeFailure() {
+    return STORE.opening ?? STORE.stream ?? STORE.liveness;
+  }
+
+  // The strip's dots for the page and the record, which tell the present at every position. The store is
+  // told by the last word of each read of it before all else, and of a page that is not updated is not known.
+  function sayDots() {
+    var isLoading = ["stale", "Not known yet: the page is loading."];
+    var dash = isLoading;
+    var store = isLoading;
+    if (NEEDS.stopped || (STREAM.failed && !STREAM.isOpen)) {
+      dash = ["warn", NEEDS.stopped || "The page could not be read and is not being updated. Reload it."];
+      store = ["stale", "Not known: the page is not being updated."];
+    } else if (STREAM.isOpen) {
+      dash = ["good", "The page is being updated."];
+      store = ["good", "The record is being read."];
+    }
+    if (STORE.unasked !== null) store = ["stale", "Not known: the dashboard could not be asked: " + STORE.unasked + "."];
+    if (storeFailure() !== null) store = ["crit", "A read of the record failed: " + storeFailure() + "."];
+    sayChip("dash", dash[0], "dash", dash[1]);
+    sayChip("store", store[0], "store", store[1]);
   }
 
   // `words` show in the element `id`, or with "" it is hidden.
@@ -1912,9 +2007,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Read the run as the store holds it into the core and the page. An answer that is no snapshot
-  // fails with its words, so a store that cannot be read is never folded as an empty run.
+  // fails with its words, so a store that cannot be read is never folded as an empty run. The dash
+  // refuses it with a 500 where it could not read the record; no other failure says anything of that.
   function readSnapshot() {
     return askJson("/api/console/snapshot")
+      .catch(function (err) {
+        if (err.status === 500) STORE.opening = err.message;
+        throw err;
+      })
       .then(function (snapshot) {
         var events = snapshot.events || [];
         keepRun(snapshot.run_id || "");
@@ -1938,7 +2038,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   function connectStream(since) {
     var source = new EventSource("/api/console/stream?since=" + since);
-    source.addEventListener("event", function (evt) {
+    // Each frame of `kind` is heard, whatever it tells of, and then `act` takes it.
+    function on(kind, act) {
+      source.addEventListener(kind, function (evt) {
+        heard();
+        act(evt);
+      });
+    }
+    on("event", function (evt) {
       var wire = JSON.parse(evt.data);
       var fold = callOp("fold_push", wire);
       STATE.head = Math.max(STATE.head, wire.position);
@@ -1970,13 +2077,26 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     });
     // A launch makes no record of the run, so it moves no slider. Each stream sends them from the first
     // one, and the core says which it did not hold.
-    source.addEventListener("launch", function (evt) {
+    on("launch", function (evt) {
       if (!callOp("launch_push", JSON.parse(evt.data)).is_new) return;
       sayRunNow();
       tell("launched");
     });
-    source.addEventListener("matters", function (evt) {
+    on("matters", function (evt) {
       keepMatters(evt.data);
+    });
+    // Nothing here draws what these two tell.
+    on("progress", function () {});
+    on("liveness", function () {});
+    on("heartbeat", askStore);
+    // How the stream's own read of the run went.
+    on("read", function (evt) {
+      STORE.stream = JSON.parse(evt.data).failed;
+      sayDots();
+    });
+    source.addEventListener("period", function (evt) {
+      STREAM.period = JSON.parse(evt.data).heartbeat_ms;
+      heard(); // once the wait can go by it
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
@@ -1988,8 +2108,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // (write_sse/handle_conn, crates/rigger-servers/src/dash.rs) and resumes from there instead. fold_push
     // is additionally idempotent by position (rigger-console-wasm's own op_fold_push), so
     // even a frame this resume mechanism still lets through twice renders no duplicate
-    // mark and grows session.events by zero, not by one. The health strip's
-    // disconnected signal is specs 95-98's own paint, out of this criterion's scope.
+    // mark and grows session.events by zero, not by one.
     //
     // Stream drop beyond the server's retained window (CONSTRAINTS WALK, "Stream
     // drop"; adj-u94c3-r2-verdict-reject-retained-window-gap-refetch): an ordinary
@@ -2007,7 +2126,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // head - rather than doing nothing and leaving a closed EventSource that never
     // reconnects at all.
     source.onerror = function () {
-      if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(Date.now() / 1000) + ".");
+      STREAM.isOpen = false;
+      stopUpdating(Date.now());
       if (source.readyState !== EventSource.CLOSED) return;
       readSnapshot()
         .then(function () {
@@ -2023,7 +2143,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         });
     };
     source.onopen = function () {
+      STREAM.isOpen = true;
+      STORE.unasked = null; // of a stream before this one
       sayStopped("");
+      heard();
     };
   }
 
@@ -2458,7 +2581,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       })();
     });
     wireViews();
-    if (!COPY) askWorkflow();
+    if (!COPY) {
+      sayDots();
+      askWorkflow();
+    }
     var opened = parseHash();
     openView(opened.view, opened.selection);
     loadCore()
@@ -2473,6 +2599,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         tell("shown");
       })
       .catch(function (err) {
+        if (!COPY) {
+          STREAM.failed = true;
+          sayDots();
+          askStore();
+        }
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
         drawFigures(CANNOT_TELL_RUN + err.message, []);
