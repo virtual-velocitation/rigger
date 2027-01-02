@@ -1,7 +1,8 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
 //! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on and what it
-//! listens to there (spec 225), and the runs that ended, each a pure fold of the run stream and each answered here alone.
+//! listens to there (spec 225), the runs that stand (spec 239) and those that ended, each a pure fold of
+//! the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
@@ -330,6 +331,22 @@ pub(super) fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> boo
     let mut starts = last_starts(events);
     starts.retain(|start| !clone_of(start).is_some_and(|(path, host)| gone(path, host)));
     starts
+}
+
+/// THE RUNS THAT STAND ([`standing_starts`]), by `starts`, every start on the record: what each started with,
+/// beside its first start, in the order of those. One driven on from its record starts again under its id.
+pub(crate) fn standing_runs(
+    starts: &[Event],
+    gone: impl Fn(&str, &str) -> bool,
+) -> Vec<(RunStarted, Event)> {
+    let standing = standing_starts(starts, gone).into_iter();
+    let mut standing: BTreeSet<String> = standing.filter_map(started_run).collect();
+    let first = |start: &Event| {
+        let started = start.decode::<RunStarted>()?;
+        let is_first = standing.remove(&started.run);
+        is_first.then(|| (started, start.clone()))
+    };
+    starts.iter().filter_map(first).collect()
 }
 
 /// The starts no later start ends, in log order: a start ends the run before it of its own clone, and

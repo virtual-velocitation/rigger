@@ -204,7 +204,7 @@ fn page_elements(page: &str) -> Value {
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
 /// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
-/// for the specs' meetings in `askedRoom` with its `url`, each for the project's messages in
+/// for the meetings on specs and pieces in `askedRoom` with its `url`, each for the project's messages in
 /// `askedMessages` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
 /// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
@@ -492,10 +492,11 @@ pub fn over_the_palette(drive: &str) -> String {
     )
 }
 
-/// The route the page asks for the specs' meetings.
+/// The route the page asks for the meetings on specs and pieces.
 pub const ROOM: &str = "/api/console/room";
 
-/// What the built dash over `root` answers of the meetings, and of the one on `spec` where one is named.
+/// What the built dash over `root` answers of the meetings, and of the one on the spec `spec` where one is
+/// named.
 pub fn room_of(root: &Path, spec: Option<&str>) -> Value {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());

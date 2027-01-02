@@ -743,15 +743,30 @@ pub enum MeetingEnd {
 pub fn meeting_ends<'e>(
     events: impl IntoIterator<Item = &'e Event>,
 ) -> BTreeMap<(String, u32), MeetingEnd> {
+    let ends = ends_on_record(events).into_iter();
+    ends.map(|(attempt, (end, _))| (attempt, end)).collect()
+}
+
+/// [`meeting_ends`], each beside the record the meeting ended at: the first in the log that says so. A lane's
+/// settling, or a ruling, is said again by the approve that follows it.
+pub(crate) fn ends_on_record<'e>(
+    events: impl IntoIterator<Item = &'e Event>,
+) -> BTreeMap<(String, u32), (MeetingEnd, &'e Event)> {
     let events: Vec<&Event> = events.into_iter().collect();
     let results = latest_results_lenient(events.iter().copied());
-    let rulings = results.values().filter_map(|e| ruling(e));
-    let (failures, approvals): (Vec<Ended>, Vec<Ended>) = (events.iter())
-        .filter_map(|e| recorded_end(e))
-        .partition(|(_, end)| matches!(end, MeetingEnd::Failed(_)));
-    let mut ends = BTreeMap::new();
-    for (attempt, end) in approvals.into_iter().chain(rulings).chain(failures) {
-        ends.entry(attempt).or_insert(end);
+    let rulings = results.values().filter_map(|e| Some((ruling(e)?, *e)));
+    let recorded = events.iter().filter_map(|e| Some((recorded_end(e)?, *e)));
+    let (failures, approvals): (Vec<_>, Vec<_>) =
+        recorded.partition(|((_, end), _)| matches!(end, MeetingEnd::Failed(_)));
+    let mut ends: BTreeMap<_, (MeetingEnd, &Event)> = BTreeMap::new();
+    for ((attempt, end), at) in approvals.into_iter().chain(rulings) {
+        let (_, first) = ends.entry(attempt).or_insert((end, at));
+        if at.position < first.position {
+            *first = at;
+        }
+    }
+    for ((attempt, end), at) in failures {
+        ends.entry(attempt).or_insert((end, at));
     }
     ends
 }

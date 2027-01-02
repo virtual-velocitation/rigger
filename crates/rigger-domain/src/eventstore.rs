@@ -1552,6 +1552,12 @@ impl Kept {
         }
     }
 
+    /// This, whose first read begins at the revision `next` and passes over what stands before it.
+    pub fn beginning_at(mut self, next: Revision) -> Self {
+        self.next = next;
+        self
+    }
+
     /// Where the last event read stands, kept or not, `None` before the first. A record that no longer holds
     /// it there is not the one it was read from, or was put back to an earlier copy.
     pub fn last(&self) -> Option<&Place> {
@@ -1572,15 +1578,22 @@ impl Kept {
             has_moved |= watch.moved(store, self.stream, event_type)?;
         }
         if has_moved {
-            let types = TypeSelection::Only(self.types);
-            let since = store.read_stream_typed(self.stream, self.next, types)?;
-            if let Some(last) = since.last() {
-                self.next = last.revision + 1;
-                self.last = Some((last.position, last.id.clone()));
-            }
-            self.events.extend(since.into_iter().filter(self.keeps));
+            self.read_on(store)?;
         }
         self.watches = watches;
+        Ok(())
+    }
+
+    /// [`Self::read`] with no look for anything new first, for a reader that asks that of the log's head: a
+    /// look for the newest event of a rare type can cost a store every record since that event.
+    pub fn read_on(&mut self, store: &dyn EventStore) -> Result<(), Error> {
+        let types = TypeSelection::Only(self.types);
+        let since = store.read_stream_typed(self.stream, self.next, types)?;
+        if let Some(last) = since.last() {
+            self.next = last.revision + 1;
+            self.last = Some((last.position, last.id.clone()));
+        }
+        self.events.extend(since.into_iter().filter(self.keeps));
         Ok(())
     }
 }

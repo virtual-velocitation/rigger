@@ -7,7 +7,7 @@ use rigger::messages::{notice, Conversation, HostPush, Sought};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
-use rigger_domain::review::{MeetingShown, Meetings};
+use rigger_domain::review::{MeetingShown, Meetings, MetOn, PieceMeetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
@@ -371,15 +371,15 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())
     };
 
-    // The meetings held on that project's specs (spec 236), read only when the console shows them, and
-    // held from one asking to the next, which reads what was recorded since.
+    // The meetings held on that project's specs (spec 236) and on the pieces of its runs (spec 239), read only
+    // when the console shows them, and held from one asking to the next, which reads what was recorded since.
     let held = Rc::new(RefCell::new(HeldMeetings::default()));
     let room_provider = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
         let (root, held) = (loc.repo_root(), Rc::clone(&held));
-        move |spec: Option<&str>, at: Option<Position>| {
+        move |on: Option<&MetOn>, at: Option<Position>| {
             let (root, held) = (Path::new(&root), &mut held.borrow_mut());
-            dash_read_room(&events_db, &identity, root, held, spec, at).map_err(|e| e.to_string())
+            dash_read_room(&events_db, &identity, root, held, on, at).map_err(|e| e.to_string())
         }
     };
 
@@ -878,13 +878,14 @@ fn dash_read_opened_run(
     }))
 }
 
-/// The project's messages and its specs' meetings as the dash holds them between one asking and the next, and
-/// the store they were read from, `None` before the first.
+/// The project's messages and the meetings on its specs and on the pieces of its runs, as the dash holds them
+/// between one asking and the next, and the store they were read from, `None` before the first.
 #[derive(Default)]
 struct HeldMeetings {
     of: Option<StoreSelection>,
     messages: HeldMessages,
     meetings: Meetings,
+    runs: PieceMeetings,
 }
 
 impl HeldMeetings {
@@ -921,7 +922,8 @@ impl HeldMeetings {
     /// Whether what is held was read of `log`: it holds the last event read of each stream where that stood
     /// ([`Store::holds_event`]), and so each before it. It reads no event.
     fn is_of(&self, log: &Store) -> Result<bool, rigger::eventstore::Error> {
-        for last in self.messages.last().into_iter().chain(self.meetings.last()) {
+        let of_the_meetings = self.meetings.last().chain(self.runs.last());
+        for last in self.messages.last().into_iter().chain(of_the_meetings) {
             if !log.holds_event(last)? {
                 return Ok(false);
             }
@@ -943,24 +945,27 @@ fn read_meetings<'a>(
     held.read(&critiques, &project, root)
 }
 
-/// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's, open at the one on
-/// `spec` and as they stood at the place `at` of the log, where either is given ([`read_meetings`]), of the
-/// log at `events_db`. An absent log holds none ([`HeldMeetings::store_at`]).
+/// Every meeting held on a spec of the project at `root` (spec 236) and on a piece of each clone's newest run
+/// (spec 239), whichever clone's, open at the one `on` names and as they stood at the place `at` of the log,
+/// where either is given ([`read_meetings`], [`PieceMeetings::read`]), of the log at `events_db`. An absent
+/// log holds none ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
     identity: &str,
     root: &Path,
     held: &mut HeldMeetings,
-    spec: Option<&str>,
+    on: Option<&MetOn>,
     at: Option<Position>,
 ) -> Result<dash::RoomView, Box<dyn std::error::Error>> {
     let Some(backend) = held.store_at(events_db)? else {
-        return Ok(dash::RoomView::of(&[], spec));
+        return Ok(dash::RoomView::of(&[], &[], on));
     };
-    let now = read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    let specs = read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    let project = Namespaced::new(backend.as_ref(), identity);
+    let runs = held.runs.read(&project, clone_is_gone)?;
     Ok(match at {
-        None => dash::RoomView::of(now, spec),
-        Some(at) => dash::RoomView::of(&held.meetings.at(at), spec),
+        None => dash::RoomView::of(specs, runs, on),
+        Some(at) => dash::RoomView::of(&held.meetings.at(at), &held.runs.at(at), on),
     })
 }
 

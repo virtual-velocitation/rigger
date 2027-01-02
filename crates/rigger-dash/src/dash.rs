@@ -88,7 +88,7 @@ use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingShown};
+use rigger_domain::review::{Entry, EntryOf, MeetingShown, MeetingStands, MetOn, Moment, RunShown};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -145,7 +145,7 @@ const RECORD_ROUTE: &str = "/api/console/memory/record";
 
 const GROUPS_ROUTE: &str = "/api/console/groups";
 
-/// The route that answers the specs' meetings ([`RoomView`]).
+/// The route that answers the meetings on specs and on the pieces of runs ([`RoomView`]).
 const ROOM_ROUTE: &str = "/api/console/room";
 
 /// The route that answers the project's messages a page at a time (spec 321), in no saved copy.
@@ -1829,29 +1829,65 @@ impl OwedView {
     }
 }
 
-/// The `/api/console/room` body (spec 236): the specs' meetings on record, now or by the moment asked for,
-/// the open ones first and then the one last spoken in, and the one asked for whole, as [`MeetingShown`]
-/// holds each: none where the spec named was not met on, or where there is no meeting.
+/// The `/api/console/room` body (specs 236 and 239): the meetings there are, now or by the moment asked for,
+/// those on specs and those on pieces under the run each is of, the open entries first and then the one last
+/// spoken in; and the meeting asked for whole, as [`MeetingShown`] holds it: none where there is none on what
+/// was named, or none at all.
 #[derive(Debug, Serialize)]
 pub struct RoomView {
-    pub meetings: Vec<MeetingRowView>,
+    pub meetings: Vec<RoomEntryView>,
     pub meeting: Option<MeetingView>,
 }
 
-/// One meeting of [`RoomView`]'s list: its spec, how it stands, and when something was last said or
-/// recorded in it, in Unix seconds.
+/// One entry of [`RoomView`]'s list.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum RoomEntryView {
+    Meeting(MeetingRowView),
+    Run(RunMeetingsView),
+}
+
+/// The meeting on a spec as the list has it: what it is on, how it stands, and when it was last spoken in, in
+/// Unix seconds.
 #[derive(Debug, Serialize)]
 pub struct MeetingRowView {
-    pub spec: String,
-    pub stands: &'static str,
+    #[serde(flatten)]
+    pub on: MetOn,
+    #[serde(flatten)]
+    pub stands: MeetingStands,
     pub last: u64,
+}
+
+/// A run as the list has it ([`RunShown`]), `last` when any meeting of it was last spoken in, its times in
+/// Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct RunMeetingsView {
+    pub run: String,
+    pub spec: String,
+    pub started: u64,
+    pub clone: Option<String>,
+    pub last: u64,
+    pub meetings: Vec<PieceRowView>,
+}
+
+/// The meeting on one attempt of a piece as its run's entry has it: what it is on, how it stands, and when it
+/// began, in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct PieceRowView {
+    #[serde(flatten)]
+    pub on: MetOn,
+    #[serde(flatten)]
+    pub stands: MeetingStands,
+    pub began: u64,
 }
 
 /// One meeting whole ([`MeetingShown`]).
 #[derive(Debug, Serialize)]
 pub struct MeetingView {
-    pub spec: String,
-    pub stands: &'static str,
+    #[serde(flatten)]
+    pub on: MetOn,
+    #[serde(flatten)]
+    pub stands: MeetingStands,
     pub entries: Vec<EntryView>,
 }
 
@@ -1868,40 +1904,53 @@ pub struct EntryView {
 }
 
 impl RoomView {
-    /// The room of the meetings `read`, open at the meeting on `spec`, or, where none is named, at the one
-    /// last spoken in.
-    pub fn of(read: &[MeetingShown], spec: Option<&str>) -> Self {
-        let stands = |meeting: &MeetingShown| match meeting.stands {
-            Meeting::Settled => "settled",
-            Meeting::Closed { .. } => "closed",
-            Meeting::Owing { .. } => "open",
-        };
-        let mut held: Vec<(&Entry, &MeetingShown)> = (read.iter())
-            .filter_map(|meeting| Some((meeting.entries.last()?, meeting)))
-            .collect();
-        held.sort_by_key(|(last, meeting)| (!meeting.stands.is_owing(), Reverse(last.at)));
-        let meetings = (held.iter())
-            .map(|(last, meeting)| MeetingRowView {
-                spec: meeting.spec().to_string(),
-                stands: stands(meeting),
+    /// The room of the meetings on `specs` and of those of `runs`, open at the one `on` names, or, where none
+    /// is named, at the one of either kind last spoken in. A run is open while a meeting of it is.
+    pub fn of(specs: &[MeetingShown], runs: &[RunShown], on: Option<&MetOn>) -> Self {
+        let place = |is_open: bool, last: Moment| (!is_open, Reverse(last.at));
+        let on_specs = specs.iter().map(|meeting| {
+            let view = MeetingRowView {
+                on: meeting.on.clone(),
+                stands: meeting.stands.clone(),
+                last: unix_seconds(meeting.last.when),
+            };
+            let is_open = meeting.stands == MeetingStands::Open;
+            (place(is_open, meeting.last), RoomEntryView::Meeting(view))
+        });
+        let of_runs = runs.iter().filter_map(|run| {
+            let lasts = run.meetings.iter().map(|meeting| meeting.last);
+            let last = lasts.max_by_key(|last| last.at)?;
+            let rows = run.meetings.iter().map(|meeting| PieceRowView {
+                on: meeting.on.clone(),
+                stands: meeting.stands.clone(),
+                began: unix_seconds(meeting.began.when),
+            });
+            let view = RunMeetingsView {
+                run: run.run.clone(),
+                spec: run.spec.clone(),
+                started: unix_seconds(run.started),
+                clone: run.clone.clone(),
                 last: unix_seconds(last.when),
-            })
-            .collect();
-        let named = held
-            .into_iter()
-            .filter(|(_, meeting)| spec.is_none_or(|spec| meeting.spec() == spec));
-        let meeting = named.max_by_key(|(last, _)| last.at);
+                meetings: rows.collect(),
+            };
+            let mut meetings = run.meetings.iter();
+            let is_open = meetings.any(|meeting| meeting.stands == MeetingStands::Open);
+            Some((place(is_open, last), RoomEntryView::Run(view)))
+        });
+        let mut entries: Vec<_> = on_specs.chain(of_runs).collect();
+        entries.sort_by_key(|(place, _)| *place);
+
+        let every = specs
+            .iter()
+            .chain(runs.iter().flat_map(|run| &run.meetings));
+        let named = every.filter(|meeting| on.is_none_or(|on| meeting.on == *on));
+        let meeting = named.max_by_key(|meeting| meeting.last.at);
         RoomView {
-            meetings,
-            meeting: meeting.map(|(_, meeting)| MeetingView {
-                spec: meeting.spec().to_string(),
-                stands: stands(meeting),
-                entries: meeting
-                    .entries
-                    .iter()
-                    .cloned()
-                    .map(EntryView::from)
-                    .collect(),
+            meetings: entries.into_iter().map(|(_, entry)| entry).collect(),
+            meeting: meeting.cloned().map(|meeting| MeetingView {
+                on: meeting.on,
+                stands: meeting.stands,
+                entries: meeting.entries.into_iter().map(EntryView::from).collect(),
             }),
         }
     }
@@ -5080,6 +5129,32 @@ fn place_param(target: &str, key: &str) -> Result<Option<Position>, String> {
     place.map_err(|_| format!("dash: `{key}` names a place on the log by its number"))
 }
 
+/// What the meeting `target` asks for is on: the spec `spec`, or the attempt `attempt` of the piece `piece` of
+/// the run `run`; `None` where it names none, and why where what it gives names no meeting.
+fn met_on(target: &str) -> Result<Option<MetOn>, String> {
+    let named = |key| query_param(target, key).map(percent_decode);
+    let on = match (
+        named("spec"),
+        named("run"),
+        named("piece"),
+        named("attempt"),
+    ) {
+        (None, None, None, None) => return Ok(None),
+        (Some(spec), None, None, None) => Some(MetOn::Spec { spec }),
+        (None, Some(run), Some(piece), Some(attempt)) => {
+            attempt.parse().ok().map(|attempt| MetOn::Piece {
+                run,
+                piece,
+                attempt,
+            })
+        }
+        _ => None,
+    };
+    let why =
+        "dash: a meeting is named by its `spec`, or by its `run`, `piece` and the number `attempt`";
+    on.map(Some).ok_or_else(|| why.to_string())
+}
+
 /// Parse the method and target out of an HTTP request line (`GET /path HTTP/1.1`).
 /// Returns `None` for a malformed line, which the server answers with `400`.
 fn parse_request_line(line: &str) -> Option<(String, String)> {
@@ -5248,9 +5323,10 @@ fn report_error(
 /// in its folder (spec 304), consulted ONLY on a `/api/console/memory` request, on one for a part's
 /// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
-/// none can be told, consulted ONLY on that last request. `room_provider` reads every spec's meeting on
-/// that project's record (spec 236), open at the spec it is handed, where one is, and as they stood at the
-/// place on the log it is handed, where one is, consulted ONLY on a `/api/console/room` request.
+/// none can be told, consulted ONLY on that last request. `room_provider` reads the meetings on that
+/// project's record, on its specs (spec 236) and on the pieces of its runs (spec 239), open at the one on
+/// what it is handed, where anything is, and as they stood at the place on the log it is handed, where one
+/// is, consulted ONLY on a `/api/console/room` request.
 /// `messages_provider` reads the page it is handed of that project's messages (spec 321), as they stood at
 /// the place on the log it is handed, where one is, consulted ONLY on a `/api/console/messages` request.
 /// `matters_provider` answers the matters of that project's current run (spec 322) from the run's
@@ -5311,7 +5387,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
-    N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    N: Fn(Option<&MetOn>, Option<Position>) -> Result<RoomView, String>,
     J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
     U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
         + Send
@@ -5523,8 +5599,8 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `/api/console/groups` from `graph_provider` alone,
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
-/// its code, its memory, the records of one part, the records of one id, its specs' meetings, its
-/// messages, and its code as groups,
+/// its code, its memory, the records of one part, the records of one id, the meetings on its specs and its
+/// runs' pieces, its messages, and its code as groups,
 /// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
 /// [`serve_on`] names. `/liveness` never comes here: [`take_conn`] answers it.
 ///
@@ -5572,7 +5648,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
-    N: Fn(Option<&str>, Option<Position>) -> Result<RoomView, String>,
+    N: Fn(Option<&MetOn>, Option<Position>) -> Result<RoomView, String>,
     J: Fn(&Sought, Option<Position>) -> Result<MessagesView, String>,
     U: Fn(&[Event], &[Event], &BTreeMap<String, questions::Waiting>) -> Result<Vec<Matter>, String>
         + Send
@@ -5740,9 +5816,8 @@ where
                 let read = memory_provider();
                 Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
             } else if method == "GET" && path == ROOM_ROUTE {
-                let spec = query_param(&target, "spec").map(percent_decode);
-                match place_param(&target, "at") {
-                    Ok(at) => Response::listed(room_provider(spec.as_deref(), at)),
+                match met_on(&target).and_then(|on| Ok((on, place_param(&target, "at")?))) {
+                    Ok((on, at)) => Response::listed(room_provider(on.as_ref(), at)),
                     Err(why) => Response::text(400, &why),
                 }
             } else if method == "GET" && path == MESSAGES_ROUTE {
@@ -11023,8 +11098,8 @@ mod tests {
         panic!("only a record's request reads where its places stand")
     }
 
-    /// A provider of the specs' meetings that no request but the room's may consult.
-    fn room_unread(_: Option<&str>, _: Option<Position>) -> Result<RoomView, String> {
+    /// A provider of the meetings that no request but the room's may consult.
+    fn room_unread(_: Option<&MetOn>, _: Option<Position>) -> Result<RoomView, String> {
         panic!("only the room's request reads the meetings")
     }
 
