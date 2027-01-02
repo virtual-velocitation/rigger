@@ -2,7 +2,7 @@
 //! moved, and whether nothing moves in it. What `console::figures` answers of the last move, over a log of
 //! two runs read up to one moment after another; and what the chip shows of it: the served page's own script
 //! is run under node, over the stand-in browser of `console_page` and the core the dash serves, its clock and
-//! its stream being what a test says.
+//! its stream being what a test says, or the built dash's over a run on record.
 //!
 //! NOT OWNED HERE: which records are signs that a run moved, and when nothing moves in it
 //! (`rigger-domain`'s `matters`), and when the page stopped updating or a read of the record failed
@@ -10,16 +10,23 @@
 
 use crate::common;
 use crate::console_health_strip_periphery::STRIP;
+use crate::console_needs_you_periphery::QUICK;
 use crate::console_page::{drive_page, over_the_served_core};
 
+use common::cli::{
+    backdate_store_file_by, dash_with, json_at, read_run_events, seed_on_the_run,
+    temp_store_project,
+};
 use common::fixtures::{
     dated, decision, of_unit, positioned, requested_spawn, run_started, unit_status,
 };
+use common::served::{open_stream, read_frame};
 use rigger::console::figures::figures;
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::run::RunHeld;
 use serde_json::{json, Value};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// WHEN THE RUN LAST MOVED is the time of its newest record that is a sign of it, the last in the log
 /// whatever its clock said, and is told beside the time of its newest record of all: at each moment as the
@@ -181,6 +188,19 @@ fn the_chip_shows_the_age_of_the_last_move_and_is_amber_while_nothing_moves() {
             "#,
         ),
         (
+            "the age stands still while a closed stream's run is read again",
+            a_run(),
+            900,
+            r#"
+            stand(["nothing_moving"]); const closed = source; at += 600;
+            source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+            same(source === closed, false, "premise: the run was read again"); moved("warn", "5m", 600, "read again, its stream not open yet");
+            source.onopen(); moved("warn", "15m", 600, "open");
+            snapshotRefused = "dash: no store"; at += 600; source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+            same(stopped().includes(snapshotRefused), true, "premise: it could not be read"); moved("warn", "15m", 600, "it keeps what it had");
+            "#,
+        ),
+        (
             "the age stands still while the record is not read",
             a_run(),
             900,
@@ -241,4 +261,85 @@ fn the_chip_says_why_the_last_move_cannot_be_told() {
         const said = untold("the run is not read"); same([said.includes(snapshotRefused), said], [true, said], "why");"#
     );
     drive_page("#/plan", "UTC", true, &drive, "the run is not read");
+}
+
+/// WHAT THE BUILT DASH SENDS DRIVES THE CHIP: given a run with no driver whose last move is three hours and
+/// five minutes old, when its console is open, then the chip has that age, and is amber by the matter the
+/// dash streams; a decision that comes leaves it so; and once the driver's next record comes the age is
+/// counted from that, green as the dash streams that the matter ended.
+#[test]
+fn the_chip_follows_what_the_dash_streams_of_a_run_that_stopped_and_moves_again() {
+    let project = temp_store_project();
+    let root = project.path();
+    for event in [run_started("r1", &[]), of_unit(TYPE_UNIT_STARTED, "u")] {
+        seed_on_the_run(root, event);
+    }
+    backdate_store_file_by(root, "events.db", Duration::from_secs(3 * 60 * 60));
+    let newest = || {
+        let events = read_run_events(root);
+        let recorded = events.last().unwrap().recorded_at;
+        recorded.duration_since(UNIX_EPOCH).unwrap().as_secs()
+    };
+    let stopped_at = newest();
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_with(root, state.path(), &QUICK);
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let mut stream = open_stream(served.parse().unwrap(), snapshot["head"].as_u64().unwrap());
+    // Each record and word of the matters the dash sends, in its order, until it has sent `records` of the
+    // one and its last of the other names just `kinds`, where any is waited for.
+    let mut sent = |records: usize, kinds: Option<&[&str]>| -> Vec<Value> {
+        let waited = Instant::now() + Duration::from_secs(30);
+        let (mut frames, mut came, mut stands) = (Vec::new(), 0, kinds.is_none());
+        while came < records || !stands {
+            assert!(Instant::now() < waited, "the dash sent only {frames:?}");
+            let frame = read_frame(&mut stream).expect("the stream goes on");
+            match &frame.event[..] {
+                "event" => came += 1,
+                "matters" => {
+                    let said: Value = serde_json::from_str(&frame.data).unwrap();
+                    let said = said["matters"].as_array().unwrap().iter();
+                    let said: Vec<_> = said.map(|matter| matter["kind"].clone()).collect();
+                    stands = kinds.is_none_or(|kinds| json!(said) == json!(kinds));
+                }
+                _ => continue,
+            }
+            frames.push(json!([frame.event, frame.data]));
+        }
+        frames
+    };
+    let stops = sent(0, Some(&["nothing_moving"]));
+    seed_on_the_run(root, decision(json!({"id": "d-1", "summary": "chosen"})));
+    let decided = sent(1, None);
+    seed_on_the_run(root, unit_status("u", "green"));
+    let moves = sent(1, Some(&[]));
+
+    let acts = format!(
+        r#"
+        const streams = function(frames){{ frames.forEach(function(f){{ source.on[f[0]]({{ data: f[1] }}); }}); }};
+        await settle(); source.onopen(); read(null); moved("stale", "3h 05m", 0, "before any matters came");
+        streams({stops}); moved("warn", "3h 05m", 0, "as the page connects");
+        streams({decided}); moved("warn", "3h 05m", 0, "a decision");
+        at = {again} + 60; streams({moves}); moved("good", "1m", {again}, "it moves again");"#,
+        stops = json!(stops),
+        decided = json!(decided),
+        moves = json!(moves),
+        again = newest() - stopped_at,
+    );
+    let drive = format!(
+        r#"{STRIP}{FRONTIER}
+        Object.assign(SNAPSHOT, {snapshot}); const T = {stopped_at}; let at = 11100;
+        Date.now = function(){{ return (T + at) * 1000; }};
+        {acts}"#,
+        acts = over_the_served_core(state.path(), &acts),
+    );
+    // The harness holds the driver between backticks, and a command of a matter may name one.
+    let drive = drive.replace('`', "\\u0060");
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &drive,
+        "the chip follows what the dash streams",
+    );
 }

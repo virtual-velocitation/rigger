@@ -751,7 +751,7 @@ fn next_matters(stream: &mut impl BufRead) -> Option<String> {
 }
 
 /// How often a dash that looks at a run's matters anew is asked to: often enough for a test to wait for.
-const QUICK: [(&str, &str); 2] = [
+pub const QUICK: [(&str, &str); 2] = [
     ("RIGGER_DASH_STREAM_LIVENESS_MS", "50"),
     ("RIGGER_DASH_STREAM_HEARTBEAT_MS", "500"),
 ];
