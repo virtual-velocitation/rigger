@@ -926,7 +926,7 @@ pub fn discover(start: &Path) -> Result<Option<Repository>, String> {
 /// directory's configuration records ([`Format::main_checkout`]), asked of git where that
 /// configuration includes another file ([`main_asked`]). A failure where the answer is not four
 /// lines of UTF-8 naming directories that exist, or that configuration cannot be read.
-fn repository_asked(start: &Path, out: &[u8]) -> Result<Repository, &'static str> {
+fn repository_asked(start: &Path, out: &[u8]) -> Result<Repository, String> {
     const NO_REPOSITORY: &str = "answered no repository";
     const NO_MAIN: &str = "answered a repository whose recorded main checkout cannot be read";
     let text = std::str::from_utf8(out)
@@ -934,13 +934,16 @@ fn repository_asked(start: &Path, out: &[u8]) -> Result<Repository, &'static str
         .and_then(|text| text.strip_suffix('\n'))
         .ok_or(NO_REPOSITORY)?;
     let [toplevel, git_dir, common, prefix] = text.split('\n').collect::<Vec<_>>()[..] else {
-        return Err(NO_REPOSITORY);
+        return Err(NO_REPOSITORY.to_string());
     };
-    let physical = |path: &Path| std::fs::canonicalize(path).map_err(|_| NO_REPOSITORY);
+    let unread = |what: &str, path: &Path, e| format!("{what}: {}: {e}", path.display());
+    let physical =
+        |path: &Path| std::fs::canonicalize(path).map_err(|e| unread(NO_REPOSITORY, path, e));
     let common_dir = physical(&start.join(common))?;
-    let recorded = std::fs::read(common_dir.join("config"))
-        .ok()
-        .and_then(|text| Format::of(config_entries(&text)?)?.overlaid(&common_dir))
+    let config = common_dir.join("config");
+    let text = std::fs::read(&config).map_err(|e| unread(NO_MAIN, &config, e))?;
+    let recorded = config_entries(&text)
+        .and_then(|entries| Format::of(entries)?.overlaid(&common_dir))
         .ok_or(NO_MAIN)?;
     let main = if recorded.included {
         main_asked(&common_dir).ok_or(NO_MAIN)?
@@ -1376,6 +1379,26 @@ mod tests {
             for ask in asks {
                 assert_eq!(rev_parse(outside.path(), ask), Ok(None), "outside: {ask:?}");
             }
+        }
+    }
+
+    /// WHAT COULD NOT BE READ IS NAMED: git's answer naming a directory that is gone, or a common
+    /// directory whose configuration is, fails with that path and what the OS said of it.
+    #[test]
+    fn a_repository_git_names_and_the_disk_lacks_fails_with_the_path_and_the_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(start.join("bare")).unwrap();
+        for (common, lacks) in [("gone", "gone"), ("bare", "bare/config")] {
+            let top = start.display();
+            let out = format!("{top}\n{top}\n{common}\n\n");
+            let lacks = start.join(lacks);
+            let os = std::fs::read(&lacks).unwrap_err();
+            let why = repository_asked(&start, out.as_bytes()).err().unwrap();
+            assert!(
+                why.ends_with(&format!("{}: {os}", lacks.display())),
+                "{why}"
+            );
         }
     }
 
