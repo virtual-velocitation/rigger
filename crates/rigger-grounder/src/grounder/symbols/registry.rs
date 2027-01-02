@@ -953,10 +953,7 @@ pub(crate) mod tests {
     use crate::go_definition_sources::GO_DEFINITIONS_SOURCE;
     use crate::grounder::symbols::extract::extract;
     use crate::grounder::symbols::extract::tests::compiled_splitting;
-    use crate::grounder::symbols::model::{
-        Kind, Lang, Qualifier, CSHARP_TAGS_GENERATION, GO_TAGS_GENERATION, JS_TAGS_GENERATION,
-        PYTHON_TAGS_GENERATION, RUST_TAGS_GENERATION, TSX_TAGS_GENERATION, TS_TAGS_GENERATION,
-    };
+    use crate::grounder::symbols::model::{Kind, Lang, Qualifier};
     use crate::js_ts_definition_sources::{
         JS_DEFINITIONS_SOURCE, TSX_DEFINITIONS_SOURCE, TS_DEFINITIONS_SOURCE,
     };
@@ -1665,7 +1662,7 @@ pub(crate) mod tests {
     }
 
     /// The golden fixtures: an (extension, source) for each registry entry and a malformed Rust
-    /// file, each keyed by its entry's extension in [`TAGS_GENERATIONS`]. The extraction golden
+    /// file, each keyed by its entry's extension in [`GOLDEN_EXTENSIONS`]. The extraction golden
     /// and the facts golden both digest them, one row per entry ([`generation_rows`]).
     pub(crate) const GOLDEN_SOURCES: &[(&str, &str)] = &[
         (
@@ -1821,20 +1818,25 @@ def nest(k: typing.Optional[typing.List[Box]]):
         ),
     ];
 
-    /// The generation table: each registry entry's tags generation, keyed by the extension its
-    /// golden fixtures carry, in `for_extension`'s order. `GRAMMAR_TAGS_VERSION` is these
-    /// generations joined by `,` in this order, and each golden pins one row per entry.
-    const TAGS_GENERATIONS: [(&str, &str); 7] = [
-        ("rs", RUST_TAGS_GENERATION),
-        ("cs", CSHARP_TAGS_GENERATION),
-        ("ts", TS_TAGS_GENERATION),
-        ("tsx", TSX_TAGS_GENERATION),
-        ("js", JS_TAGS_GENERATION),
-        ("go", GO_TAGS_GENERATION),
-        ("py", PYTHON_TAGS_GENERATION),
-    ];
+    /// The extension each registry entry's golden fixtures carry, in the order
+    /// `GRAMMAR_TAGS_VERSION` joins the entries' tags generations.
+    const GOLDEN_EXTENSIONS: [&str; 7] = ["rs", "cs", "ts", "tsx", "js", "go", "py"];
 
-    /// A golden's language rows: one per [`TAGS_GENERATIONS`] entry, in its order, holding the
+    /// The generation table: each of [`GOLDEN_EXTENSIONS`] with its entry's tags generation, as
+    /// `GRAMMAR_TAGS_VERSION` joins them. Each golden pins one row per entry.
+    fn tags_generations() -> [(&'static str, &'static str); 7] {
+        let mut generations = crate::grounder::symbols::model::GRAMMAR_TAGS_VERSION.split(',');
+        let table = GOLDEN_EXTENSIONS.map(|entry| {
+            (
+                entry,
+                generations.next().expect("a generation for each entry"),
+            )
+        });
+        assert_eq!(generations.next(), None, "an entry for each generation");
+        table
+    }
+
+    /// A golden's language rows: one per [`tags_generations`] entry, in its order, holding the
     /// entry's extension, its tags generation and `digest` over the fixtures keyed by that
     /// extension, in their order, so a language's row moves with its own fixtures alone. Refuses
     /// a fixture keyed by an extension no entry has and an entry no fixture is keyed by, naming
@@ -1846,11 +1848,10 @@ def nest(k: typing.Optional[typing.List[Box]]):
         let unkeyed: Vec<&str> = fixtures
             .iter()
             .map(|(ext, _)| *ext)
-            .filter(|ext| TAGS_GENERATIONS.iter().all(|(entry, _)| entry != ext))
+            .filter(|ext| !GOLDEN_EXTENSIONS.contains(ext))
             .collect();
-        let uncovered: Vec<&str> = TAGS_GENERATIONS
-            .iter()
-            .map(|(entry, _)| *entry)
+        let uncovered: Vec<&str> = GOLDEN_EXTENSIONS
+            .into_iter()
             .filter(|entry| fixtures.iter().all(|(ext, _)| ext != entry))
             .collect();
         if !unkeyed.is_empty() || !uncovered.is_empty() {
@@ -1859,15 +1860,15 @@ def nest(k: typing.Optional[typing.List[Box]]):
                  {uncovered:?}"
             ));
         }
-        Ok(TAGS_GENERATIONS
-            .iter()
+        Ok(tags_generations()
+            .into_iter()
             .map(|(entry, generation)| {
                 let keyed: Vec<&T> = fixtures
                     .iter()
-                    .filter(|(ext, _)| ext == entry)
+                    .filter(|(ext, _)| *ext == entry)
                     .map(|(_, fixture)| fixture)
                     .collect();
-                (*entry, *generation, digest(&keyed))
+                (entry, generation, digest(&keyed))
             })
             .collect())
     }
@@ -1903,15 +1904,11 @@ def nest(k: typing.Optional[typing.List[Box]]):
         for (fixtures, expected) in [
             (
                 &every[..],
-                pinned_rows(&[
-                    ("rs", RUST_TAGS_GENERATION, "r1|r2"),
-                    ("cs", CSHARP_TAGS_GENERATION, "c"),
-                    ("ts", TS_TAGS_GENERATION, "t"),
-                    ("tsx", TSX_TAGS_GENERATION, "x"),
-                    ("js", JS_TAGS_GENERATION, "j"),
-                    ("go", GO_TAGS_GENERATION, "g"),
-                    ("py", PYTHON_TAGS_GENERATION, "p"),
-                ]),
+                Ok(tags_generations()
+                    .into_iter()
+                    .zip(["r1|r2", "c", "t", "x", "j", "g", "p"])
+                    .map(|((ext, generation), digest)| (ext, generation, digest.to_string()))
+                    .collect()),
             ),
             (
                 &stray[..],
@@ -1961,8 +1958,7 @@ def nest(k: typing.Optional[typing.List[Box]]):
     /// one serialized form per entry whose digest is pinned beside that entry's tags generation,
     /// so a change to what one language's extraction records fails that language's row alone
     /// until its generation is bumped and the row re-pinned, and a snapshot of the code store
-    /// written before the change is not trusted. `GRAMMAR_TAGS_VERSION` is held equal to the
-    /// generation table's generations joined in its order. The fixtures set an implementation
+    /// written before the change is not trusted. The fixtures set an implementation
     /// reference, the tagged reference kind a Python base class and a Rust impl header record, and
     /// every part a snapshot stores, the stored inputs of the derived out-of-line module row and
     /// each tagged reference kind a registered language records (a const read, a type reference, a
@@ -1973,7 +1969,7 @@ def nest(k: typing.Optional[typing.List[Box]]):
         use crate::contextgraph::{
             REF_KIND_CONST, REF_KIND_FIELD, REF_KIND_TYPE, REF_KIND_USE, REF_KIND_VARIANT,
         };
-        use crate::grounder::symbols::model::{FileSymbols, GRAMMAR_TAGS_VERSION};
+        use crate::grounder::symbols::model::FileSymbols;
         // One row per line with a comment line between rows, so units re-pinning different
         // languages' rows merge clean.
         const PINNED: [(&str, &str, &str); 7] = [
@@ -1992,12 +1988,6 @@ def nest(k: typing.Optional[typing.List[Box]]):
             // Python
             ("py", "python-tags-v3", "032fff30b4f8c20b"),
         ];
-        assert_eq!(
-            GRAMMAR_TAGS_VERSION,
-            TAGS_GENERATIONS.map(|(_, generation)| generation).join(","),
-            "`GRAMMAR_TAGS_VERSION`'s `concat!` expands each entry's generation macro, joined by \
-             `,` in the generation table's order"
-        );
         let extracted: Vec<(&str, FileSymbols)> = GOLDEN_SOURCES
             .iter()
             .map(|(ext, src)| (*ext, crate::symbol_index::extracted(ext, src)))
