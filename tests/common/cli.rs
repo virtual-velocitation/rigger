@@ -3199,7 +3199,7 @@ pub fn exists(db: &Path, sql: &str, param: impl rusqlite::ToSql) -> bool {
 }
 
 /// What a rebuild that reports nothing hands its progress callback.
-pub fn no_progress(_: rigger::contextgraph::sqlite::RebuildProgress) {}
+pub fn no_progress(_: rigger::contextgraph::sqlite::rebuild::RebuildProgress) {}
 
 /// The graph projection of `root`'s own `.rigger/graph.db`, under its run-stream identity, folding
 /// the log the binary's open of it folds there ([`local_log_identity`]).
@@ -3560,9 +3560,10 @@ pub fn unresolved_scratch_root_refusal_line(root: &Path) -> String {
 }
 
 /// The [`refusal_line`] a command refused at `graph.db.lock` ends its stderr with, whoever holds
-/// the lock: the graph error [`rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS`].
+/// the lock: the graph error [`rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS`].
 pub fn rebuild_in_progress_line() -> String {
-    let refused = super::fixtures::graph_error(rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS);
+    let refused =
+        super::fixtures::graph_error(rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS);
     refusal_line(&refused)
 }
 
@@ -3588,7 +3589,7 @@ pub fn unfinished_rebuild_refusal() -> String {
 
 /// The rebuild lock of the `graph.db` of `root`, held as a `rigger setup` or a `rigger reset`
 /// holds `graph.db.lock`, until it is dropped.
-pub fn hold_the_rebuild(root: &Path) -> rigger::contextgraph::sqlite::RebuildLock {
+pub fn hold_the_rebuild(root: &Path) -> rigger::contextgraph::sqlite::rebuild::RebuildLock {
     Projector::lock_rebuild(rigger_file(root, "graph.db").to_str().unwrap()).unwrap()
 }
 

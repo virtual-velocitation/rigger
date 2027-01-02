@@ -9,7 +9,7 @@ use super::{
     PASSED_OVER_RETRIED, PROJECT_ID_FILE, RIGGER_DIR, WORKFLOW_FILE,
 };
 use rigger::claude_push;
-use rigger::contextgraph::sqlite::CatchUp;
+use rigger::contextgraph::sqlite::catch_up::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
 use rigger::operator_lines;
 use rigger::worktree::git;
@@ -1334,10 +1334,16 @@ fn rebuild_owed_graph(
         selection => {
             let backend = resolve_store(selection, &loc.record())?;
             let store = Namespaced::new(backend.as_ref(), &project);
-            let mut positions =
-                contextgraph::sqlite::stream_positions(&store, conductor::STREAM, REBUILD_BATCH);
-            let mut source =
-                contextgraph::sqlite::stream_source(&store, conductor::STREAM, REBUILD_BATCH);
+            let mut positions = contextgraph::sqlite::catch_up::stream_positions(
+                &store,
+                conductor::STREAM,
+                REBUILD_BATCH,
+            );
+            let mut source = contextgraph::sqlite::rebuild::stream_source(
+                &store,
+                conductor::STREAM,
+                REBUILD_BATCH,
+            );
             pay_owed_rebuild(
                 &held,
                 &graph,
@@ -1450,8 +1456,8 @@ fn live_run_delete_refusal(reasons: &str) -> String {
 /// spec 124, THE CURSOR AND ITS SEEDING): the positions of its live selection, and the store stamp
 /// of the event it holds at a position.
 struct SeedingReads<'r, 's> {
-    live: &'r mut contextgraph::sqlite::PositionSource<'s>,
-    stamp_of: &'r mut contextgraph::sqlite::StampLookup<'s>,
+    live: &'r mut contextgraph::sqlite::catch_up::PositionSource<'s>,
+    stamp_of: &'r mut contextgraph::sqlite::catch_up::StampLookup<'s>,
 }
 
 /// The live-run refusal a new rebuild of `graph.db` meets: [`refuse_if_live`] over the log it is
@@ -1474,7 +1480,7 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// Seed the `caught_up` cursor of `graph`, the `graph.db` whose rebuild lock is `held`, against the
 /// log through `seeding`, handed the head of `log` read once here and its missing positions aged
 /// against the clock read once here ([`Projector::seed_cursor`]); read why the file owes its
-/// rebuild ([`contextgraph::sqlite::causes_once_seeded`]) - the older fold rule the file records
+/// rebuild ([`contextgraph::sqlite::catch_up::causes_once_seeded`]) - the older fold rule the file records
 /// ([`Projector::owed_because`]), and the lost fold ([`contextgraph::OWED_LOST_FOLD`]) when the
 /// seeding ran and found the prefix violated;
 /// when the pay starts a NEW rebuild, a fresh shadow the log is folded into from its start
@@ -1489,7 +1495,7 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// finished - the resume and the tail with no liveness asked, so beside a live run too; print how
 /// far along the rebuild is, what its run-closure prune removed from the rebuilt graph
 /// ([`operator_lines::pruned_line`], as `rigger reset --runs` words its own); then, when the seeding met another writer's write lock
-/// ([`contextgraph::sqlite::Seeding::Skipped`]), that the catch-up was not started, the next setup
+/// ([`contextgraph::sqlite::catch_up::Seeding::Skipped`]), that the catch-up was not started, the next setup
 /// seeding the file (spec 124, CATCH-UP LINES), and otherwise fold the file forward from its cursor
 /// to the log's head ([`catch_up_to_head`]), saying how that ended; then, rebuilt or not, how many
 /// events the file records passed over, by cause, whenever it records any
@@ -1502,11 +1508,11 @@ fn live_run_rebuild_refusal(reasons: &str) -> String {
 /// stop at a failure is a failed passed-over read setup's failure, and after it a mark the removal
 /// cannot remove, naming the mark.
 fn pay_owed_rebuild(
-    held: &contextgraph::sqlite::RebuildLock,
+    held: &contextgraph::sqlite::rebuild::RebuildLock,
     graph: &Projector,
     log: &dyn EventStore,
     seeding: SeedingReads,
-    source: &mut contextgraph::sqlite::RebuildSource,
+    source: &mut contextgraph::sqlite::rebuild::RebuildSource,
     refuse_if_live: &LiveRunRefusal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let seeded = graph.seed_cursor(
@@ -1515,7 +1521,7 @@ fn pay_owed_rebuild(
         log.log_head()?,
         std::time::SystemTime::now(),
     )?;
-    let causes = contextgraph::sqlite::causes_once_seeded(graph.owed_because()?, &seeded);
+    let causes = contextgraph::sqlite::catch_up::causes_once_seeded(graph.owed_because()?, &seeded);
     let owed = !causes.is_empty();
     // A NEW rebuild - one whose pay starts a fresh shadow and folds the log from its start - is
     // refused while the run is live, and the step lock the probe took is held until the rebuild
@@ -1552,7 +1558,7 @@ fn pay_owed_rebuild(
             );
         }
     }
-    let caught_up = if seeded == contextgraph::sqlite::Seeding::Skipped {
+    let caught_up = if seeded == contextgraph::sqlite::catch_up::Seeding::Skipped {
         println!("{}", operator_lines::SEEDING_SKIPPED_LINE);
         Ok(None)
     } else {
@@ -1617,7 +1623,7 @@ fn catch_up_to_head(
 /// measured in log positions from where this rebuild started, because the rows it folds are a
 /// selection of them; a log holding nothing past that start is wholly folded.
 fn rebuild_progress_line(
-    at: contextgraph::sqlite::RebuildProgress,
+    at: contextgraph::sqlite::rebuild::RebuildProgress,
     printed: &mut u64,
 ) -> Option<String> {
     let percent = (at.through.saturating_sub(at.start) * 100)
@@ -2945,7 +2951,7 @@ mod tests {
     /// events folded so far, the position reached and the percent, measured from where it started.
     #[test]
     fn a_rebuild_reports_each_tenth_of_the_log_it_reaches_once() {
-        use contextgraph::sqlite::RebuildProgress;
+        use contextgraph::sqlite::rebuild::RebuildProgress;
         let lines = |start, batches: &[(u64, usize)], head| -> Vec<String> {
             let mut printed = 0;
             batches

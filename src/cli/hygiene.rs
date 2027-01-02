@@ -1104,15 +1104,15 @@ fn reset_runs(
     // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse
     // it, and kept, naming the lock's holder, while another holds the rebuild lock (spec 101).
     let graph_db = loc.file("graph.db");
-    let copy = contextgraph::sqlite::pruned_copy("graph.db");
+    let copy = contextgraph::sqlite::rebuild::pruned_copy("graph.db");
     match Projector::forget_stale_copy(&graph_db)? {
-        contextgraph::sqlite::StaleCopy::Absent => {}
-        contextgraph::sqlite::StaleCopy::Removed => println!(
+        contextgraph::sqlite::rebuild::StaleCopy::Absent => {}
+        contextgraph::sqlite::rebuild::StaleCopy::Removed => println!(
             "reset --runs: removed {copy}, the pruned copy a rebuild's stopped swap left beside graph.db"
         ),
-        contextgraph::sqlite::StaleCopy::InUse => println!(
+        contextgraph::sqlite::rebuild::StaleCopy::InUse => println!(
             "reset --runs: kept {copy}: {}",
-            contextgraph::sqlite::REBUILD_IN_PROGRESS
+            contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS
         ),
     }
     over_the_run_store_at(loc, selection, |store| {

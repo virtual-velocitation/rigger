@@ -14,7 +14,7 @@ use rigger::config_store::{self, definition_hash};
 use rigger::console;
 use rigger::contextgraph::{
     self, fold_clause, fold_loss_clause, not_folded,
-    sqlite::{Projector, PruneStats, RebuildLock},
+    sqlite::{rebuild::RebuildLock, Projector, PruneStats},
     ContextGraph, Located, OpenGraph, RecordFold,
 };
 use rigger::dash;
@@ -601,7 +601,7 @@ fn graph_passed_over_note(graph_db: &str, project: &str) -> Option<String> {
 /// How many events a `graph.db` passed over, by cause (spec 124, CATCH-UP LINES), as `rigger
 /// setup`'s passed-over line and `rigger validate`'s note ([`graph_passed_over_note`]) both spell
 /// it; `None` when it passed none over, so neither line is printed.
-fn passed_over_by_cause(passed: &contextgraph::sqlite::PassedOver) -> Option<String> {
+fn passed_over_by_cause(passed: &contextgraph::sqlite::log_position::PassedOver) -> Option<String> {
     (passed.total() > 0).then(|| format!("({} rejected payload(s))", passed.rejected))
 }
 
@@ -7037,7 +7037,7 @@ mod tests {
         let log = [crate::test_support::poisoned_decision_at(1)];
         assert_eq!(
             crate::test_support::rebuild_answer(&graph_db, true, &mut |after, sink| {
-                contextgraph::sqlite::stream_past(&log, after, 10, sink)
+                contextgraph::sqlite::rebuild::stream_past(&log, after, 10, sink)
             }),
             crate::test_support::clean_rebuild()
         );
