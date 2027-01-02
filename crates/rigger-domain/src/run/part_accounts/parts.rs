@@ -25,8 +25,8 @@ use serde_json::Value;
 
 use super::count::FileLine;
 use super::{
-    after, ask_after, corrections, pairs, renamed_by, renamed_to, which_stands, Accounts, After,
-    Ending, FileAccount, MainLine, OnLine, OnRecord, Place, Renames, Run, Said,
+    after, ask_after, corrections, ended_by, existing, pairs, renamed_by, renamed_to, which_stands,
+    Accounts, After, Ending, FileAccount, MainLine, OnLine, OnRecord, Place, Renames, Run, Said,
 };
 use super::{is_a_main_line, Standing, StandingCorrection, Touched, Writer};
 use crate::code_facts::Half;
@@ -356,6 +356,19 @@ pub struct PartAccounts<'l> {
 }
 
 impl Accounts<'_> {
+    /// Which of `own`, the corrections of one part, stands, and those that ended ([`which_stands`]), each replaced by
+    /// the first of `said` on the main line that was written over it, whichever part that fits by now.
+    fn which_by<'r>(
+        &self,
+        own: &[&'r OnRecord],
+        said: &[&Said],
+    ) -> (Option<&'r OnRecord>, Vec<(Correction, Ending)>) {
+        which_stands(own, |one| {
+            let over_it = said.iter().filter(|said| said.is_over(&one.correction));
+            self.first(over_it.copied())
+        })
+    }
+
     /// The owner's corrections of parts, in the order of the log, each with what it says.
     fn corrected_parts(&self) -> impl Iterator<Item = (&OnRecord, &PartAnswer)> {
         (self.corrections.iter()).filter_map(|one| match &one.correction.of {
@@ -390,6 +403,23 @@ struct Entry<'a> {
     said: Said<'a>,
     told: &'a PartAnswer,
     nth: usize,
+}
+
+/// What exists of one part for a writer ([`PartAccounts::known`]).
+struct Exists {
+    of: PartKind,
+    /// The name of the part.
+    called: String,
+    standing: Standing,
+    /// How the account that stands, or the owner's correction, fits it.
+    share: Option<Share>,
+}
+
+impl Exists {
+    fn lines(&self) -> Vec<String> {
+        let lines = self.standing.lines().into_iter();
+        lines.chain(self.share.map(Share::line)).collect()
+    }
 }
 
 /// What an account of a part is to a part there is now.
@@ -610,6 +640,105 @@ pub fn recorded(
     Ok(Ok(each))
 }
 
+/// THE OWNER'S CORRECTIONS THAT EXIST FOR THE RUN whose records are `run`, as for a writer of it in the tree `line`
+/// shows: those of the files `paths` ([`super::existing`]), then of the system and of the groups and concepts those
+/// are in ([`PartAccounts::known`]), each by its name and line by line. Git is asked, and the graph opened by `head`,
+/// only where he corrected any.
+pub fn corrected_for(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    run: &[Event],
+    head: impl FnOnce() -> Option<Head>,
+    paths: &[&str],
+) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let corrected = corrections(&read_decisions(store, stream)?);
+    if corrected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let is_of_a_file = |one: &OnRecord| matches!(one.correction.of, Corrected::File(_));
+    let is_his = |standing: &Standing| matches!(standing, Standing::Corrected(_));
+    let writer = Writer::of(line, run);
+    let mut told = Vec::new();
+    if corrected.iter().any(is_of_a_file) {
+        let files = existing(store, stream, line, &writer, paths)?;
+        let files = paths.iter().zip(files).filter(|(_, of)| is_his(of));
+        told.extend(files.map(|(path, of)| (path.to_string(), of.lines())));
+    }
+    if !corrected.iter().all(is_of_a_file) {
+        let head = head();
+        let tree = head.as_ref().and_then(Tree::of);
+        if let Some(accounts) = PartAccounts::read(store, stream, line)? {
+            let parts = accounts.exist(tree.as_ref(), &writer, paths).into_iter();
+            let parts = parts.filter(|of| is_his(&of.standing));
+            told.extend(parts.map(|of| (of.called.clone(), of.lines())));
+        }
+    }
+    Ok(told)
+}
+
+impl Corrected {
+    /// The files it is of: its own, or those its group or concept had a member in as it was recorded; none of the
+    /// system.
+    pub fn files(&self) -> Vec<String> {
+        match self {
+            Corrected::File(Answer { path, .. }) => vec![path.clone()],
+            Corrected::Part(PartAnswer { members, .. }) => {
+                let files = members.iter().flatten().filter_map(|id| file_in(id));
+                let files: BTreeSet<&str> = files.collect();
+                files.into_iter().map(str::to_string).collect()
+            }
+        }
+    }
+}
+
+/// WHAT ENDED EACH OF THE OWNER'S CORRECTIONS OF PARTS among `decisions`, those of the whole log, as
+/// [`super::endings`] has it, `over` being the runs that recorded an account over one he has not ended by name. Two
+/// are of one part where each has mostly the members of the other, or both are of the system.
+pub(super) fn endings(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    decisions: &[Event],
+    over: &HashSet<&str>,
+) -> Result<HashMap<String, Option<Ending>>, Error> {
+    let tells = |_: &Event, id: &str| over.contains(id);
+    let accounts = match over.is_empty() {
+        true => None,
+        false => Accounts::of_runs(store, stream, line, decisions, tells)?,
+    };
+    let accounts = Accounts::with_corrections(accounts, line, corrections(decisions));
+    let Some(accounts) = accounts else {
+        return Ok(HashMap::new());
+    };
+    let since = Vec::new();
+    let told = PartAccounts { accounts, since };
+    let of_parts: Vec<_> = told.accounts.corrected_parts().collect();
+    let ending = |(one, part): &(&OnRecord, &PartAnswer)| {
+        let entries: Vec<Said> = told
+            .entries(part.of)
+            .into_iter()
+            .map(|of| of.said)
+            .collect();
+        let own = of_parts.iter().filter(|(_, other)| are_of_one(part, other));
+        let own: Vec<&OnRecord> = own.map(|(other, _)| *other).collect();
+        let (_, ended) = told
+            .accounts
+            .which_by(&own, &entries.iter().collect::<Vec<_>>());
+        ended_by(one, ended)
+    };
+    Ok(of_parts.iter().map(ending).collect())
+}
+
+/// Whether `one` and `other`, each of a part as it was when that was told of, are of the same.
+fn are_of_one(one: &PartAnswer, other: &PartAnswer) -> bool {
+    let members =
+        |of: &'_ PartAnswer| -> HashSet<String> { of.members.iter().flatten().cloned().collect() };
+    let (its, others) = (members(one), members(other));
+    let both = its.intersection(&others).count();
+    one.of == other.of && are_mostly(both, its.len()) && are_mostly(both, others.len())
+}
+
 impl<'l> PartAccounts<'l> {
     /// What the runs on `stream` of `store` tell of parts of the project, and the owner, `line` answering what
     /// git shows; `None` where no decision tells of any, by which alone that is read.
@@ -787,11 +916,8 @@ impl<'l> PartAccounts<'l> {
             }
         }
         before.sort_by_key(|(at, _)| Reverse(*at));
-        let (stands, ended) = which_stands(&corrected, |one| {
-            let said = own.iter().chain(&others);
-            let over_it = said.filter(|said| said.is_over(&one.correction));
-            self.accounts.first(over_it)
-        });
+        let said: Vec<&Said> = own.iter().chain(&others).collect();
+        let (stands, ended) = self.accounts.which_by(&corrected, &said);
         OfPart {
             corrected: stands.map(|one| (one, fits)),
             ended,
@@ -814,9 +940,20 @@ impl<'l> PartAccounts<'l> {
         writer: &Writer,
         paths: &[&str],
     ) -> Vec<(String, Vec<String>)> {
+        let known = self.exist(tree, writer, paths).into_iter();
+        known.map(|one| (one.called.clone(), one.lines())).collect()
+    }
+
+    /// What exists of each of these parts, as [`Self::known`] gives it.
+    fn exist(&self, tree: Option<&Tree>, writer: &Writer, paths: &[&str]) -> Vec<Exists> {
         let exists = |parts: Option<&Parts>, part: Part, called: String| {
             let (standing, share) = self.exists(parts, part, writer);
-            (part.of, called, standing, share)
+            Exists {
+                of: part.of,
+                called,
+                standing,
+                share,
+            }
         };
         let mut known = vec![exists(None, Part::SYSTEM, Part::SYSTEM.named())];
         if let Some(tree) = tree {
@@ -828,23 +965,18 @@ impl<'l> PartAccounts<'l> {
             let own = tree.parts();
             for part in own.of_files(&self.accounts, writer, paths) {
                 let one = exists(Some(&own), part, part.called());
-                let is_it = |(of, _, standing, _): &&mut (PartKind, _, Standing, _)| {
-                    *of == one.0 && standing.which() == one.2.which()
+                let is_it = |known: &&mut Exists| {
+                    known.of == one.of && known.standing.which() == one.standing.which()
                 };
                 match known.iter_mut().find(is_it) {
-                    Some((.., share)) => *share = one.3,
+                    Some(known) => known.share = one.share,
                     None => known.push(one),
                 }
             }
         }
-        let known = known.into_iter();
         let none = Standing::NotRecorded;
-        let known = known.filter(|(_, _, standing, _)| standing.which() != none.which());
-        let told = known.map(|(_, called, standing, share)| {
-            let lines = standing.lines().into_iter();
-            (called, lines.chain(share.map(Share::line)).collect())
-        });
-        told.collect()
+        known.retain(|known| known.standing.which() != none.which());
+        known
     }
 
     /// What exists of `part` of `graph` for `writer`, as [`Accounts::exists`] has it of a file, and how the account

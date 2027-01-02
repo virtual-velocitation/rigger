@@ -27,14 +27,14 @@
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
 use std::slice;
 use std::time::SystemTime;
 
 use super::accounts::{
-    answers_of, correction_of, ended_by_the_owner, handed_back, refused_for, Answer, Corrected,
-    Correction, Existed, HandedBack, Review, Says, Whose,
+    answers_of, correction_of, ended_by_the_owner, handed_back, parts_of, refused_for, Answer,
+    Corrected, Correction, Existed, HandedBack, PartAnswer, Review, Says, Whose,
 };
 use super::landing::{self, landed_units, Brought, Landed, PieceWork};
 use super::live::{records_of, said_run, standing_starts, started_run};
@@ -337,6 +337,13 @@ fn which_stands<'r>(
     (stands, ended)
 }
 
+/// The id of `one`, and what ended it, where it is among `ended`.
+fn ended_by(one: &OnRecord, ended: Vec<(Correction, Ending)>) -> (String, Option<Ending>) {
+    let id = &one.correction.id;
+    let its = ended.into_iter().find(|(ended, _)| ended.id == *id);
+    (id.clone(), its.map(|(_, ending)| ending))
+}
+
 /// The names the file at `path` of a main line has had there by what `steps` of that line changed since, one
 /// after another, but those another file had after it. Once another has the one it has now, it is gone. A
 /// rename to a path none of them touched before brings that file itself, which was not there yet: git finds
@@ -403,19 +410,21 @@ fn renamed_to(
     let Some(now) = called_now(line, base, path) else {
         return Ok(None);
     };
-    let corrections = followed(line, &read_decisions(store, stream)?);
+    let corrections = followed(Some(line), &read_decisions(store, stream)?);
     Ok((!is_anothers(line, &corrections, base, path, &now)).then_some(now))
 }
 
 /// The owner's corrections of files among `decisions`, each followed along the main line from the commit it
-/// was recorded at; where git cannot tell, it is of its path as recorded.
-fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
+/// was recorded at; where git cannot tell, or is not to be asked, there being no `line`, it is of its path as
+/// recorded.
+fn followed(line: Option<&dyn MainLine>, decisions: &[Event]) -> Vec<OnRecord> {
     let (mut corrections, mut since) = (corrections(decisions), Vec::new());
     corrections.retain_mut(|one| {
         let Corrected::File(Answer { path, .. }) = &one.correction.of else {
             return false;
         };
-        let steps = one.correction.made_at.as_ref().and_then(|(base, commit)| {
+        let steps = line.zip(one.correction.made_at.as_ref());
+        let steps = steps.and_then(|(line, (base, commit))| {
             ask_after(&mut since, line, base, commit);
             Some((base, after(&since, base, commit)?))
         });
@@ -425,6 +434,48 @@ fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
         true
     });
     corrections
+}
+
+/// WHAT ENDED EACH OF THE OWNER'S CORRECTIONS ON RECORD, by the id of its record, none of one that stands, by what
+/// `stream` of `store` holds and by the rule every reader of a part asks ([`which_stands`]). `line` is asked only
+/// where an account was recorded over a correction he has not ended by name, so that it may be on the main line;
+/// else each is of its path, or of the members it had, as recorded.
+pub fn endings(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+) -> Result<HashMap<String, Option<Ending>>, Error> {
+    let decisions = read_decisions(store, stream)?;
+    let on_record = corrections(&decisions);
+    let open = on_record.iter().filter(|one| one.named.is_none());
+    let open: HashSet<&str> = open.map(|one| &*one.correction.id).collect();
+    let is_over_one = |says: &Says, over: &Existed| {
+        let is_an_account = matches!(says, Says::Account(_) | Says::Generated(_));
+        is_an_account && over.correction().is_some_and(|id| open.contains(id))
+    };
+    let of_file = |one: &Answer| is_over_one(&one.says, &one.over);
+    let is_over_a_file = |event| answers_of(event).iter().any(of_file);
+    let asked = decisions.iter().any(is_over_a_file).then_some(line);
+    let files = followed(asked, &decisions);
+    let files = match asked {
+        Some(line) => Accounts::read_with(store, stream, line, &decisions, files, &[])?,
+        None => Accounts::with_corrections(None, line, files),
+    };
+    let mut endings = files.map_or_else(HashMap::new, |files| files.endings());
+
+    let of_part = |one: &PartAnswer| is_over_one(&one.says, &one.over);
+    let over_parts = decisions.iter();
+    let over_parts = over_parts.filter(|event| parts_of(event).iter().any(of_part));
+    let over_parts: HashSet<&str> =
+        (over_parts.filter_map(|event| said_run(event).flatten())).collect();
+    endings.extend(parts::endings(
+        store,
+        stream,
+        line,
+        &decisions,
+        &over_parts,
+    )?);
+    Ok(endings)
 }
 
 /// Which account of a file stands, or what exists of it for a writer.
@@ -1106,6 +1157,20 @@ impl<'l> Accounts<'l> {
         paths: &[&str],
     ) -> Result<Option<Self>, Error> {
         let decisions = read_decisions(store, stream)?;
+        let corrections = Self::corrections_of(line, &decisions, writer, paths);
+        Self::read_with(store, stream, line, &decisions, corrections, paths)
+    }
+
+    /// What the runs say of the files `paths` and of those `corrections` are of, with these, by `decisions`, those
+    /// of the whole log, as [`Self::read`] has it.
+    fn read_with(
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+        decisions: &[Event],
+        corrections: Vec<OnRecord>,
+        paths: &[&str],
+    ) -> Result<Option<Self>, Error> {
         // Each path some run answers about, and the correction that is over, if any.
         let answered: BTreeSet<(&str, String, Option<String>)> = (decisions.iter())
             .filter_map(|event| Some((said_run(event).flatten()?, answers_of(event))))
@@ -1115,7 +1180,6 @@ impl<'l> Accounts<'l> {
                 })
             })
             .collect();
-        let corrections = Self::corrections_of(line, &decisions, writer, paths);
         if answered.is_empty() {
             return Ok(Self::with_corrections(None, line, corrections));
         }
@@ -1141,7 +1205,7 @@ impl<'l> Accounts<'l> {
                 asked.iter().any(|name| name.path == *path) || corrections.iter().any(is_over)
             })
         };
-        let accounts = Self::of_runs(store, stream, line, &decisions, answers)?;
+        let accounts = Self::of_runs(store, stream, line, decisions, answers)?;
         let accounts = accounts.map(|accounts| Accounts { names, ..accounts });
         Ok(Self::with_corrections(accounts, line, corrections))
     }
@@ -1156,7 +1220,7 @@ impl<'l> Accounts<'l> {
         writer: Option<&Writer>,
         paths: &[&str],
     ) -> Vec<OnRecord> {
-        let mut corrections = followed(line, decisions);
+        let mut corrections = followed(Some(line), decisions);
         let made_at = corrections
             .iter()
             .filter_map(|one| one.correction.made_at.as_ref());
@@ -1301,6 +1365,19 @@ impl<'l> Accounts<'l> {
             let said = self.said_of(one);
             self.first(said.iter().filter(|over| over.is_over(&one.correction)))
         })
+    }
+
+    /// What ended each of the corrections of files, by the id of its record, as a read of its file by the name that
+    /// has now tells it ([`Self::which_of_a_file`]), or by the one recorded, where it is gone.
+    fn endings(&self) -> HashMap<String, Option<Ending>> {
+        let ending = |one: &OnRecord| {
+            let is_its = |other: &OnRecord| match &one.now {
+                Some(now) => other.names.contains(now),
+                None => other.correction.id == one.correction.id,
+            };
+            ended_by(one, self.which_of_a_file(is_its).1)
+        };
+        self.corrections.iter().map(ending).collect()
     }
 
     /// What the last hand-back of each piece of every run answers about the file `one` is a correction of.
@@ -1675,7 +1752,15 @@ impl Correction {
 }
 
 impl Ending {
-    fn line(&self) -> String {
+    /// The id of the decision by which the owner ended it, where he did.
+    pub fn by_the_owner(&self) -> Option<&str> {
+        match self {
+            Ending::Again { id, .. } | Ending::Accepted { id, .. } => Some(id),
+            Ending::Replaced(_) => None,
+        }
+    }
+
+    pub fn line(&self) -> String {
         match self {
             Ending::Again { id, at } => decided(PART_CORRECTED_AGAIN, *at, id),
             Ending::Accepted { id, at } => decided(PART_ACCEPTED, *at, id),

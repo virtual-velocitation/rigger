@@ -3,22 +3,24 @@
 //! account leaves with no answer that fits ([`RunCtx::silent_files`]), as it hands back and after each turn
 //! of a meeting, what it is told of each ([`RunCtx::silent_block`]), and what its reviewers are given of
 //! those it answered ([`RunCtx::answers_block`]) and of the parts ([`RunCtx::parts_block`]), for want of an
-//! account of which no hand-back is refused. Which account of a file or a part exists for the writer, or
+//! account of which no hand-back is refused. And what an agent that owes none, a planner or a reviewer, is given
+//! of the owner's corrections, beside the other decisions that govern its files
+//! ([`RunCtx::corrections_known`]). Which account of a file or a part exists for the writer, or
 //! whether the owner's correction does (spec 249), and whether an answer fits it, is the domain's to say
 //! ([`part_accounts`]), over what git shows of the writer's tree and the graph has in it.
 
 use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
 use rigger_domain::run::part_accounts::count::FileLine;
-use rigger_domain::run::part_accounts::parts::{PartAccounts, Tree};
+use rigger_domain::run::part_accounts::parts::{corrected_for, PartAccounts, Tree};
 use rigger_domain::run::part_accounts::{self, Standing, Writer};
 
 use super::{
     accounts, debug_escaped, fill, git_step, infra_fault, normalize_ws, was_asked, AccountOf,
-    Error, Event, HashSet, Path, RunCtx, Stage, UnitTree, ACCOUNT_FILES, FILES_ASK, FILES_KNOWN,
-    FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE, FILE_ON_RECORD, PARTS_ASK, PARTS_KNOWN,
-    REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_PART, REVIEW_PARTS,
-    REVIEW_PARTS_NONE, STREAM,
+    Error, Event, HashSet, Path, RunCtx, Stage, UnitTree, ACCOUNT_FILES, CORRECTIONS_KNOWN,
+    FILES_ASK, FILES_KNOWN, FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE, FILE_ON_RECORD,
+    PARTS_ASK, PARTS_KNOWN, REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_PART,
+    REVIEW_PARTS, REVIEW_PARTS_NONE, STREAM,
 };
 
 /// The answers as the data of a writer's ask shows them, where it `has_tree`, one of its own: a writer
@@ -94,10 +96,32 @@ impl RunCtx<'_> {
         known.collect()
     }
 
-    /// The code view of the head as the tree at `dir` reads it, or why there is none.
+    /// The code view of the head as the tree at `dir` reads it, the run's checkout where that is empty, or why
+    /// there is none.
     pub(super) fn head_in(&self, dir: &str) -> Result<Head, String> {
         let context = self.deps.context.ok_or("no context graph is wired")?;
-        context.head_in(Path::new(dir))
+        match dir {
+            "" => context.head(),
+            dir => context.head_in(Path::new(dir)),
+        }
+    }
+
+    /// What the owner says the files `seed`, the system and the groups and concepts those files are in are for, as an
+    /// agent of this run working at `dir` is given it beside the other decisions that govern those files: each of
+    /// his corrections that exists for the run ([`corrected_for`]), so none an account landed in this run was written
+    /// over. Empty for none, and git is asked nothing where he corrected nothing.
+    pub(super) fn corrections_known(&self, dir: &str, seed: &[String]) -> Result<String, Error> {
+        let (line, run) = (self.line_in(dir), self.read_current_run()?);
+        let paths: Vec<&str> = seed.iter().map(String::as_str).collect();
+        let head = || self.head_in(dir).ok();
+        let known = corrected_for(self.deps.store, STREAM, &*line, &run, head, &paths)
+            .map_err(infra_fault)?;
+        if known.is_empty() {
+            return Ok(String::new());
+        }
+        let known = known.iter().map(|(of, told)| on_record(of, told));
+        let known: String = known.collect();
+        Ok(fill(CORRECTIONS_KNOWN, &[("corrections", &known)]))
     }
 
     /// What the writer of `st` at `dir` is asked about the files its work changes and the parts of the

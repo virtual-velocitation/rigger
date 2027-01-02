@@ -15,6 +15,8 @@ use crate::contextgraph::{supersedes, Superseders};
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
     self,
+    accounts::correction_of,
+    part_accounts::{self, Ending, MainLine},
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
@@ -207,6 +209,12 @@ fn about_and_file<'a>(about: &'a [String], file: &'a Option<String>) -> Vec<&'a 
 /// before this run` when the record is a finding recorded before the read's `RunStarted` by no run
 /// that is live beside this one (spec 215, [`Sidecar::beside`]); a decision or a lesson takes no label
 /// by its run, and a read holding no `RunStarted` labels nothing by this rule. An empty id is never evidence.
+///
+/// What the owner says a part of the project is for (spec 249) reads by none of those rules but by whether it
+/// stands ([`part_accounts::endings`]): LIVE while it does, an account over it that is not on the main line yet or
+/// not, and HISTORICAL once the owner corrected the part again or accepted the account beside it, the reason
+/// `superseded by <id>` of that decision of his, or once an account over it reached the main line, the reason
+/// naming the piece and the run that wrote it ([`Ending::line`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Label {
     Live,
@@ -217,14 +225,16 @@ pub enum Label {
 /// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): every
 /// DecisionMade whose `supersedes` names an id ([`Peer::SUPERSEDES`]); for each
 /// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
-/// the latest one ([`run::current_run_start`]), `None` when the read holds none; and the ids of the
-/// runs live on the record, none until a caller names them ([`Sidecar::beside`]).
+/// the latest one ([`run::current_run_start`]), `None` when the read holds none; the ids of the
+/// runs live on the record, none until a caller names them ([`Sidecar::beside`]); and what ended each of the
+/// owner's corrections, none until a caller says where the main line is ([`Sidecar::read_beside_live_runs`]).
 #[derive(Default)]
 struct Evidence {
     superseders: Superseders,
     carriers: HashMap<String, Position>,
     run_started: Option<Event>,
     live_runs: HashSet<String>,
+    corrections: HashMap<String, Option<Ending>>,
 }
 
 impl Evidence {
@@ -260,8 +270,8 @@ impl Evidence {
         }
     }
 
-    /// The [`Label`] of the record of kind `T` and id `id` that `record` holds, by [`Label`]'s
-    /// rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
+    /// The [`Label`] of the record of kind `T` and id `id` that `record` holds: of a correction of the owner's,
+    /// by what ended it ([`Self::ending`]); of any other, by [`Label`]'s rules in their order: HISTORICAL when a decision recorded after it supersedes its id,
     /// naming the earliest, so a decision naming its own id supersedes only its earlier records;
     /// else HISTORICAL when a record recorded after it carries its id; else HISTORICAL when its
     /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and it is an earlier run's
@@ -269,6 +279,12 @@ impl Evidence {
     fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
         if let Some(by) = self.superseder(id, record) {
             return Label::Historical(format!("superseded by {by}"));
+        }
+        if let Some(ending) = self.ending(id, record) {
+            return match ending {
+                None => Label::Live,
+                Some(ending) => Label::Historical(ending.line().trim().to_string()),
+            };
         }
         if self
             .carriers
@@ -283,8 +299,19 @@ impl Evidence {
         Label::Live
     }
 
-    /// The id of the earliest decision recorded after `record` that supersedes its id, `id`.
+    /// What ended the correction of the owner's that `record`, of the id `id`, is, none within where it stands;
+    /// `None` where it is none, or the read was not told.
+    fn ending(&self, id: &str, record: &Event) -> Option<Option<&Ending>> {
+        let ending = self.corrections.get(id)?;
+        correction_of(record).map(|_| ending.as_ref())
+    }
+
+    /// The id of the earliest decision recorded after `record` that supersedes its id, `id`; of a correction of
+    /// the owner's, that of the decision by which he ended it, if he did.
     fn superseder(&self, id: &str, record: &Event) -> Option<&str> {
+        if let Some(ending) = self.ending(id, record) {
+            return ending?.by_the_owner();
+        }
         let (_, by) = self.superseders.after(id, record.position).next()?;
         Some(by)
     }
@@ -374,7 +401,15 @@ fn question_records(
     Ok(run::read::merged_by_position(read, held))
 }
 
-/// What the record `e` holds, naming the places `refs`, says it is about (spec 223): a message's
+/// The places `named` by the record `e` holds, and, of a correction of the owner's, which names none so, the files
+/// it is of ([`run::accounts::Corrected::files`]).
+fn with_corrected<'a>(named: impl IntoIterator<Item = &'a str>, e: &Event) -> Vec<String> {
+    let corrected = correction_of(e).map(|one| one.of.files());
+    let named = named.into_iter().map(String::from);
+    named.chain(corrected.into_iter().flatten()).collect()
+}
+
+/// What the record `e` holds, naming the places `refs` ([`with_corrected`]), says it is about (spec 223): a message's
 /// labels; for any other record the files and the specs it names, and the run that recorded it.
 fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
     if let Some(message) = messages::message(e) {
@@ -406,9 +441,10 @@ pub struct RankedPeer {
 #[derive(Clone, Debug)]
 pub struct Remembered<'a> {
     pub peer: RankedPeer,
-    /// The places it names, as it writes them ([`Peer::LOCATIONS`]).
+    /// The places it names, as it writes them ([`Peer::LOCATIONS`]), and of a correction of the owner's the files
+    /// it is of.
     pub places: Vec<String>,
-    /// The decision [`Label`]'s first rule names, where that rule marks it.
+    /// The decision [`Label`] names as what superseded it, where one did.
     pub replaced_by: Option<ReplacedBy>,
     /// The id it supersedes ([`supersedes`]).
     pub replaces: Option<String>,
@@ -519,14 +555,21 @@ impl Sidecar {
     }
 
     /// [`Self::read`] [`beside`](Self::beside) the runs live on the record, whose clone is not `gone`
-    /// ([`run::read::read_live_starts`]): what every surface that lists the peers answers from.
+    /// ([`run::read::read_live_starts`]), and told which of the owner's corrections it holds stand on the main line
+    /// `line` shows ([`part_accounts::endings`]), which is read only where it holds one: what every surface that
+    /// lists the peers answers from.
     pub fn read_beside_live_runs(
         store: &dyn EventStore,
         stream: &str,
         gone: impl Fn(&str, &str) -> bool,
+        line: &dyn MainLine,
     ) -> Result<Self, eventstore::Error> {
         let live = || run::read::read_live_starts(store, stream, gone);
-        Self::read(store, stream)?.beside(live)
+        let mut read = Self::read(store, stream)?.beside(live)?;
+        if read.seen.iter().any(|e| correction_of(e).is_some()) {
+            read.evidence.corrections = part_accounts::endings(store, stream, line)?;
+        }
+        Ok(read)
     }
 
     /// This read, told which runs are live on the record (spec 215): a finding or a decision one of
@@ -649,7 +692,8 @@ impl Sidecar {
             let Some(record) = T::decode(e) else {
                 continue;
             };
-            let about = about_labels(e, (T::SCOPE)(&record));
+            let scope = (T::SCOPE)(&record).iter().map(String::as_str);
+            let about = about_labels(e, &with_corrected(scope, e));
             let meets = |asked: &&labels::Label| about.iter().any(|label| label.meets(asked));
             let met = context.asked.iter().filter(meets).count();
             if !context.asked.is_empty() && met == 0 {
@@ -697,8 +741,15 @@ impl Sidecar {
         memory
     }
 
-    /// The decisions that replaced `record`, obligations among them, on the evidence its [`Label`] reads.
+    /// The decisions that replaced `record`, obligations among them, on the evidence its [`Label`] reads; none
+    /// where that names none.
     pub fn replacements(&self, record: &Remembered<'_>) -> Replacements {
+        if record.replaced_by.is_none() {
+            return Replacements {
+                steps: Vec::new(),
+                others: Vec::new(),
+            };
+        }
         let first = (record.event.position, record.peer.id.as_str());
         let after = |&(at, id): &(Position, &str)| self.evidence.superseders.after(id, at).next();
         // Each step is recorded after the one before it, so the steps end.
@@ -720,10 +771,7 @@ impl Sidecar {
         let by = self.evidence.superseder((T::ID)(&record), e);
         Some(Remembered {
             peer: self.peer(&record, e),
-            places: (T::LOCATIONS)(&record)
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            places: with_corrected((T::LOCATIONS)(&record), e),
             replaced_by: by.map(|id| ReplacedBy {
                 id: id.to_string(),
                 listed: false,
