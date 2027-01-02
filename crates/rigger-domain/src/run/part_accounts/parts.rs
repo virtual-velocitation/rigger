@@ -3536,8 +3536,9 @@ mod tests {
         }
     }
 
-    /// WHAT ENDED EACH CORRECTION OF A PART ON RECORD: the one after it of the same part, which is one of the system,
-    /// or of a group or a concept each of which has mostly the members of the other; else an account over it that is
+    /// WHAT ENDED EACH CORRECTION OF A PART ON RECORD: one that names it; the one after it of the same part, which is
+    /// one of the system, or of a group or a concept made at the same commit, each of which has mostly the members of
+    /// the other; else an account over it that is
     /// on the main line, whichever part that is of. Git is asked only where an account was written over one.
     #[test]
     fn a_correction_of_a_part_is_ended_by_the_next_of_that_part_or_an_account_over_it() {
@@ -3556,6 +3557,18 @@ mod tests {
                 "the system twice",
                 vec![c("1", "system", &[]), c("2", "system", &[])],
                 &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "the system twice, at two commits",
+                vec![c("1", "system", &[]), corrects("2", "system", &[], "m1")],
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "a group at two commits, which neither is over the other for",
+                vec![c("1", "group", &five), corrects("2", "group", &five, "m1")],
+                &[("1", ""), ("2", "")],
                 false,
             ),
             (

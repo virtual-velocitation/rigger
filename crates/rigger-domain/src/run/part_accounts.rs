@@ -4195,8 +4195,9 @@ mod tests {
     }
 
     /// WHAT ENDED EACH CORRECTION ON RECORD is what ended it in the read of its file, by the name that has now: none
-    /// of one that stands, though another correction raced it or its file is gone. Git is asked only where an
-    /// account was written over one of them, wherever that came to.
+    /// of one that stands, though another file has its path and the owner corrected that; and one that an account
+    /// over it replaced has ended though another file took its path since. Git is asked only where an account was
+    /// written over one of them, wherever that came to.
     #[test]
     fn what_ended_each_correction_is_told_and_git_asked_only_of_an_account_over_one() {
         let c = |id: &str| vec![corrects(id, FILE, "m0")];
@@ -4222,6 +4223,7 @@ mod tests {
             ..with(&[("b", "m3")])
         };
         let another_there = || changed(&[("m1", ("", FILE)), ("m2", ("another", FILE))]);
+        let later = |id: &str| vec![corrects(id, FILE, "m2")];
         // (the case, what was recorded, git, each correction with what ended it, whether git was asked)
         type Case<'t> = (
             &'t str,
@@ -4245,6 +4247,25 @@ mod tests {
                 [c("1"), c("2")].concat(),
                 on(),
                 &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "another file at its path, which neither is over the other for",
+                [c("1"), later("2")].concat(),
+                on(),
+                &[("1", ""), ("2", "")],
+                false,
+            ),
+            (
+                "another file at its path, that corrected again",
+                [
+                    c("1"),
+                    later("2"),
+                    vec![ending(corrects("3", FILE, "m3"), "2")],
+                ]
+                .concat(),
+                on(),
+                &[("1", ""), ("2", "again 3"), ("3", "")],
                 false,
             ),
             (
@@ -4304,17 +4325,48 @@ mod tests {
                 true,
             ),
             (
-                "one of a file that took its path",
+                "one on the main line, before another file took its path",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                LineSeen {
+                    touched: another_there().touched,
+                    ..on()
+                },
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line, after another file took its path",
                 [c("1"), wrote(FILE, "account", Some("b"))].concat(),
                 another_there(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one that landed in its run alone, of a file whose path another took",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                LineSeen {
+                    touched: another_there().touched,
+                    ..off()
+                },
                 &[("1", "")],
                 true,
             ),
             (
-                "one of a file that took the path of one corrected twice",
-                [c("1"), c("2"), wrote(FILE, "account", Some("b"))].concat(),
+                "one of another, of a file corrected twice whose path another took",
+                [c("2"), c("3"), wrote("new", "account", None)].concat(),
                 another_there(),
-                &[("1", "again 2"), ("2", "")],
+                &[("2", "again 3"), ("3", "")],
+                true,
+            ),
+            (
+                "one of another, of two files that had its path in turn and are gone",
+                [c("2"), later("3"), wrote("new", "account", None)].concat(),
+                changed(&[
+                    ("m1", ("", FILE)),
+                    ("m2", ("another", FILE)),
+                    ("m3", ("", FILE)),
+                ]),
+                &[("2", ""), ("3", "")],
                 true,
             ),
         ];

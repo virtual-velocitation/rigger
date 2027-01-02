@@ -1876,3 +1876,41 @@ fn a_launch_goes_by_what_a_part_holds_now_and_the_lists_by_what_it_held_when_cor
         );
     }
 }
+
+/// GIVEN a corrected file the main line renamed, and another file at the path it had, WHEN the owner corrects that
+/// one too, THEN both corrections stand, for the peers as for who asks what the first is for; and once an account
+/// over the second is on the main line that one has ended for good, though its file is gone and the first is back at
+/// the path.
+#[test]
+fn a_correction_of_another_file_at_its_path_ends_none() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    const MOVED: &str = "src/post.rs";
+    let text = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let first = owner_says(root, MAIL, "It sends letters.");
+    holds(root, &[(MOVED.to_string(), text(MAIL))], &[MAIL]);
+    let another = |name: &str| (MAIL.to_string(), format!("pub fn {name}() {{}}\n"));
+    holds(root, &[another("inbox")], &[]);
+
+    let second = owner_says(root, MAIL, "It reads the inbox.");
+    assert_eq!(data(&second).get("supersedes"), None, "{:?}", data(&second));
+    let shown = common::cli::run_rigger_ok(root, &["graph", "--show", MOVED]);
+    let stands = correction(PART_STANDS, "It sends letters.", &first, &[]);
+    assert!(shown.contains(&stands.join("\n")), "{shown}");
+    assert_eq!(peers_listed(root, &[MAIL]), [live(&second), live(&first)]);
+
+    let run = Run::of(root, "r");
+    let wrote = mail_is_written_of(&run, root, "It reads mail.", Some(&second));
+    run.reaches_main();
+    let by = said(PART_REPLACED_BY, &wrote, "").trim().to_string();
+    let lists = [live(&first), ended(&second, &by)];
+    assert_eq!(peers_listed(root, &[MAIL]), lists);
+
+    holds(root, &[], &[MAIL]);
+    holds(root, &[(MAIL.to_string(), text(MOVED))], &[MOVED]);
+    assert_eq!(
+        peers_listed(root, &[MAIL]),
+        lists,
+        "the first is back at its path"
+    );
+}
