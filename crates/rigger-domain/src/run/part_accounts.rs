@@ -16,8 +16,8 @@
 //! What a group of the code, a concept or the system is for stands by the same rules, over those accounts
 //! that are of it ([`parts`]). WHAT THE OWNER SAYS either is for, his correction (spec 249), stands over all
 //! of these until he accepts the account beside it or corrects that again ([`which_stands`]), and a file keeps
-//! it under the names the main line gives that ([`names_since`]); what exists for a writer is as yet what lies
-//! beneath.
+//! it under the names the main line gives that ([`names_since`]), and by a path that line renamed it away from
+//! while no other file is there ([`is_anothers`]); what exists for a writer is as yet what lies beneath.
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -58,8 +58,8 @@ pub mod parts;
 use count::{FileLine, Since};
 
 /// What git shows of the work of runs, of the names of a file and of the files each commit changed, on the
-/// main line, which is the base each run recorded, and on a run's own branch. `None` is that it cannot tell,
-/// as where it fails or this clone lacks the base.
+/// main line, which is the base each run recorded, and on a run's own branch; and what files the checkout asked
+/// from holds ([`Self::is_here`]). `None` is that it cannot tell, as where it fails or this clone lacks the base.
 pub trait MainLine {
     /// Each piece of the run whose records are `run` whose work stands on that run's branch
     /// ([`landed_pieces`]) and that the run's base holds, with the commit of the base that brought it. One
@@ -204,9 +204,20 @@ struct OnRecord {
     place: usize,
     /// The first of them by which he ended it by name, by its place.
     named: Option<(usize, Ending)>,
-    /// The names of the file it is of ([`names_since`]), with each path asked by that the file left
-    /// ([`called_now`]); none of a part.
+    /// The main line git follows the file it is of along; none of a part, and where git cannot tell.
+    along: Option<String>,
+    /// The names of that file ([`names_since`]), the one it has now the last, with each path asked by that is
+    /// the file's still ([`is_anothers`]); none of a part.
     names: Vec<String>,
+}
+
+impl OnRecord {
+    /// The path its file is, or is to be, at now on the main line `base`; none where git does not follow it along
+    /// that, or it is gone from there.
+    fn now_on(&self, base: &str) -> Option<&str> {
+        let is_along = self.along.as_deref() == Some(base);
+        self.names.last().filter(|_| is_along).map(String::as_str)
+    }
 }
 
 /// The owner's corrections among `decisions`, in their order.
@@ -230,6 +241,7 @@ fn corrections(decisions: &[Event]) -> Vec<OnRecord> {
             correction,
             place,
             named: None,
+            along: None,
             names: Vec::new(),
         }));
     }
@@ -291,10 +303,62 @@ fn names_since(path: &str, steps: &[Touched]) -> Vec<String> {
 
 /// What the main line `base` calls now the file it last held at `path`, where it renamed that away; none where
 /// it holds one there, has the file no more or never had it, and where git cannot tell.
-pub fn called_now(line: &dyn MainLine, base: &str, path: &str) -> Option<String> {
+fn called_now(line: &dyn MainLine, base: &str, path: &str) -> Option<String> {
     let held = is_a_main_line(base).then(|| line.last_held(base, path))??;
     let now = names_since(path, &line.touched(base, &held)?).pop();
     now.filter(|now| now != path)
+}
+
+/// WHETHER `path`, WHICH THE MAIN LINE `base` RENAMED A FILE AWAY FROM, that file being `now` there
+/// ([`called_now`]), is another file's that line has not got: the reader's checkout holds a file at each, or it
+/// holds none at `path` and one of `corrections` is of that other. Else the path is the renamed file's still.
+fn is_anothers(
+    line: &dyn MainLine,
+    corrections: &[OnRecord],
+    base: &str,
+    path: &str,
+    now: &str,
+) -> bool {
+    match line.is_here(path) {
+        true => line.is_here(now),
+        false => (corrections.iter()).any(|one| one.now_on(base) == Some(path)),
+    }
+}
+
+/// The name the main line `base` has now for the file `path` means to the reader, by which the owner's
+/// correction of that is recorded, where it is another than `path`: that file was renamed away from there and
+/// the path is not another's since ([`is_anothers`]), by the corrections on `stream` of `store`.
+fn renamed_to(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    base: &str,
+    path: &str,
+) -> Result<Option<String>, Error> {
+    let Some(now) = called_now(line, base, path) else {
+        return Ok(None);
+    };
+    let corrections = followed(line, &read_decisions(store, stream)?);
+    Ok((!is_anothers(line, &corrections, base, path, &now)).then_some(now))
+}
+
+/// The owner's corrections of files among `decisions`, each followed along the main line from the commit it
+/// was recorded at; where git cannot tell, it is of its path as recorded.
+fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
+    let (mut corrections, mut since) = (corrections(decisions), Vec::new());
+    corrections.retain_mut(|one| {
+        let Corrected::File(Answer { path, .. }) = &one.correction.of else {
+            return false;
+        };
+        let steps = one.correction.made_at.as_ref().and_then(|(base, commit)| {
+            ask_after(&mut since, line, base, commit);
+            Some((base, after(&since, base, commit)?))
+        });
+        one.along = steps.map(|(base, _)| base.clone());
+        one.names = names_since(path, steps.map_or(&[], |(_, steps)| steps));
+        true
+    });
+    corrections
 }
 
 /// Which account of a file stands.
@@ -872,29 +936,28 @@ impl<'l> Accounts<'l> {
         Ok(Self::with_corrections(accounts, line, corrections))
     }
 
-    /// The owner's corrections among `decisions` of the files `paths`, each followed along the main line from
-    /// the commit it was recorded at; where git cannot tell, it is of its path as recorded. A path that line
-    /// renamed its file away from is that file's by the name it has now ([`called_now`]).
+    /// The owner's corrections among `decisions` of the files `paths` mean to the reader ([`followed`]): a path
+    /// the main line renamed a file away from is of that file's alone, by the name it has now, or, where it is
+    /// another's since ([`is_anothers`]), of that other's. One git cannot follow is of its path whatever is there.
     fn corrections_of(line: &dyn MainLine, decisions: &[Event], paths: &[&str]) -> Vec<OnRecord> {
-        let (mut corrections, mut since) = (corrections(decisions), Vec::new());
-        let mut bases = BTreeSet::new();
-        corrections.retain_mut(|one| {
-            let Corrected::File(Answer { path, .. }) = &one.correction.of else {
-                return false;
-            };
-            let steps = one.correction.made_at.as_ref().and_then(|(base, commit)| {
-                bases.insert(base.clone());
-                ask_after(&mut since, line, base, commit);
-                after(&since, base, commit)
-            });
-            one.names = names_since(path, steps.unwrap_or_default());
-            true
-        });
+        let mut corrections = followed(line, decisions);
+        let made_at = corrections
+            .iter()
+            .filter_map(|one| one.correction.made_at.as_ref());
+        let bases: BTreeSet<String> = made_at.map(|(base, _)| base.clone()).collect();
         for (base, path) in (bases.iter()).flat_map(|base| paths.iter().map(move |of| (base, of))) {
-            if let Some(now) = called_now(line, base, path) {
-                let its = corrections.iter_mut().map(|one| &mut one.names);
-                let its = its.filter(|names| names.contains(&now));
-                its.for_each(|names| names.push(path.to_string()));
+            let Some(now) = called_now(line, base, path) else {
+                continue;
+            };
+            let is_anothers = is_anothers(line, &corrections, base, path, &now);
+            for one in &mut corrections {
+                let is_at_path = one.now_on(base).map(|now| now == *path);
+                if is_at_path == Some(!is_anothers) {
+                    one.names.retain(|name| name != path);
+                }
+                if !is_anothers && one.names.contains(&now) {
+                    one.names.insert(0, path.to_string());
+                }
             }
         }
         corrections.retain(|one| one.names.iter().any(|name| paths.contains(&&**name)));

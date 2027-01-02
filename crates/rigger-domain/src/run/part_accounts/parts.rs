@@ -24,8 +24,8 @@ use serde_json::Value;
 
 use super::count::FileLine;
 use super::{
-    after, ask_after, corrections, Accounts, After, FileAccount, MainLine, OnLine, OnRecord, Place,
-    Renames, Run, Said,
+    after, ask_after, corrections, renamed_to, Accounts, After, FileAccount, MainLine, OnLine,
+    OnRecord, Place, Renames, Run, Said,
 };
 use super::{is_a_main_line, Standing, Touched, Writer};
 use crate::code_facts::Half;
@@ -470,7 +470,8 @@ pub enum Act<'a> {
 
 /// WHAT THE DECISION `id` HOLDS by which the owner does `act` to `asked`, with what rigger records of it: the
 /// account that stood on the main line, the members a group or a concept has in `graph`, by one of which that
-/// is known, and his correction that this ends, if one stands. None where he accepts and none does, and for an
+/// is known, and his correction that this ends, if one stands; a file he corrects by a path the main line renamed
+/// it away from, by the name it has there now ([`renamed_to`]). None where he accepts and none does, and for an
 /// account by its address, which is no part.
 pub fn owner_says(
     store: &dyn EventStore,
@@ -481,6 +482,14 @@ pub fn owner_says(
     act: Act,
     id: &str,
 ) -> Result<Option<Value>, Error> {
+    let renamed = match (asked, act) {
+        (Asked::File(path), Act::Corrects { base, .. }) => {
+            renamed_to(store, stream, line, base, path)?
+        }
+        _ => None,
+    };
+    let renamed = renamed.as_deref().map(Asked::File);
+    let asked = renamed.as_ref().unwrap_or(asked);
     let told = match asked {
         Asked::File(path) => Accounts::read(store, stream, line, &[path])?.map(|of| of.of(path)),
         Asked::Part(part) => {

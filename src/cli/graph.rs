@@ -383,7 +383,10 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
     print_tests_hidden(hidden);
     let held = tree.as_deref().ok();
     let repo = root.as_ref().ok().and_then(|root| root.to_str());
-    let line = rigger::worktree::InRepo(repo.unwrap_or_default());
+    let line = rigger::worktree::InTree {
+        repo: repo.unwrap_or_default(),
+        tree: &held.map_or_else(String::new, |tree| tree.to_string_lossy().into_owned()),
+    };
     let parts = graph.code_view().map(Parts::of);
     let told = mcpserver::what_for(parts.as_ref(), held, entity, &located, |asked| {
         let told = over_the_log(site, |store| {

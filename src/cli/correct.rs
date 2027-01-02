@@ -13,10 +13,7 @@ use super::{
 use rigger::contextgraph::{ContextGraph, TYPE_DECISION_MADE};
 use rigger::operator_lines;
 use rigger_domain::code_view::{Tests, ViewFilter};
-use rigger_domain::run::part_accounts::{
-    called_now,
-    parts::{self, Act, Asked, Parts},
-};
+use rigger_domain::run::part_accounts::parts::{self, Act, Asked, Parts};
 
 const USAGE: &str = "usage: rigger correct <part> \"<words>\", or rigger correct <part> --accept";
 
@@ -59,8 +56,7 @@ pub(crate) fn cmd_correct(args: &[String]) -> Res {
 }
 
 /// What the decision holds by which the owner says that `part` is for `words`, or, where there are none, accepts
-/// the account beside his correction of it, recorded with the main line a run started here would record. A file
-/// that line renamed away from `part` is corrected by the name it has there now ([`called_now`]).
+/// the account beside his correction of it, recorded with the main line a run started here would record.
 fn decision(
     loc: &StoreLocation,
     store: &dyn EventStore,
@@ -69,11 +65,14 @@ fn decision(
     part: &str,
     words: Option<&str>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let repo = loc.repo_root();
-    let line = rigger::worktree::InRepo(&repo);
+    let (repo, tree) = (loc.repo_root(), site.tree()?);
+    let line = rigger::worktree::InTree {
+        repo: &repo,
+        tree: &tree.to_string_lossy(),
+    };
     let parts = graph.code_view().map(Parts::of);
     let parts = parts.as_ref();
-    let (tree, located) = (site.tree()?, graph.locate(part)?);
+    let located = graph.locate(part)?;
     let told = |asked: &Asked| parts::show(store, conductor::STREAM, &line, parts, asked);
     let none = || format!("correct: {part:?} is no file, group, concept or system to say that of");
     mcpserver::what_for(parts, Some(&tree), part, &located, told)?.ok_or_else(none)?;
@@ -87,15 +86,7 @@ fn decision(
         base: &base,
         commit: commit.as_deref(),
     });
-    let asked = Asked::of(parts, part);
-    let corrects_a_file = words.is_some() && asked.is_none();
-    let now = corrects_a_file
-        .then(|| called_now(&line, &base, part))
-        .flatten();
-    // Where this tree holds files at both, the one at `part` is another's that has not landed.
-    let holds = |path: &str| tree.join(path).is_file();
-    let now = now.filter(|now| !(holds(part) && holds(now)));
-    let asked = asked.unwrap_or(Asked::File(now.as_deref().unwrap_or(part)));
+    let asked = Asked::of(parts, part).unwrap_or(Asked::File(part));
     let id = format!("correction-{}", store.new_id());
     let says = parts::owner_says(store, conductor::STREAM, &line, parts, &asked, act, &id)?;
     says.ok_or_else(|| match act {

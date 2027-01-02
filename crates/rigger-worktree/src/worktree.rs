@@ -5403,8 +5403,9 @@ impl MainLine for InRepo<'_> {
         ref_commit(repo, &format!("{left}^")).ok()?
     }
 
-    fn is_here(&self, _path: &str) -> bool {
-        false
+    fn is_here(&self, path: &str) -> bool {
+        let InRepo(repo) = self;
+        !repo.is_empty() && std::path::Path::new(repo).join(path).is_file()
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
@@ -5720,11 +5721,22 @@ fn renamed_in(dir: &str, run: &[Event]) -> Result<Option<Vec<Renames>>, Error> {
     Ok(Some(steps))
 }
 
-/// [`InRepo`] as a writer's emit asks it: with what was renamed in the writer's tree, the worktree at `tree`,
-/// or the checkout at `repo` where that is empty.
+/// [`InRepo`] as one asks it who reads or writes in a tree of his own: with what was renamed there and the files
+/// it holds, the worktree at `tree`, or the checkout at `repo` where that is empty.
 pub struct InTree<'r> {
     pub repo: &'r str,
     pub tree: &'r str,
+}
+
+impl InTree<'_> {
+    /// That tree: one with no tree of its own works in the checkout.
+    fn dir(&self) -> &str {
+        if self.tree.is_empty() {
+            self.repo
+        } else {
+            self.tree
+        }
+    }
 }
 
 impl MainLine for InTree<'_> {
@@ -5748,8 +5760,8 @@ impl MainLine for InTree<'_> {
         InRepo(self.repo).last_held(base, path)
     }
 
-    fn is_here(&self, _path: &str) -> bool {
-        false
+    fn is_here(&self, path: &str) -> bool {
+        InRepo(self.dir()).is_here(path)
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
@@ -5757,12 +5769,7 @@ impl MainLine for InTree<'_> {
     }
 
     fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>> {
-        // A writer with no tree of its own works in the run's checkout.
-        let dir = if self.tree.is_empty() {
-            self.repo
-        } else {
-            self.tree
-        };
+        let dir = self.dir();
         (!dir.is_empty()).then(|| renamed_in(dir, run).ok())??
     }
 }
