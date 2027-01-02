@@ -2213,6 +2213,37 @@ fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
     }
 }
 
+/// THE RUN OF A CLONE THAT IS THERE AGAIN, whose agents' starts a reset moved while it was gone, says why its meeting
+/// cannot be read where the archive they are in is damaged, and is listed still.
+#[test]
+fn a_meeting_of_a_clone_that_is_there_again_says_why_it_cannot_be_read_where_the_archive_is_damaged(
+) {
+    let (dir, ..) = a_run_under_way();
+    let root = dir.path();
+    let another = tempfile::tempdir().unwrap();
+    let theirs = another.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    let (clone, name) = clone_at(&theirs);
+    let ours = ["r-theirs", &*clone, &this_host(), &*name];
+    let id = turn("lens:arch", 0, 1);
+    record(root, ours, [starts("r-theirs", ANOTHER)]);
+    record(root, ours, [asks(&id), says(&id, REMARK)]);
+    record(root, OF_B, [starts("run-b", SPEC)]);
+    std::fs::remove_dir(&theirs).unwrap();
+    after_a_reset(root, Vec::new);
+    std::fs::create_dir(&theirs).unwrap();
+    drop(move_the_archive_aside(root));
+    let kind = EpisodeArchive::NotADatabase;
+    let why = kind.words(&kind.stands_beside(root));
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let room = json_at(&served, &asked_for("r-theirs", 0));
+    assert_eq!(listed(&room), [json!(["r-theirs", ["solo", 0, "open"]])]);
+    let unread = json!({"run": "r-theirs", "piece": "solo", "attempt": 0, "why": why});
+    assert_eq!([&room["meeting"], &room["unread"]], [&Value::Null, &unread]);
+}
+
 /// A record on which three runs of one clone followed each other, the first two with a meeting on `solo` in which
 /// one reviewer spoke and the third with none, and a spec's meeting, spoken in first.
 fn two_runs_since_followed() -> tempfile::TempDir {

@@ -8593,6 +8593,67 @@ mod tests {
         }
     }
 
+    /// A RUN THAT STANDS WHOSE AGENTS' STARTS A RESET MOVED while its clone was gone is listed by what the log holds,
+    /// each meeting open, one only asked in since among them, and is read whole once, as a meeting of it is opened:
+    /// each then is as it was, and told with what is recorded since. With each start in the log it is read by none.
+    #[test]
+    fn a_standing_run_whose_agents_starts_a_reset_moved_is_listed_and_read_whole_as_it_is_opened() {
+        let asks_b = starting(&spawn_turn_id("u", "lens:b", 1, 1), "", &[]);
+        let begun = a_run("a-1", A, vec![asks_at(1), asks_b]);
+        // Its first answer is from after the newest start, past which a reset moves nothing.
+        let since = [says_at(1), asks_at(2), says_at(2)].map(|event| of_run(event, "a-1", A));
+        let all = [begun, a_run("b-1", B, Vec::new()), since.to_vec()].concat();
+        for (is_moved, reads) in [(true, 1), (false, 0)] {
+            let mut log = all.clone();
+            for event in log[1..3].iter_mut().filter(|_| is_moved) {
+                *event = of_run(ev_value("Moved", json!({})), "a-1", A);
+            }
+            let (mut meetings, now) = (PieceMeetings::default(), Instant::now());
+            let whole = HandBuiltLog::new(crate::run::STREAM, all[..6].to_vec());
+            let times = std::cell::Cell::new(0);
+            let read = |id: &str| {
+                times.set(times.get() + 1);
+                opening(&whole)(id)
+            };
+            let b_is_asked = "3 lens:b asked, no answer yet";
+            let first = vec![b_is_asked, "5 lens:a Remark: What is a turn?"];
+            let second = [
+                "6 lens:a asked, no answer yet",
+                "7 lens:a Remark: What is a turn?",
+            ];
+            // (how much is recorded, the attempt opened, as of where, what is told of it)
+            for (n, attempt, at, told) in [
+                (6, 1, None, first.clone()),
+                (6, 2, None, vec![second[0]]),
+                (7, 2, None, vec![second[1]]),
+                (7, 2, Some(6), vec![second[0]]),
+                (
+                    7,
+                    1,
+                    Some(3),
+                    vec!["2 lens:a asked, no answer yet", b_is_asked],
+                ),
+                (7, 1, None, first),
+            ] {
+                let case = format!("moved: {is_moved}, {n} recorded, {attempt} as of {at:?}");
+                let log = HandBuiltLog::new(crate::run::STREAM, log[..n].to_vec());
+                let runs = meetings.read(&log, &[], |_, _| false).unwrap();
+                let listed = runs.iter().flat_map(|run| &run.meetings);
+                let listed: Vec<_> = listed.map(|one| (&one.on, &one.stands)).collect();
+                let both = [1, 2].map(|attempt| on_u("a-1", attempt));
+                let open = MeetingStands::Open;
+                assert_eq!(listed, [(&both[0], &open), (&both[1], &open)], "{case}");
+                let opened = meetings.open(&both[attempt - 1], &[], at, now, read);
+                let opened = opened.unwrap();
+                let meeting = opened.meeting.expect(&case);
+                let entries: Vec<String> = meeting.entries.iter().map(as_a_line).collect();
+                assert_eq!((meeting.stands, opened.unread), (open, None), "{case}");
+                assert_eq!(entries, told, "{case}");
+                assert_eq!(times.get(), reads, "{case}");
+            }
+        }
+    }
+
     /// HOW LONG A RUN READ WHOLE IS HELD: for [`HELD_FOR`] since a meeting of it was last asked for, and for
     /// [`TRIED_AGAIN_AFTER`] since it was read where some of it could not be, whoever asks meanwhile.
     #[test]
