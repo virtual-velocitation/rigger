@@ -387,9 +387,16 @@ pub fn lessons_of(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
+/// Whether `event` is a settle record: a `GateVerdict` row that records no gate run, only which
+/// passes a completed gate battery acted on, cited in its `settled` list.
+pub fn is_settle_record(event: &Event) -> bool {
+    event.type_ == rigger::contextgraph::TYPE_GATE_VERDICT
+        && serde_json::from_slice::<serde_json::Value>(&event.data)
+            .is_ok_and(|verdict| verdict.get("settled").is_some())
+}
+
 /// The `(gate, pass)` of every `GateVerdict` in `events` that records a gate run, in order; a
-/// settle record, the row whose `settled` list cites the passes a gate battery acted on, records
-/// none.
+/// settle record ([`is_settle_record`]) records none.
 pub fn gate_outcomes(events: &[Event]) -> Vec<(String, bool)> {
     payloads_of_type(events, rigger::contextgraph::TYPE_GATE_VERDICT)
         .iter()

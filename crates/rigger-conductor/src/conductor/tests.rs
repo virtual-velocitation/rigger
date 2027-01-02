@@ -26,6 +26,7 @@ use crate::test_support::git_out;
 use crate::test_support::has_status_marker as has_status;
 use crate::test_support::holds_in;
 use crate::test_support::init_repo;
+use crate::test_support::is_settle_record;
 use crate::test_support::linked_worktree;
 use crate::test_support::one_gated_stage_cfg;
 use crate::test_support::physical;
@@ -250,6 +251,11 @@ mod support {
     }
 }
 use support::*;
+
+/// Whether `e` is a gate verdict row of a gate run, skip or request, not a settle record.
+fn is_gate_verdict_row(e: &Event) -> bool {
+    e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e)
+}
 
 /// Given a run wired to a graph, when it records an event the graph folds, then its log sink
 /// hears nothing; when it records one into a graph that owes its rebuild, then the fold it
@@ -39463,10 +39469,7 @@ fn a_gate_that_changes_the_tree_while_the_driver_runs_it_records_a_non_pass_and_
             "{change:?}: the gate's runs across the two batteries"
         );
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
-        let verdicts: Vec<&Event> = events
-            .iter()
-            .filter(|e| e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_settle_record(e))
-            .collect();
+        let verdicts: Vec<&Event> = events.iter().filter(|e| is_gate_verdict_row(e)).collect();
         assert_eq!(verdicts.len(), 2, "{change:?}: one verdict per battery");
         for verdict in &verdicts {
             let data: serde_json::Value = serde_json::from_slice(&verdict.data).unwrap();

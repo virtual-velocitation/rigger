@@ -2007,7 +2007,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
         assert_eq!(ended, shown.collect::<Vec<_>>(), "{case}; stdout:\n{out}");
         let mut checked: Vec<String> = (read_run_events(root).iter())
             .filter(|event| event.type_ == rigger::contextgraph::TYPE_GATE_VERDICT)
-            .filter(|event| !rigger::conductor::is_settle_record(event))
+            .filter(|event| !crate::common::fixtures::is_settle_record(event))
             .filter_map(|event| event.meta.get(rigger::conductor::META_REPLAY_KEY))
             .map(|key| key.split(':').next().unwrap().to_string())
             .collect();
