@@ -281,7 +281,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let events = read_run_events(root);
     // What is next as the rail is told it, which the run's brief is held to.
     let answered = |read: &[Event]| {
-        let next = json!(next(read, &[], 3, declared.clone()).expect("the log folds"));
+        let next = next(read, &[], 3, declared.clone()).expect("the log folds");
+        let next = json!(next.answer);
         let run = OpenedRun {
             events: read.to_vec(),
             archive: Archive::Read,

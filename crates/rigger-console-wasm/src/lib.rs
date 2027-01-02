@@ -569,8 +569,9 @@ enum OfTheRunReply<T> {
 type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
 /// `view("theater")` (spec 302), `view("next")` (spec 323), `view("plan")` (spec 326) and `view("figures")`
-/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
-/// saying why the session holds none to read.
+/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of, handed the
+/// stages asked with, in which it reads a run that has none on record, or an error saying why the session
+/// holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,
     input: &[u8],
@@ -1440,9 +1441,9 @@ mod dispatch_tests {
         }
     }
 
-    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with: before
-    /// the run set out it says so, and a record pushed or a scrub made since changes nothing of an
-    /// earlier moment.
+    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with, none
+    /// being on record: before the run set out it says so, and a record pushed or a scrub made since changes
+    /// nothing of an earlier moment.
     #[test]
     fn what_is_next_is_answered_at_the_position_it_is_asked_at() {
         let mut s = ConsoleSession::new();
@@ -1479,10 +1480,10 @@ mod dispatch_tests {
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
     }
 
-    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with:
-    /// before the run set out it says so, then that no plan is recorded, then the pieces of the plan that
-    /// stands by then, still being made until its planning landed; and a scrub made or a record pushed
-    /// since changes nothing of an earlier moment.
+    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with,
+    /// none being on record: before the run set out it says so, then that no plan is recorded, then the
+    /// pieces of the plan that stands by then, still being made until its planning landed; and a scrub made
+    /// or a record pushed since changes nothing of an earlier moment.
     #[test]
     fn the_plan_is_answered_at_the_position_it_is_asked_at() {
         use serde_json::json;

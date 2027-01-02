@@ -1,8 +1,9 @@
-//! Periphery tests for spec 302: the console's Theater draws the project's current run in the
-//! workflow the project declares today. The built binary's dash is asked for that workflow over a
-//! real project as its file is written, changed, broken and gone; the route is proven to read the
-//! workflow alone; and the served page's own script is run under node, over a stand-in browser
-//! built from the served markup, for what a person reads in the tab and when the page asks again.
+//! Periphery tests for specs 302 and 326: the console's Theater draws the project's current run in the
+//! workflow the run recorded, as the rail and the Plan read it, or, where none is on record, in the one the
+//! project declares today. The built binary's dash is asked for today's over a real project as its file is
+//! written, changed, broken and gone; the route is proven to read the workflow alone; and the served page's
+//! own script is run under node, over a stand-in browser built from the served markup, for what a person
+//! reads in the tab and when the page asks again.
 //! What the core answers the page here is the fold's own drawing (`rigger::console::theater`) of
 //! the records each case names, or of those the built dash sends of a real project.
 
@@ -172,8 +173,8 @@ fn over_the_theater(drive: &str) -> String {
     )
 }
 
-/// WHAT A PERSON READS IN THE TAB, for each answer to the workflow's request and of the core: the
-/// stages in the order their needs give with each piece in its place, one not started among them;
+/// WHAT A PERSON READS IN THE TAB of a run that recorded no workflow, for each answer to the workflow's
+/// request and of the core: the stages in the order their needs give with each piece in its place, one not started among them;
 /// the pieces no stage holds, under their own words; words where a stage or a run has no piece; no
 /// run; a run that is not loaded; and, where the workflow cannot be read, why, with the pieces and
 /// their states. Text of the record that holds markup shows as text. Nothing of one answer stands

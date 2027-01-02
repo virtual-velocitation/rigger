@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::next::{is_planned, units_of, Place};
-use super::theater::DeclaredStage;
+use super::theater::{in_force, DeclaredStage, InWorkflow};
 use super::RunRead;
 use crate::cycle::columns_by_needs;
 use crate::eventstore::Event;
@@ -42,9 +42,10 @@ pub fn plan(
     read: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Plan, serde_json::Error> {
+) -> Result<InWorkflow<Plan>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    let ids: BTreeSet<String> = (units_of(&read, declared).into_iter())
+    let (stages, workflow) = in_force(&read, declared);
+    let ids: BTreeSet<String> = (units_of(&read, stages).into_iter())
         .filter(|(place, _)| *place == Place::Piece)
         .map(|(_, piece)| piece.id)
         .collect();
@@ -67,11 +68,12 @@ pub fn plan(
             }
         })
         .collect();
-    Ok(Plan {
+    let answer = Plan {
         is_recorded: is_plan_recorded(read.events.iter()),
         is_being_made: !is_planned(&read.run),
         pieces,
-    })
+    };
+    Ok(InWorkflow { workflow, answer })
 }
 
 #[cfg(test)]
@@ -217,7 +219,7 @@ mod tests {
             ),
         ];
         for (moment, read, declared, want) in rows {
-            assert_eq!(plan(&read, 0, declared).unwrap(), want, "{moment}");
+            assert_eq!(plan(&read, 0, declared).unwrap().answer, want, "{moment}");
         }
     }
 

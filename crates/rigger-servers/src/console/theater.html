@@ -1,5 +1,5 @@
     <style>
-    /* The run in the project's workflow (spec 302), over the shared list. */
+    /* The run in its workflow (spec 302), over the shared list. */
     #theaterRun h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
     #theaterRun p{margin:0 0 4px;overflow-wrap:anywhere}
     #theaterRun .runs{table-layout:fixed}
@@ -17,9 +17,9 @@ view("theater", function (page) {
   var textEl = page.textEl;
   var place = document.getElementById("theaterRun");
 
-  // THE CURRENT RUN IN THE PROJECT'S WORKFLOW (spec 302). The server says what workflow the project
-  // declares today, and the core places the run's pieces in its stages at the moment the slider is
-  // at.
+  // THE CURRENT RUN IN ITS WORKFLOW (specs 302 and 326). The core places the run's pieces in the stages in
+  // force at the moment the slider is at, or, where none is on record, in those the server says the project
+  // declares today, and says which of the two it did.
 
   function hint(words) {
     return textEl("p", "hint", words);
@@ -39,14 +39,22 @@ view("theater", function (page) {
     if (now.run === "not-started") {
       return [hint(page.notStartedText)];
     }
-    var drawn = [
-      hint(
-        "The run's own workflow was not recorded" +
-          (workflow.why === undefined
-            ? ". The project's workflow is drawn, as it stands today."
-            : ", and the project's could not be read: " + workflow.why)
-      ),
-    ];
+    var isRecorded = now.workflow !== "not-recorded";
+    var drawn = [];
+    if (!isRecorded) {
+      drawn.push(
+        hint(
+          "The run's own workflow was not recorded" +
+            (workflow.why === undefined
+              ? ". The project's workflow is drawn, as it stands today."
+              : ", and the project's could not be read: " + workflow.why)
+        )
+      );
+    } else if (now.workflow === "changed") {
+      drawn.push(
+        hint("The run's workflow changed after it started. The one in force at this moment is drawn.")
+      );
+    }
     now.stages.forEach(function (stage) {
       drawn.push(textEl("h3", "", stage.name));
       var words = placeWords(stage);
@@ -58,14 +66,9 @@ view("theater", function (page) {
       );
     });
     if (now.unplaced.length) {
-      if (workflow.why === undefined) {
-        drawn.push(
-          textEl(
-            "h3",
-            "",
-            "Pieces of the run that no stage of the workflow, as it stands today, holds"
-          )
-        );
+      if (isRecorded || workflow.why === undefined) {
+        var which = isRecorded ? "its workflow" : "the workflow, as it stands today,";
+        drawn.push(textEl("h3", "", "Pieces of the run that no stage of " + which + " holds"));
       }
       drawn.push(piecesTable("no stage", now.unplaced));
     } else if (!now.stages.length) {
