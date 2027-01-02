@@ -7,7 +7,7 @@
 //! so the click still lands on a real, non-empty neighborhood rather than an empty one.
 //!
 //! These drive the crate's PUBLIC surface as the dash inspector's HTTP client does: `rigger::dash`'s
-//! `route` (the actual `/api/graph` endpoint the click crosses), `repoint_seed`, and `unit_seeds`,
+//! `route` (the actual `/api/graph` endpoint the click crosses) and `unit_seeds`,
 //! folded over `rigger::contextgraph`'s `Projector`/`subgraph`.
 //! The implementer's inside-out tests exercise the same logic through in-crate helpers; this layer
 //! pins the observable contract at the module boundary a downstream consumer actually crosses, and
@@ -24,12 +24,12 @@ use common::fixtures::ev_at;
 use rigger::conductor::META_SPAWN;
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::Graph;
-use rigger::dash::{graph_seeds, repoint_seed, route, unit_seeds};
+use rigger::dash::{graph_seeds, route, unit_seeds};
 use rigger::eventstore::Event;
 
 /// Fold a run into a real projection and read the graph two hops around its seeds
 /// (`graph_seeds` -> `subgraph` at depth 2), which holds every node a unit's click re-points to,
-/// so a test can drive `repoint_seed`/`route` over it.
+/// so a test can drive `route` over it.
 fn fold_and_prefetch(run: &[Event]) -> Graph {
     let p = Projector::open(":memory:", "test").unwrap();
     common::fixtures::folds_each(&p, run);
@@ -133,7 +133,7 @@ fn a_de_noised_unit_click_lands_on_a_real_neighborhood_through_the_route() {
         Some("u1"),
         "the response echoes the requested unit seed, not the re-pointed content ids: {body}"
     );
-    // spec 63 c5 (the repoint_seed / non-node-seed gap,
+    // spec 63 c5 (the non-node-seed gap,
     // adv-u63c5-rail-lies-empty-for-a-repointed-unit-seed), proven at the PUBLIC route boundary:
     // the docked memory rail must not silently come back all-empty just because the raw
     // requested seed (the unit id) is not itself a graph node.
@@ -209,8 +209,7 @@ fn a_unit_click_is_scoped_to_the_clicked_unit_and_never_drags_in_another() {
 }
 
 #[test]
-fn repoint_seed_preserves_a_real_node_click_and_falls_back_gracefully() {
-    // The public repoint_seed contract, all three arms, from a downstream consumer's vantage.
+fn a_real_node_click_is_preserved_and_an_unknown_seed_answers_an_empty_neighborhood() {
     let run = vec![
         ev_at(1, "DecisionMade", serde_json::json!({ "id": "d1", "summary": "x", "governs": ["combat.rs"], "supersedes": "" }))
             .with_meta(META_SPAWN, "u1/implementer#0"),
@@ -219,39 +218,19 @@ fn repoint_seed_preserves_a_real_node_click_and_falls_back_gracefully() {
     ];
     let graph = fold_and_prefetch(&run);
 
-    // Arm 1: a seed that already IS a graph node passes through UNCHANGED, so a spec-30 direct
-    // node-click (e.g. clicking a decision) never regresses into a re-point.
-    assert_eq!(
-        repoint_seed(&run, &graph, "d1"),
-        vec!["d1".to_string()],
-        "a seed that resolves to a node is passed through unchanged"
+    // A seed that already IS a graph node keeps its own neighborhood, so a direct node click (e.g.
+    // clicking a decision) never regresses into a re-point onto its unit's other content.
+    let ids = node_ids(&get_graph(&run, &graph, "d1"));
+    assert!(
+        ids.contains("d1") && ids.contains("combat.rs") && !ids.contains("f1"),
+        "a decision's click lands on the decision and what it governs alone: {ids:?}"
     );
 
-    // Arm 2: a unit-id seed (no longer a node) re-points onto that unit's content nodes, filtered to
-    // ids that are real nodes in the pre-fetched graph - never the raw unit id.
-    let repointed = repoint_seed(&run, &graph, "u1");
-    assert!(
-        repointed
-            .iter()
-            .all(|id| graph.nodes.iter().any(|n| &n.id == id)),
-        "every re-pointed seed is a real node in the pre-fetched graph: {repointed:?}"
-    );
-    assert!(
-        repointed.contains(&"d1".to_string()) && repointed.contains(&"f1".to_string()),
-        "a unit seed re-points onto the unit's decision and finding: {repointed:?}"
-    );
-    assert!(
-        !repointed.contains(&"u1".to_string()),
-        "the re-point never carries the (absent) unit id: {repointed:?}"
-    );
-
-    // Arm 3: a seed that is neither a node nor a known unit falls back to the raw seed - never an
-    // empty vec, so the route still answers a coherent (empty-neighborhood) 200 rather than crashing.
-    assert_eq!(
-        repoint_seed(&run, &graph, "no-such-thing"),
-        vec!["no-such-thing".to_string()],
-        "a seed matching neither a node nor a unit's content falls back to itself, never empty"
-    );
+    // A seed that is neither a node nor a known unit falls back to itself, so the route still
+    // answers a coherent, empty neighborhood.
+    let body = get_graph(&run, &graph, "no-such-thing");
+    assert_eq!(body["seed"].as_str(), Some("no-such-thing"), "{body}");
+    assert_eq!(node_ids(&body), Default::default(), "{body}");
 }
 
 #[test]
@@ -279,13 +258,12 @@ fn a_units_rail_dedupes_a_decision_reachable_via_two_of_its_own_content_seeds() 
     ];
 
     let graph = fold_and_prefetch(&run);
-    let repointed = repoint_seed(&run, &graph, "u1");
-    assert!(
-        repointed.contains(&"combat.rs".to_string()) && repointed.contains(&"render.rs".to_string()),
-        "d1 governs both files, so both are real content nodes in u1's effective seeds: {repointed:?}"
-    );
-
     let body = get_graph(&run, &graph, "u1");
+    let ids = node_ids(&body);
+    assert!(
+        ids.contains("combat.rs") && ids.contains("render.rs"),
+        "d1 governs both files, so both are real content nodes the click reaches: {ids:?}"
+    );
     let decisions = body["memory"]["decisions"]
         .as_array()
         .expect("the rail carries a decisions array");
