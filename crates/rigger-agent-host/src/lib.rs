@@ -1,6 +1,6 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
 //! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! installed Claude Code hooks and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! installed Claude Code hooks and the supervised child guard. They know `std::process`, the filesystem and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 // The session host, which binary it is and how it is started, and the one reader of `claude
@@ -38,15 +38,18 @@ use rigger_domain::{agent, failure, hold_probe, liveness, progress, run};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{config, contextgraph};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{child_tree, reap, spawn_files, subprocess};
+use rigger_domain::{progress_store, run_store, spawn_store};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_persistence::{progress_store, run_store, spawn_store};
+use rigger_os::{child_tree, reap, spawn_files, subprocess};
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod eventstore {
     /// The append-only double the seam tests share, defined once with the fixtures.
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
-    pub use rigger_persistence::eventstore::*;
+    pub use rigger_domain::eventstore::*;
+    /// The store the tests keep a run's record in.
+    #[cfg(test)]
+    pub use rigger_persistence::eventstore::sqlite;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {
