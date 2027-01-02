@@ -23,16 +23,18 @@
     #agentsList .doing{grid-column:2/-1;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     /* In its own place where the list is hidden too. */
     #agentPane{grid-column:2}
-    #agentPane h2{font-size:17px;font-weight:600;margin:0 0 4px;overflow-wrap:anywhere}
+    #agentPane h2{font-family:var(--ui);font-size:17px;font-weight:600;margin:0;overflow-wrap:anywhere}
     #agentPane h3{font-size:13px;font-weight:600;margin:20px 0 4px}
     #agentPane p{margin:0 0 6px;overflow-wrap:anywhere}
     #agentPane .said{max-width:80ch;white-space:pre-wrap}
     #agentPane .error{color:var(--crit)}
     #agentPane summary{cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}
     #agentPane summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-    #agentStands,#agentRecords .head{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
-    #agentStands{color:var(--ink2)}
-    #agentStands .role,#agentRecords .kind{font-weight:600}
+    #agentHead,#agentStands,#agentRecords .head{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+    #agentHead{margin:0 0 6px;color:var(--ink2)}
+    #agentHead p{margin:0}
+    #agentId{min-width:0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+    #agentRecords .kind{font-weight:600}
     #agentRecords ol{list-style:none;margin:0;padding:0}
     #agentRecords li{padding:8px 0;border-top:1px solid var(--line)}
     #agentRecords .head span{min-width:0;overflow-wrap:anywhere}
@@ -49,8 +51,11 @@
           <p id="agentUnknown" role="status" hidden>No such agent is in this run.</p>
           <p id="agentFailed" role="status" hidden></p>
           <div id="agentPage" hidden>
-            <h2 class="mono" id="agentId"></h2>
-            <p id="agentStands"></p>
+            <div id="agentHead">
+              <h2 id="agentRole"></h2>
+              <span class="mono" id="agentId"></span>
+              <p id="agentStands"></p>
+            </div>
             <div id="agentAsked"></div>
             <details id="agentTask"><summary>Task</summary><div id="agentTaskText"></div></details>
             <details id="agentInstructions"><summary>Instructions</summary><div id="agentInstructionsText"></div></details>
@@ -259,6 +264,7 @@ view("agents", function (page) {
     var rest = JSON.stringify(Object.assign({}, answer, { activity: null }));
     if (rest !== drawnOf) {
       drawnOf = rest;
+      byId("agentRole").textContent = answer.role;
       byId("agentId").textContent = answer.id;
       put("agentAsked", askedParts(answer));
       put("agentTaskText", [recorded(answer.task, "No task was recorded.")]);
@@ -293,9 +299,9 @@ view("agents", function (page) {
     return textEl("p", "hint none elsewhere", words);
   }
 
-  // The agent's role and state, with how long it ran or how long ago it last reported, and its tokens.
+  // The agent's state, with how long it ran or how long ago it last reported, and its tokens.
   function standsParts(answer) {
-    var parts = [textEl("span", "role", answer.role), textEl("span", "state", answer.state.replace("-", " "))];
+    var parts = [textEl("span", "state", answer.state.replace("-", " "))];
     var result = answer.result;
     if (answer.state === "working") {
       var age = answer.activity.activity_age_s;

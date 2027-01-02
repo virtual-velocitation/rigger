@@ -574,7 +574,7 @@ fn over_the_answers(drive: &str) -> String {
           if (k.kids.length) return facts(k);
           const kind = k.className.split(" ").filter(function(word){{ return word !== "hint" && word !== "mono"; }}).join(" ");
           return kind === "" ? [] : [/^none/.test(kind) ? [kind] : [kind, k.textContent]]; }}); }};
-        const BLOCKS = __ALL.filter(function(e){{ return e.within === "agents" && /^agent(Id|Stands|Asked|TaskText|InstructionsText|Report|Records|Result)$/.test(e.id); }});
+        const BLOCKS = __ALL.filter(function(e){{ return e.within === "agents" && /^agent(Role|Id|Stands|Asked|TaskText|InstructionsText|Report|Records|Result)$/.test(e.id); }});
         const pane = function(){{
           if (held("agentPane").hidden) return null;
           const standing = ["agentUnknown", "agentFailed", "agentPage"].filter(function(id){{ return !held(id).hidden; }});
@@ -770,10 +770,10 @@ fn the_view_reads_the_built_dashs_own_answer() {
         const asked = function(page){{ return [["agentAsked", [["when", when(page.requested_at)], ["criterion", "crit"]]],
           ["agentTaskText", [["said", "go"]]], ["agentInstructionsText", [["none"]]]]; }};
         askedAgent[0](true, WORKING); await settle();
-        same(pane(), [["agentId", "{working}"], ["agentStands", [["role", "lens:sdet"], ["state", "working"], ["none"]]]]
+        same(pane(), [["agentRole", "lens:sdet"], ["agentId", "{working}"], ["agentStands", [["state", "working"], ["none"]]]]
           .concat(asked(WORKING), [["agentReport", [["none"], ["life", "heartbeat -"]]], ["agentRecords", [["none"]]]]), "the one at work");
         links()[1].click(); await settle(); askedAgent[1](true, ENDED_PAGE); await settle();
-        same(pane(), [["agentId", "{ended}"], ["agentStands", [["role", "implementer"], ["state", "done"], ["ran", "ran " + ENDED_PAGE.result.ran_s + "s"]]]]
+        same(pane(), [["agentRole", "implementer"], ["agentId", "{ended}"], ["agentStands", [["state", "done"], ["ran", "ran " + ENDED_PAGE.result.ran_s + "s"]]]]
           .concat(asked(ENDED_PAGE), [["agentRecords", [["none"]]], ["agentResult", [["said", "done"], ["none"], ["none"]]]]), "the one that ended");
         "##,
         json!(pages)
@@ -950,8 +950,8 @@ fn the_pane_reads_the_built_dashs_pages_whatever_moment_the_slider_is_at() {
           same(askedAgent.at(-1).url, url, "asked at the address the dash answers");
           askedAgent.at(-1)(true, page); await settle();
           const stands = pane();
-          same(stands.slice(0, 5).concat(stands.slice(5).map(untimed)), [["agentId", page.id],
-            ["agentStands", [["role", page.role], ["state", state], ["ran", "ran " + page.result.ran_s + "s"]].concat(tokens)],
+          same(stands.slice(0, 6).concat(stands.slice(6).map(untimed)), [["agentRole", page.role], ["agentId", page.id],
+            ["agentStands", [["state", state], ["ran", "ran " + page.result.ran_s + "s"]].concat(tokens)],
             ["agentAsked", [["when", when(page.requested_at)], ["criterion", "crit"]].concat(sent)],
             ["agentTaskText", [["said", "go"]]], ["agentInstructionsText", [["none"]]]].concat(after), page.id);
           same([marked(), location.hash], [[page.id], "#/agents/" + page.id + "?at=1"], "its row is marked, at that moment");
@@ -1007,7 +1007,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
         (activity.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
         json!({ "activity": activity })
     };
-    // (the agent's page, what follows its role in the header, what it was asked beside when and the
+    // (the agent's page, what follows its role and id in the header, what it was asked beside when and the
     // criterion, and the blocks that follow its instructions)
     let rows = [
         (
@@ -1212,14 +1212,14 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
           same([pane(), askedAgent.length], [null, n + 1], page.id + " is asked for at once, and nothing of another stands");
           same(askedAgent[n].url, "/api/console/agent?id=" + page.id.replace("/", "%2F").replace("#", "%23").replace(":", "%3A"), "by its id");
           askedAgent[n](true, page); await settle();
-          same(pane(), [["agentId", page.id], ["agentStands", [["role", page.role]].concat(stands)],
+          same(pane(), [["agentRole", page.role], ["agentId", page.id], ["agentStands", stands],
             ["agentAsked", [["when", when({ASKED_AT})], ["criterion", page.criterion]].concat(sent)],
             ["agentTaskText", [["said", page.task]]], ["agentInstructionsText", [["said", page.instructions]]]].concat(timed(after)), page.id);
           same(folds(), [true, false], "the task open and the instructions closed");
         }}
         location.hash = "#/agents/d/judge#0"; await settle();
         askedAgent.at(-1)(true, Object.assign({bare}, {{ criterion: "", task: "", instructions: "" }})); await settle();
-        same(pane().slice(2, 5), [["agentAsked", [["when", when({ASKED_AT})]]], ["agentTaskText", [["none"]]], ["agentInstructionsText", [["none"]]]],
+        same(pane().slice(3, 6), [["agentAsked", [["when", when({ASKED_AT})]]], ["agentTaskText", [["none"]]], ["agentInstructionsText", [["none"]]]],
           "a request that carries none of them");
         "##,
         bare = page_of("d/judge#0", "no-result", json!({})),
@@ -1253,30 +1253,30 @@ fn the_pane_keeps_the_agent_current_while_it_is_at_work_and_once_as_it_ends() {
         const answer = async function(given){{ askedAgent[pages++](true, given); await settle(); }};
         const asks = function(want, what){{ same(askedAgent.length, want, what); }};
         const shown = function(){{ return pane().map(function(block){{ return block[0]; }}); }};
-        const stands = function(){{ return pane()[1][1].map(function(fact){{ return fact[1]; }}); }};
-        const START = ["agentId", "agentStands", "agentAsked", "agentTaskText", "agentInstructionsText"];
+        const stands = function(){{ return pane()[2][1].map(function(fact){{ return fact[1]; }}); }};
+        const START = ["agentRole", "agentId", "agentStands", "agentAsked", "agentTaskText", "agentInstructionsText"];
         await settle(); asks(0, "nothing is selected before the list is there"); same(pane(), null, "and nothing stands");
         await list(ONE); asks(1, "as the view selects one");
         same(askedAgent[0].url, "/api/console/agent?id=a%2Fimplementer%230", "by its id");
         await list(ONE); asks(1, "one request at a time");
         await answer(WORKING); asks(1, "its answer asks for nothing");
-        same([shown(), stands()], [START.concat("agentReport", "agentRecords"), ["implementer", "working", "last reported 3s ago"]], "at work");
+        same([shown(), stands()], [START.concat("agentReport", "agentRecords"), ["working", "last reported 3s ago"]], "at work");
         await list(ONE); asks(2, "with the list's answer while it is at work");
         held("agentInstructions").open = true; held("agentTask").open = false;
         await answer(Object.assign({{}}, WORKING, {{ activity: Object.assign({{}}, WORKING.activity, {{ activity_age_s: 6 }}) }}));
-        same([folds(), stands()[2]], [[false, true], "last reported 6s ago"], "a second answer leaves the folds");
+        same([folds(), stands()[1]], [[false, true], "last reported 6s ago"], "a second answer leaves the folds");
         await list(null); asks(3, "and with a list that could not be read"); await answer(WORKING);
         await list(ONE); asks(4, "and the next");
         await list(ENDED); asks(4, "which is still awaited as it ends"); await answer(WORKING);
         await list(ENDED); asks(5, "once more now that it ended"); await answer(DONE);
         same([shown(), stands(), pane().at(-1)[1], folds()], [START.concat("agentRecords", "agentResult"),
-          ["implementer", "done", "ran 30s", "4k tok"], [["said", "built"], ["tokens", "4k tokens"], ["turns", "7 turns"]], [false, true]], "its end");
+          ["done", "ran 30s", "4k tok"], [["said", "built"], ["tokens", "4k tokens"], ["turns", "7 turns"]], [false, true]], "its end");
         await list(ENDED); await list(ENDED); await list(null); asks(5, "and no more");
         await list(MANY); asks(6, "another is chosen where the run has it no more");
         links()[5].click(); await settle(); asks(7, "a person picks one");
         same([location.hash, pane()], ["#/agents/plan/planner#0", null], "whose page is awaited");
         await answer(WORKING); same(pane(), null, "an answer of the one before is dropped");
-        await answer(OTHER); same([pane()[0][1], folds()], ["plan/planner#0", [true, false]], "it opens as the first did");
+        await answer(OTHER); same([pane()[1][1], folds()], ["plan/planner#0", [true, false]], "it opens as the first did");
         links()[4].click(); await settle(); asks(8, "one at work"); tab("plan");
         await answer(Object.assign({{}}, WORKING, {{ id: "plan/planner#1" }}));
         elapse(); tab("agents"); tab("plan"); await settle();
@@ -1342,7 +1342,7 @@ fn the_pane_asks_nothing_while_hidden_and_shows_nothing_with_no_agent_selected()
         const list = async function(){{ askedAgents.at(-1)(true, ONE); await settle(); }};
         const asks = function(want, what){{ same(askedAgent.length, want, what); }};
         await list(); askedAgent[0](true, {working}); await settle();
-        same(pane()[0], ["agentId", "a/implementer#0"], "premise: one at work is open");
+        same(pane()[1], ["agentId", "a/implementer#0"], "premise: one at work is open");
         elapse(); tab("plan"); await list(); asks(1, "a hidden view");
         tab("agents"); await settle(); same(pane(), null, "opened anew");
         await list(); asks(2, "as the list answers");
@@ -1352,7 +1352,7 @@ fn the_pane_asks_nothing_while_hidden_and_shows_nothing_with_no_agent_selected()
           await list(); asks(n + 2, "and the page is asked for anew");
         }}
         askedAgent[3](true, {working}); await settle();
-        same(pane()[0], ["agentId", "a/implementer#0"], "which shows");
+        same(pane()[1], ["agentId", "a/implementer#0"], "which shows");
         "##
     ));
     let claim = "the pane shows nothing with no agent selected";
@@ -1378,7 +1378,7 @@ fn the_pane_says_why_it_cannot_show_an_agent_and_keeps_the_list() {
         const list = async function(given){{ elapse(); askedAgents[lists++](true, given); await settle(); }};
         const next = async function(act){{ act(askedAgent[pages++]); await settle(); }};
         const good = function(ask){{ ask(true, DONE); }};
-        const isOf = function(id){{ same([pane()[0], groups()], [["agentId", id], GROUPS], "the page beside the list"); }};
+        const isOf = function(id){{ same([pane()[1], groups()], [["agentId", id], GROUPS], "the page beside the list"); }};
         await settle(); same(askedAgent.length, 1, "at once, by the address");
         await list(ENDED); await next(good); isOf("{id}");
         await list(ENDED); same(askedAgent.length, 1, "once, as it had ended");

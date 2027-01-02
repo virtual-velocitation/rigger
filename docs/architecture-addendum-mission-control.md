@@ -628,7 +628,7 @@ it says so.
 
 Right: the selected agent's page, from the record alone, in order:
 
-1. **Header** - its id, its role, its state with how long it ran or how long ago it last reported,
+1. **Header** - its role with its id beside it, its state with how long it ran or how long ago it last reported,
    and its tokens where its result reports them.
 2. **What it was asked** - when, the piece's criterion, its task open and its instructions behind a
    disclosure, both whole. Where a launch continued a session, it says that what was sent then is not
