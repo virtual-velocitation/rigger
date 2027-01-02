@@ -372,7 +372,7 @@ fn the_built_dash_answers_one_agents_page_of_the_current_run() {
     let silent = page["activity"]["liveness_age_s"].as_u64().unwrap();
     assert!((599..720).contains(&silent), "outside the hold: {silent}");
     let recorded: Vec<Value> = (page["records"].as_array().unwrap().iter())
-        .map(|record| json!([record["kind"], record["id"], record["file"]]))
+        .map(|record| json!([record["kind"], record["id"], record["locations"]]))
         .collect();
     assert_eq!(
         json!([page["id"], page["state"], page["task"], recorded]),
@@ -380,7 +380,7 @@ fn the_built_dash_answers_one_agents_page_of_the_current_run() {
             SPAWN,
             "working",
             "the second",
-            [["finding", "f-2", "src/b.rs:2"]]
+            [["finding", "f-2", ["src/b.rs:2"]]]
         ])
     );
 
@@ -405,7 +405,7 @@ fn the_built_dash_answers_the_pages_of_a_run_rigger_drove() {
     "$RIGGER_TEST_BIN" emit DecisionMade '{{"id":"d-1","summary":"Work <b>alone</b>"}}' >&2 || exit 1
     "$RIGGER_TEST_BIN" say "the work moves" >&2 || exit 1 ;;
   *"Rule on it."*)
-    "$RIGGER_TEST_BIN" emit ReviewFinding '{{"id":"f-1","file":"work.txt:1","summary":"One word"}}' >&2 || exit 1
+    "$RIGGER_TEST_BIN" emit ReviewFinding '{{"id":"f-1","by":"judge","summary":"One word","about":["work.txt:1"]}}' >&2 || exit 1
 {judged}"#
     );
     let scratch = tempfile::tempdir().unwrap();
@@ -427,7 +427,7 @@ fn the_built_dash_answers_the_pages_of_a_run_rigger_drove() {
     };
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
-    // (the agent, its role, the kind, id, file and words of the record it made, its tokens, zero
+    // (the agent, its role, the kind, id, locations and words of the record it made, its tokens, zero
     // where its session told no count, and its turns)
     let rows = [
         (
@@ -439,7 +439,7 @@ fn the_built_dash_answers_the_pages_of_a_run_rigger_drove() {
         (
             "a/adjudicator#0",
             "adjudicator",
-            json!({"kind": "finding", "id": "f-1", "file": "work.txt:1", "words": "One word"}),
+            json!({"kind": "finding", "id": "f-1", "locations": ["work.txt:1"], "words": "One word"}),
             [4321, 3],
         ),
     ];

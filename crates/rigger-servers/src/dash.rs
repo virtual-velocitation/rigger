@@ -8304,10 +8304,10 @@ mod tests {
                     "done",
                     json!({
                         "records": [
-                            {"kind": "finding", "at": 20, "id": "f-1", "file": "src/x.rs:12",
-                             "words": "<i>off</i>"},
+                            {"kind": "finding", "at": 20, "id": "f-1",
+                             "locations": ["src/x.rs:12"], "words": "<i>off</i>"},
                             {"kind": "decision", "at": 21, "id": "d-1", "words": "one list"},
-                            {"kind": "finding", "at": 28, "id": "f-2", "file": null,
+                            {"kind": "finding", "at": 28, "id": "f-2", "locations": [],
                              "words": "no file"},
                         ],
                         "result": {"ran_s": 30, "output": "<b>built</b>\n\nall of it", "error": "",
@@ -8392,6 +8392,44 @@ mod tests {
                 *age = json!("aged");
             }
             assert_eq!((status, said), (200, want), "{id}");
+        }
+    }
+
+    /// A finding on an agent's page holds every location it names, as written: each entry of its `about`, in
+    /// that order, then its `file` where it has one that is not among them.
+    #[test]
+    fn the_agent_route_answers_every_location_a_finding_names() {
+        use crate::test_support::{ev_value, requested_spawn};
+        use serde_json::json;
+        // (what the finding says of where it is, its locations)
+        let rows = [
+            (
+                json!({"about": ["b.rs:7", "a.rs"]}),
+                json!(["b.rs:7", "a.rs"]),
+            ),
+            (json!({"file": "a.rs:12"}), json!(["a.rs:12"])),
+            (
+                json!({"about": ["b.rs", "a.rs"], "file": "a.rs:12"}),
+                json!(["b.rs", "a.rs", "a.rs:12"]),
+            ),
+            (
+                json!({"about": ["a.rs:12", "b.rs"], "file": "a.rs:12"}),
+                json!(["a.rs:12", "b.rs"]),
+            ),
+            (json!({"about": ["a.rs"], "file": ""}), json!(["a.rs"])),
+            (json!({"about": ["a.rs"], "file": null}), json!(["a.rs"])),
+            (json!({"about": []}), json!([])),
+            (json!({}), json!([])),
+        ];
+        for (named, want) in rows {
+            let mut finding = json!({"id": "f", "summary": "s"});
+            let parts = named.as_object().unwrap().clone();
+            finding.as_object_mut().unwrap().extend(parts);
+            let finding =
+                ev_value("ReviewFinding", finding).with_meta(spawn::META_SPAWN, "u/adversary#0");
+            let events = positioned(vec![requested_spawn("u/adversary#0"), finding]);
+            let (_, page) = said_by(asked_about("u%2Fadversary%230", &events, &[], &[]));
+            assert_eq!(page["records"][0]["locations"], want, "{named}");
         }
     }
 
