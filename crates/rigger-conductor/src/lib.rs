@@ -49,8 +49,6 @@ use rigger_domain::{
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_gates::gate;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::{grounder, ingest};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_os::{budget, parallel, spawn_files};
@@ -77,6 +75,13 @@ mod eventstore {
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
     pub use rigger_persistence::eventstore::*;
+}
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod gate {
+    pub use rigger_domain::gate::*;
+    /// The runner the tests run a gate's own command through.
+    #[cfg(test)]
+    pub use rigger_gates::gate::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {

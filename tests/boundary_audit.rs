@@ -27,8 +27,8 @@
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
 //!    still handing it to a reader hold.
-//!    Beside them, NO INNER RING REACHES OUTSIDE ITSELF: the domain's production code names no
-//!    `std::fs`, and the conductor's neither the environment, a process nor the network.
+//!    Beside them, NO INNER RING REACHES OUTSIDE ITSELF: the domain's production code names neither
+//!    `std::fs` nor `std::os`, and the conductor's neither the environment, a process nor the network.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. Every workspace crate inherits the root manifest's
 //!    lints, and no item opts out of one it denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -306,11 +306,6 @@ const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
         "crates/rigger-conductor/src/conductor.rs",
         "assert_no_ungated_fanout_unit",
         "lesson-split-domain-conductor-error",
-    ),
-    (
-        "crates/rigger-gates/src/gate.rs",
-        "Runner",
-        "lesson-split-domain-gate-runner-port",
     ),
 ];
 
@@ -1818,7 +1813,7 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
 /// `clippy.toml` bans the rest of its list, tests included; these are the modules a test of the
 /// crate names and its production code may not, which a Clippy list cannot tell apart.
 const OUTSIDE_MODULES: &[(&str, &[&str])] = &[
-    ("crates/rigger-domain/src/", &["fs"]),
+    ("crates/rigger-domain/src/", &["fs", "os"]),
     ("crates/rigger-conductor/src/", &["env", "net", "process"]),
 ];
 
@@ -1894,6 +1889,12 @@ fn each_reach_outside_an_inner_ring_is_reported_by_file_and_item() {
             "crates/rigger-domain/src/lib.rs",
             "fn read() {\n    std::fs::read(p);\n}\nfn var() {\n    std::env::var(\"X\");\n}\n",
             &["crates/rigger-domain/src/lib.rs:read"],
+        ),
+        (
+            "what one operating system offers, in the domain",
+            "crates/rigger-domain/src/lib.rs",
+            "fn link() {\n    std::os::unix::fs::symlink(a, b);\n}\n",
+            &["crates/rigger-domain/src/lib.rs:link"],
         ),
         (
             "an adapter crate",

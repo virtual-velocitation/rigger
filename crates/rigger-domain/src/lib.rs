@@ -25,7 +25,8 @@ pub mod cycle;
 pub mod docs;
 pub mod eventstore;
 pub mod failure;
-/// The gate vocabulary the gate runner and the worktree reclaimer share.
+/// The gate model: what a gate is, the interface one runs through, and the environment and build
+/// budget it runs under.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod gate;
 /// The gate request interface: how `rigger gate` asks the run's driver to gate a unit's commit.
@@ -125,6 +126,9 @@ extern crate self as rigger;
 #[cfg(test)]
 extern crate self as rigger_domain;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/build_declarations.rs"]
+mod build_declarations;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/critique.rs"]
 mod critique_fixtures;
@@ -169,8 +173,8 @@ mod prompt_surface_fixtures;
 mod questions_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/spawn.rs"]
-mod spawn_fixtures;
+#[path = "../../../tests/common/fixtures/spawn_request.rs"]
+mod spawn_request_fixtures;
 #[cfg(test)]
 mod test_support {
     pub use crate::event_fixtures::*;
@@ -182,5 +186,5 @@ mod test_support {
     pub use crate::obligations_fixtures::*;
     pub use crate::panic_message_fixtures::*;
     pub use crate::questions_fixtures::*;
-    pub use crate::spawn_fixtures::*;
+    pub use crate::spawn_request_fixtures::*;
 }
