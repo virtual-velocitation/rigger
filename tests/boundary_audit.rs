@@ -1,11 +1,11 @@
-//! THE BOUNDARY GATE: Clean Architecture made mechanical over the whole workspace. Every crate
-//! sits in one ring of the workspace plan (entities and interfaces innermost, the composition root
-//! outermost) and four rules hold on the checked-out tree:
+//! THE BOUNDARY GATE: Clean Architecture made mechanical over the whole workspace, beside
+//! `deny.toml`, which holds which workspace crate may depend on which. Four rules hold on the
+//! checked-out tree:
 //!
-//! 1. DEPENDENCY DIRECTION. A crate's `[dependencies]` / `[build-dependencies]` (including
-//!    target-specific tables) name only workspace crates in its own ring or an inner one, the
-//!    domain's none at all, and an external crate that reaches an OS facility or parses source
-//!    only where [`SOLE_HOLDERS`] lists the crate that holds it. Dev
+//! 1. WHAT REACHES OUTSIDE IS ONE CRATE'S DEPENDENCY. A crate's `[dependencies]` /
+//!    `[build-dependencies]` (including target-specific tables) name an external crate that reaches
+//!    an OS facility or parses source only where [`SOLE_HOLDERS`] lists the crate that holds it:
+//!    those `deny.toml` does not hold, most because outside crates depend on them too. Dev
 //!    dependencies are exempt: a test is its own composition root, the same reason test code
 //!    may construct adapters below.
 //! 2. ADAPTERS ARE WIRED ONLY IN THE COMPOSITION ROOT. An adapter constructor (a store opener,
@@ -59,53 +59,8 @@ use source_audit::{
 };
 
 // ---------------------------------------------------------------------------------------------
-// Rule 1: dependency direction
+// Rule 1: what reaches outside is one crate's dependency
 // ---------------------------------------------------------------------------------------------
-
-/// The ring of every workspace crate, innermost first: 1 entities, use-case rules and interfaces;
-/// 2 application; 3 adapters; 4 delivery; 5 the composition root. A crate may depend only on
-/// crates whose ring is less than or equal to its own.
-const RINGS: &[(&str, u8)] = &[
-    ("rigger-domain", 1),
-    ("rigger-interfaces", 1),
-    ("rigger-conductor", 2),
-    ("rigger-persistence", 3),
-    ("rigger-graph", 3),
-    ("rigger-store-segments", 3),
-    ("rigger-graph-mmap", 3),
-    ("rigger-agent-host", 3),
-    ("rigger-worktree", 3),
-    ("rigger-os", 3),
-    ("rigger-gates", 3),
-    ("rigger-grounder", 3),
-    ("rigger-code-store", 3),
-    ("rigger-config", 3),
-    ("rigger-servers", 4),
-    ("rigger-console", 4),
-    ("rigger-console-wasm", 4),
-    ("rigger", 5),
-];
-
-/// Outward edges that exist today, `(from, to)`, each deleted by the extraction commit named
-/// beside it.
-const EDGE_ALLOWLIST: &[(&str, &str)] = &[
-    // The conductor still calls these adapters directly; each edge goes when the interface its lesson
-    // names is introduced and the composition root injects the adapter.
-    ("rigger-conductor", "rigger-persistence"), // lesson-split-conductor-store-sqlite-edge
-    ("rigger-conductor", "rigger-os"),          // lesson-split-conductor-process-edge
-    ("rigger-conductor", "rigger-worktree"),    // lesson-split-conductor-worktree-git-edge
-    ("rigger-conductor", "rigger-gates"),       // lesson-split-conductor-gates-shell-edge
-    ("rigger-conductor", "rigger-agent-host"),  // lesson-split-conductor-driver-edge
-    ("rigger-conductor", "rigger-grounder"),    // lesson-split-conductor-grounder-edge
-    ("rigger-conductor", "rigger-config"),      // lesson-split-conductor-config-files-edge
-];
-
-/// One workspace crate: its package name and the workspace crates it depends on (normal and
-/// build dependencies only).
-struct Member {
-    name: String,
-    deps: Vec<String>,
-}
 
 /// The quoted strings in `text`, in order.
 fn quoted(text: &str) -> Vec<String> {
@@ -193,126 +148,14 @@ fn read_member(dir: &Path) -> (String, Vec<String>) {
     (name, deps)
 }
 
-/// Every workspace member under `root`, its dependencies narrowed to workspace crates.
-fn workspace(root: &Path) -> Vec<Member> {
-    let raw = manifests(root);
-    let names: Vec<String> = raw.iter().map(|(n, _)| n.clone()).collect();
-    raw.into_iter()
-        .map(|(name, deps)| Member {
-            name,
-            deps: deps.into_iter().filter(|d| names.contains(d)).collect(),
-        })
-        .collect()
-}
-
-/// Every dependency-direction violation in the workspace at `root`, each a sentence naming the
-/// fix: an unknown crate (with the line to add to [`RINGS`]), or an outward edge.
-fn direction_violations(
-    root: &Path,
-    rings: &[(&str, u8)],
-    allowed: &[(&str, &str)],
-) -> Vec<String> {
-    let ring: BTreeMap<&str, u8> = rings.iter().copied().collect();
-    let mut out = Vec::new();
-    for member in workspace(root) {
-        let Some(&from) = ring.get(member.name.as_str()) else {
-            out.push(format!(
-                "crate `{}` has no ring; add `(\"{}\", <ring>),` to RINGS in tests/boundary_audit.rs \
-                 per the workspace plan's ring table",
-                member.name, member.name
-            ));
-            continue;
-        };
-        for dep in &member.deps {
-            let to = ring.get(dep.as_str()).copied().unwrap_or(u8::MAX);
-            if to > from && !allowed.contains(&(member.name.as_str(), dep.as_str())) {
-                out.push(format!(
-                    "`{}` (ring {from}) depends on `{dep}` (ring {to}): dependencies point inward \
-                     only; move the shared item inward or invert the dependency through an interface",
-                    member.name
-                ));
-            }
-        }
-    }
-    out
-}
-
-#[test]
-fn every_workspace_crate_depends_only_inward() {
-    let violations = direction_violations(&repo_root(), RINGS, EDGE_ALLOWLIST);
-    assert!(violations.is_empty(), "{}", violations.join("\n"));
-}
-
-#[test]
-fn every_allowlisted_outward_edge_still_exists() {
-    let root = repo_root();
-    let stale: Vec<String> = EDGE_ALLOWLIST
-        .iter()
-        .filter(|&&(from, to)| {
-            !workspace(&root)
-                .iter()
-                .any(|m| m.name == from && m.deps.iter().any(|d| d == to))
-        })
-        .map(|(from, to)| format!("({from:?}, {to:?})"))
-        .collect();
-    assert!(
-        stale.is_empty(),
-        "EDGE_ALLOWLIST entries whose edge is gone - delete them: {}",
-        stale.join(", ")
-    );
-}
-
-#[test]
-fn an_outward_edge_and_an_unknown_crate_are_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write_file(
-        root,
-        "Cargo.toml",
-        "[package]\nname = \"rigger\"\n\n[workspace]\nmembers = [\".\", \"crates/*\"]\n",
-    );
-    write_file(
-        root,
-        "crates/domain/Cargo.toml",
-        "[package]\nname = \"rigger-domain\"\n\n[dependencies]\nserde = \"1\"\n\
-         conductor = { path = \"../conductor\", package = \"rigger-conductor\" }\n\n\
-         [dev-dependencies]\nrigger = { path = \"../..\" }\n",
-    );
-    write_file(
-        root,
-        "crates/conductor/Cargo.toml",
-        "[package]\nname = \"rigger-conductor\"\n\n[target.'cfg(unix)'.dependencies]\n\
-         rigger-domain = { path = \"../domain\" }\n",
-    );
-    write_file(
-        root,
-        "crates/stray/Cargo.toml",
-        "[package]\nname = \"rigger-stray\"\n",
-    );
-    let violations = direction_violations(root, RINGS, &[]);
-    assert_eq!(violations.len(), 2, "{violations:#?}");
-    assert!(
-        violations[0].contains("`rigger-domain` (ring 1) depends on `rigger-conductor` (ring 2)")
-    );
-    assert!(violations[1].contains("add `(\"rigger-stray\", <ring>),` to RINGS"));
-    assert!(direction_violations(root, RINGS, &[("rigger-domain", "rigger-conductor")]).len() == 1);
-}
-
-/// External crates only the listed workspace crates may depend on, `(crates, holders)`: what reaches
-/// past the process (an OS facility, a store engine, a parser) is one adapter's own, behind the
-/// interface that adapter implements.
+/// External crates only the listed workspace crates may depend on, `(crates, holders)`: each reaches
+/// an OS facility or parses source, so it is one adapter's own, behind the interface that adapter
+/// implements. `deny.toml` holds the rest.
 const SOLE_HOLDERS: &[(&[&str], &[&str])] = &[
-    (&["libc", "rustix", "windows-sys", "zbus"], &["rigger-os"]),
-    (&["kurrentdb"], &["rigger-persistence"]),
-    (&["rusqlite"], &["rigger-graph", "rigger-persistence"]),
+    (&["libc", "rustix", "windows-sys"], &["rigger-os"]),
     (
         &[
-            "fst",
             "grep-matcher",
-            "grep-regex",
-            "grep-searcher",
-            "tantivy",
-            "tree-sitter",
             "tree-sitter-c-sharp",
             "tree-sitter-go",
             "tree-sitter-javascript",
@@ -325,7 +168,7 @@ const SOLE_HOLDERS: &[(&[&str], &[&str])] = &[
 ];
 
 /// Every dependency `members` (as [`read_member`] reads each) declare on an external crate another
-/// crate alone holds, and every workspace crate the domain depends on, each a sentence.
+/// crate alone holds, each a sentence.
 fn held_dependency_violations(
     members: &[(String, Vec<String>)],
     holders: &[(&[&str], &[&str])],
@@ -333,11 +176,6 @@ fn held_dependency_violations(
     let mut out = Vec::new();
     for (name, deps) in members {
         for dep in deps {
-            if name == "rigger-domain" && members.iter().any(|(member, _)| member == dep) {
-                out.push(format!(
-                    "`{name}` depends on `{dep}`: the domain depends on no workspace crate"
-                ));
-            }
             let held = holders
                 .iter()
                 .find(|(crates, _)| crates.contains(&dep.as_str()));
@@ -365,7 +203,7 @@ fn each_outside_facility_is_one_crates_dependency() {
 }
 
 #[test]
-fn a_dependency_another_crate_holds_and_a_domain_edge_are_reported() {
+fn a_dependency_another_crate_holds_is_reported() {
     let member = |name: &str, deps: &[&str]| {
         (
             name.to_string(),
@@ -373,14 +211,12 @@ fn a_dependency_another_crate_holds_and_a_domain_edge_are_reported() {
         )
     };
     let members = [
-        member("rigger-domain", &["serde", "rigger-os"]),
         member("rigger-os", &["libc"]),
         member("rigger-gates", &["libc", "rigger-domain"]),
     ];
     assert_eq!(
         held_dependency_violations(&members, SOLE_HOLDERS),
         [
-            "`rigger-domain` depends on `rigger-os`: the domain depends on no workspace crate",
             "`rigger-gates` depends on `libc`, which only rigger-os may: reach it through that \
              crate's interface",
         ]

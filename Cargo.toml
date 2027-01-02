@@ -243,7 +243,7 @@ thiserror = "2"
 # resolves a target's table ahead of any feature, so this table, not the lane's features, keeps a
 # crate out of that build. A store
 # engine, its runtime and the OS's own calls are their adapter crates' dependencies, never the
-# root's (tests/boundary_audit.rs).
+# root's (deny.toml and tests/boundary_audit.rs).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uuid = { version = "1", features = ["v4"] }
 

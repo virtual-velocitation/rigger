@@ -183,8 +183,8 @@ gates:                      # the project's verification library, referenced by 
   no-new-event-type:      { run: "sh .rigger/gates/content.sh no-new-event-type",                    kind: core, post_merge: false }
   no-new-event-type-spec: { run: 'sh .rigger/gates/content.sh no-new-event-type "$RIGGER_RUN_BASE"', kind: core }
   # The boundary gate (workspace split, step 0): Clean Architecture made mechanical.
-  # `tests/boundary_audit.rs` fails when a workspace crate depends outward (the ring table in
-  # the test), when production code constructs an adapter (a store, a graph, an agent driver)
+  # `tests/boundary_audit.rs` fails when a crate depends on an external crate that another one
+  # alone holds (the test's SOLE_HOLDERS), when production code constructs an adapter (a store, a graph, an agent driver)
   # outside the composition root, or when an item exempts itself from a denied principle
   # lint. Each rule's allowlist of today's offenders only shrinks. The adjudicator treats a red boundary gate as non-negotiable.
   boundary: { run: "cargo test --test boundary_audit", kind: core }
