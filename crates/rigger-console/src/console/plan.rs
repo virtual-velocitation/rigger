@@ -1,6 +1,6 @@
 //! The pieces of a run as the Plan draws them (spec 326): each in its column and its row, with the pieces
-//! it needs, and how far its plan is. The page draws this answer and works out nothing of it. `core`, like
-//! the module above it.
+//! it needs, how far its plan is, and the longest chain still to land. The page draws this answer and works
+//! out nothing of it. `core`, like the module above it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,9 +9,10 @@ use serde::Serialize;
 use super::next::{is_planned, units_of, Place};
 use super::theater::DeclaredStage;
 use super::RunRead;
-use crate::cycle::columns_by_needs;
+use crate::cycle::{columns_by_needs, longest_chain};
 use crate::eventstore::Event;
 use crate::ledger::is_plan_recorded;
+use crate::run::accounts::never_lands;
 
 /// What [`plan`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -22,6 +23,22 @@ pub struct Plan {
     pub is_being_made: bool,
     /// The run's pieces, by id.
     pub pieces: Vec<Placed>,
+    /// The longest chain of its pieces still to land. `None` of a run that has no piece.
+    pub chain: Option<Chain>,
+}
+
+/// The longest chain by needs of the pieces still to land, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "is", rename_all = "kebab-case")]
+pub enum Chain {
+    /// These, each needed by the next.
+    Of { pieces: Vec<String> },
+    /// Pieces still to land need one another in a circle, which `at` is in.
+    Circle { at: String },
+    /// Every piece landed.
+    AllLanded,
+    /// None is still to land, and at least one is done with its work unmerged.
+    NoneToLand,
 }
 
 /// A piece in its place.
@@ -71,6 +88,28 @@ pub fn plan(
         is_recorded: is_plan_recorded(read.events.iter()),
         is_being_made: !is_planned(&read.run),
         pieces,
+        chain: chain_of(&read, needs),
+    })
+}
+
+/// The longest chain still to land of the run `read`, whose pieces are those of `needs`, each with the
+/// pieces it needs. A piece is still to land until it lands or is done with its work unmerged.
+fn chain_of(read: &RunRead, mut needs: BTreeMap<String, Vec<String>>) -> Option<Chain> {
+    if needs.is_empty() {
+        return None;
+    }
+    let run = &read.run;
+    needs.retain(|id, _| !run.landed(id));
+    if needs.is_empty() {
+        return Some(Chain::AllLanded);
+    }
+    needs.retain(|id, _| !(run.units.get(id)).is_some_and(|unit| never_lands(&read.events, unit)));
+    Some(match longest_chain(&needs, |needs| needs) {
+        Err(at) => Chain::Circle { at: at.clone() },
+        Ok(pieces) if pieces.is_empty() => Chain::NoneToLand,
+        Ok(pieces) => Chain::Of {
+            pieces: pieces.into_iter().cloned().collect(),
+        },
     })
 }
 

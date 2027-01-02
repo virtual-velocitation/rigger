@@ -1,7 +1,8 @@
 //! The one cycle finder over a directed graph, which the workflow's stage graph and the def paths an
 //! extractor's answer names as parents both ask, and the one order of stages by what they need, with the
-//! column each has in it.
+//! column each has in it and the longest chain of needs.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
@@ -69,20 +70,61 @@ pub fn in_order_of_needs<S>(
 }
 
 /// The column of each of `stages` where they are drawn by what they need: how many stand before it on the
-/// longest chain of needs that leads to it, 0 for one that needs none of them. Each is walked once, in the
-/// order of [`in_order_of_needs`], and a need counts where it was walked before, so stages that need one
-/// another, and those that wait on them, have a column too.
+/// longest chain of needs that leads to it, 0 for one that needs none of them. Stages that need one another,
+/// and those that wait on them, have a column too ([`chains_by_needs`]).
 pub fn columns_by_needs<S>(
     stages: &BTreeMap<String, S>,
     needs: impl Fn(&S) -> &[String],
 ) -> BTreeMap<&String, usize> {
-    let mut columns: BTreeMap<&String, usize> = BTreeMap::new();
-    for (name, stage) in in_order_of_needs(stages, &needs) {
-        let before = needs(stage).iter().filter_map(|need| columns.get(need));
-        let column = before.max().map_or(0, |column| column + 1);
-        columns.insert(name, column);
+    (chains_by_needs(stages, needs).into_iter())
+        .map(|(name, chain)| (name, chain.len() - 1))
+        .collect()
+}
+
+/// The longest chain of needs among `stages`, from the one that needs none of them on, and of two as long
+/// the one that comes first compared name by name: empty where there is no stage. Where stages need one
+/// another there is none, and the error is the one [`stage_of_a_cycle`] answers.
+pub fn longest_chain<S>(
+    stages: &BTreeMap<String, S>,
+    needs: impl Fn(&S) -> &[String],
+) -> Result<Vec<&String>, &String> {
+    if let Some(stage) = stage_of_a_cycle(stages, &needs) {
+        return Err(stage);
     }
-    columns
+    Ok(longest(chains_by_needs(stages, needs).values()))
+}
+
+/// The stage a cycle of `needs` runs through, when one does: [`first_cycle`] over `stages` in name order,
+/// each stepping to the stages it needs; a need that names no stage ends its step.
+pub fn stage_of_a_cycle<S>(
+    stages: &BTreeMap<String, S>,
+    needs: impl Fn(&S) -> &[String],
+) -> Option<&String> {
+    first_cycle(stages.keys(), |name| {
+        stages.get(name).map_or(&[][..], &needs)
+    })
+}
+
+/// The longest chain of needs that leads to each of `stages`, as [`longest_chain`] tells it, the stage
+/// itself its last. Each is walked once, in the order of [`in_order_of_needs`], and a need counts where it
+/// was walked before, so stages that need one another, and those that wait on them, have one too.
+fn chains_by_needs<S>(
+    stages: &BTreeMap<String, S>,
+    needs: impl Fn(&S) -> &[String],
+) -> BTreeMap<&String, Vec<&String>> {
+    let mut chains: BTreeMap<&String, Vec<&String>> = BTreeMap::new();
+    for (name, stage) in in_order_of_needs(stages, &needs) {
+        let mut chain = longest(needs(stage).iter().filter_map(|need| chains.get(need)));
+        chain.push(name);
+        chains.insert(name, chain);
+    }
+    chains
+}
+
+/// The longest of `chains`, of two as long the first compared name by name. Empty where there is none.
+fn longest<'c, 'n: 'c>(chains: impl Iterator<Item = &'c Vec<&'n String>>) -> Vec<&'n String> {
+    let first = chains.min_by_key(|chain| (Reverse(chain.len()), *chain));
+    first.cloned().unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -2,19 +2,23 @@
     /* The pieces of the run (spec 326), at the size they are drawn at: where they have no room they scroll
        in a box of their own. */
     #planHead{font-size:13px;font-weight:600;margin:0 0 4px}
-    #planSaid p{margin:0 0 8px;overflow-wrap:anywhere}
+    #planSaid p,#planChain{margin:0 0 8px;overflow-wrap:anywhere}
     #planGraph{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
     #planDrawn{display:block}
     #planPieces path{stroke:var(--line2);stroke-width:1.5;fill:none}
     #planArrow path{fill:var(--line2)}
+    #planPieces path.chain{stroke:var(--accent)}
+    #planArrowChain path{fill:var(--accent)}
     #planPieces .piece{height:100%;padding:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px/1.4 var(--ui);border:1px solid var(--line2);border-radius:10px;background:var(--surface2)}
     </style>
     <section class="view" data-view="plan" hidden>
       <h3 id="planHead">The pieces of the run and what each needs</h3>
       <div id="planSaid"></div>
+      <p id="planChain" class="hint" hidden></p>
       <div id="planGraph" role="group" aria-labelledby="planHead" tabindex="0" hidden>
         <svg id="planDrawn">
-          <defs><marker id="planArrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+          <defs><marker id="planArrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker>
+            <marker id="planArrowChain" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
           <g id="planPieces"></g>
         </svg>
       </div>
@@ -26,9 +30,11 @@ view("plan", function (page) {
   var said = document.getElementById("planSaid");
   var graph = document.getElementById("planGraph");
   var drawing = document.getElementById("planDrawn");
+  var chainLine = document.getElementById("planChain");
 
   // THE PIECES OF THE CURRENT RUN AND WHAT EACH NEEDS (spec 326), at the moment the slider is at. Which they
-  // are and the column and the row of each are the core's: here they are only given their size.
+  // are, the column and the row of each and the longest chain still to land are the core's: here they are only
+  // given their size, their words and their colour.
 
   // The size of a box, how far it is from one column and one row to the next, and what is free around them
   // all, where an arrow that leads back has its room.
@@ -40,21 +46,38 @@ view("plan", function (page) {
 
   function draw() {
     // Until the run is read there is only why it could not be, once that is known.
-    if (!page.isLoaded()) return show([page.currentRun().why], []);
+    if (!page.isLoaded()) return show([page.currentRun().why], [], null);
     if (!page.workflow()) return;
     var now = page.runNow("plan");
     var untold = page.whyUntold(now, "The plan is not drawn: ");
-    if (untold) show([untold], []);
-    else show(wordsOver(now), now.pieces);
+    if (untold) show([untold], [], null);
+    else show(wordsOver(now), now.pieces, now.chain);
   }
 
-  // `words`, each a line of its own but for "", stand over the graph of `pieces`, or alone where it has none.
-  function show(words, pieces) {
+  // `words`, each a line of its own but for "", stand over the graph of `pieces` and the line on their longest
+  // `chain`, or alone where there is no piece, and so no chain.
+  function show(words, pieces, chain) {
     var lines = words.filter(Boolean).map(function (line) {
       return page.textEl("p", "hint", line);
     });
     said.replaceChildren.apply(said, lines);
-    drawPieces(pieces);
+    chainLine.hidden = !chain;
+    chainLine.textContent = chain ? chainWords(chain) : "";
+    drawPieces(pieces, (chain && chain.pieces) || []);
+  }
+
+  function chainWords(chain) {
+    switch (chain.is) {
+      case "of":
+        var many = chain.pieces.length;
+        return "The longest chain still to land is " + many + (many === 1 ? " piece: " : " pieces: ") + chain.pieces.join(", ") + ".";
+      case "circle":
+        return "There is no longest chain still to land: pieces still to land need one another in a circle, " + chain.at + " among them.";
+      case "all-landed":
+        return "Every piece has landed.";
+      case "none-to-land":
+        return "No piece is still to land: each has landed or ended with its work unmerged.";
+    }
   }
 
   // What is said over the graph, or in its place.
@@ -73,8 +96,8 @@ view("plan", function (page) {
     return words;
   }
 
-  // The arrows stand first, so under the boxes.
-  function drawPieces(pieces) {
+  // The arrows stand first, so under the boxes. Those from each piece of `chain` to its next are marked.
+  function drawPieces(pieces, chain) {
     graph.hidden = pieces.length === 0;
     var at = new Map(); // the upper left corner of each piece's box
     var wide = 0;
@@ -89,7 +112,8 @@ view("plan", function (page) {
     drawing.setAttribute("height", high);
     var arrows = pieces.flatMap(function (piece) {
       return piece.needs.map(function (need) {
-        return arrow(at.get(need), at.get(piece.id));
+        var place = chain.indexOf(piece.id);
+        return arrow(at.get(need), at.get(piece.id), place > 0 && chain[place - 1] === need);
       });
     });
     var boxes = pieces.map(function (piece) {
@@ -115,8 +139,9 @@ view("plan", function (page) {
   }
 
   // The curve from the box of a piece that is needed to that of the piece that needs it. Where pieces need
-  // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen.
-  function arrow(from, to) {
+  // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen. One that
+  // `isMarked` has the accent colour.
+  function arrow(from, to, isMarked) {
     var startX = from.x + WIDE;
     var startY = from.y + HIGH / 2;
     var endY = to.y + HIGH / 2;
@@ -129,7 +154,11 @@ view("plan", function (page) {
       to.x - bend + "," + (endY + under),
       to.x + "," + endY,
     ];
-    return drawn("path", { d: way.join(" "), "marker-end": "url(#planArrow)" });
+    return drawn("path", {
+      d: way.join(" "),
+      class: isMarked ? "chain" : "",
+      "marker-end": isMarked ? "url(#planArrowChain)" : "url(#planArrow)",
+    });
   }
 
   // The keys that scroll the graph sideways are its own: the page would step the run by them.
