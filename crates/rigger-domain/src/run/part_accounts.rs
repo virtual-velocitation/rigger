@@ -202,7 +202,8 @@ struct OnRecord {
     place: usize,
     /// The first of them by which he ended it by name, by its place.
     named: Option<(usize, Ending)>,
-    /// The names of the file it is of ([`names_since`]); none of a part.
+    /// The names of the file it is of ([`names_since`]), with each path asked by that the file left
+    /// ([`called_now`]); none of a part.
     names: Vec<String>,
 }
 
@@ -258,17 +259,22 @@ fn which_stands(own: &[&OnRecord]) -> (Option<Correction>, Vec<(Correction, Endi
 }
 
 /// The names the file at `path` of a main line has had there by what `steps` of that line changed since, one
-/// after another, but those another file had after it. Once another has the one it has now, it is gone.
+/// after another, but those another file had after it. Once another has the one it has now, it is gone. A
+/// rename to a path none of them touched before brings that file itself, which was not there yet: git finds
+/// one only to a path that held none.
 fn names_since(path: &str, steps: &[Touched]) -> Vec<String> {
     let mut names = vec![path.to_string()];
     let mut now = Some(path.to_string());
+    let mut is_known = false;
     for Touched { files, .. } in steps {
         let mut moved = files.iter().filter(|(was, _)| was.is_some() && *was == now);
         let moved = moved.next().map(|(_, to)| to.clone());
+        // Until one of them touched the path, no name but that is known.
+        let arrives = !is_known && moved.is_none();
         // What is at a name it had is its own only where it moved there, or is there still.
         let is_anothers = |name: &String| {
             let its = |was: &Option<String>| match was {
-                Some(_) => *was == now,
+                Some(_) => arrives || *was == now,
                 None => moved.is_none() && now.as_ref() == Some(name),
             };
             files.iter().any(|(was, to)| to == name && !its(was))
@@ -276,14 +282,17 @@ fn names_since(path: &str, steps: &[Touched]) -> Vec<String> {
         names.retain(|name| !is_anothers(name) && Some(name) != moved.as_ref());
         names.extend(moved.clone());
         now = moved.or(now).filter(|now| names.contains(now));
+        is_known |= (files.iter()).any(|(was, to)| to == path || was.as_deref() == Some(path));
     }
     names
 }
 
 /// What the main line `base` calls now the file it last held at `path`, where it renamed that away; none where
 /// it holds one there, has the file no more or never had it, and where git cannot tell.
-pub fn called_now(_line: &dyn MainLine, _base: &str, _path: &str) -> Option<String> {
-    None
+pub fn called_now(line: &dyn MainLine, base: &str, path: &str) -> Option<String> {
+    let held = is_a_main_line(base).then(|| line.last_held(base, path))??;
+    let now = names_since(path, &line.touched(base, &held)?).pop();
+    now.filter(|now| now != path)
 }
 
 /// Which account of a file stands.
@@ -862,20 +871,31 @@ impl<'l> Accounts<'l> {
     }
 
     /// The owner's corrections among `decisions` of the files `paths`, each followed along the main line from
-    /// the commit it was recorded at; where git cannot tell, it is of its path as recorded.
+    /// the commit it was recorded at; where git cannot tell, it is of its path as recorded. A path that line
+    /// renamed its file away from is that file's by the name it has now ([`called_now`]).
     fn corrections_of(line: &dyn MainLine, decisions: &[Event], paths: &[&str]) -> Vec<OnRecord> {
         let (mut corrections, mut since) = (corrections(decisions), Vec::new());
+        let mut bases = BTreeSet::new();
         corrections.retain_mut(|one| {
             let Corrected::File(Answer { path, .. }) = &one.correction.of else {
                 return false;
             };
             let steps = one.correction.made_at.as_ref().and_then(|(base, commit)| {
+                bases.insert(base.clone());
                 ask_after(&mut since, line, base, commit);
                 after(&since, base, commit)
             });
             one.names = names_since(path, steps.unwrap_or_default());
-            one.names.iter().any(|name| paths.contains(&&**name))
+            true
         });
+        for (base, path) in (bases.iter()).flat_map(|base| paths.iter().map(move |of| (base, of))) {
+            if let Some(now) = called_now(line, base, path) {
+                let its = corrections.iter_mut().map(|one| &mut one.names);
+                let its = its.filter(|names| names.contains(&now));
+                its.for_each(|names| names.push(path.to_string()));
+            }
+        }
+        corrections.retain(|one| one.names.iter().any(|name| paths.contains(&&**name)));
         corrections
     }
 

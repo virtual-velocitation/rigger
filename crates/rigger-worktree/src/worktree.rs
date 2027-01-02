@@ -5394,8 +5394,13 @@ impl MainLine for InRepo<'_> {
         (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
     }
 
-    fn last_held(&self, _base: &str, _path: &str) -> Option<String> {
-        None
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        let InRepo(repo) = self;
+        if repo.is_empty() || path_in_ref(repo, base, path) {
+            return None;
+        }
+        let left = last_to(repo, "D", base, path).ok()??;
+        ref_commit(repo, &format!("{left}^")).ok()?
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
