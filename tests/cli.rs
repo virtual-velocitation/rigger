@@ -76,7 +76,7 @@ use common::repo::{
 };
 use common::rigger_bin;
 use common::workflow_probe::write_workflow;
-use rigger_dash::prompt_surface;
+use rigger_servers::prompt_surface;
 
 /// Append `line` (plus a newline) to the file at `path`, standing in for a hand edit that a
 /// deterministic render would never produce - used to drive a committed file OUT of sync
@@ -160,9 +160,9 @@ fn emit_appends_and_folds_then_peers_shows_it() {
 /// The six files one `rigger_peers` call named when its whole-history reply overflowed the
 /// host's stdio frame and closed the session's transport.
 const SIX_HOT_FILES: [&str; 6] = [
-    "crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs",
+    "crates/rigger-graph/src/contextgraph/sqlite.rs",
     "src/cli/setup.rs",
-    "crates/rigger-store-sqlite/src/eventstore/sqlite.rs",
+    "crates/rigger-persistence/src/eventstore/sqlite.rs",
     "tests/ledger_rebuild.rs",
     "tests/compaction_generations_periphery.rs",
     "tests/common/fixtures/mod.rs",
@@ -5509,7 +5509,7 @@ fn holding_the_pipes_past_the_end<'a>(land: impl Fn() + 'a) -> impl FnMut(&Path)
                 .expect("the session's pipe opens from outside its tree")
         };
         // Gone once it is, or once it is a zombie its parent has not yet reaped.
-        let gone = || rigger_process::os_process::state(pid).is_none_or(|state| state == 'Z');
+        let gone = || rigger_os::os_process::state(pid).is_none_or(|state| state == 'Z');
         match pipes {
             None if !landed => {
                 pipes = Some([open(2), open(3)]);
@@ -8949,18 +8949,75 @@ fn other_waits_arm() -> String {
     )
 }
 
+/// How the last open question of a run is answered.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum GivenBy {
+    /// `rigger emit`.
+    Emit,
+    /// A line of the owner's passed on by `rigger say --owner --answers` (spec 241).
+    Say,
+    /// One passed on by the `rigger_say` tool of a session's `rigger mcp`.
+    Tool,
+}
+
+#[cfg(unix)]
+impl GivenBy {
+    /// Who the answer is given by, as its question's line says.
+    fn named(self) -> &'static str {
+        match self {
+            GivenBy::Emit => "no name given",
+            GivenBy::Say | GivenBy::Tool => "the owner",
+        }
+    }
+
+    /// Answer q-x so in `root`, `envs` in the environment: what whoever does is told of it, and the stderr.
+    fn answers(self, root: &Path, envs: &[(&str, &str)]) -> (String, String) {
+        use common::cli::{rigger_command, typed_now, HostsRecord};
+        use common::fixtures::{answering, ANSWER_ID, QUESTION_ID};
+        let words = "keep the rows";
+        let host = HostsRecord::new();
+        host.writes("s-1", &[typed_now("l-1", words)]);
+        host.is_in("s-1");
+        let handed = [envs, &host.hands("s-1")].concat();
+        let by_command = |args: &[&str], envs: &[(&str, &str)]| {
+            let (out, err, ok) = run_rigger_envs(root, args, envs);
+            assert!(ok, "{out}{err}");
+            (out.lines().last().unwrap().to_string(), err)
+        };
+        match self {
+            GivenBy::Emit => {
+                let answer = answering(ANSWER_ID, QUESTION_ID, words).to_string();
+                by_command(&["emit", "DecisionMade", &answer], envs)
+            }
+            GivenBy::Say => by_command(&["say", "--owner", "--answers", QUESTION_ID], &handed),
+            GivenBy::Tool => {
+                let server = rigger_command(root, &["mcp"], &handed, root);
+                let mut session = common::mcp::McpSession::from_command(server);
+                let arguments = serde_json::json!({"owner": true, "answers": QUESTION_ID});
+                let reply = session.tool_call("rigger_say", arguments);
+                let told = reply["result"]["structuredContent"]["told"].as_str();
+                let told = told.unwrap_or_else(|| panic!("{reply}")).to_string();
+                let err = session.finish().stderr;
+                (told, String::from_utf8_lossy(&err).into_owned())
+            }
+        }
+    }
+}
+
 /// WHOEVER ANSWERS THE LAST OPEN QUESTION HAS NOTHING MORE TO DO (spec 202): given a run that held
 /// itself with `solo` waiting for the question q-x, or one whose driver died in the review whose lens
-/// claimed `solo`, that claim not yet decided, when the operator answers q-x, then the run comes back
-/// with no second act, what was cut off finishes, and the piece is built once more and lands, charged
-/// nothing.
+/// claimed `solo`, that claim not yet decided, when q-x is answered, by `rigger emit` or by a line of the
+/// owner's passed on by the command or the tool (spec 241), then the run comes back with no second act,
+/// what was cut off finishes, and the piece is built once more and lands, charged nothing, its agents told
+/// the answer that stands and whose it is.
 #[cfg(unix)]
 #[test]
 fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
     use common::cli::{
         run_payloads, step_lock_free, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT as WAITS,
     };
-    use common::fixtures::{a_harm, answering, claiming, ANSWER_ID, QUESTION_ID};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let claims = |spawn: &str, then: &str| claiming_arm(spawn, &claim, then);
@@ -8973,22 +9030,32 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         "solo/lens:lens#1",
         "solo/adjudicator#1",
     ];
-    // (case, the arms of the attempt that claims, how its driver ends once a session marked
-    // `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
+    // (case, how q-x is answered, the arms of the attempt that claims, how its driver ends once a session
+    // marked `started`, what the answerer is told of the piece, the spawns before the attempt it is given)
     type Ends = fn(&mut std::process::Child);
-    let cases: [(&str, String, Ends, &str, Vec<&str>); 2] = [
+    type Row<'a> = (&'a str, GivenBy, String, Ends, &'a str, Vec<&'a str>);
+    let held_itself = |case, by| -> Row {
+        let arms = claims(
+            "solo/implementer#0",
+            &format!(": > \"$here/started\"; {}", writes_work()),
+        );
+        let told = "solo goes on once the run does";
         (
-            "it held itself",
-            claims(
-                "solo/implementer#0",
-                &format!(": > \"$here/started\"; {}", writes_work()),
-            ),
+            case,
+            by,
+            arms,
             ends_by_itself,
-            "solo goes on once the run does",
+            told,
             vec!["solo/implementer#0"],
-        ),
+        )
+    };
+    let cases: [Row; 4] = [
+        held_itself("it held itself", GivenBy::Emit),
+        held_itself("it held itself, answered by his line", GivenBy::Say),
+        held_itself("it held itself, answered by the tool", GivenBy::Tool),
         (
             "its driver died before the claim was decided",
+            GivenBy::Emit,
             claims("solo/lens:lens#0", &format!("{WAITS}    echo reviewed"))
                 + &shown_arm("solo/adjudicator#0", approve),
             common::fixtures::cleanup,
@@ -9001,7 +9068,7 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ],
         ),
     ];
-    for (case, arms, ends, told, mut spawns) in cases {
+    for (case, by, arms, ends, told, mut spawns) in cases {
         let project = reviewed_solo_project(1, "true");
         let root = project.path();
         let after = [
@@ -9021,13 +9088,11 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
         );
         common::cli::release_the_unit(ended.fake.path());
 
-        let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
-        let argv = ["emit", "DecisionMade", &answer];
-        let (out, err, ok) = run_rigger_envs(root, &argv, &real_relaunch_envs(&ended));
+        let (answered, err) = by.answers(root, &real_relaunch_envs(&ended));
         let said = format!("the answer to q-x is taken: {told}; the answer brings the run back");
         assert_eq!(
-            (ok, out.lines().last(), err.matches(RELAUNCHED).count()),
-            (true, Some(&*said), 1),
+            (answered, err.matches(RELAUNCHED).count()),
+            (said, 1),
             "{case}: {err}"
         );
         let over = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {
@@ -9049,6 +9114,15 @@ fn an_answer_alone_brings_back_a_run_that_is_not_going_and_its_piece_lands() {
             ),
             (1, vec![], 1),
             "the same run lands it once, charged nothing; {output}"
+        );
+        // The task its last adjudicator read, on the one line its host gives it.
+        let shown = std::fs::read_to_string(ended.fake.path().join("bin/shown")).unwrap();
+        let whose = format!(" answered by {} at ", by.named());
+        let stands = r#"The answer that stands: \"keep the rows\". q-x asked by "#;
+        assert_eq!(
+            [stands, &whose].map(|says| shown.matches(says).count()),
+            [1; 2],
+            "{case}: {shown}"
         );
     }
 }
@@ -9343,8 +9417,8 @@ enum Became {
 fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
     use common::cli::{driver_record, emit_decision, hold_step_lock, rigger_file, run_payloads};
     use common::fixtures::{
-        a_harm, a_question, answering, claiming, conductor_fault_hold, held_event, not_knowing,
-        on_piece, raising, run_held_event, waiting_hold,
+        a_harm, a_question, answering, claiming, conductor_fault_hold, handing_over, held_event,
+        not_knowing, on_piece, raising, run_held_event, waiting_hold,
     };
     use rigger::gate_channel::GATE_SOCKET_ENV;
     use rigger::run::HOLD_BY_OPERATOR;
@@ -9712,6 +9786,22 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
             true
         ),
         "an answer that leaves another question open starts nothing"
+    );
+    // Handed to the owner, the one question left is waited for as before: nobody is told of the piece.
+    let _ = std::fs::remove_file(common::relaunch_record());
+    let handed = handing_over("h-b", "q-b", "only he knows").to_string();
+    let (out, err, ok) = run_rigger_envs(root, &["emit", "DecisionMade", &handed], &[]);
+    let landed = common::cli::read_run_events(root).pop().unwrap();
+    assert_eq!(
+        (out, err, ok, recorded_relaunches(), hold_is_open(root)),
+        (
+            common::cli::emit_folded_line("DecisionMade", landed.position),
+            String::new(),
+            true,
+            vec![],
+            true
+        ),
+        "a question handed to the owner frees no run"
     );
     let (told, _, relaunches) = answers("q-b", root, &[]);
     assert_eq!(
@@ -10221,17 +10311,22 @@ fn a_run_with_nothing_left_but_waiting_ends_held_for_the_orchestrator_until_its_
 /// ends well under that hold alone, naming it for a person. Each `rigger release` relaunches the
 /// run, which starts no agent and holds itself for the question: with nothing answered between two
 /// releases it takes the very same hold, for the orchestrator still, which no list of what needs a
-/// person names. Answered, its hold is released and it is relaunched, and it builds the piece once
+/// person names, while that list names the piece and, raised at a terminal, the owner's question it
+/// waits on (spec 241). Answered, its hold is released and it is relaunched, and it builds the piece once
 /// more and lands it.
 #[cfg(unix)]
 #[test]
 fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_each_time() {
-    use common::cli::{current_run_id_of, driver_record, run_payloads};
+    use common::cli::{
+        claimed_text, current_run_id_of, driver_record, question_line, run_payloads,
+    };
     use common::fixtures::{
-        a_harm, answering, claiming, hold_naming, waiting_hold, ANSWER_ID, QUESTION_ID,
+        a_harm, answering, claiming, hold_naming, waiting_hold, what_an_answer_does, ANSWER_ID,
+        QUESTION_ID,
     };
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
     use rigger::run::HOLD_BY_OPERATOR;
+    use rigger_domain::prompt_surface::{fill, QUESTION_WAITED_ON};
     const REASON: &str = "the operator stops the run";
     let project = reviewed_solo_project(1, "true");
     let root = project.path();
@@ -10283,15 +10378,30 @@ fn a_run_left_waiting_holds_itself_after_its_operators_release_and_the_same_way_
         assert_eq!(spawns, "", "{release} released starts no agent: {}", ran.2);
         record = ends_held_for(root, ran, "the orchestrator", &shown, &holds);
         let status = run_rigger_ok(root, &["status"]);
-        // The statusline, then the list of what needs a person: the piece, and no hold.
+        // The statusline, then the list of what needs a person: the piece and the
+        // owner's question it waits on, and no hold.
         let shown: Vec<&str> = (status.lines())
             .skip_while(|line| !line.ends_with(" units . needs-you"))
             .take_while(|line| *line != "current blockers:")
             .collect();
         let of_solo = format!("  solo: {}", common::fixtures::waiting_on(QUESTION_ID));
+        let holds_solo = "it holds solo (harm that cannot be undone: every stored row is dropped)";
+        let of_the_question = [
+            "  run: ".to_string(),
+            question_line(root, QUESTION_ID, "no name given", "holds no work"),
+            claimed_text(root, "c-up", "for solo by implementer", holds_solo),
+            what_an_answer_does("solo"),
+            fill(QUESTION_WAITED_ON, &[("pieces", "solo")]),
+        ]
+        .concat();
         assert_eq!(
             shown,
-            ["- . 0/1 units . needs-you", "needs you:", &of_solo],
+            [
+                "- . 0/1 units . needs-you",
+                "needs you:",
+                &of_solo,
+                &of_the_question
+            ],
             "{release}: {status}"
         );
     }
@@ -12514,7 +12624,7 @@ rigger::test_cases! {
     /// Spec 121's THE REGISTRY HOLDS EVERY PROMPT TEXT at the built binary's spawn-bound server:
     /// given a project, when a spawn's agent lists the tools of `rigger mcp --spawn` over stdio,
     /// then every tool and argument description the list carries, in document order, is the
-    /// `rigger_dash::prompt_surface` const THE NAMING RULE names for its stem.
+    /// `rigger_servers::prompt_surface` const THE NAMING RULE names for its stem.
     a_spawns_mcp_server_advertises_the_registry_const_named_for_each_stem:
         assert_a_surface_advertises(
             temp_store_project,
@@ -24017,7 +24127,7 @@ fn validate_reports_footprint_by_category_and_flags_a_dead_share_breach() {
     // The code store's facts memo, reported as its own category: an entry of the fingerprint a
     // first validate advanced the store to, the only fingerprint the store's reaper keeps.
     validate_footprint_advisories(root, &scratch, &cache_home);
-    let memo = rigger_store::code::Store::new(root).memo_dir();
+    let memo = rigger_code_store::code::Store::new(root).memo_dir();
     let fingerprint = advanced_code_store_fingerprint(&memo);
     seed_bytes(
         memo.join(format!("{fingerprint}-0000000000000000-0.facts")),
@@ -30596,7 +30706,7 @@ fn status_prints_no_dashboard_line_when_none_was_ever_recorded() {
 }
 
 /// spec 22, criterion 2 (the ACCEPT arm - sibling to the refuse arm proven directly in
-/// `crates/rigger-dash/src/mcpserver.rs`): the shared `emit_event` core still ACCEPTS every agent-emittable
+/// `crates/rigger-servers/src/mcpserver.rs`): the shared `emit_event` core still ACCEPTS every agent-emittable
 /// context event and appends it, so both the CLI (`rigger emit`) and the MCP
 /// (`rigger_emit`) surfaces that share this one core keep working after the allowlist
 /// guard. The allowlist is exactly the three context-graph events an agent records
@@ -30616,7 +30726,7 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
     use serde_json::json;
 
     // The complete agent-emittable allowlist, each referenced from the SAME defining
-    // constant the production allowlist (`EMITTABLE_TYPES` in `crates/rigger-dash/src/mcpserver.rs`) is built
+    // constant the production allowlist (`EMITTABLE_TYPES` in `crates/rigger-servers/src/mcpserver.rs`) is built
     // from, so the test's notion of "accepted" cannot drift from the producers'. The
     // constants are independent of the allowlist array, so dropping a type FROM
     // `EMITTABLE_TYPES` still turns this test RED (the type is emitted here and refused
@@ -30641,6 +30751,8 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
         let emitted = rigger::mcpserver::emit_event(
             &store,
             "run",
+            &rigger::worktree::InRepo(""),
+            &common::fixtures::no_head,
             || rigger::contextgraph::wired(None),
             &args,
         )
@@ -36126,7 +36238,7 @@ fn should_reap_singleton_public_contract_holds_at_the_crate_boundary() {
 
 /// Spec 62, criterion 5 - the PUBLIC contract of [`rigger::liveness::any_marker_fresh`] at the
 /// CRATE BOUNDARY, mirroring `should_reap_singleton_public_contract_holds_at_the_crate_boundary`
-/// above for its sibling new pub fn in this same unit. `crates/rigger-driver/src/liveness.rs`'s own module tests prove
+/// above for its sibling new pub fn in this same unit. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove
 /// the function white-box (inside the module, including its recursive walk and unreadable-entry
 /// degrade); `a_reap_on_idle_singleton_survives_a_fresh_agent_liveness_marker_after_the_registry_ages_out`
 /// proves it end to end through the real watcher inside the built binary. Neither calls the
@@ -36181,7 +36293,7 @@ fn any_marker_fresh_public_contract_holds_at_the_crate_boundary() {
 /// Spec 103, THE HALTED-SPAWN CHECKPOINT - the PUBLIC contract of
 /// [`rigger::liveness::spawn_is_halted`] at the CRATE BOUNDARY, mirroring
 /// `any_marker_fresh_public_contract_holds_at_the_crate_boundary` above for this criterion's own
-/// new pub fn. `crates/rigger-driver/src/liveness.rs`'s own module tests prove it white-box, inside the module
+/// new pub fn. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove it white-box, inside the module
 /// (including the bounded/unbounded-sibling and same-run-scoping edge cases);
 /// `tests/halted_spawn_wip_recovery_periphery.rs` proves the cross-module seam - `conductor.rs`'s
 /// `RunCtx::halted_spawn_checkpoint_permitted` calling into it - end to end through the real
@@ -38591,7 +38703,7 @@ fn describe_held_port_public_contract_holds_at_the_crate_boundary() {
 
     // Held: bind a listener in this process and describe its own address - the discovered
     // holder must be THIS test process. Checked as the exact `by pid {N}` attribution phrase
-    // [`format_held_port`] (crates/rigger-dash/src/dash.rs) renders, not a raw pid-string substring test: this
+    // [`format_held_port`] (crates/rigger-servers/src/dash.rs) renders, not a raw pid-string substring test: this
     // project's mandatory pid-namespace test sandbox (.cargo/pidns-runner.sh, every test binary
     // here runs AS PID 1 of its own fresh namespace) makes a raw `contains(&pid.to_string())`
     // meaningless, since "1" is trivially a substring of the loopback address "127.0.0.1" that
@@ -40522,8 +40634,9 @@ fn mcp_survives_a_malformed_json_line_and_keeps_answering_afterward() {
 /// Spec 119, SHOW IS ONE RENDERER: GIVEN a committed tree holding a const, a field, a function,
 /// an architecture decision and a design-doc section, and a finding in the record half, WHEN the
 /// operator runs `rigger graph --show` on each exact id, THEN a node with a file prints today's
-/// `site:` header line, one line per remaining `site_fields` entry and its body or note, while
-/// the finding prints its kind, degree, `by`, `unit` and `summary` with no `site:`, no body and
+/// `site:` header line, one line per remaining `site_fields` entry and its body or note, an id that is
+/// a file's path the group it is in, where it is in one, and that no account of it is recorded after them
+/// (spec 221), while the finding prints its kind, degree, `by`, `unit` and `summary` with no `site:`, no body and
 /// no note; and each output's header and entry lines, read back as ordered entry and value
 /// pairs, equal `site_fields` of the located site after the CLI's newline transform. The cases the
 /// fold seeded that no extractor produces (an empty kind, a `Makefile` definition, a field with no
@@ -40550,6 +40663,14 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
     let shown = SHOWN_TREE_IDS.map(|id| common::cli::graph_ok(root, &["graph", "--show", id]));
     let stale =
         |at: &str| format!("  (source unavailable at {at}; the recorded location may be stale)\n");
+    use rigger_domain::prompt_surface::{fill, PART_IN, PART_NAMED, PART_NOT_RECORDED};
+    let untold = |at: &str, parts: &str| format!("{}{parts}{PART_NOT_RECORDED}\n", stale(at));
+    let group = [
+        ("of", "group"),
+        ("id", "community/1/0"),
+        ("name", "src/limits.rs"),
+    ];
+    let group = fill(PART_IN, &[("part", &fill(PART_NAMED, &group))]) + "\n";
     assert_eq!(
         shown,
         [
@@ -40582,7 +40703,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 title One renderer\n\
              \x20 doc docs/decisions/one-renderer.md\n"
                 .to_string()
-                + &stale("docs/decisions/one-renderer.md:0"),
+                + &untold("docs/decisions/one-renderer.md:0", ""),
             "show docs/x.md#sec\n\
              \x20 site: docs/x.md:0   kind design-doc   degree 0\n\
              \x20 title Sec\n\
@@ -40594,7 +40715,7 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
              \x20 lang rust\n\
              \x20 doc_comment limits\n"
                 .to_string()
-                + &stale("src/limits.rs:0"),
+                + &untold("src/limits.rs:0", &group),
         ],
         "each node's show output"
     );
@@ -40631,7 +40752,7 @@ fn with_shown_tree_graph(
 ) {
     let extract = rigger_grounder::facts::FactsExtractor;
     let view = common::fixtures::files_view(&extract, &common::fixtures::SHOWN_TREE_SOURCES);
-    let lines = rigger_store::code::WorktreeLines::new(root);
+    let lines = rigger_code_store::code::WorktreeLines::new(root);
     let docs = rigger::composed::DocReader {
         lines: &lines,
         extract: &extract,

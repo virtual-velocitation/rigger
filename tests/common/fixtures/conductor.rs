@@ -9,7 +9,7 @@ use rigger::gate;
 use rigger::ledger::{RunState, TYPE_UNIT_STATUS};
 use rigger_domain::agent::{Next, Room};
 
-use super::{agent, gate_def, gate_def_inputs, test_spawn_host};
+use super::{agent, gate_def, gate_def_inputs, git_out, test_spawn_host};
 
 /// The one paragraph the lookup pointer every grounding slice carries renders, between its
 /// leading and trailing newline: the knowledge graph's four verbs, the combined lookup first, each
@@ -212,6 +212,14 @@ pub fn status_markers<'a>(events: &'a [Event], status: &str) -> impl Iterator<It
     events.iter().filter(move |e| {
         e.type_ == TYPE_UNIT_STATUS && String::from_utf8_lossy(&e.data).contains(&marker)
     })
+}
+
+/// What each hand-back that the `status` marks of `events` are of lacked, in log order: its hand-over
+/// line, the account it owes and the files it left with no answer that fits.
+pub fn lacked(events: &[Event], status: &str) -> Vec<serde_json::Value> {
+    let marks = status_markers(events, status);
+    let mark = |mark: &Event| mark.decode::<serde_json::Value>().unwrap();
+    marks.map(|of| mark(of)["missing"].clone()).collect()
 }
 
 /// How many `UnitStatus` markers in `events` carry the `status` token.
@@ -468,7 +476,8 @@ impl AgentDriver for FifoAtLandingDriver {
 /// `inner` under a persona that records the account it is asked for (spec 218): once `inner` hands
 /// back the work of a spawn whose task asks its writer for one, the account of its piece, or the
 /// closing account of its run, is recorded as that spawn, in the same words each time, unless the
-/// spawn is `withheld` from. A conversation is `inner`'s own: no turn of one is asked for an account.
+/// spawn is `withheld` from; where the task asks for them, with an answer about each file of its tree
+/// ([`answers_for`]). A conversation is `inner`'s own: no turn of one is asked for an account.
 /// [`isolated`] runs every driver so, withholding none.
 pub struct Accounting<'a> {
     pub inner: &'a dyn AgentDriver,
@@ -502,7 +511,10 @@ impl AgentDriver for Accounting<'_> {
         let of_the_piece = || piece_account(&opts.unit, SAME_AS_BEFORE, "");
         let of_the_run = || closing_account(&opts.run_id, SAME_AS_BEFORE);
         let account = (asks("piece").then(of_the_piece)).or_else(|| asks("run").then(of_the_run));
-        if let Some(account) = account.filter(|_| !self.withheld.contains(&opts.id)) {
+        if let Some(mut account) = account.filter(|_| !self.withheld.contains(&opts.id)) {
+            if prompt.contains(r#""files":[{"path":"#) {
+                account["account"]["files"] = answers_for(&opts.dir);
+            }
             emit(rigger::contextgraph::TYPE_DECISION_MADE, account)?;
         }
         Ok(result)
@@ -525,6 +537,35 @@ impl AgentDriver for Accounting<'_> {
 
 /// The words of every account [`Accounting`] records.
 pub const SAME_AS_BEFORE: &str = "The system behaves as before.";
+
+/// An answer about each file git holds or does not ignore in the tree at `dir` ([`answers_about`]).
+pub fn answers_for(dir: &str) -> serde_json::Value {
+    let listed = [
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--deduplicate",
+    ];
+    let files = git_out(dir, &[&["ls-files"], &listed[..]].concat());
+    answers_about(files.lines())
+}
+
+/// An answer about each of `paths`, in the same words each: one that says what the file is for, which fits
+/// whatever is on record of it.
+pub fn answers_about<'p>(paths: impl IntoIterator<Item = &'p str>) -> serde_json::Value {
+    let answer = |path| serde_json::json!({"path": path, "account": WHAT_IT_IS_FOR});
+    paths.into_iter().map(answer).collect()
+}
+
+/// What [`answers_about`] says each file is for.
+pub const WHAT_IT_IS_FOR: &str = "It holds a part of the work.";
+
+/// The body of an `account` ([`piece_account`], [`closing_account`]) with an answer about each of `paths`
+/// ([`answers_about`]).
+pub fn with_answers(mut account: serde_json::Value, paths: &[&str]) -> serde_json::Value {
+    account["account"]["files"] = answers_about(paths.iter().copied());
+    account
+}
 
 /// The body of the account of the piece `unit` its writer records: `summary` in its words, and what
 /// was asked and `not_done`.

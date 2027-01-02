@@ -776,11 +776,8 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
 
 /// The line `rigger watch` prints of the open question `id`, which reads as `line`.
 fn question_signal(id: &str, line: &str) -> String {
-    format!(
-        "open question: {id} - {line} (respond: read what each choice leads to, then emit a \
-         `DecisionMade` whose `answer` gives its id as `question` and a choice or your own words \
-         as `says`; it holds a piece only where its line says so)"
-    )
+    let respond = rigger_domain::prompt_surface::QUESTION_OPEN_RESPONSE;
+    format!("open question: {id} - {line} (respond: {respond})")
 }
 
 /// WHAT CHANGES ON A QUESTION IS PRINTED AGAIN (spec 201), through a real streaming process: given

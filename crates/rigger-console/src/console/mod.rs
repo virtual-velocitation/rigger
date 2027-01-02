@@ -98,8 +98,8 @@ pub struct DockEntry<'a> {
 
 /// Derive the dock's needs-you list from a projected [`RunState`] plus the raw
 /// `events` (needed only for the run's holds), what each piece handed back for its
-/// questions waits on (`waiting`, [`questions::waiting`]) and the questions open about the run's
-/// spec, in the order they were asked (`open`, [`questions::open_about_run`]). Four
+/// questions waits on (`waiting`, [`questions::waiting`]) and the open questions a person is to be
+/// shown, in the order they were asked (`open`, [`questions::open_for_a_person`]). Four
 /// CURRENT-STATE signals, spec 105's hold and a snapshot subset of spec 69's crossing
 /// signals - a crossing with no persisting "still true" state of its
 /// own (a frontier stall reported only once) stays push-side,
@@ -130,9 +130,10 @@ pub struct DockEntry<'a> {
 ///   `reject-recurrence` (never a surprise entry with nothing else to point at), and a unit an
 ///   operator has just resumed reads as "the operator already acted", never as still needing
 ///   one.
-/// - **question** - each question of `open` (spec 231), on one line ([`questions::one_line`]), but
-///   for one an escalated entry above names as still waited for ([`Waiting::left`]), which is listed
-///   there alone.
+/// - **question** - each question of `open` (spec 231): one that is the owner's (spec 241) with the
+///   pieces that wait on it ([`questions::owners_entry`]), and any other on one line
+///   ([`questions::one_line`]), but for one an escalated entry above names as still waited for
+///   ([`Waiting::left`]), which is listed there alone.
 ///
 /// Deterministically ordered by [`ledger::attention_kind_rank`], lexical by
 /// unit within a kind (both `run.units` and the resulting `Vec` walk are
@@ -177,12 +178,15 @@ pub fn dock(
     }
 
     for question in open {
-        if !waited_for.contains(question.id.as_str()) {
-            needs_you.push(AttentionEntry::run_scoped(
-                ledger::ATTENTION_QUESTION,
-                questions::one_line(question),
-            ));
-        }
+        let detail = match question.the_owners_since() {
+            Some(_) => questions::owners_entry(question),
+            None if waited_for.contains(question.id.as_str()) => continue,
+            None => questions::one_line(question),
+        };
+        needs_you.push(AttentionEntry::run_scoped(
+            ledger::ATTENTION_QUESTION,
+            detail,
+        ));
     }
 
     needs_you.sort_by_key(|e| ledger::attention_kind_rank(e.kind));
@@ -309,9 +313,9 @@ impl<'a> RunRead<'a> {
 /// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
 /// (`rigger status` passes `read_run_with_questions`'s read; the page, its run's feed and the records
 /// of questions of other runs, each in its place on the log). The run is projected and what waits is folded
-/// once each, for the blockers ([`blocker::from_state`]) and the dock alike. The questions open about
-/// the run's spec ([`questions::open_about_run`]) fold over that whole read too, and `root`, the
-/// project's folder, tells which are about it however a path is written: the page, which does not
+/// once each, for the blockers ([`blocker::from_state`]) and the dock alike. The open questions a person is
+/// to be shown ([`questions::open_for_a_person`]) fold over that whole read too, and `root`, the
+/// project's folder, tells which are about the run's spec however a path is written: the page, which does not
 /// know that folder, gives "" and is sent the paths by their place in it.
 pub fn fold(
     read: &[Event],
@@ -324,7 +328,7 @@ pub fn fold(
         waiting,
         blockers,
     } = RunRead::current(read, configured_max_retries)?;
-    let open = questions::open_about_run(read, root).unwrap_or_default();
+    let open = questions::open_for_a_person(read, root);
     let dock = dock(&run, &events, &waiting, &open);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run
@@ -524,7 +528,7 @@ pub struct PaletteCommand {
 }
 
 /// The eight views the tab bar renders, left to right (Design §1's own row; §6.9: "the
-/// digits 0-7 switch views") - the SAME `data-view` slugs `crates/rigger-dash/src/console.html`'s tab
+/// digits 0-7 switch views") - the SAME `data-view` slugs `crates/rigger-servers/src/console.html`'s tab
 /// markup already carries, so a palette pick needs no second slug table kept in step by
 /// hand.
 pub const VIEWS: [(&str, &str); 8] = [
@@ -557,7 +561,7 @@ pub const VIEWS: [(&str, &str); 8] = [
 /// replay entries that don't depend on it at all.
 ///
 /// CURSOR CONTRACT: this function trusts its caller to have scoped `events` to the position
-/// it asks about. `crates/console-core`'s `op_palette_commands` is the one caller; it takes an
+/// it asks about. `crates/rigger-console-wasm`'s `op_palette_commands` is the one caller; it takes an
 /// explicit `position` argument (spec 94 c4's own REQUIRED
 /// FIX, adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync - an earlier round scoped
 /// through an AMBIENT session cursor instead, which a `fold_push`/`fold_reset`
@@ -805,7 +809,8 @@ mod tests {
             let line = format!(
                 "{id} asked by no name given at 1970-01-01T00:00:00Z about specs/x.md: wait? \
                  (quotes: \"holds no work\"; choices: (1) wait, leading to: the piece stops; (2) go \
-                 on, leading to: the piece lands; recommends: go on)"
+                 on, leading to: the piece lands; recommends: go on){}",
+                rigger_domain::prompt_surface::QUESTION_THE_ORCHESTRATORS
             );
             ("question", "", line)
         };

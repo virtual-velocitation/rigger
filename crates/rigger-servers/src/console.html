@@ -1,0 +1,2398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rigger Mission Control</title>
+<style>
+/* Rigger Mission Control (spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL): the
+   header, tab bar, health strip, view, dock, scrubber and statusline regions, the
+   mock's class names, and the CSS custom properties verbatim for both themes (light
+   on :root, dark under both the system media query and an explicit [data-theme]
+   override so a person's own choice always wins over the system default). The eight
+   views are not in this file (spec 300): each is a file of its own beside it,
+   `console/<data-view>.html`, holding that view's style, markup and script, and the
+   page is served as one document with the eight in their place, an open part of the code
+   (`console/part.html`), its records (`console/part-records.html`), the project's memory
+   (`console/memory.html`) and an open record of it (`console/record.html`) inside the
+   Knowledge view. A run saved as one file (spec 305) is this same page with that run, the
+   core and the faces inside it, and the asking for that file is this file's too. What a view may use of
+   this file is the `page` its script is handed (`pageFor`, below) and the styles here:
+   the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
+   one. Until the
+   first read is answered the header and the footer say nothing of a run, the scrubber
+   is disabled and the health strip shows dash and store only; the snapshot, the stream
+   and the position-addressed fold of the script below replace it, never this file re-deriving
+   it. */
+:root{
+  --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E9EEF2; --line:#D3DCE3; --line2:#BFCAD3;
+  --ink:#17232C; --ink2:#4A5A66; --muted:#7C8B97; --faint:#A9B6C0;
+  --accent:#B86F2E; --accent-ink:#FFFFFF; --accent-soft:rgba(184,111,46,.14);
+  --good:#2E8B57; --warn:#B7791F; --crit:#C7423B; --review:#6D5DD3; --stale:#9AA7B1;
+  --good-soft:rgba(46,139,87,.14); --warn-soft:rgba(183,121,31,.16); --crit-soft:rgba(199,66,59,.14); --review-soft:rgba(109,93,211,.14);
+  --term-bg:#0F171E; --term-ink:#D6E0E8;
+  --shadow:0 1px 2px rgba(23,35,44,.06),0 8px 24px -12px rgba(23,35,44,.18);
+  --sans:"Source Sans 3",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --ui:"Sora",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
+  --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
+  --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
+  --good:#4FB477; --warn:#E0A13A; --crit:#E0564F; --review:#8B7BE0; --stale:#6C7C89;
+  --good-soft:rgba(79,180,119,.15); --warn-soft:rgba(224,161,58,.16); --crit-soft:rgba(224,86,79,.15); --review-soft:rgba(139,123,224,.16);
+  --term-bg:#080F15; --term-ink:#CFDAE3;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px -14px rgba(0,0,0,.6);
+}}
+:root[data-theme="dark"]{
+  --bg:#0C141B; --surface:#131D26; --surface2:#182430; --line:#22303C; --line2:#2E3E4C;
+  --ink:#E4ECF1; --ink2:#B4C1CC; --muted:#8B9BA8; --faint:#5E6E7B;
+  --accent:#D08A48; --accent-ink:#1A1208; --accent-soft:rgba(208,138,72,.16);
+  --good:#4FB477; --warn:#E0A13A; --crit:#E0564F; --review:#8B7BE0; --stale:#6C7C89;
+  --good-soft:rgba(79,180,119,.15); --warn-soft:rgba(224,161,58,.16); --crit-soft:rgba(224,86,79,.15); --review-soft:rgba(139,123,224,.16);
+  --term-bg:#080F15; --term-ink:#CFDAE3;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px -14px rgba(0,0,0,.6);
+}
+
+/* THE ASSETS (spec 94 criterion 1): the three faces, Latin-subset woff2, served from
+   this same origin under /console/fonts/<family>/, and inside the file of a saved run -
+   never fetched from a network font host, so the page references no URL outside its own
+   origin. */
+@font-face{font-family:"Sora";font-style:normal;font-weight:400;font-display:swap;src:url("/console/fonts/sora/Sora-400.woff2") format("woff2");}
+@font-face{font-family:"Sora";font-style:normal;font-weight:500;font-display:swap;src:url("/console/fonts/sora/Sora-500.woff2") format("woff2");}
+@font-face{font-family:"Sora";font-style:normal;font-weight:600;font-display:swap;src:url("/console/fonts/sora/Sora-600.woff2") format("woff2");}
+@font-face{font-family:"Source Sans 3";font-style:normal;font-weight:400;font-display:swap;src:url("/console/fonts/source-sans-3/SourceSans3-400.woff2") format("woff2");}
+@font-face{font-family:"Source Sans 3";font-style:normal;font-weight:600;font-display:swap;src:url("/console/fonts/source-sans-3/SourceSans3-600.woff2") format("woff2");}
+@font-face{font-family:"Source Sans 3";font-style:italic;font-weight:400;font-display:swap;src:url("/console/fonts/source-sans-3/SourceSans3-400italic.woff2") format("woff2");}
+@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:400;font-display:swap;src:url("/console/fonts/jetbrains-mono/JetBrainsMono-400.woff2") format("woff2");}
+@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:500;font-display:swap;src:url("/console/fonts/jetbrains-mono/JetBrainsMono-500.woff2") format("woff2");}
+
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.ui{font-family:var(--ui)}
+.hint{color:var(--muted);font-size:12.5px}
+kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 5px;color:var(--ink2)}
+
+/* ---------- shell ---------- */
+#app{display:grid;grid-template-rows:auto auto auto 1fr auto auto;height:100vh;min-height:640px}
+#app.copy{grid-template-rows:auto auto auto auto 1fr}
+/* A saved copy has no dock beside its view, however narrow the window. */
+#app.copy main.body{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+/* What is hidden is not drawn, whatever its class says of how it is laid out. */
+#app [hidden]{display:none}
+.copyline{margin:0;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--accent-soft);font-size:13.5px;overflow-wrap:anywhere}
+header.top{display:flex;align-items:center;gap:18px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--surface)}
+.brand{font-family:var(--ui);font-weight:600;font-size:15px;letter-spacing:.01em;display:flex;align-items:center;gap:10px}
+.brand .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.projsel{font:12.5px var(--ui);color:var(--ink);background:var(--surface2);border:1px solid var(--line2);border-radius:8px;padding:5px 8px}
+.runid{font-family:var(--mono);font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.spacer{flex:1}
+.themebtn{padding:5px 10px;border:1px solid var(--line2);border-radius:8px;font-size:12px;color:var(--ink2)}
+.themebtn:hover{background:var(--surface2)}
+
+nav.tabs{display:flex;align-items:stretch;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface)}
+nav.tabs button{font-family:var(--ui);font-size:13px;padding:10px 14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+nav.tabs button:hover{color:var(--ink)}
+nav.tabs button[aria-current="page"]{color:var(--ink);border-bottom-color:var(--accent)}
+nav.tabs .health{margin-left:auto;display:flex;align-items:center;gap:14px;font-family:var(--ui);font-size:12px;color:var(--muted)}
+.sig{display:inline-flex;align-items:center;gap:6px}
+.sig i{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--good)}
+.sig.warn i{background:var(--warn)} .sig.crit i{background:var(--crit)} .sig.stale i{background:var(--stale)}
+
+/* What the address asked for that the page, or a saved copy, does not have; it takes no room while it says nothing. */
+#addressSaid p{margin:0;padding:6px 18px;border-bottom:1px solid var(--line);background:var(--surface);color:var(--ink2);overflow-wrap:anywhere}
+main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
+section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
+aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
+.dock h2{font-family:var(--ui);font-weight:600;font-size:13px;margin:0 0 8px}
+.dock p{margin:0 0 8px;overflow-wrap:anywhere}
+.dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
+.dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.dock pre{margin:4px 0;font:12.5px/1.45 var(--mono);white-space:pre-wrap;font-variant-ligatures:none}
+.dock #mattersHead,.dock #nextHead{margin-top:18px}
+#next{font-size:13.5px}
+.next{list-style:none;margin:0;padding:0}
+.next li{display:grid;grid-template-columns:22px 1fr;gap:8px}
+.dock .next li{padding:4px 0;border-top:0}
+.next i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:10px var(--mono);color:var(--muted)}
+.next li[aria-current] i{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+#needsStopped{color:var(--crit);font-size:12.5px}
+/* Too narrow for the dock beside the view: it stands above the view, within the window. */
+@media (max-width:1100px){
+  #app{grid-template-columns:minmax(0,1fr)}
+  header.top,nav.tabs{flex-wrap:wrap}
+  main.body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  aside.dock{order:-1;max-height:30vh;padding:10px 18px;border-left:0;border-bottom:1px solid var(--line)}
+}
+
+/* ---------- a list, in any view ---------- */
+.runs{width:100%;border-collapse:collapse;font-size:13.5px}
+.runs th,.runs td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
+.runs th{font-family:var(--ui);font-weight:500;font-size:12px;color:var(--muted)}
+.runs td{overflow-wrap:anywhere}
+.runs td+td{white-space:nowrap}
+/* The memory's records: a summary keeps to three lines, and is whole on the record's own page. */
+.runs.records td:first-child{white-space:nowrap}
+.runs.records td:nth-child(2){width:70%;white-space:normal}
+.runs.records td:last-child{min-width:8em;white-space:normal}
+.records a{color:var(--accent)}
+.records .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+@media (max-width:600px){.runs.records td:nth-child(3){white-space:normal}.runs.records td:last-child{min-width:5em}}
+
+/* ---------- scrubber ---------- */
+footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:10px 18px 8px;border-top:1px solid var(--line);background:var(--surface)}
+.playbtn{width:34px;height:34px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;color:var(--ink)}
+.playbtn:hover{background:var(--surface2)}
+.playbtn:disabled{opacity:.4;cursor:default}
+.track{position:relative;height:40px}
+.track input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;z-index:3}
+.track input[type=range]:disabled{cursor:default}
+.track .rail{position:absolute;left:0;right:0;top:18px;height:4px;border-radius:2px;background:var(--line2)}
+.track .fill{position:absolute;left:0;top:18px;height:4px;border-radius:2px;background:var(--accent)}
+.track .knob{position:absolute;top:11px;width:18px;height:18px;border-radius:50%;background:var(--accent);border:2px solid var(--surface);box-shadow:0 0 0 2px var(--accent);transform:translateX(-50%);z-index:2}
+/* THE POSITION MODEL's marks and ticks (spec 94 c3, `scrub_track`): small rail
+   fixtures a page paints from the core's own marks/ticks list, never invented here. */
+.track .rail .mark{position:absolute;top:14px;width:6px;height:10px;border-radius:2px;transform:translateX(-50%);z-index:1}
+.track .rail .mark.tall{top:8px;height:22px;width:4px}
+.track .rail .tick{position:absolute;top:0;width:1px;height:4px;background:var(--line2);transform:translateX(-50%)}
+.cursor{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:230px;text-align:right}
+.statusline{display:flex;align-items:center;gap:12px;padding:6px 18px;border-top:1px solid var(--line);background:var(--bg);font-family:var(--mono);font-size:12px;color:var(--muted)}
+
+/* ---------- palette (spec 94 c4, THE PALETTE) ---------- */
+.palette-overlay{position:fixed;inset:0;background:rgba(23,35,44,.35);display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 0;z-index:50}
+/* The class rule above must never outrank the UA `[hidden]{display:none}` default
+   (author-origin always beats user-agent-origin regardless of specificity, so an
+   unqualified `display:flex` here would keep the overlay visible even while `hidden`
+   is set) - this raises the hidden state's specificity above the plain class rule so
+   `hidden` wins whenever it is present, as the rule for #app does for what stands inside
+   it. */
+.palette-overlay[hidden]{display:none}
+.palette{width:min(560px,100%);max-height:70vh;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.palette-input{width:100%;border:0;border-bottom:1px solid var(--line);padding:14px 16px;font:15px var(--ui);color:var(--ink);background:transparent}
+.palette-input:focus{outline:0}
+.palette-list{list-style:none;margin:0;padding:6px;overflow:auto}
+.palette-list li{padding:8px 10px;border-radius:8px;font-size:13.5px;color:var(--ink2);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.palette-list li[aria-selected="true"]{background:var(--accent-soft);color:var(--ink)}
+.palette-list li .kind{color:var(--faint);font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.04em;flex:none}
+.palette-list li .at{min-width:0;margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.palette-list li span{overflow-wrap:anywhere}
+/* A name gives no room to a long place: it breaks only past its own share of the row. */
+.palette-list li span:first-child{flex:none;max-width:60%}
+.palette-list li.palette-word{padding:12px 10px 2px;color:var(--ink);font-family:var(--mono);cursor:default}
+.palette-list li.palette-note{padding:4px 10px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere;cursor:default}
+/* Too narrow for a part's name and its place on one line: the place stands under them. */
+@media (max-width:600px){
+  .palette-list li{flex-wrap:wrap}
+  .palette-list li span:first-child{max-width:100%}
+  .palette-list li .at{order:1;flex-basis:100%;text-align:left}
+}
+.palette-empty{padding:14px 16px;color:var(--muted);font-size:13px}
+
+/* ---------- the asking to save a run (spec 305) ---------- */
+.saving{width:min(560px,calc(100% - 32px));padding:18px 20px;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--shadow)}
+.saving::backdrop{background:rgba(23,35,44,.35)}
+.saving h2{font-family:var(--ui);font-weight:600;font-size:15px;margin:0 0 8px}
+.saving p{margin:0 0 10px;font-size:13.5px;color:var(--ink2);overflow-wrap:anywhere}
+.saving button{margin-right:8px}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+<script>
+// WHAT THIS PAGE IS A SAVED COPY OF, null in the page the dash serves: the `project` it is of, the id
+// of the `run` it is of (spec 305), null in a copy of the project's understanding (spec 306), when it
+// was `saved` in seconds after the epoch, the console's `core` in base64, and what the dash answered,
+// in `answers`, the base64 of its JSON as a zlib stream, which openHeld below opens: of a run each under
+// the path of its address, the feed whole and each line of it that is cut with all its `words`; of the
+// understanding each under the whole address, its escapes undone, but for the memory, whose every record
+// stands once, as understandingHeld below reads it.
+var COPY = __CONSOLE_COPY__;
+// A view's script is one call of this, with its `data-view` and what runs when the page
+// starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
+var VIEWS = [];
+function view(name, start) {
+  VIEWS.push({ name: name, start: start });
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <p class="copyline" id="copyLine" hidden></p>
+  <header class="top">
+    <div class="brand"><span class="dot"></span>Rigger Mission Control</div>
+    <select class="projsel" id="projsel" aria-label="Project"><option>__CONSOLE_PROJECT__</option></select>
+    <div class="runid mono" id="runid"></div>
+    <span class="spacer"></span>
+    <button class="themebtn" id="themebtn" title="Toggle theme" aria-label="Toggle theme">Theme</button>
+    <button class="themebtn" id="palbtn" title="Command palette" aria-label="Command palette"><kbd>&#8984;K</kbd></button>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-view="fleet" aria-current="page">Fleet</button>
+    <button data-view="theater">Theater</button>
+    <button data-view="agents">Agents</button>
+    <button data-view="room">Conference room</button>
+    <button data-view="messages">Messages</button>
+    <button data-view="map">Knowledge</button>
+    <button data-view="plan">Plan</button>
+    <button data-view="brief">Briefing</button>
+    <div class="health" id="health">
+      <span class="sig stale"><i></i>dash</span>
+      <span class="sig stale"><i></i>store</span>
+    </div>
+  </nav>
+
+  <div id="addressSaid" role="status">
+    <p id="addressView" hidden></p>
+    <p id="addressHeld" hidden></p>
+    <p id="addressMoment" hidden></p>
+  </div>
+
+  <main class="body">
+__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now and what is next">
+      <h2>Needs you now</h2>
+      <p id="needsStopped" hidden></p>
+      <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
+      <ul id="needs"></ul>
+      <h2 id="mattersHead" hidden>Stopped or waiting, not yours yet</h2>
+      <ul id="matters"></ul>
+      <h2 id="nextHead">Next</h2>
+      <p class="hint" id="nextNone">Cannot tell yet what is next: the page is loading</p>
+      <div id="next"></div>
+    </aside>
+  </main>
+
+  <footer class="scrub" id="scrub">
+    <button class="playbtn" id="play" title="Play / pause (space)" aria-label="Play" disabled>&#9654;</button>
+    <div class="track" id="track">
+      <div class="rail"></div><div class="fill" id="fill"></div>
+      <div class="knob" id="knob" hidden></div>
+      <input type="range" id="range" min="1" max="1" value="1" aria-label="Time scrubber" disabled>
+    </div>
+    <div class="cursor mono" id="cursor"></div>
+  </footer>
+  <div class="statusline mono" id="statusline"></div>
+</div>
+
+<!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
+     views, every agent, jump to live, replay from start - never
+     a second, page-side list of those; after them the page's own, to save the run its
+     address opens (spec 305) and the project's understanding (spec 306); and, after them all, the parts of the code the
+     typed words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
+     on Ctrl-K/Cmd-K (and the header's [^K] button), filters as typed, Enter runs the
+     highlighted entry, Escape closes. -->
+<div class="palette-overlay" id="paletteOverlay" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <input
+      class="palette-input mono"
+      id="paletteInput"
+      type="text"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="Jump to a view, an agent or a part of the code"
+      aria-label="Command palette"
+      role="combobox"
+      aria-expanded="true"
+      aria-controls="paletteList"
+    >
+    <ul class="palette-list" id="paletteList" role="listbox"></ul>
+  </div>
+</div>
+
+<!-- THE ASKING TO SAVE A RUN (spec 305) or the project's understanding (spec 306), drawn once a
+     command of the palette opens it, which names it. It opens on the button that hands over nothing,
+     as Escape does: the other shows only once there is a file. -->
+<dialog class="saving" id="saveDialog" aria-labelledby="saveTitle">
+  <h2 id="saveTitle"></h2>
+  <div id="saveSaid" role="status"></div>
+  <button class="themebtn" id="saveAccept" hidden>Save the file</button>
+  <button class="themebtn" id="saveCancel">Cancel</button>
+</dialog>
+
+<script>
+// THE THEME TOGGLE'S PERSISTENCE (spec 94 criterion 1, the one behavior this shell
+// owns outright): the chosen theme is written to the browser's own storage and read
+// back on every load, so a person's choice survives a reload/restart of this same
+// browser without asking the server for anything. `apply(null)` removes the
+// attribute entirely, which is how a person returns to "follow the system", the
+// default this page ships with.
+(function () {
+  var THEME_KEY = "rigger-console-theme";
+  var root = document.documentElement;
+
+  function apply(theme) {
+    if (theme === "light" || theme === "dark") {
+      root.setAttribute("data-theme", theme);
+    } else {
+      root.removeAttribute("data-theme");
+    }
+  }
+
+  var stored = null;
+  try {
+    stored = localStorage.getItem(THEME_KEY);
+  } catch (e) {
+    stored = null; // a private window or blocked site data: fall back to the system theme
+  }
+  apply(stored);
+
+  var themeBtn = document.getElementById("themebtn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      var current = root.getAttribute("data-theme");
+      var isDark = current
+        ? current === "dark"
+        : window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var next = isDark ? "light" : "dark";
+      apply(next);
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch (e) {
+        // best-effort: the toggle still works for this load, it just will not persist
+      }
+    });
+  }
+})();
+
+// THE POSITION MODEL (spec 94 criterion 3): loads the console core (spec 93's wasm
+// module) and drives it through the fold ops the addendum's own data-plane diagram
+// names verbatim - fold_reset(events), fold_push(e), fold_at(N) - so the page renders
+// the SAME state struct the core computes, never a second, page-side fold. THE ABI's
+// own words: "the whole page-side ABI is thirty lines of loader" - callOp below is it.
+(function () {
+  "use strict";
+
+  var WASM_URL = "/console/core.wasm";
+  var core = null; // { alloc, free, call, memory } once loadCore() resolves
+
+  // The bytes the base64 `text` stands for.
+  function bytesOf(text) {
+    var held = atob(text);
+    var bytes = new Uint8Array(held.length);
+    for (var i = 0; i < held.length; i++) bytes[i] = held.charCodeAt(i);
+    return bytes;
+  }
+
+  // The core's own bytes: those a saved copy holds, or the ones the dash serves.
+  function coreBytes() {
+    if (COPY) return Promise.resolve(bytesOf(COPY.core));
+    return fetch(WASM_URL).then(function (r) {
+      return r.arrayBuffer();
+    });
+  }
+
+  function loadCore() {
+    return coreBytes()
+      .then(function (bytes) {
+        return WebAssembly.instantiate(bytes, {});
+      })
+      .then(function (result) {
+        var exports = result.instance.exports;
+        core = {
+          alloc: exports.console_alloc,
+          free: exports.console_free,
+          call: exports.console_call,
+          memory: exports.memory,
+        };
+      });
+  }
+
+  // Write a JS string into a fresh core_alloc'd buffer, returning its {ptr, len}.
+  function writeBytes(str) {
+    var bytes = new TextEncoder().encode(str);
+    var ptr = core.alloc(bytes.length);
+    new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes);
+    return { ptr: ptr, len: bytes.length };
+  }
+
+  // console_call packs (ptr << 32) | len into one u64 (this crate's own `pack`, whose
+  // doc explains the packing); a wasm i64 export return crosses the JS boundary as a
+  // BigInt, so both halves are read with BigInt arithmetic before narrowing to Number.
+  function readReply(packed) {
+    var len = Number(packed & 0xffffffffn);
+    var ptr = Number(packed >> 32n);
+    var bytes = new Uint8Array(core.memory.buffer, ptr, len).slice();
+    core.free(ptr, len);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  // The whole calling surface: an op name plus a JSON input, out a JSON reply - the
+  // SAME dispatch contract `crates/rigger-console-wasm` documents for `console_call`.
+  function callOp(op, input) {
+    if (!core) throw new Error("the console core is not loaded");
+    var opBytes = writeBytes(op);
+    var inBytes = writeBytes(JSON.stringify(input === undefined ? {} : input));
+    var packed = core.call(opBytes.ptr, opBytes.len, inBytes.ptr, inBytes.len);
+    core.free(opBytes.ptr, opBytes.len);
+    core.free(inBytes.ptr, inBytes.len);
+    return readReply(packed);
+  }
+
+  // WHAT SAVES AS ONE FILE, a run (spec 305) and the project's understanding (spec 306), each under the
+  // name its file has: the `route` that makes the file, what it is called where it is `asked` for, where
+  // `saving` it is refused, in what a copy is `of` and where a copy speaks of `itself`, what the file
+  // `holds`, as is told before it is handed over and in the copy, and the `views` it holds the data of.
+  var SAVES = {
+    run: {
+      route: "/api/console/run/file",
+      asked: "the open run",
+      saving: "a run",
+      of: "a run",
+      itself: "its run",
+      holds: "It holds the run's brief, its account, its story and its feed with the whole words of every line.",
+      views: ["brief"],
+    },
+    understanding: {
+      route: "/api/console/understanding/file",
+      asked: "the project's understanding",
+      saving: "the project's understanding",
+      of: "the understanding",
+      itself: "the understanding",
+      holds:
+        "It holds the account of the system, the map of the code, every record of the memory, the list" +
+        " of runs and what is owed.",
+      views: ["map", "brief"],
+    },
+  };
+
+  // Which of them this page is a saved copy of, null in the page the dash serves.
+  var COPY_OF = COPY && (COPY.run === null ? SAVES.understanding : SAVES.run);
+
+  // The memory's list is asked for at MEMORY_ROUTE with what narrows it (memoryAsked), HISTORICAL_ASKED
+  // for the historical records too, and the records of one id by it, after `?id=`. A copy of the
+  // understanding holds every record of the memory under RECORD_ROUTE alone.
+  var MEMORY_ROUTE = "/api/console/memory";
+  var HISTORICAL_ASKED = "historical=yes";
+  var RECORD_ROUTE = MEMORY_ROUTE + "/record";
+  var RECORD_ASKED = RECORD_ROUTE + "?id=";
+
+  // What a copy answers: of a run as COPY says, and of the understanding by the address asked, its escapes
+  // undone (understandingHeld). Null until openHeld has opened it, in a browser that cannot, and in the page
+  // the dash serves.
+  var HELD = null;
+
+  // The promise that HELD is what this copy holds, decompressed with what the browser itself provides.
+  // Where it has nothing to do so with, or fails at it, HELD stays null, and the place of each view whose
+  // data the copy holds says so.
+  function openHeld() {
+    return new Promise(function (opened) {
+      var packed = new Response(bytesOf(COPY.answers)).body;
+      opened(new Response(packed.pipeThrough(new DecompressionStream("deflate"))).json());
+    }).then(
+      function (answers) {
+        HELD = COPY_OF === SAVES.understanding ? understandingHeld(answers) : answers;
+      },
+      function () {
+        COPY_OF.views.forEach(function (view) {
+          sayInView(view, "This browser cannot decompress what this copy holds; open it in a newer one.");
+        });
+      }
+    );
+  }
+
+  // `words` stand in the place of all that `view` would draw.
+  function sayInView(view, words) {
+    document
+      .querySelector('section.view[data-view="' + view + '"]')
+      .replaceChildren(textEl("p", "hint", words));
+  }
+
+  // Each of the `held` answers of a copy of the understanding, and those about the memory made of its
+  // records, which it holds once, the newest first, each its `row` in a list and what its own page `adds`:
+  // the list with the historical ones is every row, the list in force those with no mark, and a record's
+  // page all that carry its id.
+  function understandingHeld(held) {
+    var answers = new Map(Object.entries(held));
+    var records = answers.get(RECORD_ROUTE);
+    var rows = records.map(function (record) {
+      return record.row;
+    });
+    var inForce = rows.filter(function (row) {
+      return row.mark === null;
+    });
+    [
+      [memoryAsked(""), inForce],
+      [memoryAsked(HISTORICAL_ASKED), rows],
+    ].forEach(function (list) {
+      answers.set(list[0], Object.assign({}, answers.get(list[0]), { records: list[1] }));
+    });
+    records.forEach(function (record) {
+      var id = record.row.id;
+      if (!answers.has(RECORD_ASKED + id)) answers.set(RECORD_ASKED + id, { id: id, records: [] });
+      answers.get(RECORD_ASKED + id).records.push(Object.assign({}, record.row, record.adds));
+    });
+    return answers;
+  }
+
+  // The view shown where none is named: in a saved copy the first it holds.
+  var HOME = COPY ? COPY_OF.views[0] : "fleet";
+
+  // THE CURSOR (Design: "The cursor is a position among console events; its range is
+  // the run's first console event to the head"). `positions` is every console-event
+  // position seen so far (snapshot plus stream deltas), kept sorted, so stepping and
+  // replaying land on real events rather than raw integers a filtered position space
+  // may skip.
+  var STATE = {
+    head: 0,
+    positions: [],
+    cursor: 0,
+    live: true,
+    playing: false,
+    playTimer: null,
+    loaded: false, // whether the run is loaded, and so whether the address follows the page
+    shown: HOME, // the view a person sees
+    view: null, // the view the address names, which may be none of the eight
+    selection: [],
+  };
+
+  // Five events per second (Design: "the play button replays from the cursor at five
+  // events per second").
+  var REPLAY_MS = 1000 / 5;
+
+  // THE PALETTE's own filtered state (spec 94 c4): `commands` is the core's own
+  // palette_commands reply, fetched fresh every time the palette opens (Design: "its
+  // entries come from palette_commands in the core"); `filtered`/`highlight` are
+  // page-only render state, never sent back to the core.
+  // `words` is the typed text, trimmed, "" while the palette is closed, and `found` what the server
+  // answered of just those words, or `{failed: why}`, null until it has. `choices` is what each entry
+  // that can be chosen does, in the order they are drawn, and `highlight` its place among them.
+  var PALETTE = {
+    commands: [],
+    filtered: [],
+    words: "",
+    found: null,
+    asking: false, // whether a request for the parts is under way
+    wait: null, // the pause in typing that is waited for
+    choices: [],
+    highlight: 0,
+  };
+
+  // How long typing pauses before the parts are asked for: the server answers one request at a time,
+  // so one at each key would hold up every view.
+  var TYPING_PAUSE_MS = 250;
+
+  // THE ASKING TO SAVE A RUN (spec 305) or the project's understanding (spec 306): the `run` it is
+  // about, "" with none open and null for the understanding, and `asked`, which counts the askings, so
+  // what one was answered with is never taken for another's. `file` is what the dash made of it, under
+  // the `name` it is handed over by, null while there is none to accept.
+  var SAVING = { run: "", asked: 0, file: null, name: "" };
+
+  // What nobody did for a file, said before it is handed over and in the copy itself.
+  var UNCHECKED = "nobody has checked this for secrets";
+
+  // What is said where no run is recorded, ahead of the command that starts one.
+  var NO_RUN = "no run recorded; start one with ";
+  var RUN_COMMAND = "rigger run <spec>";
+
+  // What is said of the run at a moment before its start.
+  var NOT_STARTED = "The run had not started at the moment the slider shows.";
+
+  // What stands for the spec of a run whose start records none.
+  var NO_SPEC = "spec not recorded";
+
+  // `words` as a sentence of their own.
+  function sentence(words) {
+    return words[0].toUpperCase() + words.slice(1) + ".";
+  }
+
+  // How long a file handed over is kept for the browser, which may read it after the click returns.
+  var HANDED_OVER_MS = 60000;
+
+  // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
+  // list `rigger status` prints under "needs you". `fold` is what the core answered fold_reset or
+  // fold_push with last at the head, null until a run was folded; `matters` is what the dash last said
+  // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
+  // that is no longer the current one (keepRun); and `stopped` is what is said of
+  // the page having stopped updating, "" while it has not.
+  var NEEDS = { fold: null, matters: null, stopped: "" };
+
+  // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
+  // one a fold at the head holds, null where none is recorded and undefined while that was not read.
+  // `line` is that status line as the core says it, and `id` the whole id of the clone's current run, ""
+  // where the last read of it found none.
+  var RUN = { shown: null, head: undefined, line: "", id: "" };
+
+  // What each kind of matter is, in words. Of a run nothing moves in while its driver is there, all that
+  // is known is what DRIVER_IS_THERE says: it may be at a long check.
+  var MATTER_IS = {
+    gate_failed: "A gate failed at the run's end",
+    no_sign_of_life: "No sign of life",
+    nothing_moving: "Nothing moving",
+    ready_to_merge: "Ready to merge",
+  };
+  var DRIVER_IS_THERE = "The driver shows signs of life, and nothing has been recorded";
+
+  // What a matter is about, in words, "" for the run as a whole.
+  function aboutMatter(matter) {
+    var about = matter.about;
+    if (about.agents) return "At work: " + about.agents.join(", ");
+    if (about.checks) return "What may be running: the checks of " + about.checks;
+    if (!about.gates) return "";
+    var gates = about.gates.join(", ");
+    return matter.kind === "gate_failed" ? gates : "What may be running: the gates at the run's end, " + gates;
+  }
+
+  // The time a matter says as `text`, in the reader's zone. One that is no time fails.
+  function timeOf(text) {
+    var at = Date.parse(text);
+    if (isNaN(at)) throw new Error("no time: " + text);
+    return whenText(at / 1000);
+  }
+
+  // The list's entry of a matter, which carries the values it was sent with. It is the dash that says
+  // whose the matter is. One this page cannot read fails.
+  function matterItem(matter) {
+    var isRiggers = matter.who === "rigger";
+    var what = MATTER_IS[matter.kind];
+    if (!what) throw new Error("no such matter: " + matter.kind);
+    var item = document.createElement("li");
+    ["kind", "since", "who", "owners_at", "allowed_time", "of_project"].forEach(function (value) {
+      item.setAttribute("data-" + value.replace("_", "-"), matter[value]);
+    });
+    function say(tag, className, words) {
+      if (words) item.appendChild(textEl(tag, className, words));
+    }
+    say("b", "", matter.kind === "nothing_moving" && isRiggers ? DRIVER_IS_THERE : what);
+    say("div", "", aboutMatter(matter));
+    say("div", "", "Since " + timeOf(matter.since));
+    say("div", "", isRiggers ? "rigger has it" : "Nobody has it yet");
+    say(
+      "div",
+      "",
+      (matter.is_owners ? "Yours since " : "Yours from ") + timeOf(matter.owners_at) + ", by " +
+        (matter.of_project ? "the project's" : "rigger's own") + " number for " +
+        (matter.allowed_time === "long" ? "allowed_time_long" : "allowed_time")
+    );
+    say("pre", "", matter.commands.join("\n"));
+    say("div", "hint", matter.caution);
+    return item;
+  }
+
+  // Keep what a fold at the head answers, its list or why it could not be folded, and its run, and draw
+  // what needs a person: that list and then each matter that is the reader's, with every other matter in
+  // a list under it. Where it could not be folded, a run already known stays and that none is recorded
+  // is no longer said.
+  function keepNeeds(fold) {
+    NEEDS.fold = fold;
+    RUN.head = fold.error ? RUN.head || undefined : fold.run;
+    sayRun();
+    var list = document.getElementById("needs");
+    list.replaceChildren();
+    (fold.dock || []).forEach(function (entry) {
+      var item = document.createElement("li");
+      item.appendChild(textEl("b", "mono", entry.subject));
+      item.appendChild(textEl("div", "", entry.detail));
+      list.appendChild(item);
+    });
+    var others = document.getElementById("matters");
+    others.replaceChildren();
+    (NEEDS.matters || []).forEach(function (matter) {
+      (matter.is_owners ? list : others).appendChild(matterItem(matter));
+    });
+    document.getElementById("mattersHead").hidden = others.children.length === 0;
+    var said = list.children.length ? "" : "Nothing needs you";
+    if (!NEEDS.matters) said = "Cannot tell yet all that needs you: whether the run has stopped is not read yet";
+    if (fold.error) said = "Cannot tell what needs you: " + fold.error;
+    sayAt("needsNone", said);
+    sayStatusLine();
+  }
+
+  // The whole id of the clone's current run, and with "" for it `why` there is none, in words. Until the
+  // page first read the run, and in a saved copy, which follows none, it says nothing.
+  function currentRun() {
+    var why = "";
+    if (!COPY && NEEDS.fold && !RUN.id) {
+      if (NEEDS.fold.error) why = "The current run could not be read: " + NEEDS.fold.error;
+      else if (RUN.head) why = "The current run cannot be opened: its start names no run id that can be read.";
+      else why = sentence(NO_RUN + RUN_COMMAND);
+    }
+    return { id: RUN.id, why: why };
+  }
+
+  // Whether `matter` is its run's finished work, which is there to hand over.
+  function isHandOver(matter) {
+    return matter.kind === "ready_to_merge";
+  }
+
+  // The clone's current run is the one whose whole id is `id`, "" where none is recorded. Another run's
+  // finished work is not its to hand over: its "ready to merge" matter is dropped until the dash says
+  // this one's. The dash sends matters as they change, so a run's own is kept while it stays current.
+  function keepRun(id) {
+    if (id !== RUN.id && NEEDS.matters) {
+      NEEDS.matters = NEEDS.matters.filter(function (matter) {
+        return !isHandOver(matter);
+      });
+    }
+    RUN.id = id;
+  }
+
+  // Draw the run's matters as the dash sent them in `data`. What cannot be read leaves the last ones.
+  function keepMatters(data) {
+    try {
+      var matters = JSON.parse(data).matters;
+      matters.forEach(matterItem);
+    } catch (err) {
+      return;
+    }
+    NEEDS.matters = matters;
+    keepNeeds(NEEDS.fold);
+    tell("matters");
+  }
+
+  // The status line is the core's, of the moment the slider is at, but for its last word, which the core
+  // says of the record alone: while a matter is the reader's it says that a person is needed.
+  function sayStatusLine() {
+    if (!RUN.line) return;
+    var isNeeded = (NEEDS.matters || []).some(function (matter) {
+      return matter.is_owners;
+    });
+    document.getElementById("statusline").textContent = isNeeded
+      ? RUN.line.replace(/\S+$/, "needs-you")
+      : RUN.line;
+  }
+
+  // THE WORKFLOW THE PROJECT DECLARES TODAY, in whose stages what is next and the Theater read the run:
+  // `answer` is the latest, with `why` there are no stages where it could not be read, and null before
+  // the first; `asked` counts the requests, so an older answer is dropped.
+  var WORKFLOW = { answer: null, asked: 0 };
+
+  function askWorkflow() {
+    var mine = ++WORKFLOW.asked;
+    return askJson("/api/console/workflow")
+      .catch(function (err) {
+        return { stages: [], why: err.message };
+      })
+      .then(function (answer) {
+        if (mine !== WORKFLOW.asked) return;
+        WORKFLOW.answer = answer;
+        sayNext();
+        tell("workflow");
+      });
+  }
+
+  // What the core says in its view `name` of the run at the moment the slider is at, in the stages of
+  // that workflow, or why it says nothing.
+  function runNow(name) {
+    try {
+      return callOp("view", { name: name, position: STATE.cursor, stages: WORKFLOW.answer.stages });
+    } catch (err) {
+      return { error: err.message };
+    }
+  }
+
+  // WHAT IS NEXT IN THE RUN (spec 323), beside every view, at the moment the slider is at. Until the run
+  // and the workflow are read, what stands there stays.
+  function sayNext() {
+    if (!STATE.loaded || !WORKFLOW.answer) return;
+    var now = runNow("next");
+    if (now.error) return drawNext(CANNOT_TELL_NEXT + now.error, []);
+    if (now.run === "none") return drawNext(sentence(NO_RUN + RUN_COMMAND), []);
+    if (now.run === "not-started") return drawNext(NOT_STARTED, []);
+    var why = WORKFLOW.answer.why;
+    var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
+    drawNext(why === undefined ? "" : unread + why, nextDrawn(now));
+  }
+
+  var CANNOT_TELL_NEXT = "Cannot tell what is next: ";
+
+  // `said` stands over what is `drawn` of what is next.
+  function drawNext(said, drawn) {
+    sayAt("nextNone", said);
+    var place = document.getElementById("next");
+    place.replaceChildren.apply(place, drawn);
+  }
+
+  // What each state of a run is, and each entry of what is next in it, in parts: each words, or a fact
+  // the record gives, in an element of its own.
+  var STATE_IS = {
+    done: function () {
+      return ["The run is done"];
+    },
+    held: function (state) {
+      return ["The run is held by ", fact(state.by)];
+    },
+    "spec-defect": function () {
+      return ["The run stopped on a defect of its spec"];
+    },
+  };
+  var ENTRY_IS = {
+    "judge-rules": function (entry) {
+      return ["The judge rules on ", fact(entry.unit), ", attempt ", fact(entry.attempt)];
+    },
+    "at-work": function (entry) {
+      return [fact(entry.role), " is at work on ", fact(entry.unit), ", attempt ", fact(entry.attempt)];
+    },
+    "goes-back": function (entry) {
+      return [fact(entry.unit), " goes back to build, for attempt ", fact(entry.attempt)];
+    },
+    "once-every-piece-lands": function (entry) {
+      var tally = entry.pieces;
+      return [fact(entry.unit), " runs once every piece lands: "].concat(
+        tally ? [fact(tally.landed), " of ", fact(tally.planned), " landed"] : ["no piece is planned yet"]
+      );
+    },
+    waits: function (entry) {
+      return [fact(entry.unit), " waits for these to land: "].concat(facts(entry.needs));
+    },
+    "merge-next": function (entry) {
+      return ["The merge of ", fact(entry.unit), " is next, attempt ", fact(entry.attempt), " approved"];
+    },
+    "ready-to-build": function (entry) {
+      return [fact(entry.unit), " is ready to build"];
+    },
+    "gates-failed": function (entry) {
+      return ["Failed at the run's end: "].concat(facts(entry.gates));
+    },
+    "gates-to-pass": function (entry) {
+      return ["Still to pass at the run's end: "].concat(facts(entry.gates));
+    },
+  };
+
+  function fact(said) {
+    return textEl("span", "mono", String(said));
+  }
+
+  // Each of `names` as a fact, with a comma between two.
+  function facts(names) {
+    return names.flatMap(function (name, at) {
+      return at ? [", ", fact(name)] : [fact(name)];
+    });
+  }
+
+  // THE ONE DRAWING OF WHAT IS NEXT: the elements that say `next`, the core's answer. Each state of the
+  // run stands first, then a numbered line for each entry, the one at hand marked, or, where the answer
+  // has neither, where each unit that has not landed is.
+  function nextDrawn(next) {
+    var drawn = next.states.map(function (state) {
+      var said = partsIn(document.createElement("p"), STATE_IS[state.state](state));
+      said.setAttribute("data-state", state.state);
+      return said;
+    });
+    if (next.entries.length) {
+      var list = textEl("ol", "next", "");
+      next.entries.forEach(function (entry, at) {
+        var line = list.appendChild(document.createElement("li"));
+        line.setAttribute("data-kind", entry.kind);
+        if (at === next.at_hand) line.setAttribute("aria-current", "step");
+        line.appendChild(textEl("i", "", String(at + 1)));
+        line.appendChild(partsIn(document.createElement("div"), ENTRY_IS[entry.kind](entry)));
+      });
+      drawn.push(list);
+    }
+    if (next.standing.length) {
+      var standing = document.createElement("ul");
+      next.standing.forEach(function (line) {
+        standing.appendChild(textEl("li", "", line));
+      });
+      drawn.push(standing);
+    }
+    return drawn.length ? drawn : [textEl("p", "hint", "Nothing is recorded yet of what comes next.")];
+  }
+
+  function sayStopped(words) {
+    NEEDS.stopped = words;
+    sayAt("needsStopped", words);
+    sayRun();
+  }
+
+  // `words` show in the element `id`, or with "" it is hidden.
+  function sayAt(id, words) {
+    var said = document.getElementById(id);
+    said.textContent = words;
+    said.hidden = words === "";
+  }
+
+  function render() {
+    var state = callOp("fold_at", { position: STATE.cursor });
+    if (state.statusline) RUN.line = state.statusline;
+    sayStatusLine();
+    if (!state.error) RUN.shown = state.run;
+    sayRun();
+    sayNext();
+    renderCursor();
+    renderTrack();
+  }
+
+  // The header names the run shown. With none shown it says that none is recorded or that the run
+  // could not be read, as while the page has stopped updating, and nothing at a moment before the
+  // start of the head's run.
+  function sayRun() {
+    var el = document.getElementById("runid");
+    var run = RUN.shown;
+    if (run) {
+      el.textContent = "run " + run.id + " . " + (run.spec || NO_SPEC);
+    } else if (RUN.head === null && !NEEDS.stopped) {
+      el.textContent = NO_RUN;
+      el.appendChild(textEl("span", "mono", RUN_COMMAND));
+    } else {
+      el.textContent = RUN.head ? "" : "the run could not be read";
+    }
+  }
+
+  function renderCursor() {
+    var el = document.getElementById("cursor");
+    if (!el) return;
+    if (STATE.live) {
+      el.textContent = "LIVE . event " + STATE.cursor + "/" + STATE.head;
+    } else {
+      el.textContent = "event " + STATE.cursor + "/" + STATE.head + " . replay";
+    }
+  }
+
+  var MARK_COLOR_VAR = {
+    green: "--good",
+    red: "--crit",
+    accent: "--accent",
+    review: "--review",
+  };
+
+  function paintTrack(track) {
+    var rail = document.querySelector(".track .rail");
+    if (!rail) return;
+    var existing = rail.querySelectorAll(".mark, .tick");
+    for (var i = 0; i < existing.length; i++) {
+      existing[i].remove();
+    }
+    var lo = STATE.positions.length ? STATE.positions[0] : 0;
+    var hi = Math.max(STATE.head, lo + 1);
+    function pct(pos) {
+      return Math.min(100, Math.max(0, ((pos - lo) / (hi - lo)) * 100)) + "%";
+    }
+    (track.ticks || []).forEach(function (t) {
+      var el = document.createElement("div");
+      el.className = "tick";
+      el.style.left = pct(t.position);
+      el.title = t.label;
+      rail.appendChild(el);
+    });
+    (track.marks || []).forEach(function (m) {
+      var el = document.createElement("div");
+      el.className = "mark mark-" + m.kind + (m.tall ? " tall" : "");
+      el.style.left = pct(m.position);
+      el.style.background = "var(" + (MARK_COLOR_VAR[m.color] || "--accent") + ")";
+      el.title = m.tooltip;
+      rail.appendChild(el);
+    });
+  }
+
+  function renderTrack() {
+    var range = document.getElementById("range");
+    if (range) {
+      range.max = String(Math.max(STATE.head, 1));
+      range.value = String(STATE.cursor);
+      range.disabled = STATE.positions.length === 0;
+    }
+    var play = document.getElementById("play");
+    if (play) play.disabled = STATE.positions.length === 0;
+    var fill = document.getElementById("fill");
+    if (fill && STATE.head > 0) {
+      fill.style.width = Math.min(100, (STATE.cursor / STATE.head) * 100) + "%";
+    }
+    paintTrack(callOp("scrub_track", {}));
+  }
+
+  // How long after an answer a view asks again for what changes with no event recorded here.
+  var ASK_AGAIN_MS = 3000;
+
+  // WHAT A VIEW MAY USE OF THE REST OF THE PAGE, all of it (with the shared styles the head of
+  // this file names). A view reaches nothing else of the frame and nothing of another view, and
+  // the frame asks for no view's data but the workflow, which it reads itself. What a view's start or a
+  // notice throws, or refuses a promise it returns with, is said in the view's own place: return the
+  // promise of a request to have its failure said there. One act given to several notices has one failure,
+  // which any of them clears.
+  function pageFor(name) {
+    var acts = new Map(); // each act the view gave, and that act contained
+    function selection() {
+      return STATE.view === name ? STATE.selection.slice() : [];
+    }
+    function asker(url, draw, failed, everyMs) {
+      var asked = 0; // counts the requests
+      var asking = false;
+      var again = false;
+      var wait = null;
+      function ask() {
+        clearTimeout(wait);
+        var target = url();
+        if (!target) return;
+        var mine = ++asked;
+        asking = true;
+        again = false;
+        function latest(act) {
+          return function (given) {
+            if (mine === asked) return act(given);
+          };
+        }
+        return askJson(target)
+          .then(latest(draw))
+          .catch(latest(failed))
+          .then(
+            latest(function () {
+              asking = false;
+              if (again) return ask();
+              if (!everyMs) return;
+              wait = setTimeout(function () {
+                if (STATE.shown === name) ask();
+              }, everyMs);
+            })
+          );
+      }
+      return {
+        ask: ask,
+        askAfter: function () {
+          if (asking) again = true;
+          else return ask();
+        },
+        asking: function () {
+          return asking;
+        },
+      };
+    }
+    function on(notice) {
+      return function (act) {
+        if (!acts.has(act)) acts.set(act, contained(name, act));
+        NOTICES.push({ view: name, notice: notice, act: acts.get(act) });
+      };
+    }
+    return {
+      // Whether this page is a saved copy: it holds one run (spec 305) or the project's understanding
+      // (spec 306) as it stood when it was saved, and nothing in it asks a server.
+      isCopy: COPY !== null,
+      // Whether it is one of a run, which holds nothing beside that run.
+      isCopyOfRun: COPY_OF === SAVES.run,
+      // What a view says where no run is recorded, and for the spec of a run that records none.
+      noRunText: sentence(NO_RUN + RUN_COMMAND),
+      noSpecText: NO_SPEC,
+      // What a view of the run says at a moment before its start.
+      notStartedText: NOT_STARTED,
+      // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
+      // below).
+      sayNeeds: sayNeeds,
+      // What the page asks for the memory's list, and what asks for the historical records in it
+      // (memoryAsked, below).
+      memoryAsked: memoryAsked,
+      historicalAsked: HISTORICAL_ASKED,
+      // What the page asks for the page of a record (recordAsked, below).
+      recordAsked: recordAsked,
+      // The core's answer to operation `op` over `input`. It throws until the core has loaded.
+      callOp: callOp,
+      // The workflow the project declares as last answered, null before the first answer, the asking for it
+      // again, and what the core says of the run in its stages (WORKFLOW, askWorkflow and runNow, above).
+      workflow: function () {
+        return WORKFLOW.answer;
+      },
+      askWorkflow: askWorkflow,
+      runNow: runNow,
+      // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
+      position: function () {
+        return { at: STATE.cursor, live: STATE.live };
+      },
+      // The moment the slider is at, null while that is live (moment, below).
+      moment: moment,
+      // What the address names within this view, `["u1", "implementer#0"]` for
+      // `#/agents/u1/implementer#0`, however it was opened: joined by "/" again, the id it names. A
+      // view changes it as a link does, by setting the address.
+      selection: selection,
+      // The id of the run open in the Briefing (openRun, below).
+      openRun: openRun,
+      // The whole id of the clone's current run, or why there is none (currentRun, above).
+      currentRun: currentRun,
+      // The "ready to merge" matter of that run as the dash last sent it (NEEDS and isHandOver, above),
+      // undefined where it holds none, until it has sent one and in a saved copy.
+      readyToMerge: function () {
+        return (NEEDS.matters || []).find(isHandOver);
+      },
+      // The elements that say what is next in a run, as the rail says it (nextDrawn, above), a fact in an
+      // element of its own, and an element holding parts, each words or an element (fact and partsIn).
+      nextDrawn: nextDrawn,
+      fact: fact,
+      partsIn: partsIn,
+      // The id of the part of the code the address opens in the Knowledge view, "" where it opens none.
+      // An address that begins with `memory` is the project's memory's (spec 304), whatever id a part
+      // has.
+      openPart: function () {
+        var named = selection();
+        return named[0] === "memory" ? "" : named.join("/");
+      },
+      // The address of `selection` within this view, at the moment the slider is at.
+      address: function (selection) {
+        return addressOf(name, selection);
+      },
+      // That address with no moment in it, which opens live.
+      liveAddress: function (selection) {
+        return liveAddressOf(name, selection);
+      },
+      // What a part of an address stood for before `encodeURIComponent` wrote it, or the part as it is
+      // where it does not decode.
+      decoded: decoded,
+      // A view is told these while it is shown, and nothing while it is hidden.
+      // It is opened, by its tab, the palette or an address: told ahead of onShown, and not as a closed
+      // stream is recovered, so what a view does for who arrives, as going to a place in it, is done here.
+      onOpened: on("opened"),
+      // It is shown: ask for the view's data and draw what stands now. Told again when its tab is
+      // clicked again, when the stream first opens and when a closed one is recovered, since an
+      // event may have been missed.
+      onShown: on("shown"),
+      // The position moved, or became live or not.
+      onMoved: on("moved"),
+      // The selection changed with the view staying shown.
+      onSelected: on("selected"),
+      // The page could not read the run as it opened, which currentRun then says why.
+      onUnread: on("unread"),
+      // The run's matters were sent (readyToMerge, above).
+      onMatters: on("matters"),
+      // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
+      // is recovered, and by askWorkflow.
+      onWorkflow: on("workflow"),
+      // An event of one of `types` was recorded, or of any type where `types` is null, whatever
+      // moment the slider is at. The stream sends the console's own event types alone
+      // (CONSOLE_EVENT_TYPES in dash.rs), so a view is told of no other.
+      onRecorded: function (types, act) {
+        (types || [ANY_TYPE]).forEach(function (type) {
+          on("recorded " + type)(act);
+        });
+      },
+      // The promise of the JSON `url` answers, which fails with the answer's own words.
+      askJson: askJson,
+      // What asks the address `url` gives when asked, or nothing where it gives "": the answer goes to
+      // `draw`, and the error that says why there is none to `failed`, `status` being the answer's own
+      // where there was one. `ask` asks at once, and an older answer is dropped; `askAfter` asks
+      // so too, or, while a request is under way, once more after its answer, however often it is
+      // told, so a burst of events is one more request. With `everyMs` it is asked again that long
+      // after each answer while the view is shown.
+      asker: asker,
+      askAgainMs: ASK_AGAIN_MS,
+      // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
+      // it stays shown: for what changes with no event recorded here. One request is under way, or
+      // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
+      // `failed`.
+      keepAsked: function (url, everyMs, draw, failed) {
+        var list = asker(
+          function () {
+            return url;
+          },
+          draw,
+          function (err) {
+            failed(err.message);
+          },
+          everyMs
+        );
+        on("shown")(function () {
+          if (!list.asking()) list.ask();
+        });
+      },
+      // A set of links to places within this view, whose addresses follow the slider while the view is
+      // shown. `lead` makes the element `a` one, to `selection`, in `view` where that is given and is
+      // another, and gives it back; `renew` lets go of
+      // those made before, when what holds them is drawn anew, and `prune` of those no longer in the page,
+      // where only some of it is.
+      links: function () {
+        var made = [];
+        function address(link) {
+          link.a.setAttribute("href", addressOf(link.view, link.selection));
+        }
+        function follow() {
+          made.forEach(address);
+        }
+        on("shown")(follow);
+        on("moved")(follow);
+        return {
+          lead: function (a, selection, view) {
+            var link = { a: a, view: view || name, selection: selection };
+            made.push(link);
+            address(link);
+            return a;
+          },
+          renew: function () {
+            made = [];
+          },
+          prune: function () {
+            made = made.filter(function (link) {
+              return link.a.isConnected;
+            });
+          },
+        };
+      },
+      // What a view that is read again by itself owes the reader of its list: each row that reads as it did
+      // stands (arrange, below), one at the last is kept there and one further up told of more (atTheLast,
+      // below), and a read that fails says since when and why (reads, below).
+      arrange: arrange,
+      atTheLast: atTheLast,
+      reads: reads,
+      // What a question of the record asks and whose it is to answer, what an answer to one says, and who a
+      // record names (questionWords, whoseText, answerWords and byText, below).
+      questionWords: questionWords,
+      whoseText: whoseText,
+      answerWords: answerWords,
+      byText: byText,
+      // What an address selects in the Conference room for a message of a meeting (messageAt, below).
+      messageAt: messageAt,
+      // A list as a table, and one cell of one (table and cell, below).
+      table: table,
+      cell: cell,
+      // What is said after the count of a list that shows `shown` of its `total` (cutText, below).
+      cutText: cutText,
+      // Records of the project's memory as such a table (recordsTable, below), the words for the run
+      // one of them is of (runOf, below), and its id and its summary, or that it holds none.
+      recordsTable: recordsTable,
+      runText: runOf,
+      idText: idText,
+      summaryText: summaryText,
+      // What makes an element the link to the records of an id (leadToRecord, below).
+      leadToRecord: leadToRecord,
+      // Why one of them is historical (markOf, below).
+      markOf: markOf,
+      // `words` show in the element of an id, or with "" it is hidden (sayAt, above).
+      sayAt: sayAt,
+      // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
+      sayInPlaceOf: sayInPlaceOf,
+      // An element holding `text` from the record as text, never as markup.
+      textEl: textEl,
+      // The time `seconds` after the epoch, and the record's time `at`, which it gives in words, in the
+      // reader's own zone and format.
+      whenText: whenText,
+      timeText: timeText,
+    };
+  }
+
+  // Stands for every type in the notice of a recorded event; no event is of a type so named.
+  var ANY_TYPE = "";
+
+  // Everything the views asked to be told, in the order they asked.
+  var NOTICES = [];
+
+  // Tell the shown view of `notice`.
+  function tell(notice) {
+    NOTICES.forEach(function (told) {
+      if (told.view === STATE.shown && told.notice === notice) told.act();
+    });
+  }
+
+  // `act` of the view `name`, whose failure is said at the top of that view's place until `act` next
+  // runs whole, and stops nothing else. Only its latest run is spoken of.
+  function contained(name, act) {
+    var note = textEl("p", "hint", "");
+    var runs = 0;
+    return function () {
+      var run = ++runs;
+      function whole() {
+        if (run === runs) note.remove();
+      }
+      function failed(why) {
+        if (run !== runs) return;
+        note.textContent = "This view failed: " + why;
+        document.querySelector('section.view[data-view="' + name + '"]').prepend(note);
+      }
+      try {
+        Promise.resolve(act()).then(whole, failed);
+      } catch (why) {
+        failed(why);
+      }
+    };
+  }
+
+  // Text from the record goes in as text, never as markup.
+  function textEl(tag, className, text) {
+    var el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  // A cell of `parts`, each words or an element.
+  function cell(parts) {
+    return partsIn(document.createElement("td"), parts);
+  }
+
+  // `el` holding `parts`, each words or an element.
+  function partsIn(el, parts) {
+    parts.forEach(function (part) {
+      el.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
+    });
+    return el;
+  }
+
+  // A table called `about`, under the headings `columns`, of `rows`, each its cells' parts.
+  function table(about, columns, rows) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", about);
+    var head = table.appendChild(document.createElement("thead"));
+    var titles = head.appendChild(document.createElement("tr"));
+    columns.forEach(function (column) {
+      titles.appendChild(textEl("th", "", column)).setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    rows.forEach(function (row) {
+      var tr = body.appendChild(document.createElement("tr"));
+      row.forEach(function (parts) {
+        tr.appendChild(cell(parts));
+      });
+    });
+    return table;
+  }
+
+  // Make `elements`, in order, what stands in `list`. One that stood there already is not moved unless its
+  // order changed, so a reader loses no place, focus or selection in it.
+  function arrange(list, elements) {
+    Array.from(list.children).forEach(function (stood) {
+      if (elements.indexOf(stood) === -1) stood.remove();
+    });
+    elements.forEach(function (element, n) {
+      if (list.children[n] !== element) list.insertBefore(element, list.children[n] || null);
+    });
+  }
+
+  // THE READER OF A LIST THAT GROWS AT ITS END: `list`, which `place` scrolls, and the button `more`, which
+  // says that there is more below, goes to the last on a click, and is hidden once that is reached. `isThere`
+  // says whether the end of the last is in sight, and `go` brings it there, above `foot`, which stays at the
+  // end of `place` and stands over what is there. The last moves with nobody
+  // scrolling where `place` is made smaller, as by the status line once it has words, and where the page's
+  // fonts come after the first rows that use them: a reader who was there is then brought there again. So a
+  // view that draws the list, or moves its reader, otherwise than by `go` calls `settle` after it, which takes
+  // where the reader is from the list as it then stands.
+  function atTheLast(place, list, more, foot) {
+    var stays = false; // whether the reader is at the last, whatever moved that since with nobody scrolling
+    var top = 0; // how far down the reader was when that was last told
+    function isThere() {
+      var last = list.lastElementChild;
+      return !place.hidden && !!last && last.getBoundingClientRect().bottom <= place.getBoundingClientRect().bottom + 1;
+    }
+    function go() {
+      var last = list.lastElementChild;
+      last.scrollIntoView({ block: "end" });
+      var covered = last.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+      if (covered > 0) place.scrollTop += covered;
+      stays = true;
+      top = place.scrollTop;
+    }
+    function settle() {
+      stays = isThere();
+      top = place.scrollTop;
+    }
+    place.addEventListener("scroll", function () {
+      if (isThere()) {
+        stays = true;
+        more.hidden = true;
+      } else if (place.scrollTop < top) {
+        stays = false;
+      }
+      top = place.scrollTop;
+    });
+    function keep() {
+      if (place.hidden) stays = false;
+      else if (stays && list.lastElementChild) go();
+    }
+    document.fonts.addEventListener("loadingdone", keep);
+    new ResizeObserver(keep).observe(place);
+    more.addEventListener("click", go);
+    return { isThere: isThere, go: go, settle: settle };
+  }
+
+  // THE READS OF `what` by a view that asks again and again, whose reader `last` follows (atTheLast). One that
+  // `failed` is said in the element `failedId`, with why and since the first that failed after the last
+  // `answered`, which says nothing there. Before any answer was `drawn`, the words in `noneId` go for it.
+  function reads(what, noneId, failedId, last) {
+    var hasRead = false; // whether an answer was ever drawn
+    var failing = null; // when the first of the reads that failed since the last answer did, in seconds
+    return {
+      failed: function (err) {
+        var isLed = failing === null && last.isThere();
+        failing = failing || Date.now() / 1000;
+        if (!hasRead) sayAt(noneId, "");
+        sayAt(
+          failedId,
+          what + " could not be read since " + whenText(failing) + ": " + err.message + "." +
+            (hasRead ? " What is shown was read before." : "")
+        );
+        if (isLed) last.go(); // from under those words
+      },
+      answered: function () {
+        failing = null;
+        sayAt(failedId, "");
+      },
+      drawn: function () {
+        hasRead = true;
+      },
+    };
+  }
+
+  // What an address selects in the Conference room for the message at the place `at` of the meeting on `spec`,
+  // whose path comes last, since it holds slashes.
+  function messageAt(at, spec) {
+    return ["message", String(at)].concat(spec.split("/"));
+  }
+
+  // Who a record names, `by` being null where it names nobody.
+  function byText(by) {
+    return by || "not recorded who";
+  }
+
+  // The words of `question`, each part on its own: what it asks, the words it is about, each choice with what
+  // it leads to, and the one it recommends.
+  function questionWords(question) {
+    return [question.summary, "About the words: " + question.quote].concat(
+      question.choices.map(function (one) {
+        return one.choice + ", leading to: " + one.leads_to;
+      }),
+      "Recommends: " + question.recommends
+    );
+  }
+
+  // Whose an open question is to answer: the owner's, `since` being the time it became his, or the
+  // orchestrator's, `since` being null.
+  function whoseText(since) {
+    return since ? "It is the owner's to answer, since " + timeText(since) + "." : "It is the orchestrator's to answer.";
+  }
+
+  // What `answer` says, or, of one that hands its question to the owner, why, its `says` being null for that and
+  // for one that does not know.
+  function answerWords(answer) {
+    return answer.for_the_owner || answer.says || "The answer is not known.";
+  }
+
+  // What is said after the count of a list cut to its first `shown` of `total`, "" for a whole one.
+  function cutText(shown, total) {
+    return shown === total ? "" : " The first " + shown + " of " + total + " are listed.";
+  }
+
+  // THE MEMORY'S RECORDS (spec 304), wherever a view lists them, as the server answers them: a table
+  // called `about`, a row for each: its kind; its id, which leads to its own page, over its summary and,
+  // in a list of a part's records, that it names the part itself, and, of a historical one, the reason,
+  // which leads to the record that replaced it where the memory holds that; when it was recorded; and
+  // its run. The view's `links` keep those addresses.
+  function recordsTable(about, records, links) {
+    var lead = leadToRecord(links);
+    var rows = records.map(function (record) {
+      var said = [
+        lead(record.id, textEl("a", "mono", idText(record.id))),
+        textEl("div", "summary", summaryText(record.summary)),
+      ];
+      if (record.names_part) said.push(textEl("div", "hint", "Names this part itself"));
+      if (record.mark) said.push(markOf(record.mark, lead));
+      return [[record.kind], said, [whenText(record.at)], [runOf(record.run)]];
+    });
+    var drawn = table(about, ["Kind", "Record", "Recorded", "Run"], rows);
+    drawn.className += " records";
+    return drawn;
+  }
+
+  // What makes `a` the link to the records of `id`, one of the view's `links`, and gives it back.
+  function leadToRecord(links) {
+    return function (id, a) {
+      return links.lead(a, ["memory", "record", id]);
+    };
+  }
+
+  function idText(id) {
+    return id || "id: not recorded";
+  }
+
+  function summaryText(summary) {
+    return summary || "summary: not recorded";
+  }
+
+  // Why a record is historical, as `rigger peers` says it. `lead` makes an element the link to the
+  // record of an id (leadToRecord).
+  function markOf(mark, lead) {
+    var drawn = textEl("div", "hint", "");
+    drawn.appendChild(textEl("span", "", "Historical: "));
+    var leads = mark.by && mark.by.listed;
+    var reason = textEl(leads ? "a" : "span", "", mark.reason);
+    drawn.appendChild(leads ? lead(mark.by.id, reason) : reason);
+    return drawn;
+  }
+
+  // The run a record says it is of.
+  function runOf(run) {
+    if (run.kind === "run") return run.id;
+    return run.kind === "outside" ? "recorded outside a run" : "run not recorded";
+  }
+
+  // `words` stand in the place of `list`, whose table's id is `<list>Table` and whose words' is
+  // `<list>None`; with none, the list shows.
+  function sayInPlaceOf(list, words) {
+    sayAt(list + "None", words);
+    document.getElementById(list + "Table").hidden = words !== "";
+  }
+
+  // A time in the reader's own zone and format.
+  function whenText(seconds) {
+    return new Date(seconds * 1000).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  }
+
+  // A time of the record, `at`, which it gives in words, for the reader.
+  function timeText(at) {
+    return whenText(Date.parse(at) / 1000);
+  }
+
+  // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in
+  // the address, which the slider then takes.
+  function moment() {
+    if (!STATE.loaded) return parseHash().at;
+    return STATE.live ? null : STATE.cursor;
+  }
+
+  // A saved copy holds no moments, so nothing moves it.
+  function goTo(position, live) {
+    if (COPY) return updateHash();
+    sayAt("addressMoment", ""); // what was said of a moment is of the one shown until now
+    STATE.cursor = position;
+    STATE.live = !!live;
+    render();
+    updateHash();
+    tell("moved");
+  }
+
+  // The next/previous REAL console-event position from `from` (never a raw +/-1,
+  // which a filtered position space may skip) - Design: "the left and right arrows
+  // step one event".
+  function nextPosition(from, dir) {
+    var positions = STATE.positions;
+    if (positions.length === 0) return from;
+    var idx = positions.indexOf(from);
+    if (idx !== -1) {
+      var next = idx + dir;
+      if (next < 0) return positions[0];
+      if (next >= positions.length) return from;
+      return positions[next];
+    }
+    // Not an exact event position (e.g. a drag mid-range): land on the nearest event
+    // in the requested direction.
+    var candidate = dir > 0 ? null : positions[0];
+    for (var i = 0; i < positions.length; i++) {
+      if (dir > 0 && positions[i] > from) {
+        candidate = positions[i];
+        break;
+      }
+      if (dir < 0 && positions[i] <= from) {
+        candidate = positions[i];
+      }
+    }
+    return candidate === null ? from : candidate;
+  }
+
+  function stopPlaying() {
+    STATE.playing = false;
+    if (STATE.playTimer) {
+      clearInterval(STATE.playTimer);
+      STATE.playTimer = null;
+    }
+    var play = document.getElementById("play");
+    if (play) play.setAttribute("aria-label", "Play");
+  }
+
+  function stepEvent(dir) {
+    stopPlaying();
+    goTo(nextPosition(STATE.cursor, dir), false);
+  }
+
+  function jumpToLive() {
+    stopPlaying();
+    goTo(STATE.head, true);
+  }
+
+  // Design: "the play button replays from the cursor at five events per second ...
+  // and stops at the head".
+  function togglePlay() {
+    if (STATE.playing) {
+      stopPlaying();
+      return;
+    }
+    if (STATE.positions.length === 0) return;
+    STATE.playing = true;
+    STATE.live = false;
+    tell("moved");
+    var play = document.getElementById("play");
+    if (play) play.setAttribute("aria-label", "Pause");
+    STATE.playTimer = setInterval(function () {
+      var to = nextPosition(STATE.cursor, 1);
+      if (to >= STATE.head) {
+        stopPlaying();
+        goTo(STATE.head, true);
+        return;
+      }
+      goTo(to, false);
+    }, REPLAY_MS);
+  }
+
+  // The parts of what an address names, or of an id that stands in one: joined by "/" again they
+  // are the id to the letter, a slash it opens with, doubles or ends in included.
+  function pathParts(id) {
+    return id === "" ? [] : id.split("/");
+  }
+
+  // A part of an address as it stood before a browser or addressOf wrote it, or as it is written
+  // where it does not decode.
+  function decoded(part) {
+    try {
+      return decodeURIComponent(part);
+    } catch (e) {
+      return part;
+    }
+  }
+
+  // THE URL HASH (Design: "The URL hash carries the view, the selection and the
+  // position (`#/theater?at=N`, `#/agents/<spawn>?at=N`) and is restored on
+  // load, so a moment is a link"), and is followed when it changes in an open page.
+  // `history.replaceState`, never `pushState`: a scrub or a replay tick is not a
+  // browser-history-worthy navigation. It raises no `hashchange` either, so what the page
+  // writes here is never followed as an address a person or a view set.
+  function parseHash() {
+    var hash = location.hash.replace(/^#\/?/, "");
+    var queryIdx = hash.indexOf("?");
+    var path = queryIdx === -1 ? hash : hash.slice(0, queryIdx);
+    var query = queryIdx === -1 ? "" : hash.slice(queryIdx + 1);
+    var atMatch = query.match(/(?:^|&)at=(\d+)/);
+    var end = (path + "/").indexOf("/");
+    return {
+      view: decoded(path.slice(0, end)) || HOME,
+      selection: pathParts(path.slice(end + 1)).map(decoded),
+      at: atMatch ? parseInt(atMatch[1], 10) : null,
+    };
+  }
+
+  // The address of `view` with `selection`, naming no moment. What would end the selection there, or
+  // be read as an escape, is escaped.
+  function liveAddressOf(view, selection) {
+    return "#/" + [view].concat(selection).join("/").replace(/[%?]/g, encodeURIComponent);
+  }
+
+  // That address at the moment the slider is at.
+  function addressOf(view, selection) {
+    return liveAddressOf(view, selection) + (STATE.live ? "" : "?at=" + STATE.cursor);
+  }
+
+  // The address the page last wrote, and what the browser gives it back as, with its spaces and
+  // angle brackets escaped. A browser refuses a page that writes its address too often, so one that
+  // stands is not written again.
+  var written = { address: null, hash: null };
+
+  function updateHash() {
+    if (!STATE.loaded) return; // the address still says what the page is to open at
+    var next = addressOf(STATE.view, STATE.selection);
+    var stands = location.hash === written.hash && next === written.address;
+    if (location.hash !== next && !stands) {
+      history.replaceState(null, "", next);
+      written = { address: next, hash: location.hash };
+    }
+  }
+
+  // What the page asks for the memory's list, `says` what narrows it, "" where nothing does.
+  function memoryAsked(says) {
+    return MEMORY_ROUTE + (says && "?" + says);
+  }
+
+  // What the page asks for every record whose id is `id`.
+  function recordAsked(id) {
+    return RECORD_ASKED + encodeURIComponent(id);
+  }
+
+  // What `view` with `selection` names that a saved copy does not hold, in words, or "", as where what it
+  // holds could not be opened.
+  function notHeld(view, selection) {
+    if (!HELD) return "";
+    var id = selection.join("/");
+    if (view === "brief" && id && id !== COPY.run) return notInCopy("The run " + id);
+    if (view !== "map" || !id) return "";
+    if (selection[0] !== "memory") return notInCopy("The part of the code " + id);
+    if (selection[1] === "record" && selection.length > 2) {
+      var record = selection.slice(2).join("/");
+      return held(recordAsked(record)) ? "" : notInCopy("The record " + record);
+    }
+    return COPY_OF === SAVES.understanding ? "" : notInCopy("The project's memory");
+  }
+
+  // What a saved copy says of `what` it does not hold, and `more` of the copy where that is given.
+  function notInCopy(what, more) {
+    return what + " is not in this copy" + (more || "") + ".";
+  }
+
+  // What a view, a command or a part of a view that needs the dashboard says in a saved copy.
+  function needsDashboard(what) {
+    return what + " needs the dashboard.";
+  }
+
+  // In a saved copy the element `id`, which the page keeps hidden, says so of each of `whats`.
+  function sayNeeds(id, whats) {
+    if (COPY) sayAt(id, whats.map(needsDashboard).join(" "));
+  }
+
+  // Take the selection of the address's view.
+  function select(selection) {
+    var changed = selection.join("/") !== STATE.selection.join("/");
+    STATE.selection = selection;
+    if (COPY) sayAt("addressHeld", notHeld(STATE.view, selection));
+    updateHash();
+    if (changed) tell("selected");
+  }
+
+  // Show `view` with `selection`: its tab, the palette or the address opened it. A `view` that is
+  // none of the eight leaves the one shown standing, and is said by name.
+  function openView(view, selection) {
+    if (view === STATE.view) {
+      select(selection);
+    } else {
+      STATE.view = view;
+      STATE.selection = selection;
+      if (COPY) sayAt("addressHeld", notHeld(view, selection));
+      updateHash();
+    }
+    var tabs = Array.from(document.querySelectorAll("nav.tabs button[data-view]"));
+    var known = tabs.some(function (tab) {
+      return tab.getAttribute("data-view") === view;
+    });
+    if (known) STATE.shown = view;
+    sayAt("addressView", known ? "" : "No view of this page is named " + view + ".");
+    sayAt("addressMoment", "");
+    tabs.forEach(function (tab) {
+      if (tab.getAttribute("data-view") === STATE.shown) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    });
+    document.querySelectorAll("section.view[data-view]").forEach(function (section) {
+      section.hidden = section.getAttribute("data-view") !== STATE.shown;
+    });
+    tell("opened");
+    tell("shown");
+  }
+
+  // Go to the moment the address names, or live when it names none. One past the last shows the
+  // last and says so; the head is 0 while no moment is recorded. A saved copy holds no moments, and
+  // says so of any.
+  function goToAddress(at) {
+    if (COPY) {
+      sayAt(
+        "addressMoment",
+        at === null
+          ? ""
+          : notInCopy("Moment " + at, ", which holds " + COPY_OF.itself + " as it stood when it was saved")
+      );
+      return updateHash();
+    }
+    if (at === null) return goTo(STATE.head, true);
+    goTo(Math.min(at, STATE.head), false);
+    if (at <= STATE.head) return;
+    sayAt(
+      "addressMoment",
+      "The address named moment " + at +
+        (STATE.head
+          ? ", past the last; moment " + STATE.head + " is shown."
+          : ", and no moment was recorded.")
+    );
+  }
+
+  // The address changed in the open page. Until the run is loaded only the view is taken from it,
+  // as at the start; start() then reads the moment. A replay stops where the address names another
+  // moment than the one it is at, and goes on where a view only named what it shows.
+  function followAddress() {
+    var parsed = parseHash();
+    if (parsed.view === STATE.view) select(parsed.selection);
+    else openView(parsed.view, parsed.selection);
+    // The asking about the project's understanding is about no run.
+    if (SAVING.run !== null && SAVING.run !== openRun()) document.getElementById("saveDialog").close();
+    if (!STATE.loaded) return;
+    if (parsed.at !== STATE.cursor) stopPlaying();
+    goToAddress(parsed.at);
+  }
+
+  // The answer to `url` a saved copy, opened, holds, or nothing: of the project's understanding, or of a
+  // run, which holds those about its run, each under what comes before the run's id.
+  function held(url) {
+    if (COPY_OF === SAVES.understanding) return HELD.get(decodeURIComponent(url));
+    var asked = url.split("?id=");
+    return asked[1] === encodeURIComponent(COPY.run) ? HELD[asked[0]] : undefined;
+  }
+
+  // The promise of that answer. What a copy does not hold fails as what is not on record does, with a
+  // 404.
+  function heldAnswer(url) {
+    var answer = held(url);
+    if (answer) return Promise.resolve(answer);
+    return Promise.reject(Object.assign(new Error(notInCopy(url)), { status: 404 }));
+  }
+
+  // The dash's answer to `url`. One that is no success fails with its words and its status.
+  function askDash(url) {
+    return fetch(url).then(function (r) {
+      if (r.ok) return r;
+      return r.text().then(function (why) {
+        throw Object.assign(new Error(why), { status: r.status });
+      });
+    });
+  }
+
+  // The JSON `url` answers, which fails as askDash does.
+  function askJson(url) {
+    if (COPY) return heldAnswer(url);
+    return askDash(url).then(function (r) {
+      return r.json();
+    });
+  }
+
+  // Read the run as the store holds it into the core and the page. An answer that is no snapshot
+  // fails with its words, so a store that cannot be read is never folded as an empty run.
+  function readSnapshot() {
+    return askJson("/api/console/snapshot")
+      .then(function (snapshot) {
+        var events = snapshot.events || [];
+        keepRun(snapshot.run_id || "");
+        keepNeeds(
+          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
+        );
+        STATE.head = snapshot.head || 0;
+        STATE.positions = events
+          .map(function (e) {
+            return e.position;
+          })
+          .sort(function (a, b) {
+            return a - b;
+          });
+      });
+  }
+
+  function connectStream(since) {
+    var source = new EventSource("/api/console/stream?since=" + since);
+    source.addEventListener("event", function (evt) {
+      var wire = JSON.parse(evt.data);
+      var fold = callOp("fold_push", wire);
+      STATE.head = Math.max(STATE.head, wire.position);
+      if (STATE.positions.indexOf(wire.position) === -1) {
+        // An event sent twice is answered with the moment the slider shows, so only a new one is
+        // read; and one the core could not fold is missing from every later fold, so none is.
+        if (!NEEDS.fold.error) keepNeeds(fold);
+        STATE.positions.push(wire.position);
+        STATE.positions.sort(function (a, b) {
+          return a - b;
+        });
+      }
+      if (STATE.live) {
+        goTo(STATE.head, true);
+      } else {
+        renderTrack();
+      }
+      if (wire.type === "RunStarted") {
+        // The stream sends the records of the clone's current run, so its start is that run's.
+        if (wire.data) keepRun(wire.data.run || "");
+        keepNeeds(NEEDS.fold);
+        askWorkflow();
+      }
+      tell("recorded " + wire.type);
+      tell("recorded " + ANY_TYPE);
+    });
+    source.addEventListener("matters", function (evt) {
+      keepMatters(evt.data);
+    });
+    // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
+    // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
+    // a bare EventSource retrying at the URL it was opened with would otherwise replay
+    // this tab's whole already-processed range on every ordinary dropped connection,
+    // since that URL's own since= is frozen at page-load and never re-evaluated - the
+    // native retry itself needs no page-side reconnect call, but ONLY because the
+    // server now reads the id: line this same retry sends back as Last-Event-ID
+    // (write_sse/handle_conn, crates/rigger-servers/src/dash.rs) and resumes from there instead. fold_push
+    // is additionally idempotent by position (rigger-console-wasm's own op_fold_push), so
+    // even a frame this resume mechanism still lets through twice renders no duplicate
+    // mark and grows session.events by zero, not by one. The health strip's
+    // disconnected signal is specs 95-98's own paint, out of this criterion's scope.
+    //
+    // Stream drop beyond the server's retained window (CONSTRAINTS WALK, "Stream
+    // drop"; adj-u94c3-r2-verdict-reject-retained-window-gap-refetch): an ordinary
+    // dropped connection closes the socket with NO HTTP response, which a real
+    // EventSource treats as a network error - readyState goes to CONNECTING and the
+    // browser's OWN retry reopens this same URL automatically, needing nothing from
+    // this handler (the case above) but to say that the page stopped updating, until the
+    // stream opens again. A stale since/Last-Event-ID the store can no
+    // longer serve instead gets a REAL, distinct HTTP response
+    // (write_retained_window_gone, crates/rigger-servers/src/dash.rs) - which is a definitive server
+    // refusal, so the spec sets readyState to CLOSED and fires error exactly ONCE,
+    // with no further auto-retry at the same stale position. That CLOSED state is
+    // the one signal this handler recovers from: re-fetch the snapshot, fold_reset onto
+    // whatever the store currently holds, and reopen the stream from the fresh
+    // head - rather than doing nothing and leaving a closed EventSource that never
+    // reconnects at all.
+    source.onerror = function () {
+      if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(Date.now() / 1000) + ".");
+      if (source.readyState !== EventSource.CLOSED) return;
+      readSnapshot()
+        .then(function () {
+          renderTrack();
+          if (STATE.live) goTo(STATE.head, true);
+          connectStream(STATE.head);
+          askWorkflow(); // the start of a run may have been missed
+          tell("shown");
+        })
+        .catch(function (err) {
+          sayStopped(NEEDS.stopped + " It could not be read again: " + err.message + ". Reload the page.");
+        });
+    };
+    source.onopen = function () {
+      sayStopped("");
+    };
+  }
+
+  // THE PALETTE (spec 94 c4): opens on Ctrl-K/Cmd-K (wired in the document keydown
+  // handler below, and on the header's palbtn), filters as typed, Enter runs the
+  // highlighted entry, Escape closes. "Jump to live" and "replay from start" run
+  // through this SAME module's own jumpToLive/goTo/togglePlay - never a second copy of
+  // u94c3's cursor and replay functions.
+  // The commands that match stand first, so Enter runs the first of them, and the parts of the code
+  // the typed words name after them (spec 303).
+  function renderPaletteList() {
+    var list = document.getElementById("paletteList");
+    if (!list) return;
+    list.innerHTML = "";
+    PALETTE.choices = [];
+    // A line that is no entry.
+    function say(className, words) {
+      var li = textEl("li", className, words);
+      li.setAttribute("role", "presentation");
+      list.appendChild(li);
+    }
+    // An entry a person can choose, drawn as `cells`, and what choosing it does.
+    function offer(cells, choose) {
+      var at = PALETTE.choices.push(choose) - 1;
+      var li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", at === PALETTE.highlight ? "true" : "false");
+      cells.forEach(function (cell) {
+        li.appendChild(cell);
+      });
+      li.addEventListener("mousedown", function (e) {
+        e.preventDefault();
+        PALETTE.highlight = at;
+        runHighlightedPaletteCommand();
+      });
+      list.appendChild(li);
+      if (at === PALETTE.highlight) li.scrollIntoView({ block: "nearest" });
+    }
+    PALETTE.filtered.forEach(function (cmd) {
+      offer([textEl("span", "", cmd.label), textEl("span", "kind", cmd.kind)], function () {
+        runPaletteCommand(cmd);
+      });
+    });
+    if (PALETTE.filtered.length === 0) say("palette-empty", "No matching command");
+    if (PALETTE.words) renderParts(say, offer);
+  }
+
+  // The parts under each typed word, in the order the server answers them in, or why there are none.
+  function renderParts(say, offer) {
+    function note(words) {
+      say("palette-note", words);
+    }
+    if (COPY) return note(needsDashboard("Looking up the parts of the code"));
+    if (!STATE.live) {
+      note("The slider is back in time; these are the parts of the code as it stands today");
+    }
+    var found = PALETTE.found;
+    if (!found) return note("Looking for the parts of the code these words name");
+    if ("failed" in found) return note("The parts of the code cannot be listed: " + found.failed);
+    if (found.withheld) {
+      note("Some of the code is withheld and not shown: the graph " + found.withheld);
+    }
+    if (found.words.length < found.asked) {
+      note(found.words.length + " of " + found.asked + " words looked up; type fewer to see the rest");
+    }
+    found.words.forEach(function (word) {
+      say("palette-word", word.word);
+      word.parts.forEach(function (part) {
+        var at = part.at || "where it is defined: not recorded";
+        var cells = [["", part.name], ["at", at], ["kind", part.kind]].map(function (cell) {
+          return textEl("span", cell[0], cell[1]);
+        });
+        offer(cells, function () {
+          openView("map", pathParts(part.id));
+        });
+      });
+      if (word.parts.length < word.reached) {
+        note(word.parts.length + " of " + word.reached + " parts shown; type a fuller name to narrow them");
+      }
+      if (word.reached === 0) {
+        note(
+          "Nothing fits " + word.word +
+            (word.nearest.length
+              ? ". Nearest names: " + word.nearest.join(", ")
+              : ", and no name is near it")
+        );
+      }
+      if (word.tests_hidden === 1) note("1 test that fits is not shown");
+      else if (word.tests_hidden) note(word.tests_hidden + " tests that fit are not shown");
+    });
+  }
+
+  function filterPalette(query) {
+    var words = query.trim();
+    var q = words.toLowerCase();
+    PALETTE.filtered = !q
+      ? PALETTE.commands
+      : PALETTE.commands.filter(function (c) {
+          return c.label.toLowerCase().indexOf(q) !== -1;
+        });
+    PALETTE.highlight = 0;
+    typeWords(words);
+    renderPaletteList();
+  }
+
+  // Take `words` as the typed ones: what was found of others goes, and these are asked for once
+  // typing pauses.
+  function typeWords(words) {
+    if (words === PALETTE.words) return;
+    PALETTE.words = words;
+    PALETTE.found = null;
+    askPartsAtPause();
+  }
+
+  function askPartsAtPause() {
+    clearTimeout(PALETTE.wait);
+    if (PALETTE.words && !COPY) PALETTE.wait = setTimeout(askParts, TYPING_PAUSE_MS);
+  }
+
+  // Ask for the parts the typed words name, one request at a time. An answer to words no longer
+  // typed is dropped, and what is typed by then is asked for.
+  function askParts() {
+    if (PALETTE.asking || PALETTE.found) return;
+    var words = PALETTE.words;
+    PALETTE.asking = true;
+    askJson("/api/console/words?text=" + encodeURIComponent(words))
+      .catch(function (err) {
+        return { failed: err.message };
+      })
+      .then(function (found) {
+        PALETTE.asking = false;
+        if (words !== PALETTE.words) return askPartsAtPause();
+        PALETTE.found = found;
+        renderPaletteList();
+      });
+  }
+
+  function movePaletteHighlight(dir) {
+    if (PALETTE.choices.length === 0) return;
+    var n = PALETTE.choices.length;
+    PALETTE.highlight = (PALETTE.highlight + dir + n) % n;
+    renderPaletteList();
+  }
+
+  function runPaletteCommand(cmd) {
+    if (cmd.kind === "view") {
+      openView(cmd.id, []);
+    } else if (cmd.kind === "agent") {
+      openView("agents", pathParts(cmd.id));
+    } else if (cmd.kind === "live") {
+      jumpToLive();
+    } else if (cmd.kind === "replay") {
+      stopPlaying();
+      if (STATE.positions.length) {
+        goTo(STATE.positions[0], false);
+        togglePlay();
+      }
+    } else if (cmd.kind === "save") {
+      askToSave(cmd.id);
+    }
+  }
+
+  // The id of the run the address opens in the Briefing, "" where it opens none. The run the other
+  // views follow is not opened by that. A saved copy of a run has no list to show where none is named:
+  // its own run is open.
+  function openRun() {
+    var named = STATE.view === "brief" ? STATE.selection.join("/") : "";
+    return named || (COPY && COPY.run) || "";
+  }
+
+  // Ask the owner whether to save `name`, one of SAVES, a run being the open one: the dash
+  // makes its file once, and they are told how large it is and what is in it before they are
+  // handed that very file, or nothing.
+  function askToSave(name) {
+    var save = SAVES[name];
+    var mine = ++SAVING.asked;
+    var run = save === SAVES.run ? openRun() : null;
+    SAVING.run = run;
+    document.getElementById("saveTitle").textContent = "Save " + save.asked + " as one file";
+    var refused = "";
+    if (COPY) refused = needsDashboard("Saving " + save.saving);
+    else if (run === "") refused = "A run must be open to be saved. The Briefing lists the runs to open.";
+    // Said before the dialog opens, which it does on the first button that shows.
+    saySaving([refused || "The file is being made."], refused ? "Close" : "Cancel");
+    document.getElementById("saveDialog").showModal();
+    if (refused) return;
+    askDash(save.route + (run === null ? "" : "?id=" + encodeURIComponent(run)))
+      .then(function (r) {
+        return r.blob().then(function (file) {
+          if (mine !== SAVING.asked) return;
+          if (run !== null) return offerFile(file, "the run " + run, save.holds, fileName(name, run));
+          // The dash names the project in its answer.
+          var project = decodeURIComponent(r.headers.get("X-Rigger-Project"));
+          offerFile(file, save.asked, save.holds, fileName(name, project));
+        });
+      })
+      .catch(function (err) {
+        if (mine !== SAVING.asked) return;
+        saySaving(["The file could not be made: " + err.message], "Close");
+      });
+  }
+
+  // `lines` are said, each on its own, with nothing to accept, over the button `leave`, which ends the
+  // asking.
+  function saySaving(lines, leave) {
+    SAVING.file = null;
+    var said = document.getElementById("saveSaid");
+    said.replaceChildren.apply(
+      said,
+      lines.map(function (line) {
+        return textEl("p", "", line);
+      })
+    );
+    document.getElementById("saveAccept").hidden = true;
+    document.getElementById("saveCancel").textContent = leave;
+  }
+
+  // Tell the owner of `file`, just made of `of`, that it holds what `holds` says. They may now accept
+  // it under `name`.
+  function offerFile(file, of, holds, name) {
+    saySaving(
+      [
+        "The file of " + of + " is " + (file.size / 1e6).toFixed(1) + " MB.",
+        holds,
+        "Know that " + UNCHECKED + ", and that the words of every record are saved" +
+          " as recorded, with nothing masked. Those words can hold paths on this machine.",
+      ],
+      "Cancel"
+    );
+    SAVING.file = file;
+    SAVING.name = name;
+    document.getElementById("saveAccept").hidden = false;
+  }
+
+  // The name of the file of the `kind` of thing named `of`, made now: it, with a hyphen where it has
+  // what a file name cannot, and the day it is for the reader.
+  function fileName(kind, of) {
+    var at = new Date(Date.now());
+    var day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map(function (part) {
+      return String(part).padStart(2, "0");
+    });
+    var safe = of.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-");
+    return "rigger-" + kind + "-" + safe + "-" + day.join("-") + ".html";
+  }
+
+  function wireSaving() {
+    var dialog = document.getElementById("saveDialog");
+    document.getElementById("saveCancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("saveAccept").addEventListener("click", function () {
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(SAVING.file);
+      link.download = SAVING.name;
+      link.click();
+      setTimeout(function () {
+        URL.revokeObjectURL(link.href);
+      }, HANDED_OVER_MS);
+      dialog.close();
+    });
+  }
+
+  function runHighlightedPaletteCommand() {
+    var choose = PALETTE.choices[PALETTE.highlight];
+    if (!choose) return;
+    closePalette();
+    choose();
+  }
+
+  function openPalette() {
+    if (!core) return;
+    var overlay = document.getElementById("paletteOverlay");
+    var input = document.getElementById("paletteInput");
+    if (!overlay || !input) return;
+    // Pass the SAME position this page currently displays (spec 94 c4's own REQUIRED FIX,
+    // adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync): `palette_commands` takes an
+    // explicit position argument rather than reading the core's own ambient fold state, so
+    // an ordinary live push arriving while this page is scrubbed (which never re-renders -
+    // see connectStream's push handler) can never desync the palette from the still-shown
+    // cursor readout the way an ambient core cursor could.
+    var args = STATE.live ? {} : { position: STATE.cursor };
+    var commands = callOp("palette_commands", args).commands || [];
+    // A saved copy has no moments to go to, and one of a run no understanding to save.
+    PALETTE.commands = commands
+      .filter(function (cmd) {
+        return !COPY || cmd.kind === "view";
+      })
+      .concat(
+        (COPY_OF === SAVES.run ? ["run"] : ["run", "understanding"]).map(function (name) {
+          return { kind: "save", id: name, label: "Save " + SAVES[name].asked };
+        })
+      );
+    input.value = "";
+    filterPalette("");
+    overlay.hidden = false;
+    input.focus();
+  }
+
+  function closePalette() {
+    var overlay = document.getElementById("paletteOverlay");
+    if (overlay) overlay.hidden = true;
+    typeWords("");
+  }
+
+  function wirePalette() {
+    var palBtn = document.getElementById("palbtn");
+    if (palBtn) palBtn.addEventListener("click", openPalette);
+    var overlay = document.getElementById("paletteOverlay");
+    if (overlay) {
+      overlay.addEventListener("mousedown", function (e) {
+        if (e.target === overlay) closePalette();
+      });
+    }
+    var input = document.getElementById("paletteInput");
+    if (input) {
+      input.addEventListener("input", function () {
+        filterPalette(input.value);
+      });
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closePalette();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          runHighlightedPaletteCommand();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          movePaletteHighlight(1);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          movePaletteHighlight(-1);
+        }
+      });
+    }
+  }
+
+  function wireControls() {
+    var range = document.getElementById("range");
+    if (range) {
+      range.addEventListener("input", function () {
+        stopPlaying();
+        var pos = parseInt(range.value, 10);
+        goTo(pos, pos >= STATE.head);
+      });
+    }
+    var play = document.getElementById("play");
+    if (play) {
+      play.addEventListener("click", togglePlay);
+    }
+    document.addEventListener("keydown", function (e) {
+      if (document.getElementById("saveDialog").open) return; // its keys are its own
+      // Ctrl-K / Cmd-K opens the palette (Design: "THE PALETTE AND KEYS") - checked
+      // BEFORE the input-tag guard below, since a chorded shortcut like this must open
+      // the palette regardless of what currently has focus (e.g. the time scrubber).
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
+      var tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === " " || e.code === "Space") {
+        if (tag === "BUTTON" || tag === "SUMMARY") return; // the browser presses what is focused with it
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === "ArrowLeft") {
+        stepEvent(-1);
+      } else if (e.key === "ArrowRight") {
+        stepEvent(1);
+      } else if (e.key === "End") {
+        jumpToLive();
+      } else if (/^[0-7]$/.test(e.key)) {
+        // Design §6.9 / "THE PALETTE AND KEYS": "the digits 0-7 switch views" - the
+        // SAME left-to-right tab order the palette's own view entries list.
+        var tabs = document.querySelectorAll("nav.tabs button[data-view]");
+        var idx = parseInt(e.key, 10);
+        if (tabs[idx]) tabs[idx].click();
+      }
+    });
+    wirePalette();
+    wireSaving();
+  }
+
+  // The tabs and the address, which work whether or not the run loads.
+  function wireViews() {
+    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        openView(tab.getAttribute("data-view"), []);
+      });
+    });
+    window.addEventListener("hashchange", followAddress);
+  }
+
+  // Over every view of a saved copy: what it is, of which project, when it was saved, what it holds
+  // and that nobody checked it. What the page fills from the live record goes, each view whose data it
+  // does not hold says that it needs the dashboard, and none shows until the address opens one.
+  function sayCopy() {
+    var line = document.getElementById("copyLine");
+    line.textContent =
+      "A saved copy of " + COPY_OF.of + " of " + COPY.project + ", saved " + whenText(COPY.saved) +
+      ". " + COPY_OF.holds + " " + sentence(UNCHECKED);
+    line.hidden = false;
+    document.getElementById("app").className = "copy";
+    ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
+      document.getElementById(id).hidden = true;
+    });
+    document.getElementById("paletteInput").placeholder = "Jump to a view";
+    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
+      var view = tab.getAttribute("data-view");
+      if (COPY_OF.views.indexOf(view) === -1) {
+        sayInView(view, needsDashboard("The " + tab.textContent + " view"));
+      }
+    });
+    document.querySelectorAll("section.view[data-view]").forEach(function (section) {
+      section.hidden = true;
+    });
+  }
+
+  function boot() {
+    if (!COPY) return start();
+    sayCopy();
+    openHeld().then(start);
+  }
+
+  // Start the views, in a saved copy those whose data it holds and none where that could not be opened,
+  // and follow the address.
+  function start() {
+    VIEWS.forEach(function (view) {
+      if (COPY && (!HELD || COPY_OF.views.indexOf(view.name) === -1)) return;
+      contained(view.name, function () {
+        return view.start(pageFor(view.name));
+      })();
+    });
+    wireViews();
+    if (!COPY) askWorkflow();
+    var opened = parseHash();
+    openView(opened.view, opened.selection);
+    loadCore()
+      .then(COPY ? null : readSnapshot)
+      .then(function () {
+        STATE.loaded = true;
+        wireControls();
+        if (!COPY) connectStream(STATE.head);
+        goToAddress(parseHash().at);
+        // The shown view asked before the stream was open, so an event recorded since is in neither
+        // that answer nor the stream.
+        tell("shown");
+      })
+      .catch(function (err) {
+        keepNeeds({ error: err.message });
+        drawNext(CANNOT_TELL_NEXT + err.message, []);
+        tell("unread");
+        var statusEl = document.getElementById("statusline");
+        if (statusEl) {
+          statusEl.textContent = "console core failed to load: " + err;
+          statusEl.hidden = false;
+        }
+      });
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

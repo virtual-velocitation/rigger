@@ -733,7 +733,7 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
     let elsewhere = relocated_worktree(&root, "rigger-wt-understanding");
 
     // A directory where the lock of the store stands, so that no commit after this is written there.
-    let lock = rigger_store::code::Store::new(&root).lock_path();
+    let lock = rigger_code_store::code::Store::new(&root).lock_path();
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
     write_files(&root, &[("src/b.rs", "pub fn g() {}\n")]);

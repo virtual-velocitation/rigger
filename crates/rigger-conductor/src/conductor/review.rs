@@ -35,13 +35,16 @@ enum Conferred {
     Settled,
     /// The adjudicator is called on what is left, given this conversation.
     ForTheDecider(String),
-    /// These gates are red on the builder's last change, which it has no ask left to mend.
-    Red(GateOutcome),
+    /// Nobody rules: the builder's last change is not as it must be for anybody to be asked about it, and it
+    /// has no ask left to mend it. The review's outcome, which says what is wrong.
+    Unmended(Box<ReviewOutcome>),
 }
 
 /// What the builder's last turn in its unit's meeting left that nobody else is asked about until it is
 /// mended ([`UnitMeeting::take_in`]).
 enum Unmended {
+    /// The piece's account has no answer that fits for these files it leaves changed (spec 221).
+    Silent(Vec<String>),
     /// Gates are red on it.
     Red(GateOutcome),
     /// Its turn was cut short, and git refuses to commit the tree it left, saying this.
@@ -66,8 +69,8 @@ struct UnitMeeting<'m, 'r> {
     required: &'m [RequiredItem],
     /// The outages of the attempt, which one of its gates here is counted with.
     infra: &'m mut InfraRetries,
-    /// The gates that ended the meeting ([`Conferred::Red`]).
-    red: Option<GateOutcome>,
+    /// The outcome the meeting ended on with nobody ruling ([`Conferred::Unmended`]).
+    ended: Option<ReviewOutcome>,
 }
 
 impl<'m> UnitMeeting<'m, '_> {
@@ -91,14 +94,16 @@ impl<'m> UnitMeeting<'m, '_> {
 
     /// TAKE IN WHAT THE BUILDER'S LAST TURN LEFT in the unit's tree, where that is not done yet
     /// ([`RunCtx::builders_turn`]), a turn cut short too: commit it as an attempt's work is
-    /// ([`checkpoint_attempt`]), and where the commit is not the one last judged, run every gate of the
-    /// unit on it, an outage of one rerun uncharged ([`RunCtx::gates_past_outages`]). Green, it is the
-    /// commit the round judges from now on ([`STATUS_REVIEW_ROUND_START`]). Red, this returns the gates'
-    /// verdicts, and returns them again after a turn that left the tree as it was. Once those gates were
-    /// started the turn's work is committed, so what is in no commit then is a gate's that its driver died
-    /// at, and is cleared. Git refusing the commit is the error, the tree left as the builder left it; but
-    /// of a turn `record` holds no words of, cut short, the refusal is returned for the builder to mend, as
-    /// a halted builder is told of it.
+    /// ([`checkpoint_attempt`]), and where the piece's account does not answer for every file it leaves
+    /// changed by then ([`Self::silent_files`], spec 221), return those, as after every turn until it does.
+    /// Else, where the commit is not the one last judged, run every gate of the unit on it, an outage of
+    /// one rerun uncharged ([`RunCtx::gates_past_outages`]). Green, it is the commit the round judges from
+    /// now on ([`STATUS_REVIEW_ROUND_START`]). Red, this returns the gates' verdicts, and returns them again
+    /// after a turn that left the tree as it was. Once those gates were started the turn's work is committed
+    /// and its files answered for, so neither is looked at again, and what is in no commit then is a gate's
+    /// that its driver died at, and is cleared. Git refusing the commit is the error, the tree left as the
+    /// builder left it; but of a turn `record` holds no words of, cut short, the refusal is returned for the
+    /// builder to mend, as a halted builder is told of it.
     fn take_in(&mut self, record: &PieceMeeting) -> Result<Option<Unmended>, Error> {
         let UnitMeeting {
             run,
@@ -132,6 +137,10 @@ impl<'m> UnitMeeting<'m, '_> {
                 }
                 taken => taken?,
             }
+            let silent = self.silent_files()?;
+            if !silent.is_empty() {
+                return Ok(Some(Unmended::Silent(silent)));
+            }
         }
         let left = worktree::head_sha_of(dir);
         let statuses = [STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START];
@@ -158,6 +167,28 @@ impl<'m> UnitMeeting<'m, '_> {
         Ok(None)
     }
 
+    /// The files the piece leaves changed in its tree that the account its builder told last, as it handed
+    /// its work back or in a turn here, has no answer that fits for ([`RunCtx::silent_files`]); none where
+    /// it owes no account or has no tree of its own.
+    fn silent_files(&self) -> Result<Vec<String>, Error> {
+        let UnitMeeting { run, st, wt, .. } = *self;
+        let Some((of, wt)) = run.owes_account(st).zip(wt) else {
+            return Ok(Vec::new());
+        };
+        let records = run.read_current_run()?;
+        let built = accounts::handed_back_by(&records, &st.name, self.room.attempt);
+        run.silent_files(&records, &built, of, wt)
+    }
+
+    /// What the builder is given of the `files` its account has no answer for: what is on record of each
+    /// ([`RunCtx::silent_block`]), as its hand-back's refusal gives it.
+    fn told_silent(&self, files: &[String]) -> Result<String, Error> {
+        let records = self.run.read_current_run()?;
+        let built = accounts::handed_back_by(&records, &self.st.name, self.room.attempt);
+        let told = self.run.silent_block(&records, &built, self.dir, files)?;
+        Ok(PieceMeeting::silent(&told))
+    }
+
     /// What `seat`'s open session is given ahead of the words it was not given, a reviewer's: what the
     /// builder changed since that seat was last asked, with the gates' verdicts on the commit the round
     /// judges now, and the unit's account where it was told again since. Empty where nothing changed.
@@ -165,6 +196,7 @@ impl<'m> UnitMeeting<'m, '_> {
         let UnitMeeting {
             run,
             st,
+            dir,
             wt,
             room,
             is_lane,
@@ -185,9 +217,10 @@ impl<'m> UnitMeeting<'m, '_> {
                     + &run.packet_from(st, wt, &is, Some(was), Vec::new())
             }
         };
-        let told = |events: &[Event]| run.account_told(st, attempt, is_lane, events);
-        let account = Some(told(&now)).filter(|account| *account != told(then));
-        Ok(PieceMeeting::changed(&change, &account.unwrap_or_default()))
+        let told = |events: &[Event]| run.account_told(st, wt, dir, attempt, is_lane, events);
+        let (was, is) = (told(then)?, told(&now)?);
+        let account = if was == is { "" } else { &*is };
+        Ok(PieceMeeting::changed(&change, account))
     }
 
     /// Record the request of the `turn`-th turn of `seat`, which is asked with `message`: by its open
@@ -272,13 +305,13 @@ impl<'m> UnitMeeting<'m, '_> {
         let is_builder = seat == ROLE_IMPLEMENTER;
         let duties = match is_builder {
             true => {
-                let (plan, ask) =
-                    run.account_ask(st, run.owes_account(st), &run.read_current_run()?);
+                let owes = run.owes_account(st);
+                let (plan, ask) = run.account_ask(st, owes, &run.read_current_run()?, wt)?;
                 plan + &ask
             }
             false => reviewer_discipline(run.reviewer_has_build_cache(dir)?),
         };
-        let packet = run.meeting_packet(st, wt, opts.attempt, is_lane, required)?;
+        let packet = run.meeting_packet(st, dir, wt, opts.attempt, is_lane, required)?;
         let base = run.review_base_prompt(st, dir, opts.attempt, &packet)?;
         let prompt = task_of([base.trim_end(), duties.trim_start(), opening]);
         let evidence = run.review_gate_evidence(st, dir)? + &packet;
@@ -295,12 +328,12 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
     type Record = PieceMeeting<'m>;
 
     /// Once no seat is at work, end the turns that were lost ([`Self::end_the_lost`]) and take in what the
-    /// builder's last turn left ([`Self::take_in`]). Where its
-    /// gates are red ask the builder alone, with what they said, or end the meeting on them where it has
-    /// no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal. Else
-    /// ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a
-    /// reviewer's open session given what changed since it was last asked; all their requests are
-    /// recorded before one of them is given its message. While the run is held nobody is asked and no
+    /// builder's last turn left ([`Self::take_in`]). Where files of it are unanswered, or its gates are red,
+    /// ask the builder alone, with which files or what the gates said, or end the meeting on them where it
+    /// has no ask left; where git refused what a turn cut short left, ask it alone too, with the refusal.
+    /// Else ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), a reviewer's open
+    /// session given what changed since it was last asked; all their requests are recorded before one of
+    /// them is given its message. While the run is held nobody is asked and no
     /// request is recorded ([`AgentDriver::await_release`](rigger_domain::agent::AgentDriver::await_release)),
     /// and a hold that cannot be read is an outage of the attempt, as it is before a reviewer's launch.
     /// Hear while any is at work; else the room is quiet, and the meeting over.
@@ -318,9 +351,16 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
             }
             false => None,
         };
+        let mut ends_on = ReviewOutcome::rejected(String::new());
         let unmended = match unmended {
+            Some(Unmended::Silent(files)) if !record.has_asks_left(ROLE_IMPLEMENTER) => {
+                ends_on.unanswered = files;
+                self.ended = Some(ends_on);
+                return Ok((record, room::Step::Over));
+            }
             Some(Unmended::Red(gates)) if !record.has_asks_left(ROLE_IMPLEMENTER) => {
-                self.red = Some(gates);
+                ends_on.red = Some(gates);
+                self.ended = Some(ends_on);
                 return Ok((record, room::Step::Over));
             }
             unmended => unmended,
@@ -342,6 +382,7 @@ impl<'m> Meeting for UnitMeeting<'m, '_> {
         let mut ahead: BTreeMap<String, String> = BTreeMap::new();
         for seat in asked {
             let given = match &unmended {
+                Some(Unmended::Silent(files)) => self.told_silent(files)?,
                 Some(Unmended::Red(red)) => PieceMeeting::red_gates(&red.evidence),
                 Some(Unmended::Refused(why)) => {
                     let refused = PriorFailure {
@@ -668,29 +709,58 @@ impl RunCtx<'_> {
         })
     }
 
-    /// The account `st`'s writer recorded with the change a review judges (spec 218), as `events` hold
-    /// it and a reviewer is given it: a speculation lane's own, that at `attempt`, where it `is_lane`,
-    /// else the unit's newest. The check-in's, which is never raced, is the run's closing account, given
-    /// with the run it is of.
-    fn account_told(&self, st: &Stage, attempt: u32, is_lane: bool, events: &[Event]) -> String {
-        if self.owes_the_runs_account(st) {
-            let block = |account| closing_block(&account) + &self.run_plan(st, events);
-            return accounts::of_run(events).map(block).unwrap_or_default();
-        }
-        let account = match is_lane {
-            true => accounts::account_of(events, &spawn_id(&st.name, ROLE_IMPLEMENTER, attempt)),
-            false => accounts::of_piece(events, &st.name),
+    /// The account `st`'s writer recorded with the change a review judges in the tree at `dir` (spec 218),
+    /// as `events` hold it and a reviewer is given it: a speculation lane's own, that at `attempt`, where
+    /// it `is_lane`, else the unit's newest. The check-in's, which is never raced, is the run's closing
+    /// account, given with the run it is of. Either is followed by what it answers about each file the
+    /// change leaves changed ([`Self::answers_block`], spec 221) and what there is of the parts of the
+    /// project that every file the change touches in the unit's tree `wt` is in or, deleted, was
+    /// ([`Self::parts_block`]), as git has it of the commit the round judges by `events`
+    /// ([`Worktree::changed_by`]), whether an answer names it or not.
+    fn account_told(
+        &self,
+        st: &Stage,
+        wt: Option<&Worktree>,
+        dir: &str,
+        attempt: u32,
+        is_lane: bool,
+        events: &[Event],
+    ) -> Result<String, Error> {
+        let (told, files, parts) = if self.owes_the_runs_account(st) {
+            let Some(account) = accounts::of_run(events) else {
+                return Ok(String::new());
+            };
+            let told = closing_block(&account) + &self.run_plan(st, events);
+            (told, account.files, account.parts)
+        } else {
+            let lane = spawn_id(&st.name, ROLE_IMPLEMENTER, attempt);
+            let account = match is_lane {
+                true => accounts::account_of(events, &lane),
+                false => accounts::of_piece(events, &st.name),
+            };
+            let Some(account) = account else {
+                return Ok(String::new());
+            };
+            let told = account_block(std::slice::from_ref(&account));
+            (told, account.files, account.parts)
         };
-        account_block(account.as_slice())
+        let answers = self.answers_block(events, dir, &st.name, &files)?;
+        let judged = recorded_review_round_start_sha(events, &st.name, attempt);
+        let judged = wt.zip(judged.filter(|sha| !sha.is_empty()));
+        let touched = judged.map(|(wt, sha)| git_step(wt.changed_by(&sha)));
+        let touched = touched.transpose()?.unwrap_or_default();
+        let parts = self.parts_block(events, dir, &[(&st.name, &parts)], &touched)?;
+        Ok(told + &answers + &parts)
     }
 
     /// What the seats and the decider of the meeting on `st`'s unit at `attempt` are given of what the
-    /// round judges, read now: the unit's account ([`Self::account_told`]), the packet of the commit
+    /// round judges in the tree at `dir`, read now: the unit's account ([`Self::account_told`]), the packet of the commit
     /// the round judges by now ([`Self::review_packet`]) and, on a later round, what it reviews
     /// ([`ReviewRound::reviews`]).
     fn meeting_packet(
         &self,
         st: &Stage,
+        dir: &str,
         wt: Option<&Worktree>,
         attempt: u32,
         is_lane: bool,
@@ -699,7 +769,7 @@ impl RunCtx<'_> {
         let events = self.read_current_run()?;
         let head = recorded_review_round_start_sha(&events, &st.name, attempt).unwrap_or_default();
         let round = self.later_round(st, wt, attempt, required);
-        Ok(self.account_told(st, attempt, is_lane, &events)
+        Ok(self.account_told(st, wt, dir, attempt, is_lane, &events)?
             + &self.review_packet(st, wt, &head, round.as_ref())
             + &round.map(|round| round.reviews()).unwrap_or_default())
     }
@@ -1013,8 +1083,14 @@ impl RunCtx<'_> {
         let packet = match panel.meeting {
             true => String::new(),
             false => {
-                self.account_told(st, attempt, defer_reviewed, &self.read_current_run()?)
-                    + &self.review_packet(st, wt, &round_start_sha, round.as_ref())
+                self.account_told(
+                    st,
+                    wt,
+                    dir,
+                    attempt,
+                    defer_reviewed,
+                    &self.read_current_run()?,
+                )? + &self.review_packet(st, wt, &round_start_sha, round.as_ref())
             }
         };
         // THE STEP LOOP: the panel's review sequence ([`ReviewPanel::steps`]) runs in step order,
@@ -1098,15 +1174,17 @@ impl RunCtx<'_> {
                 );
                 match met.map_err(guarded)? {
                     Conferred::Settled => settled = agents.join(", "),
-                    Conferred::Red(gates) => {
-                        let mut outcome = ReviewOutcome::rejected(String::new());
-                        outcome.red = Some(gates);
-                        return Ok(outcome);
-                    }
+                    Conferred::Unmended(outcome) => return Ok(*outcome),
                     Conferred::ForTheDecider(conversation) => {
                         guard()?;
-                        let packet =
-                            self.meeting_packet(st, wt, attempt, defer_reviewed, prior_required);
+                        let packet = self.meeting_packet(
+                            st,
+                            dir,
+                            wt,
+                            attempt,
+                            defer_reviewed,
+                            prior_required,
+                        );
                         let packet = packet.map_err(guarded)? + &conversation;
                         let asked = self.run_adjudicator(
                             st,
@@ -1302,10 +1380,10 @@ impl RunCtx<'_> {
     /// a rerun goes on from what was said: `reviewers`, by role token and by agent id, and the unit's
     /// builder talk in open sessions in its tree at `dir` ([`room::hold`]), each first given what the
     /// round judges ([`Self::meeting_packet`]), with the requests its run's spec answers. What the builder
-    /// leaves in the tree is committed and gated before anybody is asked ([`UnitMeeting::take_in`]), an
-    /// outage of a gate counted on `infra`. Returns how it ended: gates red on a change the builder has no
-    /// ask left to mend; else the conversation where the adjudicator is called on it, since a reviewer
-    /// holds a point for it or has no asks left and has not let its point go, or a claim made in the
+    /// leaves in the tree is committed, answered for and gated before anybody else is asked
+    /// ([`UnitMeeting::take_in`]), an outage of a gate counted on `infra`. Returns how it ended: on a file
+    /// unanswered or gates red with no ask of the builder's left to mend it; else the conversation where
+    /// the adjudicator is called on it, since a reviewer holds a point for it or has no asks left and has not let its point go, or a claim made in the
     /// meeting waits for a verdict; else that it settled. So it
     /// is asked only while the adjudicator has given no verdict in the attempt ([`Self::verdict_given`]),
     /// which would have decided that claim: one that stands is acted on, never read here as a meeting that
@@ -1345,7 +1423,7 @@ impl RunCtx<'_> {
             is_lane,
             required,
             infra,
-            red: None,
+            ended: None,
         };
         let record = meeting.read()?;
         let (met, sessions) = room::hold(&mut meeting, self.deps.driver, record);
@@ -1355,8 +1433,8 @@ impl RunCtx<'_> {
             }
         }
         let met = met?;
-        if let Some(gates) = meeting.red {
-            return Ok(Conferred::Red(gates));
+        if let Some(outcome) = meeting.ended {
+            return Ok(Conferred::Unmended(Box::new(outcome)));
         }
         let asked = questions::asked(&read_log()?);
         let is_settled = met.is_settled() && questions::to_decide(&asked, &st.name).is_empty();
@@ -1592,16 +1670,34 @@ impl RunCtx<'_> {
         e
     }
 
-    /// The accounts of every piece that landed on the run branch a standalone review stage reads
-    /// ([`account_block`]), by piece id.
-    fn landed_accounts(&self) -> Result<String, Error> {
+    /// The accounts of every piece that landed on the run branch a standalone review stage reads at `dir`
+    /// ([`account_block`]), by piece id, then what each answers about the files it changed
+    /// ([`Self::answers_block`]), then what there is of the parts of the project that every file the run
+    /// changed since it began is in or, deleted, was ([`Self::parts_block`]); empty where none that landed has
+    /// one.
+    fn landed_accounts(&self, dir: &str) -> Result<String, Error> {
         let events = self.read_current_run()?;
         let run = ledger::project(&events).map_err(infra_fault)?;
         let landed = (run.units.values()).filter(|unit| unit.status == ledger::Status::Integrated);
         let accounts: Vec<_> = landed
             .filter_map(|unit| accounts::of_piece(&events, &unit.id))
             .collect();
-        Ok(account_block(&accounts))
+        if accounts.is_empty() {
+            return Ok(String::new());
+        }
+        let answers = (accounts.iter())
+            .map(|account| self.answers_block(&events, dir, &account.unit, &account.files));
+        let answers: String = answers.collect::<Result<_, _>>()?;
+        let parts: Vec<_> = (accounts.iter())
+            .map(|account| (&*account.unit, &account.parts[..]))
+            .collect();
+        let base = self.run_base_env();
+        let touched = match dir.is_empty() || base.is_empty() {
+            true => HashSet::new(),
+            false => git_step(worktree::changed_between(dir, base, "HEAD"))?,
+        };
+        let parts = self.parts_block(&events, dir, &parts, &touched)?;
+        Ok(account_block(&accounts) + &answers + &parts)
     }
 
     /// The standalone-review-stage loop, factored out of [`Self::run_fan_out_stage`]
@@ -1655,7 +1751,7 @@ impl RunCtx<'_> {
             // conductor splicing one agent's stdout into another's prompt.
             // No unit worktree, so no review packet: each reviewer reads the stage's change itself,
             // given the accounts of the pieces that landed in it (spec 218).
-            let packet = self.landed_accounts()?;
+            let packet = self.landed_accounts(dir)?;
             // `None`: this throwaway review-only worktree keeps its OWN create/discard
             // lifecycle (see this function's own doc comment), never the durable unit
             // worktree `run_reviewer`'s ensure-on-park re-assert (spec 64 criterion 3)
@@ -2220,7 +2316,7 @@ impl RunCtx<'_> {
                 // which a concurrent sibling adjudicator (`run_wave` fan-out) carries too -
                 // the per-spawn correlation the mismatch backstop (`gating_spawn_emitted_approve`)
                 // keys on to exclude a sibling's approve.
-                self.emit_agent(t, v, role, &id)
+                self.emit_agent(t, v, role, &id, dir)
             };
             let result = match self.deps.driver.spawn(
                 &agent_def,
@@ -2662,8 +2758,8 @@ pub(super) fn approve_reused(key: &str, sha: &str) -> String {
 /// routes to (`None` for both with no depth policy); and what sent the unit back since is one
 /// or more merges the post-merge gates blocked ([`CAUSE_INTEGRATE_CONFLICT`]), never a reject
 /// or a red gate, which condemns the approve; and the account the unit's writer recorded for this
-/// round, or a check-in's for its run, says what the one that round judged said, since an account no
-/// reviewer read is not approved (spec 218).
+/// round, or a check-in's for its run, says what the one that round judged said, its answers about the
+/// files it changed included, since an account no reviewer read is not approved (spec 218).
 pub(super) fn reusable_approve<'a>(
     events: &'a [Event],
     unit: &'a str,

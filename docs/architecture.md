@@ -310,16 +310,16 @@ once, and the unit's builder; the adjudicator is the decider. It goes in exchang
 is started at once in a session that stays open (section 6) and speaks: first whether the code
 delivers the criterion, then what is wrong in it. When none is at work and any reviewer's last word
 is a remark, the builder is given every remark in one message, in the session that built the unit,
-and answers each by changing the code or by saying why it stands. A change is committed and the
-unit's gates run on it before anyone else is asked, a red one going back to the builder there,
-uncharged. Every reviewer is then given the others' words, the answer and the change, and owes a
+and answers each by changing the code or by saying why it stands. A change is committed, a file it
+leaves with no answer (section 4.1) is asked of the builder alone, and then the unit's gates run on it
+before anyone else is asked, a red one going back to the builder there, uncharged. Every reviewer is then given the others' words, the answer and the change, and owes a
 turn. The unit is approved, with no adjudicator called, when every reviewer's last word, said with
 everything on record before it, is that it has nothing to add. A point a reviewer holds for the decider,
 a reviewer with no asks left that has not settled, or a claim that waits for a verdict calls the
 adjudicator once the room is quiet, given the conversation, to rule on what is open alone. Its
 reject is charged as any other, and the next attempt's review is a new meeting. A seat is asked at
-most eight times in an attempt, and a builder whose asks run out on a red gate fails the attempt on
-that gate. No finding is recorded and no note is left. Who is asked next is one rule, which a spec's
+most eight times in an attempt, and a builder whose asks run out on a red gate, or on a file it has not
+answered for, fails the attempt on that gate or that file. No finding is recorded and no note is left. Who is asked next is one rule, which a spec's
 meeting is read by too (`crates/rigger-domain/src/review.rs`), over the turns on the run's
 record, so nothing a meeting needs to go on lives only in a process. `rigger validate` refuses a
 meeting with no reviewer, with no adjudicator, with `later_rounds: finders` or on a stage no
@@ -416,7 +416,7 @@ test author, the planner, a stage that only reviews and a conflict's resolver ar
 the check-in stage for the run's instead. Every reviewer reads the newest account ahead of the review packet, in every round,
 and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
 its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
-account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
+account, its answers about files included, says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
 prints what each piece changed, marking one that has not landed; a run started before accounts were
 recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
 
@@ -460,7 +460,13 @@ work is there records it: a `DecisionMade` whose `landed` names the run, the bas
 then, stamped as that run's and as rigger's own, whose recorded time is when it was found. A run's work is
 what its pieces landed, never its item branch's tip, and it is there only where git's history or git's own
 merge shows all of it (`landed_since`). Of two clones that find it at once one records it
-(`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
+(`run_store::record_landing`), and work once found stays found. The landing also names, for each piece
+whose work stands on the run's branch (`landed_pieces`), in the order they landed, the commit of the base
+that brought it (`places`), which is where the piece stands on the main line: the squash of the run or of
+the piece, the merge commit, or, for a fast-forward, the first commit of the base's own line that holds the
+piece. Where a later piece rewrote its lines before the base had them, it is the commit that brought the
+later one. A piece git shows no such commit of is not named, as in a landing recorded by hand or by an
+older rigger, and git is to be asked of it. Where git cannot show a run's work, as after a fix
 made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
 (`run::landing::refuse_emit`). One recorded by hand speaks for the run's whole item as its branch stood
 then: `rigger reset --runs`, and a run's start before it deletes an earlier run's branch, count that item
@@ -474,6 +480,102 @@ alike, and `rigger status`, which only reads, tells it: found, with when and by 
 found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
 or that there was nothing to land. A base that names an item is never looked on, and a run from before
 accounts were recorded reads "not recorded" for good.
+
+**One read tells what a file is for.** An account, a piece's or a run's closing one, may carry `files`: of
+each file its change left changed, the path and one answer. That is what the file is for (`account`), that
+the account it has still `holds`, which part of that one holds `no_longer` and why, what its writer knows of
+a file that has none (`only`), that it is left without one (`not_recorded`), or that nobody writes it
+(`generated`). The emit guard refuses a list it cannot read, and records with each answer which account of
+the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
+writer's own run to land there left, else the one that stands on the main line, each by the path the file had
+there, which is followed through what the writer and each piece that landed in its tree renamed
+(`worktree::InTree`); or that it could not be told, as where git does not show what was renamed and no account
+is found by the path the file has now. So no reader works that out from times, and an emit that carries no
+answers reads no other run's records for it.
+
+`run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
+alike, for a path the graph holds no node of too. A piece speaks by the last hand-back taken of it, with what
+its builder told again in its meeting. What stands is the latest on the main line, by the commit that
+brought the piece, as the landing on record names it or else git shows it (`worktree::InRepo`), whenever
+rigger found it there, a piece that landed having changed nothing being where the one that landed before it
+in its run is, or else where the run began; two pieces one commit brought stand in the order they landed in
+their run, or, of two runs, as one's own commit holds the other's. Where that leaves two with no order, both are given and neither
+stands. What a writer knew of a file that had none (`only`) never stands over a whole account, in whatever
+order the two landed, and is shown beside it where it did not come before. An account whose piece is not on the main line is shown as pending, a run's own piece taken back
+there among them. The one that stands is shown with who wrote it, in which run and when; who reviewed or
+refused it, an adjudicator, or the reviewers of a meeting that settled, or why nobody did; that it was
+written without sight of the one it replaced, where `over` names another; and who confirmed or disputed it
+since, each only where its `over` names that very account and its own piece is on the main line. It reads
+records `rigger reset --runs` keeps, so its answers outlast them.
+
+**So with a group of the code, a concept and the system.** An account may also carry `parts`: what each
+part whose purpose the work changed is for, `of` a `group`, a `concept` or the `system`, the first two named
+by one `member`, the id of a file, a definition or a document in it, since the graph numbers them anew as the
+code moves. The emit guard opens the graph for such an emit alone, and groups the writer's tree anew
+(`run::part_accounts::parts::Tree`) where that differs from the commit whose groups and concepts the graph
+holds, so a part is what the piece's own work made of it, and a file it added may be the member. It refuses an
+entry whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
+records with each the part's `members` and which account of it existed for its writer. Where the graph cannot
+be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
+its reviewers, who are given what it wrote and what is on record of the system and of the groups and concepts
+the files it changed are in, or were before it deleted them, are told to look for one that is owed. Git says
+which files those are (`Worktree::changed_by`), answered for or not. A writer is given the same, of the files
+it is grounded on, at its launch (`RunCtx::parts_block`, `RunCtx::parts_on_record`). Both are given the
+accounts of the parts the graph holds, each by the id `--show` reads it by, and of those their own tree has
+instead, which a piece that landed before in the run may have made or grown.
+
+`run::part_accounts::parts` reads them by the rules of a file's. An account is of the part that shares four
+fifths both ways with what it was written for: of its recorded members that still exist, and of that part's
+own members. A member is recorded by the name its file had in the tree the piece left, so it is followed by
+what was renamed since that tree and never by a rename that tree already had: by each commit the main line
+gained since (`MainLine::touched`), the one that brought the run read as the commits the run made after the
+piece, so that a squash, a merge and a fast-forward of one history count alike. Where the graph has the file by
+none of those names, every rename since the run began is tried, and then what was renamed between that tree
+and the main line (`MainLine::moved`). An account says how many members it was written for, how many are there
+still and how many others are, and how many of the part's files changed on the main line since it landed. A
+part no account fits reads "not recorded" and lists the earlier accounts that had a member in it, or that name
+one and whose members could not be read, each by an address. `--show` and the `show` of `rigger_graph` read a
+part by its id, the system by `.` and an earlier account by its address, and name of a file the group it is in
+and the concepts that cite it. Only these, a launch, a review and an emit that carries `parts` read what the
+whole log tells of parts.
+
+An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
+under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
+still read at its path, which says that the file is gone. The account that stands also says how many changes
+reached the file since it landed (`part_accounts::count`): how many with an answer, how many with none and
+how many of which neither can be told. A change is one other run, however many of its commits reached the
+file, or one commit of no run on record. A commit is a run's where it is on the own line of a piece of it,
+back to where the run's branch stood before that piece landed, or where it is the commit that brought one
+that changed the file; so the work of a piece handed back and merged by hand is nobody's. A run's change has
+an answer where one of its pieces said, of the very account that stands, that it holds or which part of it
+does not. Else it cannot be told where one of them answered while it could not be told for which account, or
+answered and has no place on the main line that can be told. The commits of no run that may be such a piece's
+are one change with its run: none that the run was made on or merged in, and none where the piece left the
+file as it was.
+Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
+and the account is given all the same.
+
+**A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
+check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever
+session or attempt changed it, a renamed one under its new path (`Worktree::left_changed`): a check-in so
+answers for its own fixes and for no file of the pieces. A test, a test module beside the code it tests, a
+file the work deleted and one whose account reads `generated` need none, and a writer with no tree of its own
+is asked for none. Its task asks for them, and gives it what is on record of each file it is grounded on that
+has an account, any dispute included. `RunCtx::silent_files` is the one judgement of which files are
+unanswered: by the newest account of that very session, an answer that does not fit what existed for its
+writer counting as none (`Changed::is_silent`). A hand-back that leaves one is refused as one with no account
+is: its writer goes on in its session, uncharged, told each such file with what is on record of it, and where
+an earlier attempt answered for it, that a rejected attempt's answers do not count. A speculation lane that
+leaves one loses, and the others go on; where no lane wins, the escalation names the files each left so. A
+hand-back once taken is judged again by no later drive of the run. Each turn the builder takes in a meeting
+is judged the same way, before any gate runs on what it left (`UnitMeeting::take_in`), by the newest account
+of its session, which that turn may have told again, whole. A file it leaves with no answer is asked of it
+alone, again after every turn that does not answer, with what is on record of it; one that has no ask left
+fails the attempt (cause `unanswered`), its failure and the next attempt's prompt naming the files, and one of
+a speculation lane loses it. A turn whose gates were started is judged by no later drive either. Every
+reviewer, of a panel or a meeting, and its decider read each answer with the account, and beneath one that
+says an account still holds or holds no longer, that account; a meeting's reviewers are given both again once
+the builder has told its account again.
 
 ```mermaid
 flowchart LR
@@ -1016,11 +1118,13 @@ is one read of the run's peer records (`sidecar::Sidecar::read`): the current ru
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
 out every obligation, a decision carrying `owed`, but an orchestrator's ask, a message too (below): what is
 owed is the operator's ledger, never a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
-whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, and
+whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, but a line of the
+owner's passed on as his, which is listed as any word of his, and
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph
 holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
 (`Sidecar::logged_site`), any of the three as the question whole: who asked, when and on
-which piece, each answer to it with who gave it, when, and whether a later one replaced it, and
+which piece, whether it is the owner's to answer or the orchestrator's while it is open, each answer to it with who gave it, when, and whether another replaced it,
+each handing over to the owner with who made it, when and why, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
@@ -1088,14 +1192,20 @@ The owner's word is a message too (`--owner`), one that passes on a line he type
 sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
 interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
 for it, its words and when it was typed, and `messages::chosen` picks the newest, or the one a time of day
-names. Its one implementation, `rigger_driver::claude_typed`, reads the log Claude Code keeps of the
+names. Its one implementation, `rigger_agent_host::claude_typed`, reads the log Claude Code keeps of the
 session, in which a line a person typed has an `origin` of the kind `human`. A command finds its session by
 the id the host put in its environment. The server of `rigger mcp` outlives a session its host leaves, by
 `/clear` say, with the old id still in its environment, so it reads which session its host is in now from
 the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
 summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
 recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
-lands, as it asks for a pair of pieces that meet. `messages::words`, what a session is told however it
+lands, as it asks for a pair of pieces that meet. With `--answers` the same record also carries `answer`, his
+line whole, so `questions::asked` reads it as it reads any answer, his (`questions::Answer`'s `his`) by when
+he typed it; that line is then sent once for each question, and never for an id that is no question's or for
+a question raised after he typed it. The console takes that record once: the Conference room tells it as an
+answer of his and shows no other word of his, and the Messages view has one row for it. An answer recorded by `rigger emit` is his by its `by` alone, and is no
+message. Whichever way an answer lands, `relaunch::take_answer` says which piece goes on and brings the run
+back. `messages::words`, what a session is told however it
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
@@ -1123,7 +1233,7 @@ yet (`message_store::take`), and `rigger watch` prints each as it arrives, or wi
 orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
 while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
 a client by the name it gives itself, and the notification. Its one implementation is
-`rigger_driver::claude_push`. The server declares the push as it is initialized and has it begun once the
+`rigger_agent_host::claude_push`. The server declares the push as it is initialized and has it begun once the
 client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
 then, and it marks nothing given, since no host says whether it took one. A client of any other name is
 answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
@@ -1272,7 +1382,7 @@ worktrees cannot conflict and an agent cannot fan out.
 
 An observer wants ONE place to watch every run on their machine. If each observation point
 bound its own address, that view would scatter across an unpredictable set of addresses and
-force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-dash/src/dash.rs`) binds a
+force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-servers/src/dash.rs`) binds a
 **machine-level singleton at a fixed, stable address**: `http://127.0.0.1:7420/`
 (`dash::DEFAULT_PORT`) - a second `rigger dash` recognizes the running singleton and exits
 without binding a second one, never searching upward. Whether a dash is there and well is asked at
@@ -1290,7 +1400,7 @@ run gets a private view for its own lifetime, reaped when that run ends. The fix
 point an operator starts with `rigger dash`; the port-searching per-run dash is `rigger run`'s
 private view, not the machine singleton.
 
-- **An instance registry** (`crates/rigger-store-sqlite/src/registry.rs`) makes discovery a lookup, not a protocol.
+- **An instance registry** (`crates/rigger-persistence/src/registry.rs`) makes discovery a lookup, not a protocol.
   Every `rigger` invocation that starts or advances a run registers its instance - the
   project identity, the project root, a **credential-free** store identity, and a heartbeat
   it refreshes while it works - as pure discovery metadata under the machine's state
@@ -1391,6 +1501,7 @@ structurally.
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
 | A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
+| The builder leaves a file it changed in its unit's meeting with no answer about it | It alone is asked for it, before any gate runs or any reviewer is asked, charged nothing; where its asks run out the attempt fails naming the file (cause `unanswered`), or its speculation candidate loses its lane |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A session is lost in the meeting that reviews a unit | The seat is started again when it is next asked, continuing its recorded session where the host can; lost twice with no turn between, it is an outage of the attempt, uncharged, whose rerun asks no turn on record again |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
@@ -1418,13 +1529,13 @@ depends only on crates in its own ring or an inner one, pinned by `tests/boundar
   interfaces, and knows no file, process, network, clock, store or agent host.
 - Ring 2, application: `rigger-conductor` is the conductor use case that walks the stage DAG,
   runs each stage's agent and gates and emits the event stream.
-- Ring 3, adapters: `rigger-store-sqlite` (the event stores), `rigger-graph-sqlite` (the
-  context-graph projector), `rigger-process` (process spawn, the reaper and the build budget),
-  `rigger-worktree-git` (per-unit worktrees and landing), `rigger-gates-shell` (the gate
-  runner), `rigger-driver` (the agent hosts), `rigger-grounder` (the grounders and the source
-  ingest) and `rigger-config-files` (the operator's `.rigger/` tree) implement the interfaces.
+- Ring 3, adapters: `rigger-persistence` (the event stores), `rigger-graph` (the
+  context-graph projector), `rigger-os` (process spawn, the reaper and the build budget),
+  `rigger-worktree` (per-unit worktrees and landing), `rigger-gates` (the gate
+  runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the source
+  ingest) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.
 - Ring 4, delivery: `rigger-console` (the console fold shared by `rigger status` and the
-  console page), `rigger-dash` (the HTTP dashboard and the MCP server) and `console-core` (the
+  console page), `rigger-servers` (the HTTP dashboard and the MCP server) and `rigger-console-wasm` (the
   console's WebAssembly ABI) present the run.
 - Ring 5, composition root: the root `rigger` crate is the binary (`src/main.rs` and its
   `src/cli/` handlers) that wires every adapter, plus a library facade the integration tests

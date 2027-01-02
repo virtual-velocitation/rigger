@@ -21,7 +21,7 @@
 //!
 //! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`);
 //! and the walk that compares and copies, row by row, and the mark a moved file carries, whose own
-//! tests stand beside them in the store crate.
+//! tests stand beside them in the persistence crate.
 
 use crate::common;
 use crate::console_page::{dash_over, json_at};

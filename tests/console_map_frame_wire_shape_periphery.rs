@@ -1,6 +1,6 @@
 //! Periphery (contract) test for spec 84's map engine WIRE OUTPUT: `map_frame`'s `DrawList`
 //! (and its nested `DrawDistrict`/`DrawEntity`/`DrawEdge`/`SelectedCard`/`NeighborRef`) is the
-//! one shape a WebAssembly host's JS caller ever actually parses - `console-core`'s `map_frame`
+//! one shape a WebAssembly host's JS caller ever actually parses - `rigger-console-wasm`'s `map_frame`
 //! op serializes it straight to JSON and hands the bytes back through the packed ABI reply (spec
 //! 93's own module). Criterion 1 built the districts/entities/edges half; criterion 2 (THIS
 //! file's own extension) added `lit` to `DrawEntity`/`DrawEdge` and the `selected` card - the

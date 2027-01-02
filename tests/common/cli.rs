@@ -16,14 +16,15 @@ use rigger::lockfile::HeldLock;
 use rigger::matters::{About, Due, Kind, Length, Matter, Who, MERGED_IN_ALTERED_FORM};
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 use rigger_domain::prompt_surface::{
-    fill, ANSWER_LINE, ANSWER_REPLACED, ANSWER_UNKNOWN_LINE, CLAIM_LINE, QUESTION_CHOICE,
-    QUESTION_LINE,
+    fill, ANSWER_HANDED_LINE, ANSWER_LINE, ANSWER_REPLACED, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE,
+    CLAIM_LINE, QUESTION_CHOICE, QUESTION_LINE, QUESTION_THE_ORCHESTRATORS, QUESTION_THE_OWNERS,
 };
+use rigger_domain::questions::META_TO_THE_OWNER;
 
 pub use super::fixtures::keyed;
 use super::fixtures::{
-    dated_ago, git_ok_with_identity, git_out, landed_run, run_held_event, write_file, OwnedChild,
-    NOTHING, STAMPS,
+    dated_ago, ev_value, git_answer, git_ok_with_identity, git_out, landed_run, run_held_event,
+    temp_git_project_with_commit, write_file, OwnedChild, NOTHING, STAMPS,
 };
 use super::served::{
     body_of, http_answer, http_probe, served_ok_json, started_dash, started_dash_saying,
@@ -271,6 +272,41 @@ pub fn emit_unit_proposed(unit: &serde_json::Value) -> String {
         "    '{bin}' emit --spawn \"$RIGGER_SPAWN\" UnitProposed '{unit}' >&2 || exit 1\n",
         bin = super::rigger_bin().display()
     )
+}
+
+/// The shell an arm of [`install_fake_claude`] runs to record, as the running spawn, the account of the
+/// piece `unit` with the answers `files`, each an entry of the account's `files`.
+pub fn emit_answers(unit: &str, files: &serde_json::Value) -> String {
+    emit_account(&account_answering(unit, files))
+}
+
+/// The same with what the account says the system is for, `words`.
+pub fn emit_answers_and_system(unit: &str, files: &serde_json::Value, words: &str) -> String {
+    let system = serde_json::json!([{"of": "system", "account": words}]);
+    emit_answers_and_parts(unit, files, &system)
+}
+
+/// The same with what the account says of `parts` of the project.
+pub fn emit_answers_and_parts(
+    unit: &str,
+    files: &serde_json::Value,
+    parts: &serde_json::Value,
+) -> String {
+    let mut account = account_answering(unit, files);
+    account["account"]["parts"] = parts.clone();
+    emit_account(&account)
+}
+
+/// The account of the piece `unit` with the answers `files`.
+fn account_answering(unit: &str, files: &serde_json::Value) -> serde_json::Value {
+    let mut account = super::fixtures::piece_account(unit, "The system behaves as before.", "");
+    account["account"]["files"] = files.clone();
+    account
+}
+
+/// The shell that records `account` as the running spawn.
+fn emit_account(account: &serde_json::Value) -> String {
+    format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{account}' >&2"#)
 }
 
 /// The path of every output `rigger docs` reports rendering in its `stdout`, in its order.
@@ -1612,6 +1648,70 @@ pub fn started_run(run: &str, workflow: &str) -> Event {
     start.to_event().unwrap()
 }
 
+/// A project on the branch `main`, its store made, and the commit it is at.
+pub fn project_on_main() -> (tempfile::TempDir, String) {
+    let dir = temp_git_project_with_commit();
+    git_ok_with_identity(dir.path(), &["branch", "-M", "main"]);
+    seed_store(dir.path());
+    let start = git_out(dir.path(), &["rev-parse", "HEAD"]);
+    (dir, start)
+}
+
+/// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
+pub fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
+    let (dir, start) = project_on_main();
+    pin_identity(dir.path(), "one-project");
+    let beside = clone_beside(dir.path());
+    (dir, start, beside)
+}
+
+/// A directory holding a clone, `ran`, of the project at `root`, on the same record.
+pub fn clone_beside(root: &Path) -> tempfile::TempDir {
+    let beside = tempfile::tempdir().unwrap();
+    let from = root.to_str().unwrap();
+    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
+    let ran = beside.path().join("ran");
+    std::fs::create_dir_all(ran.join(".rigger")).unwrap();
+    pin_identity(&ran, &run_stream_identity(root));
+    let record = rigger_file(root, "events.db");
+    write_store_conn(&ran, &format!("sqlite:{}", record.display()));
+    beside
+}
+
+/// Commit the file `name` to the branch `on` of `root`, made from `main` where there is none, and
+/// answer that commit, `main` checked out again.
+pub fn work_on(root: &Path, on: &str, name: &str) -> String {
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    if git_answer(root, &["rev-parse", "--verify", "-q", on]).is_none() {
+        git(&["branch", on, "main"]);
+    }
+    git(&["checkout", "-q", on]);
+    write_file(&root.join(name), name.as_bytes());
+    git(&["add", name]);
+    git(&["commit", "-q", "-m", name]);
+    git(&["checkout", "-q", "main"]);
+    git_out(root, &["rev-parse", on])
+}
+
+/// Take the branch `from` into `main` of `root` by a squash, and answer the commit `main` is then at.
+pub fn squash(root: &Path, from: &str) -> String {
+    git_ok_with_identity(root, &["merge", "-q", "--squash", from]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "land"]);
+    git_out(root, &["rev-parse", "main"])
+}
+
+/// What the driver records as the piece `unit` lands on its run's branch as `commit`, which stood at
+/// `made_on` before it.
+pub fn landed_as(unit: &str, commit: &str, made_on: &str) -> [Event; 2] {
+    let evidence = serde_json::json!({"sha": commit, "pre_merge": made_on});
+    let merge = serde_json::json!({"id": unit, "status": rigger::ledger::STATUS_INTEGRATE_LANDED, "attempt": 0, "evidence": evidence});
+    let landed = serde_json::json!({"id": unit, "commit": commit});
+    [
+        ev_value(rigger::ledger::TYPE_UNIT_STATUS, merge),
+        ev_value(rigger::ledger::TYPE_UNIT_INTEGRATED, landed),
+    ]
+}
+
 /// Append `events` to `root`'s run stream, in one append.
 pub fn append_whole_events(root: &Path, events: &[Event]) {
     with_run_store(root, |store| {
@@ -1862,6 +1962,24 @@ pub fn seed_on_the_run(root: &Path, event: Event) {
     });
 }
 
+/// Drive `rigger run` in `root` under `envs` while its log, which exists, refuses each event `refused`
+/// holds of, a condition over the row `NEW`: the refusal holds the run and ends its driver. The log then
+/// takes every event and an operator has released the run, so the next driver goes on from the record.
+pub fn run_until_refused(root: &Path, refused: &str, envs: &[(&str, &str)]) {
+    let log = rigger_db(root, "events.db");
+    log.execute_batch(&format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN {refused}
+         BEGIN SELECT RAISE(ABORT, 'the log refuses it'); END;"
+    ))
+    .unwrap();
+    let (out, err, ok) = run_rigger_envs(root, &["run"], envs);
+    assert!(!ok, "the refusal ends the driver: {out}\n{err}");
+    assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
+    log.execute_batch("DROP TRIGGER refuse").unwrap();
+    let released = super::fixtures::released_event(rigger::run::HOLD_BY_OPERATOR, 0);
+    seed_on_the_run(root, released);
+}
+
 /// Append a `RunHeld` to `root`'s run that no fold applies, so no read proves the run unheld.
 pub fn seed_a_hold_no_fold_applies(root: &Path) {
     seed_on_the_run(root, Event::new(TYPE_RUN_HELD, b"not a hold".to_vec()));
@@ -2026,6 +2144,71 @@ pub fn say_with(
         .and_then(|id| id.strip_suffix('\n'));
     id.unwrap_or_else(|| panic!("the message's id: {said:?}"))
         .to_string()
+}
+
+/// What a host that records who began each turn keeps of its sessions, as Claude Code lays it out, in a
+/// directory of its own.
+pub struct HostsRecord(pub tempfile::TempDir);
+
+impl HostsRecord {
+    pub fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    /// Have the host write `rows` at the end of its log of `session`.
+    pub fn writes(&self, session: &str, rows: &[serde_json::Value]) {
+        let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        self.writes_text(session, &rows);
+    }
+
+    /// [`HostsRecord::writes`], of `text` as it stands.
+    pub fn writes_text(&self, session: &str, text: &str) {
+        let project = self.0.path().join("projects/-work-a");
+        std::fs::create_dir_all(&project).unwrap();
+        let log = project.join(format!("{session}.jsonl"));
+        let mut log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
+    }
+
+    /// Have the host say that this process, which starts the servers of a test, is in `session` now.
+    pub fn is_in(&self, session: &str) {
+        let sessions = self.0.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let of_this_process = sessions.join(format!("{}.json", std::process::id()));
+        let says = serde_json::json!({"pid": std::process::id(), "sessionId": session});
+        std::fs::write(of_this_process, says.to_string()).unwrap();
+    }
+
+    /// What the host hands a command of the orchestrator `engine`'s in `session`, on a machine whose clock
+    /// stands five and a half hours ahead of UTC.
+    pub fn hands<'a>(&'a self, session: &'a str) -> [(&'a str, &'a str); 4] {
+        [
+            (ORCHESTRATOR, "engine"),
+            ("CLAUDE_CONFIG_DIR", self.0.path().to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", session),
+            ("TZ", "IST-5:30"),
+        ]
+    }
+}
+
+/// The row by which the host records that a person typed `content` as `id` at `at`, beginning a turn.
+pub fn typed(id: &str, at: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user", "uuid": id, "timestamp": at, "origin": {"kind": "human"},
+        "turnOrigin": "human", "message": {"role": "user", "content": content.into()},
+    })
+}
+
+/// [`typed`], at this moment, to the millisecond.
+pub fn typed_now(id: &str, content: impl Into<serde_json::Value>) -> serde_json::Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut row = typed(id, &rigger::eventstore::utc(UNIX_EPOCH + now), content);
+    row["sentAtMs"] = serde_json::json!(now.as_millis() as u64);
+    row
 }
 
 /// How the message `id`, sent `at` by `who` from `clone` on `host`, is told, `text` being what is told of its
@@ -2278,11 +2461,40 @@ pub fn question_line(root: &Path, id: &str, who: &str, quote: &str) -> String {
             ("quote", quote),
             ("choices", &choices),
             ("recommends", "go on"),
+            ("whose", &whose(root, id)),
             ("answers", ""),
             ("claims", ""),
             ("does", ""),
         ],
     )
+}
+
+/// Whose the question `id` on `root`'s log is, as its line says: nobody's once an answer says something;
+/// else the owner's, since it was raised where rigger marked that record, or since it was first handed
+/// over; else the orchestrator's.
+fn whose(root: &Path, id: &str) -> String {
+    let log = read_run_events(root);
+    let answers = log.iter().filter_map(|e| {
+        let answer = e.decode::<serde_json::Value>()?["answer"].take();
+        (answer["question"] == id).then_some((answer, e))
+    });
+    let answers: Vec<_> = answers.collect();
+    if answers.iter().any(|(answer, _)| answer["says"].is_string()) {
+        return String::new();
+    }
+    let raised = (log.iter())
+        .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
+        .filter(|e| e.meta.contains_key(META_TO_THE_OWNER));
+    let handed = answers.iter().find(|(a, _)| a["for_the_owner"].is_string());
+    match raised.or(handed.map(|(_, e)| *e)) {
+        Some(e) => the_owners_since(&rigger::eventstore::utc(e.recorded_at)),
+        None => QUESTION_THE_ORCHESTRATORS.to_string(),
+    }
+}
+
+/// What the line of an open question says where it is the owner's since `since`.
+pub fn the_owners_since(since: &str) -> String {
+    fill(QUESTION_THE_OWNERS, &[("since", since)])
 }
 
 /// How a list of questions names each of `ids`, raised at the terminal under no name by
@@ -2297,7 +2509,7 @@ pub fn question_lines(root: &Path, ids: &[&str]) -> Vec<String> {
 
 /// What the line of the question `question` says of each answer `root`'s log holds to it, each
 /// given at the terminal under no name: the last that says something as given, on one line, any
-/// before it as replaced, and each "I don't know" as settling nothing.
+/// before it as replaced, each "I don't know" as settling nothing, and each handing over with its reason.
 fn answers_said(root: &Path, question: &str) -> String {
     let answers: Vec<serde_json::Value> = (read_run_events(root).iter())
         .filter_map(|e| e.decode::<serde_json::Value>())
@@ -2306,6 +2518,9 @@ fn answers_said(root: &Path, question: &str) -> String {
     let stands = (answers.iter()).rposition(|payload| payload["answer"]["says"].is_string());
     let said = answers.iter().enumerate().map(|(n, payload)| {
         let id = payload["id"].as_str().unwrap();
+        if let Some(why) = payload["answer"]["for_the_owner"].as_str() {
+            return handed_text(root, id, "no name given", why);
+        }
         let Some(says) = payload["answer"]["says"].as_str() else {
             return unsure_text(root, id, "no name given");
         };
@@ -2328,10 +2543,56 @@ pub fn answered_text(root: &Path, id: &str, who: &str, says: &str) -> String {
     fill(ANSWER_LINE, &[&slots[..], &[("replaced", "")]].concat())
 }
 
+/// The time `hours` ago, as the host writes when a line was typed.
+pub fn hours_ago(hours: u64) -> String {
+    rigger::eventstore::utc(SystemTime::now() - Duration::from_secs(hours * 3600))
+}
+
+/// What a question's line says, through `template`, of the answer `id` the owner typed at `at` in a session of
+/// the clone `seat`, `says` its words.
+pub fn typed_answer(template: &str, seat: &Path, id: &str, at: &str, says: &str) -> String {
+    let (clone, host) = (clone_at(seat).0, this_host());
+    let at = [("at", at), ("clone", &*clone), ("host", &*host)];
+    let at = fill(ANSWER_TYPED_IN, &at);
+    let slots = [
+        ("id", id),
+        ("by", "the owner"),
+        ("at", &*at),
+        ("says", says),
+        ("replaced", ""),
+    ];
+    fill(template, &slots)
+}
+
+/// The owner types the row `line` ([`typed`]) in a session of its own of the clone `seat`, and the seat passes
+/// it on for the question `question`: what `rigger say --json` answers.
+pub fn answers_by_his_line(
+    seat: &Path,
+    host: &HostsRecord,
+    line: serde_json::Value,
+    question: &str,
+) -> serde_json::Value {
+    let session = format!("s-{}", line["uuid"].as_str().unwrap());
+    host.writes(&session, &[line]);
+    let args = ["say", "--json", "--owner", "--answers", question];
+    let printed = run_rigger_envs_ok(seat, &args, &host.hands(&session));
+    serde_json::from_str(&printed).unwrap()
+}
+
 /// What a question's line says of the "I don't know" `id` on `root`'s log, said by `who`.
 pub fn unsure_text(root: &Path, id: &str, who: &str) -> String {
     let at = &recorded_at(root, id);
     fill(ANSWER_UNKNOWN_LINE, &[("id", id), ("by", who), ("at", at)])
+}
+
+/// What a question's line says of its handing over `id` to the owner on `root`'s log, by `who` because
+/// `why`.
+pub fn handed_text(root: &Path, id: &str, who: &str, why: &str) -> String {
+    let at = &recorded_at(root, id);
+    fill(
+        ANSWER_HANDED_LINE,
+        &[("id", id), ("by", who), ("at", at), ("why", why)],
+    )
 }
 
 /// What a question's line says of the claim `id` on `root`'s log, made by `who`, who a claim for a
@@ -2354,7 +2615,7 @@ pub fn claimed_text(root: &Path, id: &str, who: &str, says: &str) -> String {
 }
 
 /// When the first record of the id `id` on `root`'s log was written, in UTC.
-fn recorded_at(root: &Path, id: &str) -> String {
+pub fn recorded_at(root: &Path, id: &str) -> String {
     let event = (read_run_events(root).into_iter())
         .find(|e| rigger::run::graph_node_id(e).as_deref() == Some(id))
         .expect("the record is on the log");
@@ -3008,7 +3269,7 @@ pub fn head_of(root: &Path) -> String {
 
 /// The code store of the repository `root` lies in, discovered there.
 pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
-    let checkout = rigger_worktree_git::discover::discover(root).expect("discovery reads");
+    let checkout = rigger_worktree::discover::discover(root).expect("discovery reads");
     rigger::code_store::CodeStore::in_repository(checkout.expect("a repository"))
 }
 
@@ -3017,7 +3278,7 @@ pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
 /// code store to.
 pub struct BuiltGraph {
     pub records: Projector,
-    pub view: rigger_store::code::Snapshot,
+    pub view: rigger_code_store::code::Snapshot,
 }
 
 impl BuiltGraph {
@@ -3025,7 +3286,7 @@ impl BuiltGraph {
     /// advanced, so a build that left it behind the head fails here.
     pub fn of(root: &Path) -> Self {
         let opened = repository_code_store(root)
-            .open(rigger_store::code::Mode::Read)
+            .open(rigger_code_store::code::Mode::Read)
             .expect("the code store opens");
         assert!(
             opened.behind.is_none(),
@@ -3203,7 +3464,7 @@ pub fn refused_derived_reset(
 /// Seeds the code store's facts memo of the project at `root` with two entries, of 10 and 20
 /// bytes, and answers its directory: the memo [`SEEDED_MEMO_REMOVED_LINE`] names.
 pub fn seed_code_facts_memo(root: &Path) -> PathBuf {
-    let memo = rigger_store::code::Store::new(root).memo_dir();
+    let memo = rigger_code_store::code::Store::new(root).memo_dir();
     std::fs::create_dir_all(&memo).unwrap();
     std::fs::write(memo.join("a.facts"), [0u8; 10]).unwrap();
     std::fs::write(memo.join("b.facts"), [0u8; 20]).unwrap();
@@ -3212,7 +3473,7 @@ pub fn seed_code_facts_memo(root: &Path) -> PathBuf {
 
 /// The bytes the facts memo's entries in the project at `root` hold, or `None` with no memo.
 pub fn code_facts_memo_bytes(root: &Path) -> Option<u64> {
-    let entries = std::fs::read_dir(rigger_store::code::Store::new(root).memo_dir()).ok()?;
+    let entries = std::fs::read_dir(rigger_code_store::code::Store::new(root).memo_dir()).ok()?;
     Some(entries.map(|e| e.unwrap().metadata().unwrap().len()).sum())
 }
 
@@ -4060,12 +4321,57 @@ pub fn handover_contract() -> String {
     rigger_domain::prompt_surface::fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
 }
 
-/// What the conductor appends to the task of the writer of the piece `unit`: the ask for its account
-/// (spec 218), then the [`handover_contract`].
-pub fn writers_contract(unit: &str) -> String {
+/// The ask for its account (spec 218) the conductor appends to the task of the writer of the piece
+/// `unit`, which has a tree of its own: the account, with the answers it owes about the files its work
+/// changes (spec 221).
+pub fn writers_ask(unit: &str) -> String {
     use rigger_conductor::prompt_surface::{ACCOUNT_SHAPE, AUTHOR_ACCOUNT};
-    let slots = [("shape", ACCOUNT_SHAPE), ("unit", unit)];
-    rigger_domain::prompt_surface::fill(AUTHOR_ACCOUNT, &slots) + &handover_contract()
+    asked_for(AUTHOR_ACCOUNT, [("shape", ACCOUNT_SHAPE), ("unit", unit)])
+}
+
+/// The ask for the closing account of the run `run` the conductor appends to its check-in's task, as
+/// [`writers_ask`] is a piece's.
+pub fn closers_ask(run: &str) -> String {
+    use rigger_conductor::prompt_surface::{CLOSING_ACCOUNT, CLOSING_SHAPE};
+    asked_for(CLOSING_ACCOUNT, [("shape", CLOSING_SHAPE), ("run", run)])
+}
+
+/// The ask for an `account`, its `slots` filled and its data showing the answers about files, then what
+/// those are, and what the account may say of the parts of the project.
+fn asked_for(account: &str, slots: [(&str, &str); 2]) -> String {
+    use rigger_conductor::prompt_surface::{ACCOUNT_FILES, FILES_ASK, FILES_SHAPE, PARTS_ASK};
+    use rigger_domain::prompt_surface::fill;
+    let files = fill(ACCOUNT_FILES, &[("shape", FILES_SHAPE)]);
+    fill(account, &[&slots[..], &[("files", &files)]].concat()) + FILES_ASK + PARTS_ASK
+}
+
+/// The files that `again`, the task of a session that goes on since its hand-back was refused, names as
+/// left with no answer that fits: between `missed`, which it opens with, and the ask `asked`.
+pub fn told_silent<'a>(again: &'a str, missed: &str, asked: &str) -> Vec<&'a str> {
+    let after = again.strip_prefix(missed).expect(again);
+    let (told, _) = after.split_once(asked).expect(again);
+    let files = told.lines().filter_map(|line| line.strip_prefix("- "));
+    files.collect()
+}
+
+/// One answer a reviewer is given of a change, about the file `path`: that it is for `words`, in the key
+/// `account`.
+pub fn answer_given(path: &str, words: &str) -> String {
+    let words = format!(": {words}");
+    let slots = [
+        ("path", path),
+        ("key", "account"),
+        ("words", &words),
+        ("account", ""),
+    ];
+    let answer = rigger_conductor::prompt_surface::REVIEW_ANSWER;
+    rigger_domain::prompt_surface::fill(answer, &slots)
+}
+
+/// What the conductor appends to the task of the writer of the piece `unit`: the [`writers_ask`], then
+/// the [`handover_contract`].
+pub fn writers_contract(unit: &str) -> String {
+    writers_ask(unit) + &handover_contract()
 }
 
 /// The environment a run of [`install_fake_claude`]'s fake takes: `path_env` and the scratch root

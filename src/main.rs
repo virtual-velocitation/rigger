@@ -229,7 +229,9 @@ and says so\n  \
 rigger graph --lookup <term>... answer each term from the graph, your tree and its prose\n  \
 rigger graph --around <id>  print the context subgraph around a node\n  \
 rigger graph --show <entity> print an entity's definition site + line-numbered body\n                              \
-(the text half of lookup; resolves a full id, a bare name or a path)\n  \
+(the text half of lookup; resolves a full id, a bare name or a path);\n                              \
+of a file, also what it is for, who wrote that, who reviewed it\n                              \
+and how many changes reached the file since\n  \
 rigger graph build          advance the project's code store to the head, from a\n                              \
 cold checkout or a live one (no run required)\n  \
 rigger graph communities    print the code store's coupling communities, read-only\n                              \
@@ -316,7 +318,15 @@ with a DecisionMade carrying {\"id\": \"<id>\",\n                              \
 \"by\": \"<you>\", \"answer\": {\"question\": \"<its id>\",\n                              \
 \"says\": \"<a choice or your own words>\"}}; an answer\n                              \
 with \"unknown\": true in place of `says` says \"I don't\n                              \
-know\" and settles nothing. `by` may be left out of both\n  \
+know\" and settles nothing, and one with\n                              \
+\"for_the_owner\": \"<why>\" in its place hands the\n                              \
+question to the owner and settles nothing either. One you\n                              \
+raise at the terminal is the owner's from the start, and\n                              \
+an agent's is the orchestrator's until it is handed over.\n                              \
+`by` may be left out of all of them, and an answer whose\n                              \
+`by` is \"owner\" is the owner's own. His stands over any\n                              \
+other's, whose answer is refused while it does; else the\n                              \
+latest stands\n  \
 rigger gate <id>            ask the driver serving this run to run declared gate <id>\n                              \
 on this unit worktree's committed tree; it signs and\n                              \
 records the verdict and reuses a green one for that commit\n                              \
@@ -370,14 +380,21 @@ that id, whichever clone runs it, tells the clone that\n                        
 asked whatever the labels, and closes the ask; run in\n                              \
 that clone itself it withdraws the ask. An id that is no\n                              \
 ask's is refused\n            \
-[--json] --owner [<time>] instead tell every other clone that has recorded what a\n                              \
+[--json] --owner [<time>] [--answers <question>]\n                              \
+instead tell every other clone that has recorded what a\n                              \
 person typed in this session, word for word as its host\n                              \
 recorded it, as the owner's word: his newest line, or the\n                              \
 one typed at <time>, HH:MM or HH:MM:SS on this machine's\n                              \
 clock. Prints which line and when he typed it. It takes\n                              \
-no words, label, ask or answer. A time two lines fit is\n                              \
-refused, naming each, and so are a line passed on\n                              \
-already and a host that does not record who began a turn\n            \
+no words, label or ask. --answers <question> makes that\n                              \
+line his answer to the question of that id too, settling\n                              \
+it, or where it is \"I don't know\" giving it back to the\n                              \
+orchestrator, and prints what it sets going; one line may\n                              \
+answer several questions, one at a time. A time two lines\n                              \
+fit is refused, naming each, and so are a line passed on\n                              \
+already (with --answers, for that question), an id that is\n                              \
+no question's, a line typed before the question was\n                              \
+raised, and a host that does not record who began a turn\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, the owner's word first,\n                              \
 whole and as his own, and mark it given: how a\n                              \

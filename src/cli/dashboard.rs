@@ -11,7 +11,7 @@ use rigger_domain::review::{MeetingShown, Meetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
-use rigger_process::host::clone_is_gone;
+use rigger_os::host::clone_is_gone;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1575,8 +1575,14 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         let talk = talk::ThisSession {
             spawn: spawn.clone(),
         };
+        let (repo, here) = (loc.repo_root(), tree.to_string_lossy().into_owned());
+        let line = rigger::worktree::InTree {
+            repo: &repo,
+            tree: &here,
+        };
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
             .with_gone(clone_is_gone)
+            .with_main_line(&line, tree)
             .with_graph(&graph)
             .with_context(&context)
             .with_lookup(&lookup)

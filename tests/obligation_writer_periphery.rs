@@ -10,7 +10,7 @@
 //! step for obligations opened in the current run (whose ids the id step holds for the operator).
 //!
 //! NOT OWNED HERE: the emit core's own table over an in-memory store and its one read of the run
-//! (`rigger-dash`'s `mcpserver.rs` tests, which share [`writer_rows`] and [`writer_log`] with this
+//! (`rigger-servers`'s `mcpserver.rs` tests, which share [`writer_rows`] and [`writer_log`] with this
 //! suite; a read count is not observable through the binary), the shape refusals of a malformed
 //! `owed` (`obligation_emit_periphery`), and the open fold itself (spec 138's THE OPEN FOLD).
 

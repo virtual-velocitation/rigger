@@ -9,7 +9,7 @@
 //! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended,
 //! those a seat of a piece's meeting is, with what its decider is given, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
+//! ledger, its refusals of an account of a piece or a run, what an account of a file or of a part of the project reads as, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
@@ -222,18 +222,22 @@ pub const ROOM_FORMS: &str = "A turn is one of three things, told apart by its w
      is a remark, which the builder answers.\n\n";
 
 /// CONTRACT: how the builder answers in the meeting on its piece (spec 234): by changing the code or by
-/// saying why it stands. The binary commits what the turn leaves in the tree and runs the piece's gates on
-/// it before it asks anybody, and a red one comes back to the builder ([`ROOM_RED`]). Its final message
+/// saying why it stands. The binary commits what the turn leaves in the tree, asks the builder for each file
+/// of it that its account has no answer for ([`ROOM_SILENT`], spec 221), and runs the piece's gates on
+/// it before it asks anybody else, a red one coming back to the builder ([`ROOM_RED`]). Its final message
 /// is its answer and owes no hand-over line.
 pub const ROOM_ANSWERS: &str = "You built this piece. Its reviewers raise their points here and you \
      answer each of them, by name. Where a point is right, change the code now, with the test that \
      shows it, and say what you changed. Where it is not, say why the code stands, and where in the \
      code or its tests that shows. Where the criterion itself is wrong, raise that as a question \
-     about the spec, and never depart from it.\n\nWhat you leave in the tree as your turn ends is \
-     committed for you, and every gate of the piece runs on it at once. A gate that is red comes \
-     back to you here, before any reviewer is asked, for you to mend. Once all of them are green \
-     every reviewer is given the change and your words and speaks again. Where a change makes the \
-     account you recorded of this piece untrue, record it again before your turn ends.\n\nYour \
+     about the spec, and never depart from it.\n\nWhere a change makes the account you recorded of this \
+     piece untrue, or reaches a file it has no answer for, record the account again before your turn \
+     ends, whole, every answer that still stands in it: the newest one alone counts, and it answers \
+     for each file the piece leaves changed, as you were asked when you built it.\n\nWhat you leave in \
+     the tree as your turn ends is committed for you. A file it changed that your account has no answer \
+     for comes back to you here first. Then every gate of the piece runs on it, and one that is red comes \
+     back to you too, for you to mend, before any reviewer is asked. Once all of them are green \
+     every reviewer is given the change, your answers and your words and speaks again.\n\nYour \
      session stays open for the whole meeting. Your final message of each turn is your answer: it \
      is kept as you write it, every reviewer is given it, and it owes no hand-over line.\n\n";
 
@@ -274,6 +278,13 @@ pub const ROOM_ANSWER: &str =
 pub const ROOM_RED: &str = "These gates are red on what your last turn left in the tree. Mend it \
      now: no reviewer is asked until every gate of the piece is green, and where you have no turn \
      left to mend it in, the attempt fails on them.";
+
+/// CONTRACT: what gives the builder the files the piece leaves changed that its account has no answer for
+/// (spec 221), what is on record of each after it, where [`ROOM_RED`] gives it red gates.
+pub const ROOM_SILENT: &str = "The account you recorded of this piece does not answer for every file \
+     the piece leaves changed by now. Record it again in this turn, whole, every answer that still \
+     stands in it and one that fits for each file below: no gate runs and no reviewer is asked until \
+     each has one, and where you have no turn left to give it in, the attempt fails on them.";
 
 /// FRAMING: one red gate after [`ROOM_RED`]: its name and what it said in `{said}`, each line of it
 /// after the first indented.
@@ -355,6 +366,198 @@ pub const ACCOUNT_REFUSED_CLOSER: &str =
     "refusing to emit DecisionMade \"{id}\": its `account` is \
      of the run \"{run}\", and a run's closing account is recorded within that run by the session \
      that writes its check-in alone";
+
+/// FRAMING: the emit guard's refusal of an account whose answers about files cannot be read (spec 221),
+/// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const ACCOUNT_REFUSED_FILES: &str = "refusing to emit DecisionMade \"{id}\": the `files` of \
+     its `account` are not a list of answers, one for each file: its path, from the top of the \
+     repository as git names it, and exactly one of `account`, what the file is for; `holds`, true \
+     where the account that exists is still true; `no_longer`, which part of that account no longer \
+     holds and why; `only`, what you know of a file that has no account; `not_recorded`, true where \
+     you leave it without one; and `generated`, its own words that nobody writes it: {why}";
+
+/// FRAMING: what one answer of `files` lacks or has too much of, which fills `{why}` of
+/// [`ACCOUNT_REFUSED_FILES`]: its place in the list in `{at}` and the parse's words in `{why}`.
+pub const ACCOUNT_REFUSED_FILE: &str = "`files[{at}]`: {why}";
+
+/// FRAMING: the emit guard's refusal of an account whose accounts of parts cannot be taken (spec 221), its
+/// slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const ACCOUNT_REFUSED_PARTS: &str = "refusing to emit DecisionMade \"{id}\": the `parts` of \
+     its `account` are not a list of accounts, one for each part of the project whose purpose the \
+     work changed: `of`, which is \"group\", \"concept\" or \"system\"; for the first two `member`, one \
+     file, definition or document in it, by its id in the graph; and `account`, what that part is \
+     for: {why}";
+
+/// FRAMING: what one account of `parts` lacks, which fills `{why}` of [`ACCOUNT_REFUSED_PARTS`], its slots
+/// as [`ACCOUNT_REFUSED_FILE`]'s.
+pub const ACCOUNT_REFUSED_PART: &str = "`parts[{at}]`: {why}";
+
+/// FRAMING: why an account of a part is refused whose `{member}` no part holds of the kind in `{of}`, which
+/// fills `{why}` of [`ACCOUNT_REFUSED_PART`].
+pub const ACCOUNT_REFUSED_IN_NONE: &str = "its member {member} is in no {of} of your tree: name a \
+     file, a definition or a document that is in the one it is of";
+
+/// FRAMING: why an account of a concept is refused whose `{member}` is a file that several cite, those whose
+/// names are in `{parts}`, as [`ACCOUNT_REFUSED_IN_NONE`].
+pub const ACCOUNT_REFUSED_IN_SEVERAL: &str =
+    "its member {member} is a file several concepts cite, \
+     {parts}: name a document or a definition that is in the one it is of";
+
+/// FRAMING: why the second account of one part is refused, as [`ACCOUNT_REFUSED_IN_NONE`].
+pub const ACCOUNT_REFUSED_TWICE: &str = "it is the second of one part";
+
+/// FRAMING: what a file or a part of the project that has no account reads as (spec 221).
+pub const PART_NOT_RECORDED: &str = "account: not recorded";
+
+/// FRAMING: how the account that stands is called, in `{account}` of [`PART_WHOLE`], [`PART_ONLY`] and
+/// [`PART_GENERATED`] (spec 221).
+pub const PART_STANDS: &str = "account";
+
+/// FRAMING: how an account that is not on the main line is called, as [`PART_STANDS`] is.
+pub const PART_PENDING: &str = "pending account, not on the main line";
+
+/// FRAMING: how an account another replaced is called, as [`PART_STANDS`] is.
+pub const PART_REPLACED: &str = "earlier account, replaced";
+
+/// FRAMING: how an account of what its writer knew of the file alone is called that landed beside a whole
+/// one, which it never replaces, as [`PART_STANDS`] is.
+pub const PART_BESIDE: &str = "another account, which replaces none";
+
+/// FRAMING: how each of the accounts is called of which [`PART_CANNOT_TELL`] says that none stands, as
+/// [`PART_STANDS`] is.
+pub const PART_UNORDERED: &str = "account that may be the latest";
+
+/// FRAMING: what a file or a part reads as whose accounts have no order that git or a landing shows (spec
+/// 221).
+pub const PART_CANNOT_TELL: &str =
+    "account: none stands, since neither git nor a landing on record \
+     tells which of these is the latest on the main line";
+
+/// FRAMING: what a file reads as for a writer whose tree git cannot tell the renames of, where no account
+/// is found under the path the file has now (spec 221).
+pub const PART_UNTOLD: &str =
+    "account: none is recorded under the path the file has now, and whether \
+     one is under another could not be told, since git does not show what was renamed";
+
+/// FRAMING: an account of what a file or a part is for (spec 221): what it is in `{account}`, one of
+/// [`PART_STANDS`], [`PART_PENDING`], [`PART_REPLACED`] and [`PART_UNORDERED`], and its words in
+/// `{words}`.
+pub const PART_WHOLE: &str = "{account}: {words}";
+
+/// FRAMING: an account of what its writer knew of a file that had none, its slots as [`PART_WHOLE`]'s.
+pub const PART_ONLY: &str = "{account}, of what its writer knew of the file alone: {words}";
+
+/// FRAMING: what the writer of a file that nobody writes says of it, its slots as [`PART_WHOLE`]'s.
+pub const PART_GENERATED: &str = "{account}: generated, nobody writes this file: {words}";
+
+/// FRAMING: who wrote an account (spec 221): the session in `{by}`, its run in `{run}` and when in
+/// `{at}`.
+pub const PART_WRITTEN: &str = "  written by {by} in run {run} at {at}";
+
+/// FRAMING: who else reviewed an account, in `{who}` (spec 221).
+pub const PART_REVIEWED: &str = "  reviewed by {who}";
+
+/// FRAMING: who sent the work back that an account was written with, in `{who}` (spec 221).
+pub const PART_REFUSED: &str = "  refused by {who}";
+
+/// FRAMING: what is said of an account whose run's workflow declares no review (spec 221).
+pub const PART_REVIEW_UNDECLARED: &str =
+    "  not reviewed: the workflow of its run declares no review";
+
+/// FRAMING: what is said of an account whose run ended before it was reviewed (spec 221).
+pub const PART_REVIEW_ENDED: &str = "  not reviewed: its run ended before the review";
+
+/// FRAMING: what is said of an account whose review is still to come (spec 221).
+pub const PART_REVIEW_TO_COME: &str = "  not reviewed yet";
+
+/// FRAMING: what is said of an account that replaced another than the one its writer was given (spec
+/// 221): the piece that wrote that other in `{unit}` and its run in `{run}`.
+pub const PART_UNSEEN: &str = "  written without sight of the account it replaced, that of piece \
+     {unit} in run {run}";
+
+/// FRAMING: what is said of an account that replaced another where which one its writer was given could
+/// not be told (spec 221).
+pub const PART_SIGHT_UNTOLD: &str =
+    "  which account its writer was given could not be told when it was written";
+
+/// FRAMING: who said since that the account that stands still holds (spec 221), its slots as
+/// [`PART_WRITTEN`]'s.
+pub const PART_CONFIRMED: &str = "  confirmed by {by} in run {run} at {at}";
+
+/// FRAMING: the dispute standing on an account (spec 221): which part no longer holds and why in
+/// `{words}`, its other slots as [`PART_WRITTEN`]'s.
+pub const PART_DISPUTED: &str = "  no longer holds: {words} (said by {by} in run {run} at {at})";
+
+/// FRAMING: how many changes reached a file since the account that stands landed (spec 221): those somebody
+/// answered for of that account in `{answered}`, those nobody did in `{unanswered}`, and those of which
+/// neither can be told in `{untold}`.
+pub const PART_CHANGES: &str = "  changes to the file since it landed: {answered} with an answer, \
+     {unanswered} with none, {untold} that cannot be told";
+
+/// FRAMING: what is said in place of [`PART_CHANGES`] where git cannot count them (spec 221).
+pub const PART_CHANGES_UNTOLD: &str = "  changes to the file since it landed: cannot tell";
+
+/// FRAMING: what is said of an account whose file the main line deleted since (spec 221).
+pub const PART_GONE: &str = "  the file is gone from the main line";
+
+/// FRAMING: how a part of the project is named (spec 221): what it is in `{of}`, its id in `{id}` and its
+/// name in `{name}`.
+pub const PART_NAMED: &str = "the {of} {id} ({name})";
+
+/// FRAMING: how a group or a concept is named that a writer's tree has and the graph does not yet (spec 221):
+/// what it is in `{of}` and its name in `{name}`.
+pub const PART_CALLED: &str = "the {of} called {name}";
+
+/// FRAMING: what `show` of a file says of the group and of each concept it is in, each [`PART_NAMED`] in
+/// `{part}`.
+pub const PART_IN: &str = "in {part}";
+
+/// FRAMING: how the account of a group or a concept fits it by now (spec 221): how many members it was
+/// written for in `{written}`, how many of them the part still holds in `{here}` and how many others it
+/// does in `{others}`.
+pub const PART_MEMBERS: &str = "  written for {written} members: {here} of them are still in it, \
+     with {others} others";
+
+/// FRAMING: how many of the files in a group, a concept or the system changed since the account that stands
+/// landed (spec 221): those in `{changed}`, of the `{files}` it holds.
+pub const PART_FILES: &str = "  files in it that changed on the main line since it landed: \
+     {changed} of {files}";
+
+/// FRAMING: what is said in place of [`PART_FILES`] where git or the graph cannot tell (spec 221).
+pub const PART_FILES_UNTOLD: &str =
+    "  files in it that changed on the main line since it landed: cannot tell";
+
+/// FRAMING: how the system as a whole is named, as [`PART_NAMED`] names any other part.
+pub const PART_SYSTEM: &str = "the system";
+
+/// FRAMING: how a part is named by what its account says of it alone (spec 221): what it is in `{of}` and
+/// the member its writer named in `{member}`.
+pub const PART_WITH: &str = "the {of} with {member} in it";
+
+/// FRAMING: how an account of a part that is no more is called, in `{account}` of [`PART_BEFORE`] and
+/// [`PART_BEFORE_UNREAD`], where it is not [`PART_PENDING`].
+pub const PART_EARLIER: &str = "earlier account";
+
+/// FRAMING: an account of a part that no longer exists, listed for one that no account fits and that holds
+/// some of its members (spec 221): how it is called in `{account}`, that part, [`PART_WITH`], in `{part}`,
+/// how many of its `{written}` members are here in `{here}`, and the address that reads it in `{address}`.
+pub const PART_BEFORE: &str =
+    "{account}, of {part} as it was, {here} of whose {written} members are \
+     here: {address}";
+
+/// FRAMING: [`PART_BEFORE`] of an account whose writer's graph could not be read, listed for the part that
+/// holds the member it names.
+pub const PART_BEFORE_UNREAD: &str =
+    "{account}, of {part}, whose members could not be read when it \
+     was written: {address}";
+
+/// FRAMING: what an account read by its address was written for (spec 221), its slots as
+/// [`PART_BEFORE`]'s.
+pub const PART_WRITTEN_FOR: &str = "  written for {part}, of {written} members then";
+
+/// FRAMING: [`PART_WRITTEN_FOR`] of an account whose writer's graph could not be read.
+pub const PART_WRITTEN_FOR_UNREAD: &str =
+    "  written for {part}, whose members could not be read then";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
 /// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
@@ -444,7 +647,8 @@ pub const ANSWER_REFUSED_SPAWN: &str = "refusing to emit DecisionMade \"{id}\": 
 pub const ANSWER_REFUSED_LACKS: &str = "refusing to emit DecisionMade \"{id}\": its answer lacks \
      {part}. An answer has an `id` of its own and an `answer` object of `question`, the id of the \
      question it answers, and exactly one of `says`, one of that question's choices or words of \
-     your own, and `unknown`: true, an \"I don't know\" that settles nothing.";
+     your own, `unknown`: true, an \"I don't know\" that settles nothing, and `for_the_owner`, the \
+     reason the orchestrator cannot settle it, which hands it to the owner and settles nothing.";
 
 /// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] and [`CLAIM_REFUSED_LACKS`] for a record with
 /// no id of its own (spec 201).
@@ -454,9 +658,9 @@ pub const ANSWER_PART_ID: &str = "an `id` of its own";
 /// names no question (spec 201).
 pub const ANSWER_PART_QUESTION: &str = "`question`";
 
-/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that gives neither form, both, or
-/// one that holds nothing (spec 201).
-pub const ANSWER_PART_FORM: &str = "exactly one of `says` and `unknown`";
+/// FRAMING: the `{part}` of [`ANSWER_REFUSED_LACKS`] for an answer that gives no form, more than one, or
+/// one that holds nothing (specs 201 and 241).
+pub const ANSWER_PART_FORM: &str = "exactly one of `says`, `unknown` and `for_the_owner`";
 
 /// FRAMING: the emit guard's refusal of an answer that also carries `claim` or a key a ruling does
 /// (spec 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the key
@@ -469,8 +673,8 @@ pub const ANSWER_REFUSED_RULES: &str = "refusing to emit DecisionMade \"{id}\": 
 /// included (spec 201), that id in `{id}` as its `Debug` form prints it between its quotes and the
 /// holder's record type in `{type}`.
 pub const ANSWER_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\": a {type} holds \
-     that id, and an answer has an id of its own. Pick a new id; a later answer to a question \
-     replaces an earlier one whatever their ids.";
+     that id, and an answer has an id of its own. Pick a new id; an answer needs no other's id to \
+     replace it.";
 
 /// FRAMING: the emit guard's refusal of an answer to a question the log does not hold (spec 201),
 /// the decision's id in `{id}` and the id it names in `{question}`, each as its `Debug` form
@@ -478,6 +682,20 @@ pub const ANSWER_REFUSED_HELD: &str = "refusing to emit DecisionMade \"{id}\": a
 pub const ANSWER_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{id}\": it answers \
      \"{question}\", and no question on the log has that id. `rigger owed` lists each open \
      question with its id.";
+
+/// FRAMING: the emit guard's refusal of a question handed to the owner that an answer stands for (spec
+/// 241), the decision's id in `{id}`, the question's in `{question}` and that answer's in `{answer}`,
+/// each as its `Debug` form prints it between its quotes.
+pub const ANSWER_REFUSED_STANDS: &str = "refusing to emit DecisionMade \"{id}\": it hands \
+     \"{question}\" to the owner, and the answer \"{answer}\" stands for that question, so nobody \
+     is left to answer it. `rigger graph --show` of its id prints it with its answers.";
+
+/// FRAMING: the emit guard's refusal of another's answer to a question an answer of the owner's stands for
+/// (spec 241), its slots as [`ANSWER_REFUSED_STANDS`]'s.
+pub const ANSWER_REFUSED_HIS: &str = "refusing to emit DecisionMade \"{id}\": the owner's own \
+     answer \"{answer}\" stands for \"{question}\", and no answer of another's stands over his. \
+     `rigger graph --show` of its id prints the question with its answers. Where he has answered \
+     it anew, pass that line on with `rigger say --owner --answers`.";
 
 /// FRAMING: the emit guard's refusal of a claim on a question already asked that lacks what makes it
 /// one (spec 202), the decision's id in `{id}` as its `Debug` form prints it between its quotes and
@@ -509,12 +727,13 @@ pub const CLAIM_REFUSED_NO_QUESTION: &str = "refusing to emit DecisionMade \"{id
 /// FRAMING: one question's line (spec 201): its id in `{id}`, who asked in `{by}`,
 /// [`QUESTION_PIECE`] or nothing in `{piece}`, when in `{at}`, the spec it is about in `{spec}`,
 /// its summary in `{summary}`, the words it quotes in `{quote}`, its choices in `{choices}`, each
-/// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, what was answered in
-/// `{answers}`, each an [`ANSWER_LINE`] or an [`ANSWER_UNKNOWN_LINE`], and the claims that it holds a
+/// a [`QUESTION_CHOICE`], the one it recommends in `{recommends}`, whose it is while it is open in
+/// `{whose}`, [`QUESTION_THE_OWNERS`] or [`QUESTION_THE_ORCHESTRATORS`], what was answered in
+/// `{answers}`, each an [`ANSWER_LINE`], an [`ANSWER_UNKNOWN_LINE`] or an [`ANSWER_HANDED_LINE`], and the claims that it holds a
 /// piece in `{claims}`, each a [`CLAIM_LINE`], each in the order recorded, then an
 /// [`ANY_ANSWER_DOES`] for each piece it holds in `{does}`.
 pub const QUESTION_LINE: &str = "{id} asked by {by}{piece} at {at} about {spec}: {summary} \
-     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){answers}{claims}{does}";
+     (quotes: \"{quote}\"; choices: {choices}; recommends: {recommends}){whose}{answers}{claims}{does}";
 
 /// FRAMING: what any answer to a question that holds the piece in `{piece}` does, and what dropping
 /// that piece takes (spec 202), after the claims on the question's line and after the line of a
@@ -526,22 +745,47 @@ pub const ANY_ANSWER_DOES: &str = "; any answer sends {piece} back to be worked 
 /// FRAMING: the piece a question was raised on, in [`QUESTION_LINE`]'s `{piece}` (spec 201).
 pub const QUESTION_PIECE: &str = " on {piece}";
 
+/// FRAMING: whose an open question is where it is the owner's (spec 241), in [`QUESTION_LINE`]'s
+/// `{whose}`, and in `{since}` when it became his.
+pub const QUESTION_THE_OWNERS: &str = "; the owner's to answer, since {since}";
+
+/// FRAMING: whose an open question is where it is not the owner's (spec 241), in [`QUESTION_LINE`]'s
+/// `{whose}`.
+pub const QUESTION_THE_ORCHESTRATORS: &str = "; the orchestrator's to answer";
+
+/// FRAMING: what follows the line of a question that is the owner's in the list of what needs a person
+/// (spec 241): the pieces of this clone's run that wait on it in `{pieces}`.
+pub const QUESTION_WAITED_ON: &str =
+    "; until it is answered, these of this clone's run wait: {pieces}";
+
+/// FRAMING: [`QUESTION_WAITED_ON`] for a question no piece waits on.
+pub const QUESTION_WAITED_ON_BY_NONE: &str = "; no piece of this clone's run waits on it";
+
 /// FRAMING: one choice of a question's line (spec 201): its place in the list in `{n}`, the choice
 /// in `{choice}` and what it leads to in `{leads_to}`.
 pub const QUESTION_CHOICE: &str = "({n}) {choice}, leading to: {leads_to}";
 
 /// FRAMING: one answer on a question's line (spec 201): its id in `{id}`, who answered in `{by}`,
-/// when in `{at}`, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
+/// when in `{at}`, as [`ANSWER_TYPED_IN`] for a line of the owner's, its words in `{says}`, and [`ANSWER_REPLACED`] or nothing in `{replaced}`.
 pub const ANSWER_LINE: &str = "; {id} answered by {by} at {at}: \"{says}\"{replaced}";
 
-/// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer a later one replaced
-/// (spec 201).
+/// FRAMING: when an answer was given, in the `{at}` of its line, where the owner typed it in a session
+/// and an orchestrator passed it on (spec 241): when he typed it in `{at}`, and the clone he typed it
+/// in, by its path in `{clone}` and its machine in `{host}`.
+pub const ANSWER_TYPED_IN: &str = "{at}, typed in {clone} on {host}";
+
+/// FRAMING: the mark [`ANSWER_LINE`] carries in `{replaced}` for an answer that says something and does not
+/// stand, since another does (spec 201): a later one, or one of the owner's, whichever came first (spec 241).
 pub const ANSWER_REPLACED: &str = " (replaced)";
 
 /// FRAMING: one "I don't know" on a question's line (spec 201): its id in `{id}`, who said it in
-/// `{by}` and when in `{at}`.
+/// `{by}` and when in `{at}`, as in [`ANSWER_LINE`].
 pub const ANSWER_UNKNOWN_LINE: &str =
     "; {id} \"I don't know\" said by {by} at {at}, which settles nothing";
+
+/// FRAMING: one handing over to the owner on a question's line (spec 241): its id in `{id}`, who handed
+/// it over in `{by}`, when in `{at}` and why in `{why}`.
+pub const ANSWER_HANDED_LINE: &str = "; {id} handed to the owner by {by} at {at}: \"{why}\"";
 
 /// FRAMING: one claim on a question's line (spec 202): its id in `{id}`, who made it in `{by}`,
 /// [`CLAIM_PIECE`] or nothing in `{piece}`, when in `{at}`, what it holds in `{state}`, one of
@@ -761,6 +1005,10 @@ pub const WAITING_OTHERS: &str = "; handed back for another reason: {pieces}";
 /// 201).
 pub const QUESTION_NO_NAME: &str = "no name given";
 
+/// FRAMING: who a question's line says answered it where the answer is the owner's (spec 241), however
+/// his name was spelled.
+pub const QUESTION_OWNER: &str = "the owner";
+
 /// FRAMING: an open question where what is owed is listed (spec 201), its age in whole seconds in
 /// `{age}` and its [`QUESTION_LINE`], on one line, in `{question}`.
 pub const QUESTION_OWED_LINE: &str = "{age}s {question}";
@@ -879,8 +1127,8 @@ pub const MESSAGE_ASKS: &str = "asks, answer with `{closes}` | ";
 /// none.
 pub const MESSAGE_ASKS_OTHERS: &str = "asks the orchestrators, not you | ";
 
-/// FRAMING: the mark of an answer (spec 222), the id of the ask it answers in `{ask}`, ahead of its words
-/// wherever they are shown.
+/// FRAMING: the mark of an answer (spec 222), the id of the ask it answers, or of the question a word of the
+/// owner's does (spec 241), in `{ask}`, ahead of its words wherever they are shown.
 pub const MESSAGE_ANSWERS: &str = "answers {ask} | ";
 
 /// FRAMING: the mark of the owner's word (spec 227), a line he typed that a seat passes on, ahead of his
@@ -961,19 +1209,21 @@ pub const QUESTION_OPEN_SIGNAL: &str = "open question";
 /// [`QUESTION_OPEN_SIGNAL`] and the watch skill names.
 pub const QUESTION_OPEN_RESPONSE: &str =
     "read what each choice leads to, then emit a `DecisionMade` whose `answer` gives its id as \
-     `question` and a choice or your own words as `says`; it holds a piece only where its line \
-     says so";
+     `question` and a choice or your own words as `says`; where it is yours to answer and only the \
+     owner can settle it, give `for_the_owner` and why in place of `says`, which hands it to him; where \
+     its line says it is the owner's, ask him; it holds a piece only where its line says so";
 
 /// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
 /// spec's meeting is started with, in render order, then those a seat of a piece's meeting and its
 /// decider are given, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
-/// run, then its three refusals of a landing with the runs one of those offers, then an open
+/// and of a spawn's record writing the ledger, then its refusals of an account of a piece or a
+/// run, of its answers about files and of its accounts of parts, then what an account of either reads as, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
-/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
+/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, six answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
-/// question's line where what is owed is listed, then what an agent is told of the questions
+/// question's line where what is owed is listed, then what follows the line of one that is the owner's where
+/// what needs a person is, then a handing over's words by themselves, then what an agent is told of the questions
 /// already asked about its spec, then what an adjudicator is told of the claims its verdict decides,
 /// then what a new session is sent of the operator's decisions on its spec, then what an agent at work is
 /// told of what the operator records, then what a session is told of
@@ -1017,6 +1267,7 @@ pub fn prompt_groups() -> &'static [Group] {
             ROOM_NEXT,
             ROOM_ANSWER,
             ROOM_RED,
+            ROOM_SILENT,
             ROOM_RED_ROW,
             ROOM_CHANGED,
             ROOM_DECIDER,
@@ -1032,6 +1283,54 @@ pub fn prompt_groups() -> &'static [Group] {
             ACCOUNT_REFUSED_WRITER,
             ACCOUNT_REFUSED_CLOSING_SHAPE,
             ACCOUNT_REFUSED_CLOSER,
+            ACCOUNT_REFUSED_FILES,
+            ACCOUNT_REFUSED_FILE,
+            ACCOUNT_REFUSED_PARTS,
+            ACCOUNT_REFUSED_PART,
+            ACCOUNT_REFUSED_IN_NONE,
+            ACCOUNT_REFUSED_IN_SEVERAL,
+            ACCOUNT_REFUSED_TWICE,
+        ],
+        "run::part_accounts::lines" => [
+            PART_NOT_RECORDED,
+            PART_STANDS,
+            PART_PENDING,
+            PART_REPLACED,
+            PART_BESIDE,
+            PART_UNORDERED,
+            PART_CANNOT_TELL,
+            PART_UNTOLD,
+            PART_WHOLE,
+            PART_ONLY,
+            PART_GENERATED,
+            PART_WRITTEN,
+            PART_REVIEWED,
+            PART_REFUSED,
+            PART_REVIEW_UNDECLARED,
+            PART_REVIEW_ENDED,
+            PART_REVIEW_TO_COME,
+            PART_UNSEEN,
+            PART_SIGHT_UNTOLD,
+            PART_CONFIRMED,
+            PART_DISPUTED,
+            PART_CHANGES,
+            PART_CHANGES_UNTOLD,
+            PART_GONE,
+        ],
+        "run::part_accounts::parts::lines" => [
+            PART_NAMED,
+            PART_CALLED,
+            PART_SYSTEM,
+            PART_WITH,
+            PART_IN,
+            PART_MEMBERS,
+            PART_FILES,
+            PART_FILES_UNTOLD,
+            PART_EARLIER,
+            PART_BEFORE,
+            PART_BEFORE_UNREAD,
+            PART_WRITTEN_FOR,
+            PART_WRITTEN_FOR_UNREAD,
         ],
         "run::landing::refuse_emit" => [
             LANDING_REFUSED_SHAPE,
@@ -1060,6 +1359,8 @@ pub fn prompt_groups() -> &'static [Group] {
             ANSWER_REFUSED_RULES,
             ANSWER_REFUSED_HELD,
             ANSWER_REFUSED_NO_QUESTION,
+            ANSWER_REFUSED_STANDS,
+            ANSWER_REFUSED_HIS,
             CLAIM_REFUSED_LACKS,
             CLAIM_REFUSED_RULES,
             CLAIM_REFUSED_HELD,
@@ -1070,10 +1371,15 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTION_PIECE,
             QUESTION_CHOICE,
             QUESTION_NO_NAME,
+            QUESTION_OWNER,
+            QUESTION_THE_OWNERS,
+            QUESTION_THE_ORCHESTRATORS,
             ANY_ANSWER_DOES,
             ANSWER_LINE,
+            ANSWER_TYPED_IN,
             ANSWER_REPLACED,
             ANSWER_UNKNOWN_LINE,
+            ANSWER_HANDED_LINE,
             CLAIM_LINE,
             CLAIM_PIECE,
             CLAIM_HOLDS,
@@ -1126,6 +1432,7 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "questions::left_to_answer" => [WAITING_HOLD, WAITING_QUESTION, WAITING_OTHERS],
         "questions::owed_line" => [QUESTION_OWED_LINE],
+        "questions::owners_entry" => [QUESTION_WAITED_ON, QUESTION_WAITED_ON_BY_NONE],
         "questions::told" => [
             QUESTIONS_ASKED,
             TOLD_ROW,

@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Mutex;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::budget::{self, BuildBudget};
@@ -26,12 +26,12 @@ use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
 use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
-    STATUS_DOOR_CHECKS_START,
+    STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
 };
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
-use crate::run::{accounts, fault_text, Definition};
+use crate::run::{accounts, fault_text, landing, Definition};
 use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
@@ -42,7 +42,7 @@ use crate::spawn::{
 use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
-use rigger_domain::code_view::AdvanceCodeStore;
+use rigger_domain::code_view::{AdvanceCodeStore, Head};
 use rigger_domain::glob::any_glob_matches;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
@@ -73,16 +73,19 @@ use rigger_domain::agent::{
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
+use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
-use rigger_store_sqlite::message_store;
+use rigger_persistence::message_store;
 
 /// The run's event stream name. Defined in [`crate::run`] (spec 93, criterion 1) rather
 /// than here: `run.rs` is a `core` module and needs this constant, while `conductor` is
 /// `store`-gated (the impure orchestration use case) and excluded from `core`.
 /// Re-exported so this module's own ~150 call sites are unaffected.
 pub use crate::run::STREAM;
+
+pub use crate::ledger::{META_COMPENSATED, REVIEW_ONLY_NO_ARTIFACT};
 
 /// A gate's trust moving up or down, as older records hold it: neither is emitted. The strings
 /// live in the ledger as the single source and these are re-exports.
@@ -191,16 +194,6 @@ pub const META_COMMAND_DIGEST: &str = "command_digest";
 /// The replay-key infix of a settle record ([`settle_record`]): `{scope}/gates-settled:{hash}`.
 const GATES_SETTLED_INFIX: &str = "/gates-settled:";
 
-/// The metadata key naming the integrating commit(s) a COMPENSATION reverted (spec 12,
-/// unit 4): a comma-separated list of the reverted commit shas, stamped on the `UnitFailed`
-/// event that re-enters a compensated unit into remediation. This is the `UnitCompensated`
-/// record - it rides the EXISTING `UnitFailed` vocabulary as metadata (no new event type,
-/// spec 12's Global constraints), naming exactly which integrating commits were rolled back
-/// so the rollback is self-provenanced and a resumed run re-reads them (and so never
-/// re-reverts a commit already compensated - the replay-idempotency guard). Present ONLY on
-/// a compensation's `UnitFailed`; an ordinary remediation `UnitFailed` omits it.
-pub const META_COMPENSATED: &str = "compensated_commits";
-
 pub use crate::ledger::META_CONTRADICTION;
 
 /// The metadata key naming a DURABLE compensation-QUEUED mark's target (spec 12, unit 4):
@@ -276,8 +269,9 @@ pub use crate::spawn::META_SPEC_WINNER;
 pub const META_SPEC_LOSERS: &str = "speculation_losers";
 
 /// The metadata key on a speculation group's `UnitEscalated` carrying why the group escalated,
-/// one line: the escalation lesson's reason when a lane lost on its work, else the outage every
-/// lane lost to, which teaches no lesson and records no failure. A group handed back for a question
+/// one line ([`LostLanes::escalation_reason`]): what failed when a lane lost on its work, the files each
+/// lane that lost for a missing answer left unanswered, and, when none lost on its work, the outage the
+/// others lost to; the last two teach no lesson and record no failure. A group handed back for a question
 /// that holds its unit carries none (spec 202).
 pub const META_ESCALATION_REASON: &str = "escalation_reason";
 
@@ -287,6 +281,12 @@ pub const META_ESCALATION_REASON: &str = "escalation_reason";
 /// and the metrics fold ignores it: a cancelled candidate is a recorded fact about the losing
 /// lane, never the unit's terminal state.
 const STATUS_SPECULATION_CANCELLED: &str = "speculation-cancelled";
+
+/// The `UnitStatus.status` token of the mark that a speculation lane's hand-back was judged, with what it
+/// lacked ([`RunCtx::lane_hand_back`]). Like [`STATUS_COMPENSATION_QUEUED`] it is deliberately NOT a
+/// [`ledger::Status`] variant, so the ledger fold and the metrics fold ignore it: a lane's `green` is the
+/// winner's alone to record.
+const STATUS_LANE_HAND_BACK: &str = "lane-hand-back";
 
 use crate::metrics::STATUS_MEETING_SETTLED;
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
@@ -1419,8 +1419,6 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
     Some(latest.values().all(|&pass| pass))
 }
 
-pub use crate::ledger::REVIEW_ONLY_NO_ARTIFACT;
-
 /// The deterministic-id role token for a plan-critique planner RE-SPAWN (Unit 1, spec
 /// 10). Distinct from [`ROLE_IMPLEMENTER`] (which the plan stage's first-wave spawn
 /// uses), so a re-plan spawn id (`plan/replan#<critique-attempt>`) never collides with
@@ -1600,8 +1598,8 @@ fn conflict_resolution_prompt(unit: &str, conflicting: &[String]) -> String {
 }
 
 /// The outcome of a unit's review: whether the adjudicator approved, or the unit's meeting settled with
-/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none), or the gates
-/// its meeting ended red on ([`Self::red`]). On approval the reason is
+/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none), or what
+/// its meeting ended on with nobody ruling ([`Self::red`], [`Self::unanswered`]). On approval the reason is
 /// folded into the unit's `reviewed` evidence (item 4); on a reject it is threaded
 /// into the next attempt's prompt (item 5).
 struct ReviewOutcome {
@@ -1645,12 +1643,15 @@ struct ReviewOutcome {
     /// left to mend (spec 234): the attempt fails on them, with no verdict rendered. `None` for every
     /// other review.
     red: Option<GateOutcome>,
+    /// The files the builder changed in the unit's meeting and had no ask left to answer for (spec 221):
+    /// the attempt fails on them, with no verdict rendered. Empty for every other review.
+    unanswered: Vec<String>,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice, nobody who settled it
-    /// and no red gate.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice, nobody who settled it,
+    /// no red gate and no unanswered file.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1662,6 +1663,7 @@ impl ReviewOutcome {
             run_at: RunAtMap::default(),
             settled: String::new(),
             red: None,
+            unanswered: Vec::new(),
         }
     }
     fn approved(reason: String) -> Self {
@@ -1719,7 +1721,9 @@ struct SpecCandidate {
 /// What the record a group ends by says of its lanes that the log does not is gathered here too
 /// ([`LostLanes::still_running`], [`LostLanes::handed_back`]): `unjudged`, the lanes still in the running that built nothing
 /// to judge, not started or their work refused by git, and `refusals`, git's words for each lane
-/// lost on such a refusal, by the lane's branch.
+/// lost on such a refusal, by the lane's branch. `unanswered` holds, for each lane that handed back with
+/// no answer for files it changed, or never gave one in its meeting (spec 221), those files: no failure of
+/// its work, and no outage.
 #[derive(Default)]
 struct LostLanes {
     cause: Option<String>,
@@ -1729,6 +1733,7 @@ struct LostLanes {
     keep_fault: Option<Error>,
     unjudged: Vec<u32>,
     refusals: BTreeMap<String, String>,
+    unanswered: Vec<Vec<String>>,
 }
 
 /// The field naming a group's lanes still in the running ([`LostLanes::still_running`]) on the
@@ -1830,17 +1835,32 @@ impl LostLanes {
     }
 
     /// Why a group of `width` lanes with no winner escalated, one line: the gathered failure's
-    /// [`PriorFailure::escalation_reason`] when a lane lost on its work, else that every lane
-    /// crashed or lost to infrastructure, which judged no lane's work.
+    /// [`PriorFailure::escalation_reason`] when a lane lost on its work, and the files each lane that lost
+    /// for a missing answer left unanswered; and, when none lost on its work, that every other lane crashed
+    /// or lost to infrastructure, which judged no lane's work.
     fn escalation_reason(&self, width: usize) -> String {
-        if self.cause.is_some() {
-            self.failure.escalation_reason()
-        } else {
+        let failed = (self.cause.is_some()).then(|| self.failure.escalation_reason());
+        let unanswered = (self.unanswered.iter()).map(|files| {
+            let lacked = no_answer(files);
+            format!("a speculation candidate gave {lacked}")
+        });
+        let others = width - self.unanswered.len();
+        let crashed = (failed.is_none() && others > 0).then(|| {
+            let lanes = match self.unanswered.is_empty() {
+                true => format!("all {width}"),
+                false => format!("{others} of {width}"),
+            };
             format!(
-                "all {width} speculation candidates crashed or lost to infrastructure, which says \
+                "{lanes} speculation candidates crashed or lost to infrastructure, which says \
                  nothing of their work"
             )
-        }
+        });
+        let reasons: Vec<String> = failed
+            .into_iter()
+            .chain(unanswered)
+            .chain(crashed)
+            .collect();
+        reasons.join("; ")
     }
 
     /// The first loss's cause and the gathered failure, or none when no lane lost on its gates,
@@ -2140,9 +2160,6 @@ const STATUS_INTEGRATE_REGENERATE_COMMIT: &str = "integrate-conflict-regenerate-
 /// Round 4 TABLE row 4's before-record status: the landing intent (unit tip, run tip) about
 /// to be merged via `Worktree::land`.
 const STATUS_INTEGRATE_LANDING_INTENT: &str = "integrate-landing-intent";
-/// See [`STATUS_INTEGRATE_LANDING_INTENT`] - this is its paired after-record's status (the
-/// landed sha).
-const STATUS_INTEGRATE_LANDED: &str = "integrate-landed";
 
 /// Re-derive, per unit+attempt, the FULL set of regenerable paths an integrate-conflict
 /// resolution has placeholder-staged so far in the CURRENT (not-yet-integrated) merge
@@ -2338,8 +2355,8 @@ fn landings_from_log(prior_events: &[Event]) -> (Landings, Landings) {
             // (spec 103, criterion 3) - such a row cannot be resolved by this fold, so it
             // is skipped rather than guessed; a unit whose ONLY landed row predates the fix
             // keeps taking the true no-op short circuit it always did, no regression.
-            if let Some((sha, pre_merge)) = evidence_pair(&v, "sha", "pre_merge") {
-                landed.insert(key, (pass, sha, pre_merge));
+            if let Some(merge) = landing::merged(e) {
+                landed.insert(key, (pass, merge.sha, merge.before));
             }
         }
     }
@@ -2447,6 +2464,8 @@ struct PriorFailure {
     /// Git's message when git refused a step on the unit's own work last attempt, which no gate
     /// or review judged ([`RunCtx::charge_refused_work`]).
     refusal: String,
+    /// The files the last attempt's builder changed in the unit's meeting and never answered for (spec 221).
+    unanswered: Vec<String>,
     /// The adjudicator's rejection reasoning (its raw output) when review rejected.
     review_reason: String,
     /// The REQUIRED list: the review items the next attempt must fix. It stays open across a
@@ -2472,8 +2491,8 @@ struct PriorFailure {
 }
 
 impl PriorFailure {
-    /// The failure `u`'s latest `UnitFailed` recorded (gap 61): its gate evidence, refusal,
-    /// review reason and REQUIRED list, exactly as [`Self::failed_body`] wrote them. A unit re-entering the implementer
+    /// The failure `u`'s latest `UnitFailed` recorded (gap 61): its gate evidence, refusal, unanswered
+    /// files, review reason and REQUIRED list, exactly as [`Self::failed_body`] wrote them. A unit re-entering the implementer
     /// stage in a LATER process than the one that saw the failure - an operator's `rigger
     /// resume-unit` grant, or any step that picks up a mid-remediation unit - is prompted from
     /// these, so its block is the one the in-process retry built from the same facts.
@@ -2481,6 +2500,7 @@ impl PriorFailure {
         PriorFailure {
             gate_evidence: u.gate_evidence.clone(),
             refusal: u.refusal.clone(),
+            unanswered: u.unanswered.clone(),
             review_reason: u.review_reason.clone(),
             required: u.required.clone(),
             contradiction: String::new(),
@@ -2491,8 +2511,8 @@ impl PriorFailure {
 
     /// The `UnitFailed` body recording that `unit`'s attempt numbered `attempt` failed with
     /// `cause`, leaving `attempts` counted against it of the `max_retries` it escalates at
-    /// ([`RunCtx::max_retries_for`] on its own stage): this failure's gate evidence, refusal and review reason ride on it, so the next
-    /// attempt's prompt is rebuilt from the log ([`Self::logged`]) by whichever process
+    /// ([`RunCtx::max_retries_for`] on its own stage): this failure's gate evidence, refusal, unanswered
+    /// files and review reason ride on it, so the next attempt's prompt is rebuilt from the log ([`Self::logged`]) by whichever process
     /// re-enters the unit, and the bound rides on it so an operator surface holding only the
     /// log and the run's defaults shows the bound the unit escalates at, and the trees kept for
     /// it ride on it so its integration removes them ([`ledger::Unit::keeps`]). The one body
@@ -2514,6 +2534,7 @@ impl PriorFailure {
             "cause": cause,
             "gate_evidence": self.gate_evidence,
             "refusal": self.refusal,
+            "unanswered": self.unanswered,
             "review_reason": self.review_reason,
             "required": self.required,
             "kept": self.kept,
@@ -2523,6 +2544,7 @@ impl PriorFailure {
     fn is_empty(&self) -> bool {
         self.gate_evidence.is_empty()
             && self.refusal.trim().is_empty()
+            && self.unanswered.is_empty()
             && self.review_reason.trim().is_empty()
             && self.required.is_empty()
             && self.contradiction.trim().is_empty()
@@ -2539,6 +2561,9 @@ impl PriorFailure {
         }
         if !self.refusal.trim().is_empty() {
             parts.push(format!("git refused: {}", self.refusal.trim()));
+        }
+        if !self.unanswered.is_empty() {
+            parts.push(no_answer(&self.unanswered));
         }
         if !self.review_reason.trim().is_empty() {
             parts.push(format!("review rejected: {}", self.review_reason.trim()));
@@ -2606,6 +2631,7 @@ impl PriorFailure {
             b.push_str(&fill(PRIOR_REFUSED, &[("refusal", self.refusal.trim())]));
         }
         if !self.gate_evidence.is_empty()
+            || !self.unanswered.is_empty()
             || !self.review_reason.trim().is_empty()
             || !self.required.is_empty()
             || !self.contradiction.trim().is_empty()
@@ -2614,6 +2640,10 @@ impl PriorFailure {
         }
         for ev in &self.gate_evidence {
             b.push_str(&fill(PRIOR_GATE, &[("evidence", ev)]));
+        }
+        if !self.unanswered.is_empty() {
+            let files = escaped_list(&self.unanswered);
+            b.push_str(&fill(PRIOR_UNANSWERED, &[("files", &files)]));
         }
         if !self.review_reason.trim().is_empty() {
             b.push_str(&fill(
@@ -2971,10 +3001,11 @@ pub struct Deps<'a> {
     /// wired graph it could not make. The composition root wires it to stderr.
     pub log: &'a (dyn Fn(&str) + Sync),
     /// THE ONE EMIT GUARD every emit surface runs: judges an event an agent's spawn emits, built
-    /// with its stamps, against the store BEFORE it is appended, answering why it refuses one;
-    /// its home's doc is the one list of what it refuses. Injected because
-    /// its home, the graph adapter's `contextgraph::check_emit`, is a crate the conductor may not
-    /// name (the dependency direction the boundary audit enforces): the composition root binds it.
+    /// with its stamps, against the store BEFORE it is appended, answering why it refuses one, and
+    /// records what an answer about a file and an account of a part do not say of themselves; its home's
+    /// doc is the one list of what it refuses and records. Injected because its home, the graph adapter's
+    /// `contextgraph::check_emit`, is a crate the conductor may not name (the dependency direction the
+    /// boundary audit enforces): the composition root binds it.
     pub check_emit: &'a EmitGuard,
     /// The host values every spawn of the run carries, filled by the command that built these
     /// deps as [`SpawnHost`]'s doc states, and only read here.
@@ -2988,9 +3019,18 @@ pub struct Deps<'a> {
     pub code_store: Option<&'a dyn AdvanceCodeStore>,
 }
 
-/// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream,
-/// and the event as built with its stamps, answering why it is refused.
-pub type EmitGuard = dyn Fn(&dyn EventStore, &str, &Event) -> Result<(), String> + Sync;
+/// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream, the
+/// event as built with its stamps, which the guard completes where it answers about files or tells of
+/// parts of the project, what of every run's work is on the main line, and the code view of the emitter's
+/// tree, opened only where it is called, answering why it is refused.
+pub type EmitGuard = dyn Fn(
+        &dyn EventStore,
+        &str,
+        &mut Event,
+        &dyn MainLine,
+        &dyn Fn() -> Result<Head, String>,
+    ) -> Result<(), String>
+    + Sync;
 
 impl<'a> Deps<'a> {
     /// The store every event the run appends goes through: [`Deps::store`], folding each append
@@ -4152,7 +4192,11 @@ impl RunCtx<'_> {
                         Worktree::revert_on_base(
                             &self.deps.repo,
                             commit,
-                            &format!("rigger: compensate {} (revert {commit})", comp.target),
+                            &format!(
+                                "rigger: compensate {} {}",
+                                comp.target,
+                                worktree::takes_back(commit)
+                            ),
                         )
                     })?;
                     done.push(commit.clone());
@@ -4251,14 +4295,28 @@ impl RunCtx<'_> {
 
     /// What the prompt of the writer of `st` closes with ahead of its hand-over contract, for the
     /// account it `owes` (spec 218): the ask for it, after what this run planned and what each of its
-    /// pieces says of itself ([`run_plan_block`]), which `run` holds, where it is the run's. The first
-    /// is what its prompt alone opens on, the second what its resumed task repeats.
-    fn account_ask(&self, st: &Stage, owes: Option<AccountOf>, run: &[Event]) -> (String, String) {
-        match owes {
-            None => (String::new(), String::new()),
-            Some(AccountOf::Piece) => (String::new(), author_account(&st.name)),
-            Some(AccountOf::Run) => (self.run_plan(st, run), closing_account(&self.run_id)),
-        }
+    /// pieces says of itself ([`run_plan_block`]), which `run` holds, where it is the run's. A writer with
+    /// a tree of its own, `wt`, is asked with it for an answer about each file it changes and what the parts
+    /// of the project it changes the purpose of are for, and given what is on record of those it is
+    /// grounded on ([`Self::files_ask`], spec 221). The first is what its
+    /// prompt alone opens on, the second what its resumed task repeats.
+    fn account_ask(
+        &self,
+        st: &Stage,
+        owes: Option<AccountOf>,
+        run: &[Event],
+        wt: Option<&Worktree>,
+    ) -> Result<(String, String), Error> {
+        let (plan, ask) = match owes {
+            None => return Ok((String::new(), String::new())),
+            Some(AccountOf::Piece) => (String::new(), author_account(&st.name, wt.is_some())),
+            Some(AccountOf::Run) => (
+                self.run_plan(st, run),
+                closing_account(&self.run_id, wt.is_some()),
+            ),
+        };
+        let files = wt.map(|wt| self.files_ask(st, run, &wt.dir)).transpose()?;
+        Ok((plan, ask + &files.unwrap_or_default()))
     }
 
     /// What this run set out to do and its pieces, for the check-in `st` and its reviewers
@@ -4270,26 +4328,46 @@ impl RunCtx<'_> {
         run_plan_block(&self.deps.criteria, &pieces)
     }
 
-    /// The missed handover of author spawn `id`'s `result`, naming the author `who`, when it did
-    /// not hand its work over ([`author_handed_over`]), or when it `owes` an account, of its piece or
-    /// of the run (spec 218), and it is missing ([`AccountOf::is_missing`]), read against the
-    /// request the current run recorded for `id`, if any: the ONE handover check the implementer, the
-    /// test author and each speculation lane take. A driver that runs no session has no hand-over line to miss and an
-    /// account to record as any other. The miss says what is missing, and carries the result's last
-    /// line and the permission denials the run's recorded result for `id` counts, when one was
-    /// recorded. A result that owes no account and has no session, or ends on the hand-over line,
-    /// reads no log; any other reads only the run's spawn requests and results and its decisions.
-    fn handover_miss(
-        &self,
-        who: &str,
-        id: &str,
-        result: &AgentResult,
-        owes: Option<AccountOf>,
-    ) -> Result<Option<HandoverMiss>, Error> {
+    /// Whether the hand-back of `st`'s writer that ran as `id` at `attempt` was taken before, by another
+    /// process of the run: its `green` is on the log, and the log does not say that `id` was asked for only
+    /// since, as a rerun after an outage that followed it was.
+    fn was_taken(&self, st: &Stage, attempt: u32, id: &str) -> Result<bool, Error> {
+        let key = green_key(&st.name, attempt);
+        if !self.replayed_keys.contains(&key) {
+            return Ok(false);
+        }
+        let run = self.read_current_run()?;
+        let Some(green) = logged_under(&run, &key) else {
+            return Ok(false);
+        };
+        let before = &run[..run.partition_point(|event| event.position < green.position)];
+        let asked = |events| spawn::recorded_request_lenient(events, id).is_some();
+        Ok(asked(before) || !asked(&run))
+    }
+
+    /// What an author's hand-back, `of`, lacks, when its work is not to be taken: it did not hand its work
+    /// over ([`author_handed_over`]), or it owes an account, of its piece or of the run (spec 218), and it
+    /// is missing ([`AccountOf::is_missing`]) or leaves a file it changed in its tree with no answer that
+    /// fits ([`Self::silent_files`], spec 221), each read against the request the current run recorded for
+    /// it, if any: the ONE handover check the implementer, the test author and each speculation lane take.
+    /// A driver that runs no session has no hand-over line to miss and an account to record as any other.
+    /// The miss says what is missing, and carries the result's last line and the permission denials the
+    /// run's recorded result for the spawn counts, when one was recorded. A result that owes no account and
+    /// has no session, or ends on the hand-over line, reads no log; any other reads only the run's starts,
+    /// landings, spawn requests and results and its decisions, and, of a file it changed, what every run
+    /// says of it.
+    fn handover_miss(&self, of: HandBack) -> Result<Option<HandoverMiss>, Error> {
+        let HandBack {
+            who,
+            id,
+            result,
+            owes,
+            died,
+        } = of;
         if owes.is_none() && author_handed_over(result, None) {
             return Ok(None);
         }
-        let events = crate::run::read::read_current_run_typed(
+        let mut events = crate::run::read::read_current_run_typed(
             self.deps.store,
             STREAM,
             &[
@@ -4297,9 +4375,17 @@ impl RunCtx<'_> {
                 spawn::TYPE_SPAWN_REQUESTED,
                 spawn::TYPE_SPAWN_RESULT,
                 contextgraph::TYPE_DECISION_MADE,
+                ledger::TYPE_UNIT_INTEGRATED,
             ],
         )
         .map_err(infra_fault)?;
+        // What the session that died under this id said is not what the one that hands back says.
+        let said_by_the_dead = |event: &Event| {
+            event.type_ == contextgraph::TYPE_DECISION_MADE
+                && died.is_some_and(|died| event.position <= died)
+                && event.meta.get(META_SPAWN).is_some_and(|by| by == id)
+        };
+        events.retain(|event| !said_by_the_dead(event));
         let request = spawn::recorded_request_lenient(&events, id);
         let told = request.as_ref().map(|req| req.prompt.as_str());
         // A result body that cannot be read leaves the count unknown: the miss is the finding,
@@ -4307,7 +4393,15 @@ impl RunCtx<'_> {
         let answered = spawn::result_of(&events, id).ok().flatten();
         let missing = Missing {
             line: !author_handed_over(result, told),
-            account: owes.filter(|of| of.is_missing(&events, id)),
+            account: (owes.as_ref().map(|owed| owed.account))
+                .filter(|of| of.is_missing(&events, id)),
+            files: match owes {
+                Some(Owed {
+                    account,
+                    tree: Some(wt),
+                }) => self.silent_files(&events, id, account, wt)?,
+                _ => Vec::new(),
+            },
         };
         if missing == Missing::default() {
             return Ok(None);
@@ -5210,7 +5304,6 @@ impl RunCtx<'_> {
                 &st.name,
                 ROLE_SDET_AUTHOR,
                 attempt,
-                None,
             )
         } else {
             None
@@ -5228,7 +5321,8 @@ impl RunCtx<'_> {
         let crashed = |e: &Error| spawn_crash_of(&st.name, "sdet author", e);
         rerun_once_on_refusal(window, |retry, refused| {
             let sdet_id = spawn_retry_id(&st.name, ROLE_SDET_AUTHOR, attempt, retry);
-            let sdet_emit = |t: &str, v: Value| self.emit_agent(t, v, ROLE_SDET_AUTHOR, &sdet_id);
+            let sdet_emit =
+                |t: &str, v: Value| self.emit_agent(t, v, ROLE_SDET_AUTHOR, &sdet_id, dir);
             let opts = match self.reviewer_spawn_opts(
                 &sdet_id,
                 ROLE_SDET_AUTHOR,
@@ -5249,7 +5343,7 @@ impl RunCtx<'_> {
                 // printed the refused record.
                 Ok(opts) if retry == first_retry => {
                     match missed_before.as_ref().filter(|m| !m.session.is_empty()) {
-                        Some(missed) => resume_missed(opts, missed, &handover),
+                        Some(missed) => resume_missed(opts, missed, "", &handover),
                         None => self.continue_prior_session(
                             opts,
                             ROLE_SDET_AUTHOR,
@@ -5284,13 +5378,14 @@ impl RunCtx<'_> {
                 // follow until the seam reruns continuing that session.
                 Ok(result) => {
                     self.record_session(&opts, &result)?;
-                    self.handover_miss(
-                        &format!("stage {:?} sdet author: the sdet author", st.name),
-                        &opts.id,
-                        &result,
+                    self.handover_miss(HandBack {
+                        who: &format!("stage {:?} sdet author: the sdet author", st.name),
+                        id: &opts.id,
+                        result: &result,
                         // The test author writes no piece, so it owes no account of one.
-                        None,
-                    )
+                        owes: None,
+                        died: None,
+                    })
                 }
                 // A PARKED spawn (its driver reached an unrecorded frontier, [`is_parked`]):
                 // surface the park so the caller unwinds cleanly - no UnitFailed, no
@@ -5609,7 +5704,7 @@ impl RunCtx<'_> {
             // The author spawn whose missed handover failed this attempt as an outage
             // ([`CAUSE_INFRA_HANDOVER`]): its infra-retry mark names it, so the rerun continues
             // that session.
-            let mut missed: Option<String> = None;
+            let mut missed: Option<HandoverMiss> = None;
             // The cause wire (spec 69, criterion 3): set at whichever branch below
             // actually fails this attempt, so the single convergent `UnitFailed` emit
             // near the bottom of this loop stamps the REAL cause rather than inferring
@@ -5704,26 +5799,30 @@ impl RunCtx<'_> {
                 // attempt to check, so it carries neither.
                 // The check-in's prompt gives it the run its account is of on every attempt.
                 let owes = self.owes_account(st);
-                let (plan, mut handover) = self.account_ask(st, owes, &events);
+                let (plan, mut handover) = self.account_ask(st, owes, &events, wt)?;
                 prompt.push_str(&plan);
                 if !is_producer(st) {
                     handover.push_str(&author_handover());
                 }
                 // A rerun after this attempt's implementer missed its handover continues the
                 // session that missed; its fresh prompt, read when that session cannot be
-                // continued, says the tree holds that session's partial work.
-                let missed_before = if infra.ordinal > 0 {
-                    missed_handover(
-                        &self.read_current_run()?,
-                        &st.name,
-                        ROLE_IMPLEMENTER,
-                        attempts,
-                        owes,
-                    )
-                } else {
-                    None
+                // continued, says the tree holds that session's partial work. Either names the
+                // files it left with no answer, as its hand-back was judged, with what is on
+                // record of each now.
+                let run = self.read_current_run()?;
+                let missed_before = match infra.ordinal {
+                    0 => None,
+                    _ => missed_handover(&run, &st.name, ROLE_IMPLEMENTER, attempts),
                 };
+                let silent = match &missed_before {
+                    Some(missed) => {
+                        self.silent_block(&run, &implementer_id, dir, &missed.missing.files)?
+                    }
+                    None => String::new(),
+                };
+                let died = unanswered_at(&run, &implementer_id);
                 prompt.push_str(missed_handover_note(missed_before.as_ref()));
+                prompt.push_str(&silent);
                 prompt.push_str(&handover);
                 // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-
                 // undercosted): stamp META_SPAWN alongside the actor, not only the actor,
@@ -5736,7 +5835,8 @@ impl RunCtx<'_> {
                 // UnitProposed's attribution, so it must stamp it itself here. Harmless (and
                 // consistent with `run_reviewer`'s identical pattern) for a plain implementer's own
                 // DecisionMade emits, which carry no episode significance.
-                let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &implementer_id);
+                let emit =
+                    |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &implementer_id, dir);
                 let build_env = self.build_env()?;
                 // cwd-isolation invariant (the worktree-isolation fix): an implementer
                 // that is SUPPOSED to be isolated must never run in the live main
@@ -5809,7 +5909,7 @@ impl RunCtx<'_> {
                     ..self.spawn_opts()
                 };
                 let opts = match missed_before.filter(|missed| !missed.session.is_empty()) {
-                    Some(missed) => resume_missed(fresh, &missed, &handover),
+                    Some(missed) => resume_missed(fresh, &missed, &silent, &handover),
                     None => self.continue_prior_session(
                         fresh,
                         ROLE_IMPLEMENTER,
@@ -5824,27 +5924,33 @@ impl RunCtx<'_> {
                 let spawned = isolation_check
                     .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit));
                 let miss = match &spawned {
-                    Ok(result) if !is_producer(st) => self.handover_miss(
-                        &format!("agent {:?}: the implementer", st.agent),
-                        &opts.id,
-                        result,
-                        owes,
-                    )?,
+                    // One taken before, by the green its attempt records, is not judged again:
+                    // what its tree holds by now is no longer only what it handed back.
+                    Ok(result)
+                        if !is_producer(st) && !self.was_taken(st, attempts, &opts.id)? =>
+                    {
+                        self.handover_miss(HandBack {
+                            who: &format!("agent {:?}: the implementer", st.agent),
+                            id: &opts.id,
+                            result,
+                            owes: owes.map(|account| Owed { account, tree: wt }),
+                            died,
+                        })?
+                    }
                     _ => None,
                 };
                 match spawned {
                     // An implementer session that ended without handing over (a denied
                     // command, a turn that ended mid-work) stopped before its work was done, and
-                    // one that told no account it owes is not taken: it
+                    // one that told no account it owes, or left a file it changed with no answer,
+                    // is not taken: it
                     // takes the crash arm's disposition below, before any `green` stamp or
                     // checkpoint, and reruns uncharged over the tree it left, continuing the
                     // session that missed.
                     Ok(result) if miss.is_some() => {
                         self.record_session(&opts, &result)?;
-                        if let Some(miss) = miss {
-                            spawn_err = Some(miss.evidence());
-                            missed = Some(miss.id);
-                        }
+                        spawn_err = miss.as_ref().map(HandoverMiss::evidence);
+                        missed = miss;
                         cause = CAUSE_INFRA_HANDOVER.to_string();
                     }
                     Ok(result) => {
@@ -5949,7 +6055,7 @@ impl RunCtx<'_> {
                     }
                     Ok(Some(miss)) => {
                         tier_crash = Some(miss.evidence());
-                        missed = Some(miss.id);
+                        missed = Some(miss);
                         cause = CAUSE_INFRA_HANDOVER.to_string();
                     }
                     Ok(None) => {}
@@ -6190,6 +6296,12 @@ impl RunCtx<'_> {
                                 cause = red.cause();
                                 next.gate_evidence = red.evidence;
                             }
+                            // Nor did anybody rule where that change left a file the builder had no ask left
+                            // to answer for (spec 221).
+                            Ok(ReviewOutcome { unanswered, .. }) if !unanswered.is_empty() => {
+                                cause = CAUSE_UNANSWERED.to_string();
+                                next.unanswered = unanswered;
+                            }
                             Ok(mut review) => {
                                 // The round has ruled on the REQUIRED list: what stays open is what
                                 // its verdict requires (nothing, on an approve).
@@ -6367,7 +6479,7 @@ impl RunCtx<'_> {
                     infra,
                     &cause,
                     &evidence,
-                    missed.as_deref(),
+                    missed.as_ref(),
                 )?;
                 skip_implement = spawn_err.is_none();
                 // The rerun spawns every review tier afresh under its own window, so a park of
@@ -6537,13 +6649,13 @@ impl RunCtx<'_> {
             )?;
             // A lane's implementer is an author: its prompt ends with the ask for its account, where
             // it owes one ([`Self::owes_account`]), and the handover contract, and a session that
-            // ended without either loses the lane as a crash does.
+            // ended without either, or left a file it changed with no answer, loses the lane.
             let owes = self.owes_account(st);
-            let (plan, ask) = self.account_ask(st, owes, &run);
+            let (plan, ask) = self.account_ask(st, owes, &run, Some(&wt))?;
             prompt.push_str(&plan);
             prompt.push_str(&ask);
             prompt.push_str(&author_handover());
-            let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id);
+            let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id, &dir);
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
             // The ONE build-environment authority resolved at this lane's own per-unit cache:
             // every speculation candidate's own `cargo` invocations land in its own lane's
@@ -6580,6 +6692,7 @@ impl RunCtx<'_> {
                 },
                 ..self.spawn_opts()
             };
+            let mut missing = Missing::default();
             let spawned = isolation_check
                 .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit))
                 // The lane's meeting seats its builder on the session that built it (spec 234).
@@ -6605,14 +6718,21 @@ impl RunCtx<'_> {
                 // takes the crash arm: the candidate loses, as a losing candidate has no later
                 // attempt or infra rerun to carry the crash or the refusal into (infra ordinal 0).
                 .and_then(|result| {
-                    match self.handover_miss(
-                        "the speculation lane's implementer",
-                        &impl_id,
-                        &result,
-                        owes,
-                    )? {
-                        None => Ok(result),
-                        Some(miss) => Err(Error(miss.evidence())),
+                    missing = self.lane_hand_back(&run, &st.name, attempt, || {
+                        self.handover_miss(HandBack {
+                            who: "the speculation lane's implementer",
+                            id: &impl_id,
+                            result: &result,
+                            owes: owes.map(|account| Owed {
+                                account,
+                                tree: Some(&wt),
+                            }),
+                            died: unanswered_at(&run, &impl_id),
+                        })
+                    })?;
+                    match missing == Missing::default() {
+                        true => Ok(result),
+                        false => Err(Error(missing.named())),
                     }
                 })
                 //
@@ -6704,6 +6824,8 @@ impl RunCtx<'_> {
                 // 13, unit 3). A crashed lane's are removed now: its loss is answered from the
                 // log on any re-entry. One that crashes on a unit a question holds stays with the
                 // group's losses instead, since the group waits with its work (spec 202). A
+                // lane that handed back with files left unanswered loses so too, by what was
+                // recorded of it then, and the group's losses name them (spec 221). A
                 // refused lane's work is kept, and its tree and branch
                 // stay with the group's losses ([`LostLanes::left`]) until the group's outcome
                 // removes them: a re-entry before it (another lane's park, a hold's release)
@@ -6711,6 +6833,9 @@ impl RunCtx<'_> {
                 // same refusal again; a fresh one would commit nothing and race empty. Unlike a
                 // crash, a refusal does not put its lane out of the running (spec 202).
                 Err((class, e)) => {
+                    if !missing.files.is_empty() {
+                        lost.unanswered.push(missing.files);
+                    }
                     if class == LaneError::Refused {
                         self.lane_refused(st, lane, &wt, &e, &mut lost);
                         lost.unjudged.push(lane);
@@ -6742,6 +6867,15 @@ impl RunCtx<'_> {
         for i in 0..candidates.len() {
             let attempt = candidates[i].attempt;
             let dir = candidates[i].dir.clone();
+            // One whose builder never answered for a file in its meeting lost by it, as the record says, also
+            // where its tree is gone by now.
+            let unjudged = mark_key(&st.name, ledger::STATUS_SPECULATION_UNJUDGED, attempt);
+            let marks = self.recorded(&[ledger::TYPE_UNIT_STATUS])?;
+            let lacked = logged_under(&marks, &unjudged).map(|mark| Missing::on(mark).files);
+            if let Some(files) = lacked.filter(|files| !files.is_empty()) {
+                lost.unanswered.push(files);
+                continue;
+            }
             if self.go(&st.name, attempt, Step::Checks)? == Go::Back {
                 return self.hand_back_group(st, &group, &candidates, i, lost);
             }
@@ -6799,11 +6933,17 @@ impl RunCtx<'_> {
                 )
             };
             // A lane whose meeting ended with nobody ruling on it loses, and the next is tried (spec
-            // 234): its builder's last change left gates red with no ask left to mend it, or git
-            // refused to commit it, and then its work is kept.
+            // 234): its builder's last change left gates red with no ask left to mend it, or a file with
+            // none left to answer for it (spec 221), or git refused to commit it, and then its work is kept.
+            let mut lacked = Missing::default();
             let review = match review {
                 Ok(ReviewOutcome { red: Some(red), .. }) => {
                     lost.gates(red.cause(), red.evidence);
+                    None
+                }
+                Ok(ReviewOutcome { unanswered, .. }) if !unanswered.is_empty() => {
+                    lost.unanswered.push(unanswered.clone());
+                    lacked.files = unanswered;
                     None
                 }
                 Ok(review) => Some(review),
@@ -6816,7 +6956,7 @@ impl RunCtx<'_> {
             };
             let Some(review) = review else {
                 // Its review is over for the claims made in it, as a rejected lane's is.
-                let of_it = json!({"attempt": attempt});
+                let of_it = json!({"attempt": attempt, MISSING: lacked});
                 self.mark(
                     &st.name,
                     ledger::STATUS_SPECULATION_UNJUDGED,
@@ -7008,14 +7148,19 @@ impl RunCtx<'_> {
         // re-entering after its own failure is told, and teach it as the escalation's lesson. Keyed
         // by the group's entry and lane base ([`speculation_key`]), so a relaunch replaying this
         // entry records it once and a later group past a boundary records its own. A group
-        // whose every lane crashed or lost to infrastructure records and teaches neither: an
-        // outage is no feedback for the author.
+        // whose every lane crashed, lost to infrastructure or left files it changed unanswered
+        // records and teaches neither: none of it is feedback on the work, and the escalation
+        // below says it.
         // A lane whose merge broke post-merge is part of this one record, which names that
         // lane's worktree sha.
         let break_sha = lost.break_sha();
         let reason = match held {
             true => String::new(),
             false => lost.escalation_reason(lanes.len()),
+        };
+        let left = match lost.unanswered.is_empty() {
+            true => "",
+            false => ", or they left files they changed unanswered",
         };
         // The failure names what is kept when one is recorded, else the escalation does.
         let kept = match &lost.cause {
@@ -7054,7 +7199,7 @@ impl RunCtx<'_> {
                     None,
                     &st.name,
                     &format!(
-                        "unit {:?} escalated: all {width} speculation candidates failed their gates, review, or post-merge integration, or git refused their work; {reason}",
+                        "unit {:?} escalated: all {width} speculation candidates failed their gates, review, or post-merge integration, or git refused their work{left}; {reason}",
                         st.name,
                         width = lanes.len(),
                     ),
@@ -7182,7 +7327,7 @@ impl RunCtx<'_> {
     /// of liveness.
     fn gc_integrated_branches(&self, rs: &ledger::RunState, events: &[Event]) {
         self.gc_integrated_branches_logged(rs, events, &mut |line| {
-            rigger_process::whole_line::say(format_args!("{line}"))
+            rigger_os::whole_line::say(format_args!("{line}"))
         });
     }
 
@@ -8900,7 +9045,7 @@ impl RunCtx<'_> {
             self.question_ask()
         );
         let prompt = refused.task(&prompt);
-        let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &id);
+        let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &id, &wt.dir);
         let spawned = self.deps.driver.spawn(
             &agent_def,
             &prompt,
@@ -11103,7 +11248,7 @@ struct CriterionHistory<'e> {
     starts: Vec<CriterionStart<'e>>,
     /// The units, each as `(run id, unit id)`, whose integration of the criterion under the target
     /// spec stands - integrated, and not reverted by a compensation since - each with the commit it
-    /// put on its run branch ([`ledger::UnitIntegrated::branch_commit`]).
+    /// put on its run branch ([`landing::integrated`]).
     standing: HashMap<(String, String), String>,
 }
 
@@ -11122,20 +11267,10 @@ impl CriterionHistory<'_> {
     }
 }
 
-/// The last commit a unit of the run whose events are `events` put on its run branch
-/// ([`ledger::UnitIntegrated::branch_commit`]), or `None` when none put one there.
-pub fn last_landed_commit(events: &[Event]) -> Option<String> {
-    landed_commits(events).next()
-}
-
-/// Every commit the units of the run whose events are `events` put on its run branch
-/// ([`ledger::UnitIntegrated::branch_commit`]), the newest record's first.
-pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
-    (events.iter().rev())
-        .filter(|e| e.type_ == ledger::TYPE_UNIT_INTEGRATED)
-        .filter_map(Event::decode::<ledger::UnitIntegrated>)
-        .map(|landing| landing.branch_commit().to_string())
-        .filter(|commit| !commit.is_empty())
+/// The unit `e` names, or `None` where it names none.
+fn named_unit(e: &Event) -> Option<StartedCriterionProbe> {
+    e.decode::<StartedCriterionProbe>()
+        .filter(|unit| !unit.id.is_empty())
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,
@@ -11173,15 +11308,10 @@ fn criterion_history<'e>(
     // Whether the most recently walked start of each run's unit served this criterion under the
     // target spec.
     let mut serves: HashMap<(String, String), bool> = HashMap::new();
-    let unit = |e: &Event| {
-        serde_json::from_slice::<StartedCriterionProbe>(&e.data)
-            .ok()
-            .filter(|u| !u.id.is_empty())
-    };
     for (e, run, spec) in events {
         match e.type_.as_str() {
             ledger::TYPE_UNIT_STARTED => {
-                if let Some(u) = unit(e) {
+                if let Some(u) = named_unit(e) {
                     let served = u.criterion_id == criterion_id && spec == target_spec;
                     if served {
                         history.starts.push(CriterionStart {
@@ -11194,22 +11324,19 @@ fn criterion_history<'e>(
                 }
             }
             ledger::TYPE_UNIT_INTEGRATED => {
-                if let Ok(u) = serde_json::from_slice::<ledger::UnitIntegrated>(&e.data) {
-                    let of = (run, u.id.clone());
+                if let Some((unit, commit)) = landing::integrated(e) {
+                    let of = (run, unit);
                     if serves.get(&of) == Some(&true) {
-                        history.standing.insert(of, u.branch_commit().to_string());
+                        history.standing.insert(of, commit);
                     }
                 }
             }
-            ledger::TYPE_UNIT_FAILED
-                if e.meta.get(META_COMPENSATED).is_some_and(|c| !c.is_empty()) =>
-            {
-                let of = unit(e).map(|u| (run, u.id));
+            _ => {
+                let of = landing::taken_back(e).map(|id| (run, id));
                 if let Some(of) = of.filter(|of| serves.get(of) == Some(&true)) {
                     history.standing.remove(&of);
                 }
             }
-            _ => {}
         }
     }
     history
@@ -11712,16 +11839,26 @@ fn later_attempt_block(
 
 /// The ask for the account the writer of the piece `unit` owes with its work (spec 218), ahead of
 /// [`author_handover`] in the prompt and the resumed task of its single-lane implementer and of each
-/// speculation lane's. [`RunCtx::handover_miss`] reads the account it asks for off the run's log.
-fn author_account(unit: &str) -> String {
-    let slots = [("shape", ACCOUNT_SHAPE), ("unit", &debug_escaped(unit))];
+/// speculation lane's. One with a tree of its own (`has_tree`) is shown the answers it owes with it
+/// ([`account_files`](answers::account_files)). [`RunCtx::handover_miss`] reads the account it asks for off
+/// the run's log.
+fn author_account(unit: &str, has_tree: bool) -> String {
+    let slots = [
+        ("shape", ACCOUNT_SHAPE),
+        ("unit", &*debug_escaped(unit)),
+        ("files", &answers::account_files(has_tree)),
+    ];
     fill(AUTHOR_ACCOUNT, &slots)
 }
 
 /// The ask for the closing account the check-in of the run `run` owes with its work (spec 218), which
 /// stands where [`author_account`] does for a piece's writer.
-fn closing_account(run: &str) -> String {
-    let slots = [("shape", CLOSING_SHAPE), ("run", &debug_escaped(run))];
+fn closing_account(run: &str, has_tree: bool) -> String {
+    let slots = [
+        ("shape", CLOSING_SHAPE),
+        ("run", &*debug_escaped(run)),
+        ("files", &answers::account_files(has_tree)),
+    ];
     fill(CLOSING_ACCOUNT, &slots)
 }
 
@@ -11789,7 +11926,8 @@ fn author_handed_over(result: &AgentResult, recorded: Option<&str>) -> bool {
 }
 
 /// The account a writer owes with its work (spec 218), by what it is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum AccountOf {
     /// Its own piece.
     Piece,
@@ -11806,19 +11944,24 @@ impl AccountOf {
         }
     }
 
-    /// Whether the session `spawn` was asked for one and recorded none, by the `events` of its run. One
-    /// is asked for none whose recorded prompt asked for none, launched before any did, or whose result
-    /// the log holds without its request.
+    /// Whether the session `spawn` was asked for one ([`was_asked`]) and recorded none, by the `events` of
+    /// its run.
     fn is_missing(self, events: &[Event], spawn: &str) -> bool {
-        let asked = match spawn::recorded_request_lenient(events, spawn) {
-            Some(request) => request.prompt.contains(self.shape()),
-            None => !matches!(spawn::result_of(events, spawn), Ok(Some(_))),
-        };
         let told = match self {
             AccountOf::Piece => accounts::account_of(events, spawn).is_some(),
             AccountOf::Run => accounts::closing_of(events, spawn).is_some(),
         };
-        asked && !told
+        was_asked(events, spawn, self.shape()) && !told
+    }
+
+    /// What the newest one the session `spawn` recorded answers about files (spec 221), by the `events` of
+    /// its run; nothing where it recorded none.
+    fn answers(self, events: &[Event], spawn: &str) -> Vec<accounts::Answer> {
+        let files = match self {
+            AccountOf::Piece => accounts::account_of(events, spawn).map(|told| told.files),
+            AccountOf::Run => accounts::closing_of(events, spawn).map(|told| told.files),
+        };
+        files.unwrap_or_default()
     }
 
     /// What a hand-back without one lacks, as [`HandoverMiss::evidence`] names it.
@@ -11838,25 +11981,85 @@ impl AccountOf {
     }
 }
 
-/// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, or both.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Whether the prompt of the session `spawn` asked for what `shape` opens in the data it shows, by the
+/// `events` of its run. One is asked for nothing whose recorded prompt does not show it, launched before
+/// any did, or whose result the log holds without its request.
+fn was_asked(events: &[Event], spawn: &str, shape: &str) -> bool {
+    match spawn::recorded_request_lenient(events, spawn) {
+        Some(request) => request.prompt.contains(shape),
+        None => !matches!(spawn::result_of(events, spawn), Ok(Some(_))),
+    }
+}
+
+/// The last record of `events` where the spawn `id` is asked for and has no result: a session that runs
+/// under that id from now on follows one that died before it handed anything back, and what that one said
+/// up to here is not its own.
+fn unanswered_at(events: &[Event], id: &str) -> Option<Position> {
+    let asked = spawn::recorded_request_lenient(events, id).is_some();
+    let died = asked && matches!(spawn::result_of(events, id), Ok(None));
+    events.last().filter(|_| died).map(|last| last.position)
+}
+
+/// What a writer owes with its work: its account, and, where it has a `tree` of its own, an answer about
+/// each file it leaves changed there (spec 221).
+struct Owed<'w> {
+    account: AccountOf,
+    tree: Option<&'w Worktree>,
+}
+
+/// An author's hand-back, as [`RunCtx::handover_miss`] judges it.
+struct HandBack<'h> {
+    /// The author, as its arm names it.
+    who: &'h str,
+    /// The spawn it ran as.
+    id: &'h str,
+    result: &'h AgentResult,
+    /// What it owes with its work, if anything.
+    owes: Option<Owed<'h>>,
+    /// The last record before it ran, where a session that died ran under `id` before it
+    /// ([`unanswered_at`]).
+    died: Option<Position>,
+}
+
+/// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, an answer that fits for each
+/// of `files`, by path, or several of them. A record of one says what its writer is told, whatever its tree
+/// holds by then ([`Missing::on`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct Missing {
     line: bool,
     account: Option<AccountOf>,
+    files: Vec<String>,
 }
 
 impl Missing {
     /// What is missing, as [`HandoverMiss::evidence`] names it.
-    fn named(self) -> String {
+    fn named(&self) -> String {
         let line = (self.line).then(|| format!("no {AUTHOR_HANDOVER_LINE} line"));
         let account = self.account.map(|of| of.lacking().to_string());
-        let missing: Vec<String> = line.into_iter().chain(account).collect();
+        let files = (!self.files.is_empty()).then(|| no_answer(&self.files));
+        let missing: Vec<String> = [line, account, files].into_iter().flatten().collect();
         missing.join(" and ")
+    }
+
+    /// What the mark `event` says a hand-back lacked ([`MISSING`]), nothing where it says nothing of it, as
+    /// an older rigger's does not.
+    fn on(event: &Event) -> Missing {
+        let mark = event.decode::<Value>().unwrap_or_default();
+        serde_json::from_value(mark[MISSING].clone()).unwrap_or_default()
     }
 }
 
-/// An author session whose work is not taken: it ended without handing it over, or with no account
-/// it owes ([`RunCtx::handover_miss`]).
+/// The field of a mark that says what a hand-back lacked ([`Missing`]).
+const MISSING: &str = "missing";
+
+/// That a writer changed `files` and its account has no answer that fits for them, each named.
+fn no_answer(files: &[String]) -> String {
+    format!("no answer about what it changed in {}", escaped_list(files))
+}
+
+/// An author session whose work is not taken: it ended without handing it over, with no account it owes, or
+/// with a file it changed left unanswered ([`RunCtx::handover_miss`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HandoverMiss {
     /// The author, as its arm names it.
@@ -11874,7 +12077,7 @@ struct HandoverMiss {
 
 impl HandoverMiss {
     /// What the miss failed with: the author, what is missing, the session's last line and its
-    /// denial count, so an operator tells a refused tool call from a forgotten line or account.
+    /// denial count, so an operator tells a refused tool call from a forgotten line, account or answer.
     fn evidence(&self) -> String {
         let denials = self
             .denials
@@ -11911,27 +12114,18 @@ struct Missed {
     /// The session that missed, empty when it recorded none: a rerun that cannot be continued,
     /// whose fresh prompt then says the tree holds that session's partial work.
     session: String,
-    /// The account it was asked for and did not record, if any.
-    no_account: Option<AccountOf>,
+    /// What its hand-back lacked, as the mark of the miss says.
+    missing: Missing,
 }
 
 /// The missed handover `role`'s rerun at `attempt` of `unit` follows: `Some` when `unit`'s latest
-/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), which
-/// `owes` an account or does not; `None` when the latest rerun at `attempt` was no miss
-/// of `role`'s.
-fn missed_handover(
-    events: &[Event],
-    unit: &str,
-    role: &str,
-    attempt: u32,
-    owes: Option<AccountOf>,
-) -> Option<Missed> {
-    let missed = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
+/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), with what it lacked;
+/// `None` when the latest rerun at `attempt` was no miss of `role`'s.
+fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Option<Missed> {
+    let (_, _, mark) = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
         .filter(|(_, at, _)| *at == u64::from(attempt))
-        .last()?
-        .2
-        .meta
-        .get(META_SPAWN)
+        .last()?;
+    let missed = (mark.meta.get(META_SPAWN))
         .filter(|id| crate::spawn::spawn_role(id) == role)?
         .clone();
     Some(Missed {
@@ -11940,7 +12134,7 @@ fn missed_handover(
             .last()
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
-        no_account: owes.filter(|of| of.is_missing(events, &missed)),
+        missing: Missing::on(mark),
     })
 }
 
@@ -11955,13 +12149,18 @@ fn missed_handover_note(missed: Option<&Missed>) -> &'static str {
 }
 
 /// `opts` continuing the author session that `missed` its handover, sent what it missed
-/// ([`AccountOf::missed`] or [`MISSED_HANDOVER`]) and the `handover` contract, the ask for its account
-/// included where it owes one: the rerun finishes that session's work.
-fn resume_missed(opts: SpawnOpts, missed: &Missed, handover: &str) -> SpawnOpts {
-    let lacked = missed.no_account.map_or(MISSED_HANDOVER, AccountOf::missed);
+/// ([`AccountOf::missed`], [`MISSED_ANSWERS`] or [`MISSED_HANDOVER`]), what it is told of each file it left
+/// `silent` ([`RunCtx::silent_block`]) and the `handover` contract, the ask for its account included where
+/// it owes one: the rerun finishes that session's work.
+fn resume_missed(opts: SpawnOpts, missed: &Missed, silent: &str, handover: &str) -> SpawnOpts {
+    let lacked = match missed.missing.account {
+        Some(of) => of.missed(),
+        None if !missed.missing.files.is_empty() => MISSED_ANSWERS,
+        None => MISSED_HANDOVER,
+    };
     SpawnOpts {
         resumed_from: missed.session.clone(),
-        resume_task: format!("{lacked}{handover}"),
+        resume_task: format!("{lacked}{silent}{handover}"),
         ..opts
     }
 }
@@ -12405,6 +12604,7 @@ fn validate_acyclic(stages: &BTreeMap<String, Stage>) -> Result<(), Error> {
 }
 
 mod adoption;
+mod answers;
 mod attempts;
 mod build_env;
 pub(crate) use build_env::*;

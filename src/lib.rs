@@ -15,6 +15,23 @@
 // by function: where a file mixed both (`spawn.rs`, `run.rs`, `progress.rs`), the impure
 // half moved to its own `_store` file (`spawn_store`, `run_store`, `progress_store`).
 
+/// The one reader of `claude auth status --json` (spec 105): the login the hold probe reads and
+/// the auth method `rigger validate` reports.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::claude_auth;
+/// The one reader of the models the session host offers, which `rigger run` reads as it starts.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::claude_models;
+/// How the session host takes a push, by which `rigger mcp` wakes an idle session.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::claude_push;
+/// The one reader of the lines a person typed in a session, which `rigger say --owner` passes on.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::claude_typed;
+/// The one reader of `claude --version`: the session host's version, which `rigger validate`
+/// warns of and `rigger run` refuses to launch on when the installed hooks need a newer one.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::claude_version;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_conductor::asked;
 /// The write half of [`canary`] (spec 93, criterion 1): see that module's own doc.
@@ -29,9 +46,9 @@ pub use rigger_conductor::hold_controller;
 /// The driver's per-run verdict key: a gate verdict counts only when it verifies under it.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_conductor::verdict_mac;
-pub use rigger_config_files::config;
+pub use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_config_files::config_store;
+pub use rigger_config::config_store;
 /// The console's view models and ONE FOLD (spec 93, criterion 4): the pure
 /// reconstruction of unit statuses, current-blocker lines, the needs-you dock and
 /// the statusline from a recorded event stream, shared between `rigger status`
@@ -45,56 +62,37 @@ pub use rigger_domain::code_view;
 pub use rigger_domain::community;
 pub use rigger_domain::composed;
 pub use rigger_domain::concepts;
-/// The one reader of `claude auth status --json` (spec 105): the login the hold probe reads and
-/// the auth method `rigger validate` reports.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::claude_auth;
-/// The one reader of the models the session host offers, which `rigger run` reads as it starts.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::claude_models;
-/// How the session host takes a push, by which `rigger mcp` wakes an idle session.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::claude_push;
-/// The one reader of the lines a person typed in a session, which `rigger say --owner` passes on.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::claude_typed;
-/// The one reader of `claude --version`: the session host's version, which `rigger validate`
-/// warns of and `rigger run` refuses to launch on when the installed hooks need a newer one.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::claude_version;
 /// The machine-wide build concurrency budget (spec 65): a flock-based slot directory that
 /// caps how many actual compiler invocations run at once, across every rigger process on
 /// the machine. Wired at the gate-build call site ([`crate::gate::ExecRunner::run`]) only -
 /// slots bound builds, never agents.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::budget;
+pub use rigger_os::budget;
 /// The process tree a session is started and ended through, and the one timed line reader over a
 /// child's stream.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::child_tree;
+pub use rigger_os::child_tree;
 /// The code store as the composition root wires it: one opener for every writer and reader.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod code_store;
 pub mod contextgraph;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_dash::dash;
+pub use rigger_agent_host::driver;
 /// The self-documenting discipline pipeline (spec 20, unit 1): a typed, code-derived
 /// context rendered into the `using-rigger` skill and the handbook discipline chapter,
 /// so the operating discipline stays in lock-step with the code the binary runs on.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::docs;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::driver;
+pub use rigger_servers::dash;
 pub mod eventstore;
 pub use rigger_domain::failure;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_gates_shell::gate;
+pub use rigger_gates::gate;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod grounder;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_config_files::playbooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_dash::mcpserver;
+pub use rigger_config::playbooks;
 /// The gate request interface the run's driver serves and `rigger gate` asks over.
 pub use rigger_domain::gate_channel;
 /// The hold probe's delay and its progress line (spec 105 RELEASE).
@@ -109,12 +107,22 @@ pub use rigger_domain::listening;
 pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
 pub use rigger_domain::obligations;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_servers::mcpserver;
 pub mod operator_lines;
 pub use rigger_domain::progress;
 pub use rigger_domain::questions;
 /// The binary crate's prompt texts and [`prompt_surface::all_groups`], every crate's registry
 /// groups (spec 121, criterion 16): see that module's own doc.
 pub mod prompt_surface;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::hooks;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::liveness;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::matters;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_agent_host::sidecar;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::retention;
@@ -127,68 +135,60 @@ pub use rigger_domain::safety;
 pub use rigger_domain::sleep_hold;
 pub use rigger_domain::spec_path;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::liveness;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::matters;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_driver::sidecar;
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_grounder::ingest;
 /// The combined lookup engine `rigger graph --lookup` and `rigger_graph`'s `lookup` answer through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_grounder::lookup;
 /// The detached start of a process that outlives its starter: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::detached;
+pub use rigger_os::detached;
 /// The gate request channel's adapters: the driver's socket and the verb's request over it.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::gate_socket;
+pub use rigger_os::gate_socket;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::holders;
+pub use rigger_os::holders;
 /// The trigger an interactive interrupt fires: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::interrupt;
+pub use rigger_os::interrupt;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::keep_awake;
+pub use rigger_os::keep_awake;
 /// The login-start interface a run registers its relaunch with: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::login_start;
+pub use rigger_os::login_start;
 /// The one interface every fact about a running process is read through: see that module's own
 /// doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::os_process;
+pub use rigger_os::os_process;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::parallel;
+pub use rigger_os::parallel;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::reap;
+pub use rigger_os::reap;
 /// The whole-line writer for a stream other processes share: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::whole_line;
+pub use rigger_os::whole_line;
 /// What a clone chose to listen to, written and listed: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::listening_store;
+pub use rigger_persistence::listening_store;
 /// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::lockfile;
+pub use rigger_persistence::lockfile;
 /// Messages between the orchestrators of a project's clones: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::message_store;
+pub use rigger_persistence::message_store;
 /// The write half of [`progress`] (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::progress_store;
+pub use rigger_persistence::progress_store;
 /// The move of a project's record from its local file onto a server: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::record_move;
+pub use rigger_persistence::record_move;
 /// Machine-global instance registry (spec 50): credential-free discovery metadata so a single
 /// machine-level dash can find every local project's runs (and any configured shared store)
 /// without a coordination protocol. Discovery only - never a source of truth, never a credential.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::registry;
+pub use rigger_persistence::registry;
 /// The write half of [`run`] (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::run_store;
+pub use rigger_persistence::run_store;
 pub mod spawn;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::spec;
@@ -202,15 +202,15 @@ pub use rigger_domain::wave;
 /// folded from already-gathered inputs into one line per anomaly, with in-process
 /// streaming dedup. Never touches the driver.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_process::subprocess;
+pub use rigger_os::subprocess;
 /// The write half of [`spawn`] (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::spawn_store;
+pub use rigger_persistence::spawn_store;
 /// The one opener every SQLite store connection goes through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_store_sqlite::sqlite;
+pub use rigger_persistence::sqlite;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_worktree_git::worktree;
+pub use rigger_worktree::worktree;
 
 /// Parameterised tests: one shared case helper, one generated `#[test]` per named case.
 pub use rigger_domain::test_cases;

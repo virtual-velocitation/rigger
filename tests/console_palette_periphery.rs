@@ -2,7 +2,7 @@
 //! proven at the level Design's own Notes name for a page-side criterion in this spec:
 //! "the served page's source is asserted to call those ops and to carry the mock's markup
 //! and tokens" (browser execution itself is outside the gate set; `palette_commands` itself
-//! is proven natively in `crates/rigger-console/src/console/mod.rs` and `crates/console-core`'s own tests). This
+//! is proven natively in `crates/rigger-console/src/console/mod.rs` and `crates/rigger-console-wasm`'s own tests). This
 //! file mirrors `tests/console_shell_periphery.rs`'s real-socket harness verbatim (see that
 //! file's own doc comment for why an in-process `route(...)` call is not enough on its own).
 //!
@@ -17,7 +17,7 @@ use common::served::{assert_served_console_page_carries, page_blocks, served_con
 
 rigger::test_cases! {
     /// THE PALETTE's own markup: a dialog carrying a filter input and a results list, hidden
-    /// until opened, wired to the header's existing palette button (`crates/rigger-dash/src/console.html`'s own
+    /// until opened, wired to the header's existing palette button (`crates/rigger-servers/src/console.html`'s own
     /// `palbtn`, already present since criterion 1 - see `p94-u94c1-shell-and-fonts-impl`'s own
     /// note that it deliberately left the dialog markup for this criterion).
     the_served_console_page_carries_the_palette_dialog_markup:
@@ -356,10 +356,10 @@ fn the_palette_overlay_display_rule_never_defeats_the_hidden_attribute() {
 
 // ---------------------------------------------------------------------------------
 // THE EXPLICIT POSITION WIRING PROOF (round-5 fix for the round-4 reject
-// `adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync`): `crates/console-core`
+// `adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync`): `crates/rigger-console-wasm`
 // changed `palette_commands` to take an explicit `position` argument instead of
 // reading the core's own ambient fold cursor (proven, at that Rust ABI boundary, by
-// `crates/console-core/tests/exported_abi_periphery.rs`'s
+// `crates/rigger-console-wasm/tests/exported_abi_periphery.rs`'s
 // `console_call_palette_commands_answers_the_scrubbed_window_even_after_a_live_push_races_it_through_the_public_abi`).
 // That fix has a SECOND half this page's own source must also carry: `openPalette`
 // itself must actually SEND the page's own scrub position rather than an empty `{}`

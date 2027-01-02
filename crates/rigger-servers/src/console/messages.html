@@ -1,0 +1,503 @@
+    <style>
+    /* The Messages view (spec 321): one row a message, a question or an answer to one, its edge coloured by who
+       sent it, which its words say too. Rigger's own that follow one another are one row, a fold that holds a
+       row for each. */
+    #messages a{color:var(--accent)}
+    #messages p{margin:0 0 8px;overflow-wrap:anywhere}
+    #messages ol{list-style:none;margin:0;padding:0;font-size:13.5px}
+    #messages li{padding:10px 12px;border-top:1px solid var(--line);border-left:3px solid var(--line2)}
+    #messages li.agent{border-left-color:var(--review)}
+    #messages li.owner{border-left-color:var(--accent)}
+    #messages li.rigger{border-left-color:var(--stale);background:var(--surface2)}
+    #messages li[aria-current]{background:var(--accent-soft)}
+    #messages li>div{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;margin-bottom:4px}
+    #messages li>div>*{min-width:0;overflow-wrap:anywhere}
+    #messages .kind{color:var(--ink2)}
+    #messages .mono{font-size:12.5px}
+    #messages .said{white-space:pre-wrap}
+    #messages summary{cursor:pointer}
+    #messages p a,#messages p .mono{margin-left:.6em}
+    #messages button{display:block;margin:8px auto;padding:6px 14px;background:var(--surface);border:1px solid var(--line2);border-radius:12px;color:var(--accent)}
+    #messagesFoot{position:sticky;bottom:0;z-index:1}
+    #messagesFoot p{margin:8px 0 0;padding:6px 12px;background:var(--surface2);border:1px solid var(--line2)}
+    </style>
+    <section class="view" data-view="messages" id="messages" hidden>
+      <div role="status">
+        <p class="hint" id="messagesNone">Reading the messages.</p>
+        <p id="messagesMissing" hidden></p>
+        <p class="hint" id="messagesCount" hidden></p>
+      </div>
+      <button id="messagesOlder" hidden></button>
+      <ol id="messagesList" aria-label="What agents and orchestrators said to each other"></ol>
+      <button id="messagesNewer" hidden></button>
+      <div id="messagesFoot" role="status">
+        <button id="messagesMore" hidden>More was said below</button>
+        <p id="messagesFailed" hidden></p>
+      </div>
+    </section>
+    <script>
+view("messages", function (page) {
+  "use strict";
+
+  // THE MESSAGES (spec 321): what agents and orchestrators say to each other, as the server reads each from
+  // the record, the newest last, and among them every question and each answer to one, which are counted,
+  // named and drawn as messages are, an answer in a word of the owner's being his message alone. An address
+  // names a message by its id, `#/messages/<id>`; with none the newest are drawn. Live, it asks again by itself
+  // after each answer for what came after the last row, which joins the rows once the newest were drawn. At a
+  // moment it shows what was recorded by then, asked for once.
+  var MESSAGES = "/api/console/messages";
+  var IN_ANSWER = "In answer to the question";
+
+  var textEl = page.textEl;
+  var place = document.getElementById("messages"); // what a reader scrolls
+  var list = document.getElementById("messagesList");
+  var more = document.getElementById("messagesMore");
+  var last = page.atTheLast(place, list, more, document.getElementById("messagesFoot"));
+  var reads = page.reads("The messages", "messagesNone", "messagesFailed", last);
+  var links = page.links();
+
+  // What is shown: its `rows`, the oldest first, how many messages are `older` than they and how many `newer`,
+  // how many the record `held`, and the id the address names where no message has it, or null.
+  var shown = { rows: [], older: 0, newer: 0, held: 0, missing: null };
+  var drawnOf = ""; // what was last drawn, and of which moment, in one text
+  // Each row drawn by its message's id: its element `li`, what it `said`, and the `fold` it stands in with the
+  // `item` of the list that is, or null.
+  var drawn = new Map();
+
+  // What the reader waits for: the page the view "opens" at, or one more at the "start" or the "end" of the
+  // rows; with "" the view asks by itself.
+  var wanted = "opens";
+  var asked = { wants: "", at: null }; // what was asked for last, and at which moment
+  var arriving = false; // whether the view was opened at its address and the reader not yet taken there
+  var follows = false; // whether what is recorded joins the rows by itself: the newest were drawn live
+  var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
+  var isNotYet = false; // whether the message the address names was not recorded by the slider's moment
+
+  var messages = page.asker(
+    function () {
+      if (isPast && !wanted) return "";
+      asked = { wants: wanted || (shown.rows.length ? "" : "opens"), at: page.moment() };
+      var asks = [pageAsked(), asked.at !== null && "at=" + asked.at].filter(Boolean).join("&");
+      return MESSAGES + (asks && "?" + asks);
+    },
+    draw,
+    reads.failed,
+    page.askAgainMs
+  );
+
+  // The id of the message the address names, "" where it names none.
+  function named() {
+    return page.selection().join("/");
+  }
+
+  // Which page is asked for, "" being the newest.
+  function pageAsked() {
+    var rows = shown.rows;
+    switch (asked.wants) {
+      case "opens":
+        return follows || isNotYet || !named() ? "" : "id=" + encodeURIComponent(named());
+      case "start":
+        return "before=" + rows[0].place;
+      default:
+        return "after=" + rows[rows.length - 1].place;
+    }
+  }
+
+  // Ask for the page that ends with the message the address names, or the newest, and take the reader there.
+  function open() {
+    arriving = true;
+    follows = false;
+    isNotYet = false;
+    wanted = "opens";
+    return messages.ask();
+  }
+
+  // Ask for the page that joins the rows at their "start" or their "end", unless one is awaited. Where the
+  // page the view opens at could not be read, that comes first.
+  function askMore(joins) {
+    if (wanted && messages.asking()) return;
+    if (wanted !== "opens") wanted = joins;
+    messages.ask();
+  }
+
+  function draw(answer) {
+    if (place.hidden) return; // it is asked for again once the view is opened
+    reads.answered();
+    // The slider moved while this was awaited, and what it shows then is asked for next. Until that comes, a
+    // whole page of a moment it has passed is drawn.
+    var now = page.moment();
+    var isOfNow = asked.at === now;
+    var isPassed = asked.at !== null && (now === null || asked.at < now);
+    if (!isOfNow && !(asked.wants === "opens" && isPassed)) return;
+    if (answer.missing !== null && asked.at !== null) {
+      if (!isOfNow) return;
+      isNotYet = true;
+      return messages.askAfter();
+    }
+    // What is drawn is of another record than the one that stands there now.
+    if ((asked.wants || "end") === "end" && answer.older !== shown.older + shown.rows.length) {
+      wanted = "opens";
+      return messages.askAfter();
+    }
+    reads.drawn();
+    isPast = isOfNow && now !== null;
+    if (isOfNow) wanted = "";
+    var before = shown.rows;
+    take(answer);
+    if (asked.at === null && shown.missing === null && !shown.newer) follows = true;
+    if (follows && shown.newer) messages.askAfter();
+    var drawnNow = JSON.stringify([shown, asked.at]);
+    if (drawnNow === drawnOf && !(arriving && shown.rows.length)) return;
+    drawnOf = drawnNow;
+    var wasAtTheLast = !before.length || last.isThere();
+    drawRows();
+    sayNone();
+    drawCounts();
+    sayMissing();
+    markNamed();
+    var isMore = lastPlace(shown.rows) > lastPlace(before) && asked.wants !== "end";
+    // Any row may have grown, as an ask does that was closed, and have moved the last out of sight.
+    var areAsTheyWere = JSON.stringify(shown.rows) === JSON.stringify(before);
+    if (asked.wants === "start") bringIntoView(before[0].id);
+    else if (!shown.rows.length) last.settle();
+    else if (arriving) goToWhereItOpens();
+    else if (wasAtTheLast && asked.wants !== "end" && !areAsTheyWere) last.go();
+    else last.settle();
+    // A reader further up is told of what is new until they reach it, or step back to before it.
+    if (wasAtTheLast || arriving || lastPlace(shown.rows) < lastPlace(before)) more.hidden = true;
+    else if (isMore) more.hidden = false;
+    if (isOfNow && shown.rows.length) arriving = false;
+  }
+
+  function lastPlace(rows) {
+    return rows.length ? rows[rows.length - 1].place : 0;
+  }
+
+  // Keep what `answer` holds, in the place of what was shown or joined to it. Of what came after the last row
+  // it also holds each row before it that was changed since, as it now reads: an ask that was closed, or a
+  // question stated again, answered or heard in a meeting.
+  // shortcut: a move of the slider shows one page anew, so a reader who had gone further back goes there again;
+  // ask for the rows' whole span at the new moment should that be missed.
+  function take(answer) {
+    var rows = shown.rows;
+    var older = shown.older;
+    var newer = answer.newer;
+    var missing = shown.missing;
+    if (asked.wants === "opens") {
+      rows = answer.messages;
+      older = answer.older;
+      missing = isNotYet ? named() : answer.missing;
+    } else if (asked.wants === "start") {
+      newer -= rows.length;
+      rows = answer.messages.concat(rows);
+      older = answer.older;
+    } else {
+      var changed = new Map();
+      answer.changed.forEach(function (row) {
+        changed.set(row.id, row);
+      });
+      rows = rows.map(function (row) {
+        return changed.get(row.id) || row;
+      });
+      if (asked.wants || follows) rows = rows.concat(answer.messages);
+      else newer += answer.messages.length;
+    }
+    shown = { rows: rows, older: older, newer: newer, held: answer.held, missing: missing };
+  }
+
+  // Draw the rows, rigger's own that follow one another in one fold. What reads as it did keeps its element.
+  function drawRows() {
+    var stood = drawn;
+    drawn = new Map();
+    var items = [];
+    shown.rows.forEach(function (row) {
+      var beside = items[items.length - 1];
+      if (beside && beside[0].from === "rigger" && row.from === "rigger") beside.push(row);
+      else items.push([row]);
+    });
+    page.arrange(
+      list,
+      items.map(function (rows) {
+        return rows.length === 1 ? messageRow(rows[0], stood, null, null) : foldedRow(rows, stood);
+      })
+    );
+    links.prune();
+  }
+
+  // The fold of `rows`, the one any of them `stood` in where there was one. It is open where one of them stood
+  // in sight, in an open fold or alone.
+  function foldedRow(rows, stood) {
+    var were = rows
+      .map(function (row) {
+        return stood.get(row.id);
+      })
+      .filter(Boolean);
+    var folded = were.find(function (row) {
+      return row.fold;
+    });
+    var item = folded ? folded.item : textEl("li", "rigger", "");
+    var fold = folded ? folded.fold : item.appendChild(document.createElement("details"));
+    if (!folded) {
+      fold.appendChild(document.createElement("summary"));
+      fold.appendChild(document.createElement("ol"));
+      fold.addEventListener("toggle", last.settle);
+    }
+    fold.open = were.some(function (row) {
+      return !row.fold || row.fold.open;
+    });
+    fold.children[0].textContent = rows.length + " messages of rigger's own";
+    page.arrange(
+      fold.children[1],
+      rows.map(function (row) {
+        return messageRow(row, stood, fold, item);
+      })
+    );
+    return item;
+  }
+
+  // The element of `row`, in `fold`, which is the `item` of the list, where those are not null: the one that
+  // `stood` where it reads as it did.
+  function messageRow(row, stood, fold, item) {
+    var said = JSON.stringify(row);
+    var was = stood.get(row.id);
+    var li = was && was.said === said ? was.li : drawnRow(row);
+    drawn.set(row.id, { li: li, said: said, fold: fold, item: item });
+    return li;
+  }
+
+  // One message: who sent it, its labels, or the spec a question is about, and when, which leads to its own
+  // address, over its words and what it leads to.
+  function drawnRow(row) {
+    var li = textEl("li", row.from, "");
+    var head = li.appendChild(document.createElement("div"));
+    head.appendChild(textEl("b", "", whoText(row)));
+    head.appendChild(textEl("span", "kind", statesText(row) + kindText(row)));
+    (row.question ? [row.question.spec] : row.about || []).forEach(function (label) {
+      head.appendChild(textEl("span", "mono", label));
+    });
+    head.appendChild(leadTo(row.id, textEl("a", "hint", page.timeText(row.at))));
+    wordsOf(row).forEach(function (said) {
+      li.appendChild(textEl("p", "said", said));
+    });
+    (row.question ? questionLines(row.question) : row.answer ? answerLines(row.answer) : messageLines(row)).forEach(
+      function (said) {
+        li.appendChild(said);
+      }
+    );
+    return li;
+  }
+
+  // The words of a message, a question or an answer, each part on its own.
+  function wordsOf(row) {
+    if (row.question) return page.questionWords(row.question);
+    return [row.answer ? page.answerWords(row.answer) : row.text];
+  }
+
+  // Whether the message of `row` is a word of the owner's that answers a question.
+  function isHisAnswer(row) {
+    return row.from === "owner" && row.answers !== null;
+  }
+
+  // What became of a message that asks, the ask or the question it answers, and the meetings it was said in.
+  function messageLines(row) {
+    return [
+      row.asks && askLine(row.closed),
+      row.answers && line(isHisAnswer(row) ? IN_ANSWER : "In reply to", leadsTo([row.answers])),
+      row.meetings.length &&
+        meetingsLine(
+          "Said in the meeting on",
+          row.meetings.map(function (spec) {
+            return [spec, row.place];
+          })
+        ),
+    ].filter(Boolean);
+  }
+
+  // The answer that stands for `question`, or that it is open and whose it is then, each handing over to the
+  // owner, the other answers given to it, and the meetings it stands in, each leading to its newest statement
+  // there.
+  function questionLines(question) {
+    var others = question.answers.filter(function (id) {
+      return id !== question.stands;
+    });
+    var meetings = Object.entries(question.meetings);
+    return [
+      question.stands
+        ? line("Asks. The answer that stands is", leadsTo([question.stands]))
+        : line("Asks, and is open: no answer stands.", []),
+      !question.stands && line(page.whoseText(question.the_owners_since), []),
+      question.handed_over.length && line("Handed to the owner in", leadsTo(question.handed_over)),
+      others.length && line("Other answers given:", leadsTo(others)),
+      meetings.length && meetingsLine("Stands in the meeting on", meetings),
+    ].filter(Boolean);
+  }
+
+  function answerLines(answer) {
+    var words = answer.for_the_owner ? "Hands to the owner the question" : IN_ANSWER;
+    return [line(words, leadsTo([answer.question]))];
+  }
+
+  // `words` and the meetings of `places`, each a spec and the place in its meeting that it leads to.
+  function meetingsLine(words, places) {
+    return line(
+      words,
+      places.map(function (one) {
+        return links.lead(textEl("a", "mono", one[0]), page.messageAt(one[1], one[0]), "room");
+      })
+    );
+  }
+
+  // A link to the message of each of `ids`.
+  function leadsTo(ids) {
+    return ids.map(function (id) {
+      return leadTo(id, textEl("a", "mono", id));
+    });
+  }
+
+  function whoText(row) {
+    if (row.question || row.answer) return page.byText(row.by);
+    if (row.from === "agent") return row.agent.role;
+    return row.from === "owner" ? "the owner" : row.orchestrator;
+  }
+
+  // What tells a question, an answer to one and a handing over of one to the owner from a message.
+  function statesText(row) {
+    if (row.question) return "question, ";
+    if (!row.answer) return isHisAnswer(row) ? "answer, " : "";
+    return row.answer.for_the_owner ? "handing over to the owner, " : "answer, ";
+  }
+
+  function kindText(row) {
+    switch (row.from) {
+      case "agent":
+        // A question's is the unit its agent was started for, which for one that plans is no piece.
+        var on = row.agent.piece === null ? "no piece" : row.agent.piece;
+        var run = row.agent.run === null ? "a run not recorded" : "run " + row.agent.run;
+        return "agent of " + run + ", working on " + on;
+      case "terminal":
+        return "at a terminal";
+      case "rigger":
+        return "rigger's own";
+      case "owner":
+        return "typed " + page.timeText(row.typed) + ", passed on by the orchestrator " + row.orchestrator;
+      default:
+        return "orchestrator";
+    }
+  }
+
+  // What became of an ask, `closed` being what closed it, null while it is open.
+  function askLine(closed) {
+    if (!closed) return line("Asks, and has no answer yet.", []);
+    var id = textEl(closed.by === "decision" ? "span" : "a", "mono", closed.id);
+    switch (closed.by) {
+      case "answer":
+        return line("Asks. Answered by", [leadTo(closed.id, id)]);
+      case "withdrawal":
+        return line("Asks. Withdrawn by its asker in", [leadTo(closed.id, id)]);
+      default:
+        return line("Asks. Closed by the decision", [id]);
+    }
+  }
+
+  // `words` and after them `parts`, each an element.
+  function line(words, parts) {
+    var said = textEl("p", "hint", "");
+    said.appendChild(textEl("span", "", words));
+    parts.forEach(function (part) {
+      said.appendChild(part);
+    });
+    return said;
+  }
+
+  // Make the element `a` the link to the message `id`, and give it back. The click itself goes to one that is
+  // drawn: where the address names it already it does not change, so the view is told of nothing.
+  function leadTo(id, a) {
+    a.addEventListener("click", function () {
+      if (drawn.has(id)) goTo(id);
+    });
+    return links.lead(a, [id]);
+  }
+
+  // Bring the message `id` to the top of the view, or the fold it stands in while that is closed.
+  function bringIntoView(id) {
+    var row = drawn.get(id);
+    (row.fold && !row.fold.open ? row.fold : row.li).scrollIntoView({ block: "start" });
+    last.settle();
+  }
+
+  function goTo(id) {
+    var row = drawn.get(id);
+    if (row.fold) row.fold.open = true;
+    bringIntoView(id);
+  }
+
+  // The reader is at the message the address names, or at the newest where it names none.
+  function goToWhereItOpens() {
+    if (drawn.has(named())) goTo(named());
+    else last.go();
+  }
+
+  function markNamed() {
+    var at = named();
+    drawn.forEach(function (row, id) {
+      if (id === at) row.li.setAttribute("aria-current", "true");
+      else row.li.removeAttribute("aria-current");
+    });
+  }
+
+  // How many of how many are shown, while some are not, and the way to those on either side.
+  function drawCounts() {
+    var older = shown.older;
+    var newer = shown.newer;
+    page.sayAt(
+      "messagesCount",
+      older + newer
+        ? shown.rows.length + " of " + shown.held + " are shown: " + older + " are older and " + newer + " newer."
+        : ""
+    );
+    page.sayAt("messagesOlder", older ? "Show more of the " + older + " older" : "");
+    page.sayAt("messagesNewer", newer ? "Show more of the " + newer + " newer" : "");
+  }
+
+  // That there is no message and no question, on record or by the moment shown.
+  function sayNone() {
+    var none =
+      asked.at === null
+        ? "No message and no question is on record. An orchestrator sends a message with rigger say."
+        : "No message had been sent and no question asked by this moment.";
+    page.sayAt("messagesNone", shown.held ? "" : none);
+  }
+
+  // That no message has the id the address names, on record or by the moment shown, and the way to the newest.
+  function sayMissing() {
+    var missing = shown.missing;
+    var where = asked.at === null ? "on record" : "recorded by this moment";
+    page.sayAt("messagesMissing", missing === null ? "" : "Nothing " + where + " has the id " + missing + ".");
+    if (missing === null || !shown.held) return;
+    var newest = textEl("a", "", "Show the newest messages");
+    document.getElementById("messagesMissing").appendChild(links.lead(newest, []));
+  }
+
+  page.onOpened(open);
+  // A message that is drawn is gone to where it stands, and any other is asked for.
+  page.onSelected(function () {
+    if (wanted || shown.missing !== null || !drawn.has(named())) return open();
+    markNamed();
+    goTo(named());
+  });
+  // A moment that differs from the one last asked for is asked for, one request at a time. The slider also
+  // moves with each record while it is live, which the asking by itself sees.
+  page.onMoved(function () {
+    if (page.moment() === asked.at) return;
+    isNotYet = false;
+    wanted = "opens";
+    return messages.askAfter();
+  });
+  document.getElementById("messagesOlder").addEventListener("click", function () {
+    askMore("start");
+  });
+  document.getElementById("messagesNewer").addEventListener("click", function () {
+    askMore("end");
+  });
+});
+    </script>

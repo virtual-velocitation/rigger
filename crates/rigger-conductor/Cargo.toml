@@ -16,24 +16,24 @@ path = "src/lib.rs"
 default = ["store"]
 store = [
     "rigger-domain/store",
-    "rigger-store-sqlite/store",
-    "rigger-process/store",
-    "rigger-worktree-git/store",
-    "rigger-gates-shell/store",
-    "rigger-driver/store",
+    "rigger-persistence/store",
+    "rigger-os/store",
+    "rigger-worktree/store",
+    "rigger-gates/store",
+    "rigger-agent-host/store",
     "rigger-grounder/store",
-    "rigger-config-files/store",
+    "rigger-config/store",
 ]
 core = [
     "rigger-domain/core",
-    "rigger-store-sqlite/core",
-    "rigger-process/core",
-    "rigger-worktree-git/core",
-    "rigger-gates-shell/core",
-    "rigger-driver/core",
+    "rigger-persistence/core",
+    "rigger-os/core",
+    "rigger-worktree/core",
+    "rigger-gates/core",
+    "rigger-agent-host/core",
     "rigger-grounder/core",
-    "rigger-config-files/core",
-    "rigger-graph-sqlite/core",
+    "rigger-config/core",
+    "rigger-graph/core",
 ]
 
 [dependencies]
@@ -41,13 +41,13 @@ rigger-domain = { path = "../rigger-domain", default-features = false }
 # The adapters the conductor still calls directly (workspace split, ring 3). Each edge points
 # outward and is recorded in tests/boundary_audit.rs EDGE_ALLOWLIST with the lesson naming the
 # interface that removes it.
-rigger-store-sqlite = { path = "../rigger-store-sqlite", default-features = false }
-rigger-process = { path = "../rigger-process", default-features = false }
-rigger-worktree-git = { path = "../rigger-worktree-git", default-features = false }
-rigger-gates-shell = { path = "../rigger-gates-shell", default-features = false }
-rigger-driver = { path = "../rigger-driver", default-features = false }
+rigger-persistence = { path = "../rigger-persistence", default-features = false }
+rigger-os = { path = "../rigger-os", default-features = false }
+rigger-worktree = { path = "../rigger-worktree", default-features = false }
+rigger-gates = { path = "../rigger-gates", default-features = false }
+rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
 rigger-grounder = { path = "../rigger-grounder", default-features = false }
-rigger-config-files = { path = "../rigger-config-files", default-features = false }
+rigger-config = { path = "../rigger-config", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The canary corpus items are YAML-frontmatter files.
@@ -64,7 +64,7 @@ ring = "0.17"
 tempfile = "3"
 # The tests project the run's events through the SQLite projector. `core` above forwards to it, so
 # this crate's core-lane tests build it in the same lane as every other dependency.
-rigger-graph-sqlite = { path = "../rigger-graph-sqlite", default-features = false }
+rigger-graph = { path = "../rigger-graph", default-features = false }
 
 [lints]
 workspace = true

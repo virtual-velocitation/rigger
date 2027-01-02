@@ -4,7 +4,7 @@
 //! `rigger status` and the Mission Control console page. Always compiled (`core`), but for a run's
 //! brief ([`console::brief`]), which the dash alone makes: no `rusqlite`,
 //! `tokio`, `std::fs`, `std::process`, `std::net` or clock read. The root `rigger` crate
-//! re-exports it under its historical `rigger::console` path, and `console-core` compiles it to
+//! re-exports it under its historical `rigger::console` path, and `rigger-console-wasm` compiles it to
 //! WebAssembly.
 
 pub mod console;

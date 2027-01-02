@@ -11,7 +11,7 @@
 //! NOT OWNED HERE: the driver's answer to a request (the gate run, the signed verdict, its reuse
 //! and the refusals the driver makes), which `rigger-conductor`'s own tests drive through the run's
 //! serving entry point over an in-process channel, and the socket adapter, which
-//! `rigger-process`'s own tests drive.
+//! `rigger-os`'s own tests drive.
 
 use crate::common;
 

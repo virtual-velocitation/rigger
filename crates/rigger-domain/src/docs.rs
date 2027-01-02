@@ -436,7 +436,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          host recorded it, as his word and not yours, with when he typed it and in which clone, to \
          every other clone whatever it listens to. Where his newest line only asks you to pass an \
          earlier one on, name that one by its time, `rigger say --owner <time>`, HH:MM or HH:MM:SS on \
-         your machine's clock. It takes no words of yours and refuses a line passed on already, and on \
+         your machine's clock. Where his line answers a question about a spec, add `--answers` and the \
+         question's id (below). It takes no words of yours and refuses a line passed on already, and on \
          a host that does not record who typed a line it is refused. A session whose host does not run that hook asks \
          with `rigger say --read`, or `rigger say --read --json`, which prints what the clone was \
          not given yet and marks it given. `rigger say` and `rigger listen` take `--json` too, and \
@@ -471,6 +472,33 @@ fn discipline_body(ctx: &DocsContext) -> String {
          agents at work on a file something, say it with `--about file:<path>`, and to change what \
          they are to do, answer or decide with `rigger emit`, since a message binds nobody.\n",
         push_start = ctx.push_start_command
+    );
+
+    let _ = writeln!(s, "## Questions about a spec\n");
+    let _ = writeln!(
+        s,
+        "An open question about a spec is the orchestrator's to answer or the owner's, and its line says \
+         which wherever it shows. One an agent raises is yours: answer it with `rigger emit`, by a \
+         `DecisionMade` whose `answer` gives its id as `question` and what it `says`. Where you cannot \
+         settle it, hand it to the owner: give `for_the_owner` and why in place of `says`, `rigger emit \
+         DecisionMade '{{\"id\": \"<id>\", \"by\": \"<you>\", \"answer\": {{\"question\": \"<its id>\", \
+         \"for_the_owner\": \"<why>\"}}}}'`. That settles nothing and ends no wait: a unit the question \
+         holds waits on. The question reads as the owner's from then on, with since when, by whom and why, \
+         and `rigger status` and the console list it under what needs you as an entry of its own, \
+         whatever spec it is about, with the units of your run that wait on it or that none does. His answer is his own line: where he \
+         answers in your session, pass that line on with `rigger say --owner --answers <its id>`, by its \
+         time where it is not his newest, or give `owner` and `answers` to `rigger_say`. It settles the \
+         question in his words and his name, every other clone is given it as his word, and you are told \
+         of the units that waited, which go on. One line may answer several questions: pass it on once \
+         for each. A line he typed before the question was raised answers nothing and is refused, and so \
+         is one that answers that question already. Where the host does not record who typed a line, \
+         record his answer with `rigger emit`, its `by` \"owner\": it is his just the same, and is sent \
+         to no clone. His answer stands over yours, whichever was recorded first, and yours is refused while \
+         it does; of his, the one he typed last stands. Where he says \"I don't know\", pass that on so too: the question is open still and \
+         yours again, until you hand it over anew. One you \
+         raise yourself at the terminal is the owner's from the start, so raise one only where he is the \
+         one to answer. No agent of a run hands one over, and a question an answer stands for is handed to \
+         nobody.\n"
     );
 
     let _ = writeln!(s, "## Auto-integration on approve\n");
@@ -933,7 +961,7 @@ the decision that brings it into the meeting.
 A seat owes a turn on a text when it has none, when its last one holds the text open (a remark, or
 words for the author), or when something it was not given was recorded after that turn was asked
 for: another seat's remark on the text, a decision governing the spec, a question asked about the
-spec or stated again, or an answer that stands. An "I don't know" changes nothing, and another
+spec or stated again, or an answer that says something. An "I don't know" changes nothing, and another
 seat's words for the author put no seat in debt. The critic's cold read was handed no remark, so any
 remark on the text calls the critic back.
 
@@ -1657,7 +1685,7 @@ fn render_handle_an_escalation_skill(ctx: &DocsContext) -> String {
              whatever the answers say and even when it had none left, its agents told each \
              question and its answer. A unit built in one lane goes on from the work kept, and \
              that attempt counts as none of its attempts: until it ends the unit reads \
-             `answered by <who> (<id>)`. Whoever answers is told by `rigger emit` that the unit is \
+             `answered by <who> (<id>)`. Whoever answers is told at once that the unit is \
              going or what it still waits for, and when the run is not going, whether the answer \
              brings it back or why it starts nothing and what will. No answer drops a unit: dropping it means changing \
              the spec and starting a new run. `rigger resume-unit` refuses a unit \
@@ -1787,7 +1815,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  older than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
                  line for every question open about the run's spec, whatever run asked it, again \
-                 when it is restated, claimed on or an \"I don't know\" is said to it, and its response: \
+                 when it is restated, claimed on, handed to the owner or an \"I don't know\" is said to it, and its response: \
                  {}. And it prints each message the orchestrator of another clone sends this one with \
                  `rigger say`, within seconds of its being sent, whatever the interval; arm it with \
                  `--notices`, so that it prints a notice of each in place of the words, which your next \
@@ -1948,6 +1976,47 @@ fn render_diagnose_churn_skill(ctx: &DocsContext) -> String {
     )
 }
 
+/// Render the `rigger-read-the-whole-tree` skill: a fresh reader judges the whole tree against the
+/// project's written principles, and every finding is decided. It carries no code-derived facts,
+/// so `ctx` is unused.
+fn render_read_the_whole_tree_skill(_ctx: &DocsContext) -> String {
+    render_operation_skill(
+        "rigger-read-the-whole-tree",
+        "Read the whole tree against the project's written principles - after a batch of work \
+         lands, at least weekly while work is landing, and whenever one structural defect is \
+         found, because one instance means the class. Read this before calling landed work clean \
+         because each piece passed its own review.",
+        &[],
+        &[
+            "Give the read to a fresh reader: hand it the tree and the project's written \
+             principles, and nothing about recent work. It judges the whole tree against the \
+             principles, not a diff against a criterion, and it is read-only.\n",
+            "Read for each of these:\n\n\
+             - names against what the thing holds: packages, modules, files, public types;\n\
+             - which part depends on which, against the declared direction, and every exception \
+             list in a test or a config;\n\
+             - what is specific to one host, OS, backend or tool outside its adapter;\n\
+             - logic that exists twice;\n\
+             - a file or module that holds several things;\n\
+             - each built operator-facing view against its approved design;\n\
+             - the count of suppressions (each annotation or setting that silences a check) \
+             against the last read.\n",
+            "One finding means the class: audit the whole tree for every instance of it before \
+             reporting, and report the class with each place it occurs.\n",
+            "Decide every finding. Fix it now when the fix is mechanical; otherwise record it as an \
+             obligation with an owner - `rigger emit DecisionMade` carrying `owed` with its \
+             `owner`, `reason` and `closes` - which `rigger owed` lists until it is closed. Never \
+             leave one as a note. Record the count of suppressions, so the next read has one to \
+             compare with.\n",
+        ],
+        "Do not record a finding as a lesson and move on: nobody owes a lesson a fix. And do not \
+         add an entry to an exception list to make a check pass: that hides the violation the \
+         check exists to show.\n",
+        "planning-a-spec for a finding whose fix is too large to make now; rigger-diagnose-churn \
+         for the DIFFERENT case of one unit that keeps failing review.\n",
+    )
+}
+
 /// The line stamped onto EVERY registry skill's rendered content (spec 68, Design): an
 /// agent must never install, replace, or modify the operator's own installed `rigger`
 /// binary. [`SkillEntry::render`] appends this ONCE, structurally, for every entry - it is
@@ -1988,9 +2057,9 @@ impl SkillEntry {
 /// The skill registry (spec 68, criterion 1): `using-rigger` (the driving discipline),
 /// `planning-a-spec` (the authoring discipline), the four-member per-operation family
 /// (spec 68, criterion 2), the three watch-discipline skills (spec 69, criterion 1),
-/// `spec-preflight` (spec 112, criterion 4) and `spec-meeting` (spec 205) - one skill per
-/// operation, joining this same list by appending entries, never by adding a second,
-/// independently-walked enumeration.
+/// `rigger-read-the-whole-tree`, `spec-preflight` (spec 112, criterion 4) and `spec-meeting`
+/// (spec 205) - one skill per operation, joining this same list by appending entries, never by
+/// adding a second, independently-walked enumeration.
 pub fn skill_registry() -> Vec<SkillEntry> {
     vec![
         SkillEntry {
@@ -2028,6 +2097,10 @@ pub fn skill_registry() -> Vec<SkillEntry> {
         SkillEntry {
             name: "rigger-diagnose-churn",
             body: DocBody::Rendered(render_diagnose_churn_skill),
+        },
+        SkillEntry {
+            name: "rigger-read-the-whole-tree",
+            body: DocBody::Rendered(render_read_the_whole_tree_skill),
         },
         SkillEntry {
             name: "spec-preflight",
@@ -2243,8 +2316,9 @@ mod tests {
     /// Spec 68, criterion 2 (extended by spec 69, criterion 1 with the three watch-discipline
     /// skills, by spec 112, criterion 4 with `spec-preflight` and by spec 205 with
     /// `spec-meeting`): the four-member per-operation family, the three watch skills, the
-    /// preflight skill AND the meeting skill are IN the registry, each name present exactly
-    /// once, alongside (not instead of) `using-rigger` and `planning-a-spec`.
+    /// whole-tree read, the preflight skill AND the meeting skill are IN the registry, each
+    /// name present exactly once, alongside (not instead of) `using-rigger` and
+    /// `planning-a-spec`.
     #[test]
     fn registry_names_all_four_per_operation_skills_exactly_once_each() {
         let names: Vec<&str> = skill_registry().iter().map(|e| e.name).collect();
@@ -2258,6 +2332,7 @@ mod tests {
             "rigger-watch-a-run",
             "rigger-restore-the-dash",
             "rigger-diagnose-churn",
+            "rigger-read-the-whole-tree",
             "spec-preflight",
             "spec-meeting",
         ] {
@@ -2269,8 +2344,8 @@ mod tests {
         }
         assert_eq!(
             names.len(),
-            11,
-            "the registry must have exactly 11 entries; got {names:?}"
+            12,
+            "the registry must have exactly 12 entries; got {names:?}"
         );
     }
 

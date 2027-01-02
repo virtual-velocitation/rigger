@@ -1,5 +1,5 @@
 //! THE GIT COMMAND AUDIT: every git command production code runs is built by
-//! `rigger_process::subprocess::git_in`, the one place that refuses an empty repository path. An
+//! `rigger_os::subprocess::git_in`, the one place that refuses an empty repository path. An
 //! empty path handed to `git -C` names the process's working directory, so a caller with no
 //! repository would otherwise run git against whatever repository its process sits in. The `git`
 //! program literal in production code under `src/` or a crate's `src/`, anywhere but inside
@@ -12,7 +12,7 @@ use source_audit::{cfg_test_ranges, enclosing_fn_line, fn_sig_lines, Finding};
 use std::path::Path;
 
 /// The file that holds the one git command builder.
-const CHOKE_POINT_FILE: &str = "crates/rigger-process/src/subprocess.rs";
+const CHOKE_POINT_FILE: &str = "crates/rigger-os/src/subprocess.rs";
 
 /// The signature of the one git command builder.
 const CHOKE_POINT_FN: &str = "fn git_in(";

@@ -24,7 +24,7 @@ finding, stance and ruling, every merge. Two things it does not record, and five
 lacks, stand between that record and the four questions a person asks while a run is live.
 
 - **No surface answers the operator's questions.** `rigger status` prints the frontier and the
-  blocker lines; the dashboard (`crates/rigger-dash/src/dash.rs`, 11,240 lines, and its page, 2,398 lines)
+  blocker lines; the dashboard (`crates/rigger-servers/src/dash.rs`, 11,240 lines, and its page, 2,398 lines)
   renders a run tree, gate metrics and a graph panel. Both are snapshots of *state*. Neither
   says what an agent is doing at this second, what the next three steps of the run are, what
   needs a human and with which command, or why round 4 was rejected when round 3 fixed the
@@ -190,7 +190,7 @@ record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once
 
 **What it closes.** The Agents transcript is the real one. The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
-test --test all cli::`, an edit as `editing crates/rigger-dash/src/dash.rs`), so a silent agent is never blank. Token
+test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
 burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
 total; the Fleet's "tokens today" sums instances. The transcript is also the evidence a
 review finding can link to (a finding's `about` naming a spawn turn opens it).
@@ -241,7 +241,7 @@ single-threaded, so the state needs no lock). Every request and reply is JSON th
 `serde_json`, which the crate already depends on. No binding-generator crate is added and no
 JavaScript is generated: the whole page-side ABI is thirty lines of loader.
 
-**The build.** A workspace member `crates/console-core` is a `cdylib` that depends on the
+**The build.** A workspace member `crates/rigger-console-wasm` is a `cdylib` that depends on the
 library with `default-features = false, features = ["core"]`. The library's I/O dependencies
 (the SQLite and server event-store backends, the async runtime, process and filesystem
 helpers) move behind a `store` feature that stays in `default`, so the default lane builds
@@ -478,10 +478,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                ask that is open no more, and each spec in whose
                                                meeting it stands; each question at the place it was
                                                first asked, with its words and choices as last
-                                               stated, who asked, its answers, the one that stands
-                                               and where it stands in the specs' meetings; and each
-                                               answer with who gave it, its question and what it
-                                               says. Beside a page after a place stands each of them
+                                               stated, who asked, its answers, the one that stands,
+                                               those that handed it to the owner, since when it is
+                                               his to answer and where it stands in the specs'
+                                               meetings; and each answer with who gave it, its
+                                               question and what it says, or why it hands that to
+                                               the owner. Beside a page after a place stands each of them
                                                at or before it that reads otherwise since; or why
                                                they could not be read. With `at`, a place on the
                                                log, all of it is as it stood there. The dash keeps
@@ -592,7 +594,7 @@ the selected agent's transcript, the session itself, in order:
 1. **Prompt** - the spawn's task text and persona name from `SpawnRequested` (the full prompt
    behind a disclosure, the same text `rigger prompt <id>` prints).
 2. **Turns** - each transcript turn: the agent's text as paragraphs; a tool call as the mock's
-   tool chip (`rigger graph --around crates/rigger-worktree-git/src/worktree.rs`, `cargo test --test all cli::`); a tool result
+   tool chip (`rigger graph --around crates/rigger-worktree/src/worktree.rs`, `cargo test --test all cli::`); a tool result
    as a terminal block (a test run's lines with pass and fail coloured, a command's output
    verbatim, a truncated block carrying its omitted byte count); an edit as a diff block (the
    old text as removed lines, the new text as added lines, under the file's header); a
@@ -634,13 +636,17 @@ the last text a turn was asked on, with the seats that were asked then, so a wor
 past meeting; open says that the record holds no end, never that a call is running.
 
 The transcript holds, in the order they were recorded, each turn with its seat, its time and its words whole,
-and each request, decision, question and answer the seats are given, with who recorded it or that this is
-not recorded. Between them stand where the text changed and where the meeting ended. A turn made on an
-earlier text, or asked for before an end and recorded after it, says so. A lost session stands as its error,
-before the turn its seat was asked for again. A session its call ended, or whose call was killed, was not lost
-and leaves nothing to draw, and nor does one lost in a call made before such losses were recorded, of which only
-that call's terminal said why. While a meeting is open, a seat
-whose last request has no result reads as asked for, with no answer yet.
+and each request, decision, question and answer the seats are given, with who recorded it or that this is not
+recorded. A question that is open says whose it is to answer, the owner's with since when or the
+orchestrator's, by all that was recorded by the moment shown, also after the meeting ended; a settled one is
+nobody's. One handed over to the owner is told where that was recorded, with the reason. An answer of the
+owner's is told as his, whether an orchestrator passed on a line he typed or it was recorded under his name.
+Between them stand
+where the text changed and where the meeting ended. A turn made on an earlier text, or asked for before an end
+and recorded after it, says so. A lost session stands as its error, before the turn its seat was asked for
+again. A session its call ended, or whose call was killed, was not lost and leaves nothing to draw, and nor
+does one lost in a call made before such losses were recorded, of which only that call's terminal said why.
+While a meeting is open, a seat whose last request has no result reads as asked for, with no answer yet.
 
 The decisions stand in a list of their own, to the right of the transcript, under the meetings where the
 window is narrower: each decision, request, close and answer that says something, named for what it is, and
@@ -651,8 +657,8 @@ them.
 A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
 number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
 from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
-seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
-drawn.
+seats were not given it. An agent's message, rigger's own and a word of the owner's that
+answers no question are not drawn.
 
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
 it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
@@ -855,7 +861,8 @@ held and by whom, or stopped on a defect of its spec; with no line and no such s
 unit that has not landed is. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
-listed as handed back waits on, plus release-ready and stale heartbeats; each item carries the
+listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it
+is about, with the pieces of the run that wait on it or that none does, plus release-ready and stale heartbeats; each item carries the
 exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
 "Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value
@@ -941,6 +948,13 @@ An ask leads to the message that answered it or by which its asker withdrew it, 
 closed it where that is no message, and otherwise says that it has no answer yet: the first record that
 closed it counts, as for `rigger owed`. An answer leads to its ask. A message that stands in the meeting on a
 spec leads to its place in the Conference room, in each meeting it stands in.
+
+Every question asked and each answer to one is a row among them. A question that is open says so, and whose it
+is to answer, the owner's with since when or the orchestrator's; it leads to its answers, the one that stands
+first, and to each record that handed it over to the owner. Such a record is a row of its own, which says that it
+hands the question over and why, and leads to it. A word of the owner's that answers a question is one row, drawn
+as his word is, which says that it is an answer and leads to its question, and to the meeting that answer is told
+in.
 
 `#/messages/<id>` is a message's address and opens the view with the reader on it, a fold it stands in
 opened; where no message on record has that id, the view says so and names it. With none named the reader is
@@ -1062,7 +1076,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 
 | Spec | Scope |
 |------|-------|
-| 93 | The console core compiles to WebAssembly: the `store`/`core` feature split of the library, the `crates/console-core` member, the build-time embedding, the three-function ABI, the fold exports proven equal to `rigger status`, the graph query exports |
+| 93 | The console core compiles to WebAssembly: the `store`/`core` feature split of the library, the `crates/rigger-console-wasm` member, the build-time embedding, the three-function ABI, the fold exports proven equal to `rigger status`, the graph query exports |
 | 84 (amended) | The labelled map, built on the core: districts, semantic zoom, label placement and hit testing as core functions returning draw lists; the page draws |
 | 94 | The console shell and the live data plane: the served page (shell, tabs, dock frame, health strip, statusline, scrubber, palette, theme, embedded fonts), the snapshot and stream endpoints, the position-addressed fold in the page, replay and the shareable URL, the statusline command and its editor registration |
 | 99 | The agent's session is in the log: transcript sources, the turn records and usage in the progress store, the live tailer, ingestion at result and step time, usage on `SpawnResult`, `StepTaken` recorded by every step |

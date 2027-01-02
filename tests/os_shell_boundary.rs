@@ -1,5 +1,5 @@
 //! THE SHELL BOUNDARY SCAN (spec 125, criterion 10): a child process is built through the
-//! process-spawn interface (`rigger_process::subprocess`), which owns the host's shell, so its file is
+//! process-spawn interface (`rigger_os::subprocess`), which owns the host's shell, so its file is
 //! the one production file that spawns `sh` by name, and no production code names the external
 //! lock command. In production code under `src/` or a crate's `src/`, outside that file, a
 //! `"flock"` string literal, or `"sh"` as the first argument of `command`, `command_in` or
@@ -14,7 +14,7 @@ use source_audit::{Finding, RawKind, RawTok};
 use std::path::Path;
 
 /// The process-spawn interface, the one production file that spawns `sh` by name.
-const SPAWN_INTERFACE: &str = "crates/rigger-process/src/subprocess.rs";
+const SPAWN_INTERFACE: &str = "crates/rigger-os/src/subprocess.rs";
 
 /// The external lock command's name as a string literal.
 const LOCK_COMMAND: &str = "\"flock\"";

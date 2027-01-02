@@ -20,7 +20,7 @@ use rigger::eventstore::{endpoint_label, utc};
 use rigger::message_store;
 use rigger::operator_lines::{moved_away, ONTO_USAGE};
 use rigger::record_move::{finish, record_of, Unmoved};
-use rigger_store::format::{publish, Durability};
+use rigger_code_store::format::{publish, Durability};
 
 /// The flag that asks for the move.
 pub(super) const ONTO: &str = "--onto";

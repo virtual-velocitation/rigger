@@ -1943,3 +1943,168 @@ pub fn seed_one_shot_progress(store: &dyn EventStore, current: usize) {
     report("run-b", 2);
     report("run-c", current);
 }
+
+/// The path each of some files had, and the one it has.
+type Paths = Vec<(&'static str, &'static str)>;
+
+/// What git shows of every run's work on the main line, as a test says it.
+#[derive(Default)]
+pub struct LineSeen {
+    /// The commit of the main line that brought each commit a piece landed as, for those it holds.
+    pub brought: Vec<(&'static str, &'static str)>,
+    /// The commits of this repository, each after every one it holds in its history.
+    pub history: Vec<&'static str>,
+    /// Those of them that are a run's branch's alone, and none of the main line's own.
+    pub beside: Vec<&'static str>,
+    /// The runs whose base git fails on.
+    pub fails_on: Vec<&'static str>,
+    /// What each step to the writer's tree renamed, the latest first: the piece that landed by it, empty
+    /// where none did, and each file's path after it and before.
+    pub in_tree: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+    /// The names of each file the main line renamed, the latest first, each with the commit that gave it.
+    pub renamed: Vec<Vec<(&'static str, Option<&'static str>)>>,
+    /// What commits of the main line changed: each file's path before, empty where it was not renamed, and
+    /// after.
+    pub touched: Vec<(&'static str, Paths)>,
+    /// What was renamed between two commits, each file's path in the one and in the other; git cannot tell of
+    /// any other two.
+    pub moved: Vec<([&'static str; 2], Paths)>,
+    /// The commits that changed the file asked about, and whether the main line deleted it.
+    pub changed: Vec<&'static str>,
+    pub is_gone: bool,
+    /// The commits a piece made, each with the commit that piece landed as.
+    pub made: Vec<(&'static str, &'static str)>,
+    /// The commits as which pieces landed that did not change that file, and those the main line may hold
+    /// though it is not shown to.
+    pub spares: Vec<&'static str>,
+    pub may_hold: Vec<&'static str>,
+}
+
+impl rigger_domain::run::part_accounts::MainLine for LineSeen {
+    fn brought(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::landing::Brought>> {
+        let id = rigger_domain::run::current_run_id(run)?;
+        if self.fails_on.iter().any(|fails| *fails == id) {
+            return None;
+        }
+        let pieces = rigger_domain::run::landing::landed_pieces(run).into_iter();
+        let by = |(unit, work): (String, rigger_domain::run::landing::PieceWork)| {
+            let (_, commit) = self.brought.iter().find(|(tip, _)| *tip == work.tip)?;
+            let commit = commit.to_string();
+            Some(rigger_domain::run::landing::Brought { unit, commit })
+        };
+        Some(pieces.filter_map(by).collect())
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        let at = |of: &str| self.history.iter().position(|commit| *commit == of);
+        Some(at(earlier)? <= at(commit)?)
+    }
+
+    fn renamed(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::part_accounts::Renames>> {
+        let id = rigger_domain::run::current_run_id(run)?;
+        let steps = self.in_tree.iter().map(|(by, files)| {
+            let files = files.iter();
+            rigger_domain::run::part_accounts::Renames {
+                by: Some(by.to_string()).filter(|by| !by.is_empty()),
+                files: files
+                    .map(|(now, was)| (was.to_string(), now.to_string()))
+                    .collect(),
+            }
+        });
+        (!self.fails_on.contains(&&*id)).then(|| steps.collect())
+    }
+
+    fn names(
+        &self,
+        _base: &str,
+        path: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Named>> {
+        let named = self.renamed.iter().find(|names| names[0].0 == path)?;
+        let named = named.iter().map(|(path, since)| {
+            let (path, since) = (path.to_string(), since.map(str::to_string));
+            rigger_domain::run::part_accounts::Named { path, since }
+        });
+        Some(named.collect())
+    }
+
+    fn touched(
+        &self,
+        base: &str,
+        since: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Touched>> {
+        let at = self.history.iter().position(|commit| *commit == since)?;
+        // A commit of the repository, as a run's branch ends at, or else the main line.
+        let end = self.history.iter().position(|commit| *commit == base);
+        let after = self
+            .history
+            .get(at + 1..end.map_or(self.history.len(), |end| end + 1))?;
+        let its = (after.iter()).filter(|by| end.is_some() || !self.beside.contains(*by));
+        let file = |(was, path): &(&str, &str)| {
+            let was = Some(was.to_string()).filter(|was| !was.is_empty());
+            (was, path.to_string())
+        };
+        let step = |by: &&str| {
+            let files = self.touched.iter().filter(|(commit, _)| commit == by);
+            rigger_domain::run::part_accounts::Touched {
+                by: by.to_string(),
+                files: files.flat_map(|(_, files)| files).map(file).collect(),
+            }
+        };
+        Some(its.map(step).collect())
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        let mut moved = self.moved.iter();
+        let (_, files) = moved.find(|(between, _)| *between == [from, to])?;
+        let files = files.iter();
+        let files = files.map(|(was, now)| (was.to_string(), now.to_string()));
+        Some(files.collect())
+    }
+}
+
+impl rigger_domain::run::part_accounts::count::FileLine for LineSeen {
+    fn reached(
+        &self,
+        _base: &str,
+        since: &str,
+        _names: &[rigger_domain::run::part_accounts::Named],
+    ) -> Option<rigger_domain::run::part_accounts::count::Reached> {
+        let at = self.history.iter().position(|commit| *commit == since)?;
+        let after = self.history[at + 1..].iter();
+        let commits = after.filter(|commit| self.changed.contains(commit));
+        Some(rigger_domain::run::part_accounts::count::Reached {
+            commits: commits.map(|commit| commit.to_string()).collect(),
+            is_gone: self.is_gone,
+        })
+    }
+
+    fn made(
+        &self,
+        _base: &str,
+        _since: &str,
+        commits: &[String],
+        works: &[rigger_domain::run::landing::PieceWork],
+    ) -> Option<Vec<Vec<usize>>> {
+        let by = |commit: &String| {
+            let is_its = |tip: &str| self.made.iter().any(|(of, by)| of == commit && *by == tip);
+            let its = works
+                .iter()
+                .enumerate()
+                .filter(|(_, work)| is_its(&work.tip));
+            its.map(|(at, _)| at).collect()
+        };
+        Some(commits.iter().map(by).collect())
+    }
+
+    fn changed(
+        &self,
+        work: &rigger_domain::run::landing::PieceWork,
+        _names: &[rigger_domain::run::part_accounts::Named],
+    ) -> Option<bool> {
+        Some(!self.spares.contains(&&*work.tip))
+    }
+
+    fn may_hold(&self, _base: &str, work: &rigger_domain::run::landing::PieceWork) -> bool {
+        self.may_hold.contains(&&*work.tip)
+    }
+}

@@ -1,17 +1,18 @@
 //! Where a run's work landed (spec 218): the first time rigger finds the whole of a done run's work on
-//! its base it records so, as a `DecisionMade` whose `landed` names the run, the base and the base's
-//! commit then ([`entry`]); the record's own time is when it was found, and no event type is added. An
-//! orchestrator may record one by hand, where git cannot show it, and a run's agents may not: this
-//! module declares the record's shape and the emit guard's step that refuses any other
-//! ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the one read of a
-//! run's landing ([`of`]), which the terminal and the console both use. What git shows of a run's work
-//! is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
+//! its base it records so, as a `DecisionMade` whose `landed` names the run, the base, the base's
+//! commit then and the commit that brought each piece ([`entry`]); the record's own time is when it was
+//! found, and no event type is added. An orchestrator may record one by hand, where git cannot show it,
+//! and a run's agents may not: this module declares the record's shape and the emit guard's step that
+//! refuses any other ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the
+//! one read of a run's landing ([`of`]), which the terminal and the console both use. It reads off a run's
+//! records too which of its pieces landed on its own branch, and as what ([`landed_units`]). What git
+//! shows of a run's work is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::accounts::is_from_before;
 use super::live::{is_done, started_run};
@@ -20,8 +21,9 @@ use super::{current_run_base, current_run_id, read_decisions, TYPE_RUN_STARTED};
 use crate::contextgraph::{object_of, TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
-    self, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    self, META_COMPENSATED, REVIEW_ONLY_NO_ARTIFACT, STATUS_INTEGRATE_LANDED, TYPE_DAG_RECORDED,
+    TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::prompt_surface::{
     debug_escaped, fill, LANDING_NEAR_RUNS, LANDING_REFUSED_AGENT, LANDING_REFUSED_RUN,
@@ -48,13 +50,76 @@ pub const DONE_TYPES: [&str; 10] = [
     TYPE_DAG_RECORDED,
 ];
 
-/// The `landed` a `DecisionMade` carries: the run whose whole work was found, the base it was found on
-/// and that base's commit then. Unknown keys are admitted and ignored.
+/// The `landed` a `DecisionMade` carries: the run whose whole work was found, the base it was found on,
+/// that base's commit then, and the commit that brought each of the run's pieces (spec 221). Unknown keys
+/// are admitted and ignored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Landed {
     pub run: String,
     pub base: String,
     pub commit: String,
+    /// In the order the pieces landed in their run. A piece it does not name is one git is to be asked
+    /// of, as a landing recorded by hand or by an older rigger may name none, or one that changed nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Brought>,
+}
+
+/// The commit of the base that brought the work of one piece of a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brought {
+    pub unit: String,
+    pub commit: String,
+}
+
+/// The work of one piece of a run, as it landed on the run's branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PieceWork {
+    /// The commit that branch was at before it, where that is known.
+    pub from: Option<String>,
+    /// The commit it landed as.
+    pub tip: String,
+}
+
+/// What a `UnitIntegrated` says of the unit that landed: the commit it records and, for a unit that landed
+/// with no spawn, the earlier landing it took up.
+#[derive(Deserialize)]
+struct Integrated {
+    id: String,
+    #[serde(default)]
+    commit: String,
+    #[serde(default)]
+    landed_from: Option<LandedFrom>,
+}
+
+#[derive(Deserialize)]
+struct LandedFrom {
+    #[serde(default)]
+    commit: String,
+}
+
+/// The merge of a unit's work into its run's branch, in the attempt `attempt`: the commit it landed as, and
+/// where that branch stood before.
+pub struct Merge {
+    pub unit: String,
+    pub attempt: u32,
+    pub sha: String,
+    pub before: String,
+}
+
+/// The keys of the mark that says such a merge was made.
+#[derive(Deserialize)]
+struct MergeMark {
+    id: String,
+    status: String,
+    #[serde(default)]
+    attempt: u32,
+    evidence: MergeEvidence,
+}
+
+#[derive(Deserialize)]
+struct MergeEvidence {
+    sha: String,
+    pre_merge: String,
 }
 
 /// A landing on record: what it says, when it was recorded, and by whom where that was not rigger.
@@ -89,6 +154,145 @@ pub enum Landing {
     Shown(Shown),
 }
 
+/// The unit that `event`, an integrate, is of and the commit it put on its run's branch: its own, or,
+/// behind the no-artifact marker ([`REVIEW_ONLY_NO_ARTIFACT`]), the earlier one its `landed_from` carries;
+/// empty where it put none there. `None` for any other event.
+pub fn integrated(event: &Event) -> Option<(String, String)> {
+    let is_one = event.type_ == TYPE_UNIT_INTEGRATED;
+    let landed = is_one.then(|| event.decode::<Integrated>())??;
+    let commit = match landed.commit == REVIEW_ONLY_NO_ARTIFACT {
+        true => landed
+            .landed_from
+            .map(|from| from.commit)
+            .unwrap_or_default(),
+        false => landed.commit,
+    };
+    Some((landed.id, commit))
+}
+
+/// The unit whose landing `event` records a compensation took back ([`META_COMPENSATED`]), or `None` where
+/// it records none, as an ordinary failed attempt does not.
+pub fn taken_back(event: &Event) -> Option<String> {
+    let compensated = event.type_ == TYPE_UNIT_FAILED
+        && (event.meta.get(META_COMPENSATED)).is_some_and(|commits| !commits.is_empty());
+    let failed = compensated.then(|| event.decode::<Value>())??;
+    let unit = failed["id"].as_str().filter(|unit| !unit.is_empty())?;
+    Some(unit.to_string())
+}
+
+/// The merge `event` marks as made ([`STATUS_INTEGRATE_LANDED`]); `None` for any other event, and for a
+/// mark of an older rigger's that does not say where the branch stood before.
+pub fn merged(event: &Event) -> Option<Merge> {
+    let is_one = event.type_ == TYPE_UNIT_STATUS;
+    let mark = is_one.then(|| event.decode::<MergeMark>())??;
+    (mark.status == STATUS_INTEGRATE_LANDED).then_some(Merge {
+        unit: mark.id,
+        attempt: mark.attempt,
+        sha: mark.evidence.sha,
+        before: mark.evidence.pre_merge,
+    })
+}
+
+/// The last commit a unit of the run whose events are `run` put on its branch ([`integrated`]), or `None`
+/// when none put one there.
+pub fn last_landed_commit(run: &[Event]) -> Option<String> {
+    landed_commits(run).next()
+}
+
+/// Every commit the units of the run whose events are `run` put on its branch ([`integrated`]), the newest
+/// record's first.
+pub fn landed_commits(run: &[Event]) -> impl Iterator<Item = String> + '_ {
+    let commits = run.iter().rev().filter_map(integrated);
+    commits
+        .map(|(_, commit)| commit)
+        .filter(|commit| !commit.is_empty())
+}
+
+/// THE UNITS OF THE RUN WHOSE EVENTS ARE `run` THAT LANDED, in the order they came onto its branch: each by
+/// the last of its [`landings`], unless a compensation took that back since ([`taken_back`]), with the work
+/// it put there, none where it changed nothing.
+pub fn landed_units(run: &[Event]) -> Vec<(String, Option<PieceWork>)> {
+    let stands = landings(run).into_iter().filter(|landing| landing.stands);
+    stands.map(|of| (of.unit, of.work)).collect()
+}
+
+/// THE PIECES OF THE RUN WHOSE EVENTS ARE `run` WHOSE WORK STANDS ON ITS BRANCH: those of its
+/// [`landed_units`] that put some there.
+pub fn landed_pieces(run: &[Event]) -> Vec<(String, PieceWork)> {
+    let landed = landed_units(run).into_iter();
+    landed
+        .filter_map(|(unit, work)| Some((unit, work?)))
+        .collect()
+}
+
+/// Every piece of work the units of the run whose events are `run` put on its branch, whether or not it
+/// stands there still ([`landings`]).
+pub fn every_piece(run: &[Event]) -> Vec<PieceWork> {
+    landings(run).into_iter().filter_map(|of| of.work).collect()
+}
+
+/// One landing of a unit on its run's branch.
+struct UnitLanding {
+    /// The place among the run's events of the one it is ordered by.
+    at: usize,
+    unit: String,
+    /// None where it changed nothing.
+    work: Option<PieceWork>,
+    /// Whether it is its unit's last and none took it back.
+    stands: bool,
+}
+
+/// Each commit a unit of the run whose events are `run` put on its branch ([`integrated`]), made on where
+/// that branch stood before the first merge of the attempt that landed it ([`merged`]), where a record
+/// says so; and each landing of a unit that put none there, unless work it landed before stands. They stand
+/// in the order they came onto the branch: by that commit's merge, which another's may follow before the
+/// piece is recorded as landed, or by that record where none says.
+fn landings(run: &[Event]) -> Vec<UnitLanding> {
+    let mut landings: Vec<UnitLanding> = Vec::new();
+    // Each merge with the place of its record.
+    let mut merges: Vec<(usize, Merge)> = Vec::new();
+    for (at, event) in run.iter().enumerate() {
+        if let Some((unit, tip)) = integrated(event) {
+            if tip.is_empty() {
+                let has_landed = landings.iter().any(|of| of.stands && of.unit == unit);
+                landings.extend((!has_landed).then_some(UnitLanding {
+                    at,
+                    unit,
+                    work: None,
+                    stands: true,
+                }));
+                continue;
+            }
+            let merge = merges.iter().rfind(|(_, merge)| merge.sha == tip);
+            let first = merge.and_then(|(_, last)| {
+                let of = |merge: &Merge| (&merge.unit, merge.attempt) == (&last.unit, last.attempt);
+                merges.iter().find(|(_, merge)| of(merge))
+            });
+            let from = first.map(|(_, merge)| merge.before.clone());
+            let at = merge.map_or(at, |(at, _)| *at);
+            stand_no_more(&mut landings, &unit);
+            landings.push(UnitLanding {
+                at,
+                unit,
+                work: Some(PieceWork { from, tip }),
+                stands: true,
+            });
+        } else if let Some(back) = taken_back(event) {
+            stand_no_more(&mut landings, &back);
+        } else {
+            merges.extend(merged(event).map(|merge| (at, merge)));
+        }
+    }
+    landings.sort_by_key(|landing| landing.at);
+    landings
+}
+
+/// None of `landings` of `unit` stands any more.
+fn stand_no_more(landings: &mut [UnitLanding], unit: &str) {
+    let its = landings.iter_mut().filter(|landing| landing.unit == unit);
+    its.for_each(|landing| landing.stands = false);
+}
+
 /// The one read of `event` as a landing: `None` for one that carries no `landed`, or a `null` one, and
 /// the emit guard's refusal for one that is malformed or that a run's agent made.
 fn read(event: &Event) -> Result<Option<Landed>, String> {
@@ -104,13 +308,17 @@ fn read(event: &Event) -> Result<Option<Landed>, String> {
     }
     let refused = |why: String| fill(LANDING_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
     let landed: Landed = object_of(landed.clone()).map_err(refused)?;
-    let parts = [
-        ("run", &landed.run),
-        ("base", &landed.base),
-        ("commit", &landed.commit),
+    let mut parts = vec![
+        ("its run", &landed.run),
+        ("its base", &landed.base),
+        ("its commit", &landed.commit),
     ];
+    for Brought { unit, commit } in &landed.pieces {
+        parts.push(("the unit of one of its pieces", unit));
+        parts.push(("the commit of one of its pieces", commit));
+    }
     match parts.iter().find(|(_, said)| said.trim().is_empty()) {
-        Some((part, _)) => Err(refused(format!("its {part} is blank"))),
+        Some((part, _)) => Err(refused(format!("{part} is blank"))),
         None => Ok(Some(landed)),
     }
 }
@@ -162,7 +370,9 @@ fn is_a_start_from_before(start: &Event) -> bool {
 
 /// Rigger's record that it found `landed`, of the run `start` starts and so stamped as that run's.
 pub fn entry(start: &Event, landed: &Landed) -> Event {
-    let Landed { run, base, commit } = landed;
+    let Landed {
+        run, base, commit, ..
+    } = landed;
     let data = json!({
         "id": format!("landing-{run}"),
         "summary": format!("the whole work of run {run} was found on {base}, at its commit {commit}"),
@@ -324,6 +534,11 @@ mod tests {
             landed[key] = json!(" ");
             carrying(landed)
         };
+        let of_pieces = |pieces: Value| {
+            let mut landed = on_main("r-1");
+            landed["pieces"] = pieces;
+            carrying(landed)
+        };
         let lesson = ev_value(TYPE_LESSON_LEARNED, json!({"id": "d", "landed": 7}));
         // (the case, the record, what the emit guard says, whether a reader takes it)
         let cases = [
@@ -379,6 +594,30 @@ mod tests {
                 false,
             ),
             (
+                "what brought a piece",
+                of_pieces(json!([{"unit": "u", "commit": "c"}])),
+                Ok(()),
+                true,
+            ),
+            (
+                "what brought a piece, naming no commit",
+                of_pieces(json!([{"unit": "u"}])),
+                shape("`pieces[0]`: missing field `commit`"),
+                false,
+            ),
+            (
+                "what brought a piece, its name blank",
+                of_pieces(json!([{"unit": "u", "commit": "c"}, {"unit": " ", "commit": "c"}])),
+                shape("the unit of one of its pieces is blank"),
+                false,
+            ),
+            (
+                "what brought a piece, its commit blank",
+                of_pieces(json!([{"unit": "u", "commit": ""}])),
+                shape("the commit of one of its pieces is blank"),
+                false,
+            ),
+            (
                 "an agent's",
                 carrying(on_main("r-1")).with_meta(META_SPAWN, "u/implementer#0"),
                 agents,
@@ -428,6 +667,7 @@ mod tests {
             run: "r".to_string(),
             base: "origin/main".to_string(),
             commit: "c".to_string(),
+            pieces: vec![],
         };
         let event = entry(&start("r", "origin/main"), &landed);
         let data: Value = event.decode().unwrap();
@@ -450,6 +690,30 @@ mod tests {
         assert_eq!(recorded(&[event], "r"), Some(found));
     }
 
+    /// The commits that brought its pieces are on the record a landing leaves, in the order given, and
+    /// are read back from it.
+    #[test]
+    fn a_landing_names_the_commit_that_brought_each_piece() {
+        let brought = |unit: &str, commit: &str| Brought {
+            unit: unit.to_string(),
+            commit: commit.to_string(),
+        };
+        let landed = Landed {
+            run: "r".to_string(),
+            base: "main".to_string(),
+            commit: "c".to_string(),
+            pieces: vec![brought("v", "b"), brought("u", "a")],
+        };
+        let event = entry(&start("r", "main"), &landed);
+        let data: Value = event.decode().unwrap();
+        assert_eq!(
+            data["landed"]["pieces"],
+            json!([{"unit": "v", "commit": "b"}, {"unit": "u", "commit": "a"}])
+        );
+        let found = recorded(&[event], "r").map(|found| found.landed);
+        assert_eq!(found, Some(landed));
+    }
+
     /// THE ONE READ: a run from before reads "not recorded" whatever is on record of it; one with a
     /// landing on record reads the first, whoever recorded it and wherever it stands, and git is not
     /// asked; one that is not done is asked nothing of; and a done one with none reads what git shows.
@@ -467,6 +731,7 @@ mod tests {
                     run: "r".to_string(),
                     base: "main".to_string(),
                     commit: "c".to_string(),
+                    pieces: vec![],
                 },
                 at: at(secs),
                 by: Some(by.to_string()),
@@ -589,6 +854,7 @@ mod tests {
                 run: run.to_string(),
                 base: "main".to_string(),
                 commit: "c".to_string(),
+                pieces: vec![],
             };
             entry(&start(run, "main"), &landed)
         };
@@ -685,6 +951,258 @@ mod tests {
             let mut few = all.clone();
             few.retain(|e| DONE_TYPES.contains(&e.type_.as_str()));
             assert_eq!((is_done(&all), is_done(&few)), (done, done), "{case}");
+        }
+    }
+
+    /// The last commit a run put on its branch is its newest integrate's: its own commit, or behind the
+    /// no-artifact marker the one it landed from; an integrate that put none there is passed over. Every
+    /// commit it put there is read the same way, the newest first.
+    #[test]
+    fn the_last_landed_commit_is_the_newest_integrate_that_put_one_on_the_branch() {
+        let landed = |body: Value| {
+            Event::new(
+                ledger::TYPE_UNIT_INTEGRATED,
+                serde_json::to_vec(&body).unwrap(),
+            )
+        };
+        let own = |commit: &str| landed(json!({"id": "u", "commit": commit}));
+        let from = |commit: &str| {
+            let from = json!({"unit": "u", "commit": commit});
+            landed(json!({"id": "u", "commit": REVIEW_ONLY_NO_ARTIFACT, "landed_from": from}))
+        };
+        let failed = Event::new(
+            ledger::TYPE_UNIT_FAILED,
+            br#"{"id":"u","commit":"f"}"#.to_vec(),
+        );
+        let rows: [(&str, Vec<Event>, &[&str]); 6] = [
+            ("no event", vec![], &[]),
+            (
+                "two landings",
+                vec![own("a"), own("b"), failed],
+                &["b", "a"],
+            ),
+            (
+                "a review after a landing",
+                vec![own("a"), own(REVIEW_ONLY_NO_ARTIFACT)],
+                &["a"],
+            ),
+            ("a review alone", vec![own(REVIEW_ONLY_NO_ARTIFACT)], &[]),
+            ("an empty commit", vec![own("a"), own("")], &["a"]),
+            (
+                "an earlier run's landing",
+                vec![own("a"), from("b")],
+                &["b", "a"],
+            ),
+        ];
+        for (row, events, commits) in rows {
+            let last = last_landed_commit(&events);
+            assert_eq!(last.as_deref(), commits.first().copied(), "{row}");
+            assert_eq!(
+                landed_commits(&events).collect::<Vec<_>>(),
+                commits,
+                "{row}"
+            );
+        }
+    }
+
+    /// THE PIECES OF A RUN WHOSE WORK STANDS ON ITS BRANCH, in the order they came onto it: each by its last
+    /// landing, with the commit it landed as and where the run's branch stood before the first merge of that
+    /// attempt, none where no record says; none for one that landed nothing or was taken back since.
+    #[test]
+    fn a_runs_pieces_are_those_whose_landing_stands() {
+        let record =
+            |type_: &str, body: Value| Event::new(type_, serde_json::to_vec(&body).unwrap());
+        let landed = |unit: &str, commit: &str| {
+            let body = json!({"id": unit, "commit": commit});
+            record(ledger::TYPE_UNIT_INTEGRATED, body)
+        };
+        let merged = |unit: &str, attempt: u32, sha: &str, before: &str| {
+            let evidence = json!({"sha": sha, "pre_merge": before});
+            let status = STATUS_INTEGRATE_LANDED;
+            let body =
+                json!({"id": unit, "status": status, "attempt": attempt, "evidence": evidence});
+            record(ledger::TYPE_UNIT_STATUS, body)
+        };
+        let failed =
+            |unit: &str| record(ledger::TYPE_UNIT_FAILED, json!({"id": unit, "attempts": 1}));
+        let taken_back = |unit: &str| failed(unit).with_meta(META_COMPENSATED, "a");
+        let from_before = {
+            let from = json!({"unit": "x", "run": "r-0", "commit": "a"});
+            let body = json!({"id": "u", "commit": REVIEW_ONLY_NO_ARTIFACT, "landed_from": from});
+            record(ledger::TYPE_UNIT_INTEGRATED, body)
+        };
+        let mut unsaid = merged("u", 0, "a", "s");
+        unsaid.data = br#"{"id":"u","status":"integrate-landed","evidence":{"sha":"a"}}"#.to_vec();
+        // (the case, the run's records, each piece: its unit, what it was made on, what it landed as)
+        type Piece<'a> = (&'a str, Option<&'a str>, &'a str);
+        let rows: [(&str, Vec<Event>, &[Piece]); 13] = [
+            ("no record", vec![], &[]),
+            (
+                "two pieces",
+                vec![
+                    merged("u", 0, "a", "s"),
+                    landed("u", "a"),
+                    merged("v", 0, "b", "a"),
+                    landed("v", "b"),
+                ],
+                &[("u", Some("s"), "a"), ("v", Some("a"), "b")],
+            ),
+            (
+                "two merged before either was recorded as landed, the second first",
+                vec![
+                    merged("u", 0, "a", "s"),
+                    merged("v", 0, "b", "a"),
+                    landed("v", "b"),
+                    landed("u", "a"),
+                ],
+                &[("u", Some("s"), "a"), ("v", Some("a"), "b")],
+            ),
+            (
+                "one merged twice in the attempt that landed",
+                vec![
+                    merged("u", 1, "a", "s"),
+                    merged("v", 1, "b", "a"),
+                    merged("u", 1, "c", "b"),
+                    landed("u", "c"),
+                ],
+                &[("u", Some("s"), "c")],
+            ),
+            (
+                "one whose first attempt's merge was rolled back",
+                vec![
+                    merged("u", 0, "a", "s"),
+                    failed("u"),
+                    merged("u", 1, "b", "t"),
+                    landed("u", "b"),
+                ],
+                &[("u", Some("t"), "b")],
+            ),
+            (
+                "merged, and not landed",
+                vec![merged("u", 0, "a", "s")],
+                &[],
+            ),
+            (
+                "taken back",
+                vec![landed("u", "a"), landed("v", "b"), taken_back("u")],
+                &[("v", None, "b")],
+            ),
+            (
+                "taken back, and landed again",
+                vec![
+                    landed("u", "a"),
+                    landed("v", "b"),
+                    taken_back("u"),
+                    landed("u", "c"),
+                ],
+                &[("v", None, "b"), ("u", None, "c")],
+            ),
+            (
+                "a failure that took nothing back",
+                vec![
+                    landed("u", "a"),
+                    failed("u"),
+                    failed("v").with_meta(META_COMPENSATED, ""),
+                ],
+                &[("u", None, "a")],
+            ),
+            (
+                "a review that landed nothing, after a landing and alone",
+                vec![
+                    landed("u", "a"),
+                    landed("u", REVIEW_ONLY_NO_ARTIFACT),
+                    landed("v", REVIEW_ONLY_NO_ARTIFACT),
+                    landed("w", ""),
+                ],
+                &[("u", None, "a")],
+            ),
+            (
+                "landed twice",
+                vec![landed("u", "a"), landed("v", "b"), landed("u", "c")],
+                &[("v", None, "b"), ("u", None, "c")],
+            ),
+            (
+                "landed by an earlier run",
+                vec![from_before],
+                &[("u", None, "a")],
+            ),
+            (
+                "a merge that names no commit before it",
+                vec![unsaid, landed("u", "a")],
+                &[("u", None, "a")],
+            ),
+        ];
+        for (row, events, pieces) in rows {
+            let pieces: Vec<(String, PieceWork)> = (pieces.iter())
+                .map(|(unit, from, tip)| {
+                    let from = from.map(str::to_string);
+                    let tip = tip.to_string();
+                    (unit.to_string(), PieceWork { from, tip })
+                })
+                .collect();
+            assert_eq!(landed_pieces(&events), pieces, "{row}");
+        }
+    }
+
+    /// THE UNITS THAT LANDED, in the order they came onto their run's branch: one that changed nothing has no
+    /// work there, and its place is that of its record; where it had landed work before, which stands, that is
+    /// its landing still.
+    #[test]
+    fn a_unit_that_changed_nothing_landed_with_no_work() {
+        let record =
+            |type_: &str, body: Value| Event::new(type_, serde_json::to_vec(&body).unwrap());
+        let landed = |unit: &str, commit: &str| {
+            let body = json!({"id": unit, "commit": commit});
+            record(ledger::TYPE_UNIT_INTEGRATED, body)
+        };
+        let merged = |unit: &str, sha: &str| {
+            let evidence = json!({"sha": sha, "pre_merge": "s"});
+            let body = json!({"id": unit, "status": STATUS_INTEGRATE_LANDED, "evidence": evidence});
+            record(ledger::TYPE_UNIT_STATUS, body)
+        };
+        let taken_back = |unit: &str| {
+            let failed = record(ledger::TYPE_UNIT_FAILED, json!({"id": unit, "attempts": 1}));
+            failed.with_meta(META_COMPENSATED, "a")
+        };
+        // (the case, the run's records, each unit with the commit it landed as, empty where it changed nothing)
+        type Row<'a> = (&'a str, Vec<Event>, &'a [(&'a str, &'a str)]);
+        let rows: [Row; 6] = [
+            ("alone", vec![landed("u", "")], &[("u", "")]),
+            (
+                "between two others",
+                vec![landed("u", "a"), landed("v", ""), landed("w", "b")],
+                &[("u", "a"), ("v", ""), ("w", "b")],
+            ),
+            (
+                "after one merged and not yet recorded as landed",
+                vec![merged("u", "a"), landed("v", ""), landed("u", "a")],
+                &[("u", "a"), ("v", "")],
+            ),
+            (
+                "after work of its own",
+                vec![landed("u", "a"), landed("v", "b"), landed("u", "")],
+                &[("u", "a"), ("v", "b")],
+            ),
+            (
+                "after work of its own that was taken back",
+                vec![landed("u", "a"), taken_back("u"), landed("u", "")],
+                &[("u", "")],
+            ),
+            (
+                "before work of its own",
+                vec![landed("u", ""), landed("v", "b"), landed("u", "a")],
+                &[("v", "b"), ("u", "a")],
+            ),
+        ];
+        for (row, events, units) in rows {
+            let landed = landed_units(&events).into_iter();
+            let landed: Vec<(String, String)> = landed
+                .map(|(unit, work)| (unit, work.map(|work| work.tip).unwrap_or_default()))
+                .collect();
+            let units = units
+                .iter()
+                .map(|(unit, tip)| (unit.to_string(), tip.to_string()));
+            assert_eq!(landed, units.collect::<Vec<_>>(), "{row}");
         }
     }
 }

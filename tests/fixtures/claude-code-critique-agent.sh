@@ -18,6 +18,10 @@
 # What stands in `leaves/<seat>/<n>/` is copied into its working directory as that turn is taken, before
 # any hold on it. Every line of a transcript names the session the launch runs as, as the host's do.
 #
+# What stands in `records/<seat>/<n>` is shell that turn runs before it answers, under whatever held it: as
+# the spawn `RIGGER_TEST_TURN` names, whose session this is where a piece's meeting started it, and with
+# what `launch-args.sh` defines.
+#
 # While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
 # the message of, that session takes the line out and dies there, in failure and with nothing printed:
 # the turn is not answered, so the seat's next session is given the same one. A `refused-<seat>` file is read
@@ -35,7 +39,8 @@
 # under `critique-launches` there (`launch-args.sh`'s `record_launch`), and appends one line to
 # `critique-spawns` once it has read its first message.
 #
-# While a `critique-hold` file stands beside it, or a `hold-<seat>` file for its own seat, a session
+# While a `critique-hold` file stands beside it, or a `hold-<seat>` file for its own seat, which names one
+# turn where it is not empty, a session
 # that has read a message writes its pid to `critique-held`, or `held-<seat>`, and waits (bounded, for a test
 # that panicked) until the hold is removed, so a test acts while that turn is under way. A
 # checked-in executable fixture (never written at test time), for the same reason as every sibling
@@ -103,7 +108,10 @@ while IFS= read -r line; do
     [ -e "$transcript" ] || transcript="$says/last.jsonl"
     [ ! -d "$here/leaves/$seat/$turn" ] || cp -R "$here/leaves/$seat/$turn/." .
     held_by "$here/critique-hold" "$here/critique-held"
-    held_by "$here/hold-$seat" "$here/held-$seat"
+    hold="$here/hold-$seat"
+    if [ ! -s "$hold" ] || [ "$(cat "$hold")" = "$turn" ]; then
+        held_by "$hold" "$here/held-$seat"
+    fi
     if is_due "$here/dies-$seat"; then
         exit 1
     fi
@@ -113,6 +121,10 @@ while IFS= read -r line; do
         echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Refused"}'
         held_by "$here/hold-refused-$seat" "$here/held-refused-$seat"
         exit 1
+    fi
+    records="$here/records/$seat/$turn"
+    if [ -e "$records" ]; then
+        (RIGGER_SPAWN=$RIGGER_TEST_TURN; . "$records") < /dev/null >&2
     fi
     echo "$turn" >> "$here/turns/$seat"
     if [ -s "$here/critique-ends-after-a-turn" ]; then

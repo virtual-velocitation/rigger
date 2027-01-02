@@ -1,6 +1,6 @@
 //! The agent-host interface (workspace split): the `AgentDriver` trait the conductor spawns every
 //! agent through, its per-spawn options, result and error, and the park and failure-class
-//! sentinels that cross it. It names only domain types; the adapters live in `rigger-driver`,
+//! sentinels that cross it. It names only domain types; the adapters live in `rigger-agent-host`,
 //! and the items the conductor re-exports keep their `rigger::conductor` path in the root
 //! `rigger` crate.
 
@@ -84,7 +84,7 @@ pub struct AgentResult {
 }
 
 /// The host values a headless spawn carries, resolved once per command by
-/// `rigger_driver::hooks::resolve_spawn_host` from the workflow's `defaults` and the checkout
+/// `rigger_agent_host::hooks::resolve_spawn_host` from the workflow's `defaults` and the checkout
 /// the command hands it (a `rigger run`'s item's tree, else the checkout the command runs from),
 /// never set by hand. Two fields are set after that, by the run command: [`SpawnHost::offered`]
 /// from its own read of the session host, and [`SpawnHost::spec`] once its run is begun or adopted.

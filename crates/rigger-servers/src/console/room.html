@@ -1,0 +1,389 @@
+    <style>
+    /* The Conference room (spec 236): the list of meetings, the transcript of one, and its decisions, which
+       stay in sight beside it. */
+    #roomWhole{display:grid;grid-template-columns:minmax(11em,15em) minmax(0,1fr) minmax(11em,15em);gap:18px 28px;align-items:start}
+    #roomDecided{grid-column:3;grid-row:1;position:sticky;top:0;max-height:70vh;overflow:auto}
+    #roomMeeting{grid-column:2;grid-row:1}
+    #roomWhole a{color:var(--accent)}
+    #roomWhole h2{font-family:var(--ui);font-size:15px;font-weight:600;margin:0 0 4px;overflow-wrap:anywhere}
+    #roomWhole p{margin:0 0 8px;overflow-wrap:anywhere}
+    #roomList,#roomDecisions,#roomTranscript{list-style:none;margin:0;padding:0;font-size:13.5px}
+    #roomList li,#roomDecisions li{padding:8px 0;border-top:1px solid var(--line)}
+    #roomList a,#roomDecisions a{overflow-wrap:anywhere}
+    #roomDecisions a{display:block}
+    #roomDecisions .kind{display:block;font-weight:600}
+    #roomDecisions .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+    #roomList a[aria-current]{color:var(--ink);font-weight:600}
+    #roomTranscript li{padding:10px 12px;border-top:1px solid var(--line)}
+    #roomTranscript li[aria-current]{background:var(--accent-soft)}
+    #roomTranscript li.mark{color:var(--ink2);background:var(--surface2)}
+    #roomTranscript li>div:first-child{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;margin-bottom:4px}
+    #roomTranscript b,#roomTranscript .kind{overflow-wrap:anywhere}
+    #roomTranscript .kind{color:var(--ink2)}
+    #roomTranscript .said{white-space:pre-wrap}
+    #roomTranscript .open a{margin-left:.6em}
+    #roomFoot{position:sticky;bottom:0;z-index:1}
+    #roomFoot p{margin:8px 0 0;padding:6px 12px;background:var(--surface2);border:1px solid var(--line2);overflow-wrap:anywhere}
+    #roomMore{display:block;margin:8px auto 0;padding:6px 14px;background:var(--surface);border:1px solid var(--line2);border-radius:12px;color:var(--accent)}
+    #roomMore[hidden]{display:none}
+    @media (max-width:1400px){
+      #roomWhole{grid-template-columns:minmax(12em,17em) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+      #roomDecided{grid-column:1;grid-row:2}
+      #roomMeeting{grid-row:1/span 2}
+    }
+    @media (max-width:800px){
+      #roomWhole{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+      #roomDecided,#roomMeeting{grid-column:1;grid-row:auto}
+      #roomDecided{position:static;max-height:none}
+    }
+    </style>
+    <section class="view" data-view="room" id="room" hidden>
+      <p class="hint" id="roomNone" role="status">Reading the meetings.</p>
+      <div id="roomWhole" hidden>
+        <nav aria-label="Meetings">
+          <p class="hint">A meeting held before turns were recorded is not listed.</p>
+          <ul id="roomList"></ul>
+        </nav>
+        <aside id="roomDecided" aria-label="Decisions">
+          <h2>Decisions</h2>
+          <p class="hint" id="roomUndecided">Nothing was decided yet.</p>
+          <ol id="roomDecisions"></ol>
+        </aside>
+        <div id="roomMeeting">
+          <h2 id="roomSpec" hidden></h2>
+          <p class="hint" id="roomStands" hidden></p>
+          <p class="hint" id="roomSaid" role="status" hidden></p>
+          <ol id="roomTranscript" aria-label="What was said"></ol>
+        </div>
+      </div>
+      <div id="roomFoot" role="status">
+        <button id="roomMore" hidden>More was said below</button>
+        <p id="roomFailed" hidden></p>
+      </div>
+    </section>
+    <script>
+view("room", function (page) {
+  "use strict";
+
+  // THE CONFERENCE ROOM (spec 236): every spec's meeting, as the server reads each from the record, and
+  // beside its transcript the decisions made in it, each leading to the message that made it. An
+  // address names a meeting, `meeting/<spec>`, or a message of one, `message/<its place>/<spec>`, the
+  // spec's path last, since it holds slashes. Where it names neither, the meeting last spoken in is
+  // drawn and named in the address, so the room does not leave it when another speaks. Live, it asks
+  // again by itself after each answer; at a moment it shows what was recorded by then.
+  var ROOM = "/api/console/room";
+  var STANDS = { open: "Open", settled: "Settled", closed: "Closed by its author" };
+  var SAYS = { nothing: "nothing to add", remark: "remark", for_the_author: "for the author" };
+
+  var textEl = page.textEl;
+  var place = document.getElementById("room"); // what a reader scrolls
+  var more = document.getElementById("roomMore");
+  var last = page.atTheLast(
+    place,
+    document.getElementById("roomTranscript"),
+    more,
+    document.getElementById("roomFoot")
+  );
+  var reads = page.reads("The meetings", "roomNone", "roomFailed", last);
+
+  // What the address names: the `spec`, "" where it names none, the place `at` of a message of its
+  // meeting, null where it names none, and whether it `strays`, naming something that is neither.
+  function named() {
+    var words = page.selection();
+    var isMessage = words[0] === "message";
+    var spec = isMessage || words[0] === "meeting" ? words.slice(isMessage ? 2 : 1).join("/") : "";
+    return { spec: spec, at: isMessage ? words[1] : null, strays: words.length > 0 && !spec };
+  }
+
+  function meetingAt(spec) {
+    return ["meeting"].concat(spec.split("/"));
+  }
+
+  // Each message of the meeting drawn, by its place.
+  var messages = new Map();
+
+  // Make the element `a`, drawn with the meeting on `spec`, the link to its message at the place `at`, one
+  // of `links`. The click itself goes there: where the address names that message already it does not
+  // change, so nothing is drawn anew.
+  function leadToMessage(links, a, at, spec) {
+    a.addEventListener("click", function () {
+      bringIntoView(messages.get(String(at)));
+    });
+    return links.lead(a, page.messageAt(at, spec));
+  }
+
+  function bringIntoView(message) {
+    message.scrollIntoView({ block: "center" });
+    last.settle();
+  }
+
+  var askedAt = null; // the moment last asked for
+  var isPast = false; // whether what is drawn is the slider's moment, which nothing recorded later changes
+  var arriving = false; // whether the address was opened since an answer was last drawn
+  var upTo = { spec: null, at: 0 }; // the meeting drawn, and the place of the last of it
+
+  var room = page.asker(
+    function () {
+      if (isPast) return "";
+      askedAt = page.moment();
+      var spec = named().spec;
+      var asks = [spec && "spec=" + encodeURIComponent(spec), askedAt !== null && "at=" + askedAt];
+      asks = asks.filter(Boolean).join("&");
+      return ROOM + (asks && "?" + asks);
+    },
+    draw,
+    reads.failed,
+    page.askAgainMs
+  );
+
+  // Only `words` stand in the room, or with "" the meetings do.
+  function sayAlone(words) {
+    page.sayAt("roomNone", words);
+    document.getElementById("roomWhole").hidden = words !== "";
+    if (words) more.hidden = true;
+  }
+
+  // What draws a list in the element `id`, each of its items as `make` does with the list's own links, for
+  // the meeting on `spec`, and answers each item's element. An item that stood there already keeps its own,
+  // so a reader loses no place, focus or selection in it.
+  function rows(id, make) {
+    var list = document.getElementById(id);
+    var links = page.links();
+    var of = null;
+    var stood = new Map(); // each row's element, by what it was drawn from
+    return function (items, spec) {
+      var drawn = new Map();
+      items.forEach(function (item) {
+        var said = JSON.stringify(item);
+        drawn.set(said, (spec === of && stood.get(said)) || make(item, spec, links));
+      });
+      var elements = Array.from(drawn.values());
+      page.arrange(list, elements);
+      links.prune();
+      of = spec;
+      stood = drawn;
+      return elements;
+    };
+  }
+
+  var drawList = rows("roomList", listed);
+  var drawDecisions = rows("roomDecisions", decided);
+  var drawTranscript = rows("roomTranscript", drawn);
+
+  function draw(answer) {
+    if (place.hidden) return; // it is asked for again once the room is shown
+    reads.answered();
+    // The slider went back while this was awaited, and what it shows then is asked for next.
+    var now = page.moment();
+    if (now !== null && (askedAt === null || askedAt > now)) return;
+    reads.drawn();
+    isPast = now !== null && askedAt === now;
+    if (!answer.meetings.length) {
+      return sayAlone(
+        now !== null
+          ? "No meeting had begun by this moment."
+          : "No meeting is on record. Hold one with rigger critique <spec>." +
+              " A meeting held before turns were recorded is not listed."
+      );
+    }
+    var wasAtTheLast = last.isThere();
+    var asked = named();
+    var meeting = asked.strays ? null : answer.meeting;
+    var spec = meeting ? meeting.spec : "";
+    sayAlone("");
+    drawList(
+      answer.meetings.map(function (one) {
+        return { one: one, isShown: one.spec === spec };
+      }),
+      ""
+    );
+    page.sayAt("roomSpec", spec);
+    page.sayAt("roomStands", meeting ? STANDS[meeting.stands] : "");
+    var entries = meeting ? meeting.entries : [];
+    var decisions = entries.filter(function (entry) {
+      return entry.decides;
+    });
+    document.getElementById("roomDecided").hidden = !meeting;
+    document.getElementById("roomUndecided").hidden = decisions.length > 0;
+    drawDecisions(decisions, spec);
+    var elements = drawTranscript(entries, spec);
+    messages.clear();
+    entries.forEach(function (entry, n) {
+      if (isMessage(entry)) messages.set(String(entry.at), elements[n]);
+    });
+    var found = messages.get(asked.at);
+    var said = "";
+    if (asked.strays) said = "This address names no meeting and no message.";
+    else if (!meeting && now !== null) said = "No meeting on " + asked.spec + " had begun by this moment.";
+    else if (!meeting) said = "No meeting on " + asked.spec + " is on record.";
+    else if (asked.at !== null && !found) said = "This meeting holds no message at the address given.";
+    page.sayAt("roomSaid", said);
+    messages.forEach(function (message) {
+      if (message === found) message.setAttribute("aria-current", "true");
+      else message.removeAttribute("aria-current");
+    });
+    var end = entries.length ? entries[entries.length - 1].at : 0;
+    var isSame = spec === upTo.spec;
+    var isMore = isSame && end > upTo.at;
+    if (found && arriving) bringIntoView(found);
+    else if (isMore && wasAtTheLast) last.go();
+    else last.settle();
+    // A reader further up is told of what is new until they reach it, or step back to before it.
+    if (wasAtTheLast || !isSame || end < upTo.at) more.hidden = true;
+    else if (isMore) more.hidden = false;
+    upTo = { spec: spec, at: end };
+    arriving = false;
+    if (!asked.spec && !asked.strays) name(spec);
+  }
+
+  // Name the meeting on `spec` in the address, in the place of the room's own, so that going back
+  // leaves the room, and nowhere else: the answer may come once another view is open. The moment is the
+  // one written there: before the page has loaded it has not taken that, nor written the view a tab opens.
+  function name(spec) {
+    var stands = location.hash.split("?");
+    if (place.hidden || stands[0] !== page.liveAddress([])) return;
+    stands[0] = page.liveAddress(meetingAt(spec));
+    location.replace(stands.join("?"));
+  }
+
+  // One meeting of the list, `isShown` whether it is the one drawn beside it.
+  function listed(item, _, links) {
+    var one = item.one;
+    var li = document.createElement("li");
+    var link = li.appendChild(links.lead(textEl("a", "mono", one.spec), meetingAt(one.spec)));
+    if (item.isShown) link.setAttribute("aria-current", "true");
+    li.appendChild(textEl("div", "", STANDS[one.stands]));
+    li.appendChild(textEl("div", "hint", "last word " + page.whenText(one.last)));
+    return li;
+  }
+
+  // One entry of the list of decisions, which leads to its message in the meeting on `spec`.
+  function decided(entry, spec, links) {
+    var li = document.createElement("li");
+    var link = li.appendChild(leadToMessage(links, textEl("a", "", ""), entry.at, spec));
+    link.appendChild(textEl("span", "kind", kindText(entry)));
+    link.appendChild(textEl("span", "summary", words(entry)[0] || ""));
+    li.appendChild(textEl("div", "hint", page.byText(entry.by) + ", " + page.whenText(entry.when)));
+    return li;
+  }
+
+  // Whether `entry` is a message, which has an address, and no mark between two.
+  function isMessage(entry) {
+    return entry.kind !== "text_changed" && entry.kind !== "ended";
+  }
+
+  // One entry of the meeting on `spec`: who, what it is and when, which leads to its own address, over
+  // what else is recorded of it and its words.
+  function drawn(entry, spec, links) {
+    var li = textEl("li", isMessage(entry) ? "" : "mark", "");
+    var head = li.appendChild(document.createElement("div"));
+    var when = page.whenText(entry.when);
+    if (!isMessage(entry)) {
+      head.appendChild(textEl("span", "", markText(entry)));
+      head.appendChild(textEl("span", "hint", when));
+      return li;
+    }
+    head.appendChild(textEl("b", "", page.byText(entry.by)));
+    head.appendChild(textEl("span", "kind", kindText(entry)));
+    head.appendChild(leadToMessage(links, textEl("a", "hint", when), entry.at, spec));
+    notes(entry).forEach(function (note) {
+      li.appendChild(textEl("p", "hint", note));
+    });
+    words(entry).forEach(function (said) {
+      li.appendChild(textEl("p", "said", said));
+    });
+    if (entry.open && entry.open.length) li.appendChild(openThen(entry.open, spec, links));
+    return li;
+  }
+
+  // The seats whose last word was `open` when a decision was made, each leading to those words in the
+  // meeting on `spec`. The record does not say that the decision answers them.
+  function openThen(open, spec, links) {
+    var said = textEl("p", "hint open", "");
+    said.appendChild(textEl("span", "", "Their last words were open then:"));
+    open.forEach(function (word) {
+      said.appendChild(leadToMessage(links, textEl("a", "", word.seat), word.at, spec));
+    });
+    return said;
+  }
+
+  function markText(entry) {
+    if (entry.kind === "text_changed") {
+      return "The text changed here, from " + entry.from + " to " + entry.to + ".";
+    }
+    if (entry.owed === null) return "The meeting ended here: its text was settled.";
+    var owed = entry.owed.length ? " Owing a turn: " + entry.owed.join(", ") + "." : "";
+    return "The author closed the meeting here." + owed;
+  }
+
+  function kindText(entry) {
+    var of = entry.answers;
+    var to = of && (of.for_the_owner ? "handing over of " + of.question + " to the owner" : "answer to " + of.question);
+    switch (entry.kind) {
+      case "turn":
+        return SAYS[entry.says];
+      case "lost":
+        return "session ended in an error";
+      case "asked":
+        return "asked for a turn, no answer yet";
+      case "answer":
+        return to;
+      case "question":
+        return "question " + entry.id;
+      case "message":
+        return "orchestrator's " + entry.id + (entry.reply_to ? ", answering " + entry.reply_to : "");
+      default:
+        var is = entry.closes ? "close " : entry.request ? "request " : "decision ";
+        return is + entry.id + (to ? ", and " + to : "");
+    }
+  }
+
+  function notes(entry) {
+    return [
+      entry.earlier_text && "Made on an earlier text, " + entry.earlier_text + ".",
+      entry.after_the_end && "Asked for before the meeting ended and recorded after.",
+      entry.kind === "message" && "The seats were not given this.",
+      entry.is_open && page.whoseText(entry.the_owners_since),
+    ].filter(Boolean);
+  }
+
+  // The words of a message, each part on its own.
+  function words(entry) {
+    var answered = entry.answers && page.answerWords(entry.answers);
+    switch (entry.kind) {
+      case "turn":
+        return [entry.words];
+      case "lost":
+        return [entry.why];
+      case "asked":
+        return [];
+      case "message":
+        return [entry.text];
+      case "question":
+        return page.questionWords(entry);
+      default:
+        return [entry.summary, entry.request, answered].filter(Boolean);
+    }
+  }
+
+  function ask() {
+    isPast = false;
+    return room.ask();
+  }
+
+  page.onShown(ask);
+  page.onSelected(ask);
+  [page.onOpened, page.onSelected].forEach(function (told) {
+    told(function () {
+      arriving = true;
+    });
+  });
+  // A moment that differs from the one last asked for is asked for, one request at a time. The slider also
+  // moves with each record while it is live, which the asking by itself sees.
+  page.onMoved(function () {
+    if (page.moment() === askedAt) return;
+    isPast = false;
+    return room.askAfter();
+  });
+});
+    </script>

@@ -166,7 +166,7 @@ impl RunCtx<'_> {
     /// wholly unrelated (criterion, spec) can coincidentally reuse the same literal
     /// name. The `branch_exists` check below used to trust that unconditionally as "this
     /// unit's own prior work" - but `stage_worktree`'s own later `Worktree::create` call
-    /// (its own `branch_exists` fallback, crates/rigger-worktree-git/src/worktree.rs) then
+    /// (its own `branch_exists` fallback, crates/rigger-worktree/src/worktree.rs) then
     /// checks out and reuses whatever REAL content sits on that name, with no criterion/spec
     /// check of its own:
     /// real cross-spec content contamination that never shows up as a wrong

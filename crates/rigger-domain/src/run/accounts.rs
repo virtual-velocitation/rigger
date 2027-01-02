@@ -2,26 +2,30 @@
 //! account each piece's writer records of its change, and the closing account of the whole run, which
 //! its check-in records. An account is a `DecisionMade` whose `summary` is those words and whose
 //! `account` says of what it is, a piece with what was asked and not done or a run with what it
-//! planned, delivered and changed; no event type is added. This module declares the record's shape,
-//! the emit guard's step that refuses a malformed one or another's ([`refuse_emit`]), and the one read
-//! of each fact for a run: the account a hand-back carries ([`account_of`], [`closing_of`]), a piece's
-//! newest ([`of_piece`]), every piece's ([`pieces`]), the run's plan with them ([`plan`]), its closing
-//! account with who checked it ([`closing`]), and whether the run is from before this work
-//! ([`is_from_before`]), which reads "not recorded" for good. Beside whether a run has ended, which
-//! its closing account waits for, stands whether every piece of it is settled ([`is_settled`]), which
-//! its end-of-run gates wait for (spec 312), and whether one is done with its work unmerged
-//! ([`is_done_unmerged`]). It is pure and compiles in the `core` lane, so the
+//! planned, delivered and changed; no event type is added. Beside that an account of either kind may say
+//! of each file its change left changed what the file is for, or whether the account that exists of it
+//! still holds ([`Answer`], spec 221), and what a group of the code, a concept or the system is for
+//! ([`PartAnswer`]), which [`super::part_accounts`] reads over every run. This module
+//! declares the record's shape, the emit guard's step that refuses a malformed one or another's
+//! ([`refuse_emit`]), and the one read of each fact for a run: the account a hand-back carries
+//! ([`account_of`], [`closing_of`]), a piece's newest ([`of_piece`]), every piece's ([`pieces`]), the
+//! run's plan with them ([`plan`]), its closing account with who checked it ([`closing`]), and whether
+//! the run is from before this work ([`is_from_before`]), which reads "not recorded" for good. Beside
+//! whether a run has ended, which its closing account waits for, stands whether every piece of it is
+//! settled ([`is_settled`]), which its end-of-run gates wait for (spec 312), and whether one is done
+//! with its work unmerged ([`is_done_unmerged`]). It is pure and compiles in the `core` lane, so the
 //! terminal and the console tell the same facts.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::config::{
     first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, step_adjudicator,
-    Stage, TIER_FULL,
+    ReviewStep, Stage, TIER_FULL,
 };
 use crate::contextgraph::object_of;
 use crate::eventstore::{Event, META_REPLAY_KEY};
@@ -30,14 +34,16 @@ use crate::ledger::{
 };
 use crate::prompt_surface::{
     debug_escaped, fill, ACCOUNT_REFUSED_CLOSER, ACCOUNT_REFUSED_CLOSING_SHAPE,
-    ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_WRITER,
+    ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_FILE, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_PART,
+    ACCOUNT_REFUSED_PARTS, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_TWICE, ACCOUNT_REFUSED_WRITER,
+    PART_SYSTEM, PART_WITH,
 };
 use crate::questions::{carried, last_left, payload, said_of, stamp};
 use crate::run::workflow::workflows_of;
 use crate::run::{current_run, current_run_id, graph_node_id, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, is_builder, latest_results_lenient, recorded_lenient, spawn_id, spawn_role,
-    turn_of, unit_of, META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
+    attempt_of, is_builder, latest_results_lenient, recorded_lenient, retry_of, spawn_id,
+    spawn_role, turn_of, unit_of, META_SPEC_WINNER, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER,
 };
 
 /// The metadata key every run's start carries since a run records its accounts
@@ -58,17 +64,34 @@ pub fn settlers(reviewed: &Value) -> Option<&str> {
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
 
-/// A piece's account: the piece, what its change does and why, and what was asked and not done,
-/// empty where all of it was.
+/// The keys of an account that hold its answers about files and its accounts of parts of the project, and
+/// that of one entry of either which says which account existed for its writer.
+const FILES_KEY: &str = "files";
+const PARTS_KEY: &str = "parts";
+const OVER_KEY: &str = "over";
+
+/// The key of an account of a part that holds the members that had for its writer, and what it holds where
+/// the graph could not give them.
+const MEMBERS_KEY: &str = "members";
+const MEMBERS_UNREAD: &str = "could not be read";
+
+/// A piece's account: the piece, what its change does and why, what was asked and not done, empty
+/// where all of it was, its answers about the files it left changed, and what it says parts of the
+/// project are for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PieceAccount {
     pub unit: String,
     pub summary: String,
     pub not_done: String,
+    #[serde(skip)]
+    pub files: Vec<Answer>,
+    #[serde(skip)]
+    pub parts: Vec<PartAnswer>,
 }
 
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
-/// of it is done and what was changed or dropped, each in words.
+/// of it is done and what was changed or dropped, each in words, its check-in's answers about the
+/// files that left changed itself, and what it says parts of the project are for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunAccount {
     pub run: String,
@@ -76,6 +99,139 @@ pub struct RunAccount {
     pub planned: String,
     pub delivered: String,
     pub changed: String,
+    #[serde(skip)]
+    pub files: Vec<Answer>,
+    #[serde(skip)]
+    pub parts: Vec<PartAnswer>,
+}
+
+/// What the writer of a change says of one file it left changed (spec 221).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// From the top of the repository, as git names it.
+    pub path: String,
+    pub says: Says,
+    /// Which account of the file existed for the writer, as rigger recorded it with the answer
+    /// ([`say_what_existed`]).
+    pub over: Existed,
+}
+
+/// What the writer of a change says a part of the project is for (spec 221).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartAnswer {
+    pub of: PartKind,
+    /// The id in the graph of one member of it, by which its writer named it; empty for the system.
+    pub member: String,
+    /// An account, which is all there is to say of a part.
+    pub says: Says,
+    /// Which account of the part existed for the writer, as rigger recorded it ([`say_of_parts`]).
+    pub over: Existed,
+    /// Its members in its writer's tree, as rigger recorded them; none for the system, and where the
+    /// graph could not give them.
+    pub members: Option<Vec<String>>,
+}
+
+impl PartAnswer {
+    /// How its part is called by what its writer said of that alone.
+    pub fn named(&self) -> String {
+        match self.of {
+            PartKind::System => PART_SYSTEM.to_string(),
+            of => fill(PART_WITH, &[("of", of.word()), ("member", &self.member)]),
+        }
+    }
+}
+
+/// Which kind of part of the project an account is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartKind {
+    /// A group of the code, which the graph makes of what calls and uses what.
+    Group,
+    /// A concept, which it makes of documents and comments and the code they cite.
+    Concept,
+    System,
+}
+
+impl PartKind {
+    /// Its name, as an entry of `parts` and a reader of the graph have it.
+    pub fn word(self) -> &'static str {
+        match self {
+            PartKind::Group => "group",
+            PartKind::Concept => "concept",
+            PartKind::System => "system",
+        }
+    }
+}
+
+/// What an [`Answer`] says of its file, in words where it has any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// What the file is for.
+    Account(String),
+    /// The account that exists is still true.
+    Holds,
+    /// Which part of the account that exists no longer holds, and why.
+    NoLonger(String),
+    /// What the writer knows of a file that has no account.
+    Only(String),
+    /// It leaves the file without one.
+    NotRecorded,
+    /// Nobody writes the file, in its own words.
+    Generated(String),
+}
+
+impl Says {
+    /// The key its entry of `files` gives it under, and its words, empty where it has none.
+    pub fn told(&self) -> (&'static str, &str) {
+        match self {
+            Says::Account(words) => ("account", words),
+            Says::Holds => ("holds", ""),
+            Says::NoLonger(part) => ("no_longer", part),
+            Says::Only(words) => ("only", words),
+            Says::NotRecorded => ("not_recorded", ""),
+            Says::Generated(words) => ("generated", words),
+        }
+    }
+}
+
+/// Whose an account is: the run, and the piece of it, or its check-in, whose writer recorded it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Whose {
+    pub run: String,
+    pub unit: String,
+}
+
+/// Which account of a file or a part existed for the writer of an entry about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Existed {
+    None,
+    Account(Whose),
+    /// Git failed, or two accounts had no order, when the answer was given; or nothing was recorded.
+    #[default]
+    #[serde(rename = "could not be told")]
+    Untold,
+}
+
+/// An entry of `files`: its path, and of the other keys exactly one. Unknown keys are admitted and
+/// ignored.
+#[derive(Deserialize)]
+struct OfFile {
+    path: String,
+    account: Option<String>,
+    holds: Option<bool>,
+    no_longer: Option<String>,
+    only: Option<String>,
+    not_recorded: Option<bool>,
+    generated: Option<String>,
+}
+
+/// An entry of `parts`. Unknown keys are admitted and ignored.
+#[derive(Deserialize)]
+struct OfPart {
+    of: PartKind,
+    member: Option<String>,
+    account: String,
 }
 
 /// An account of either kind.
@@ -126,7 +282,7 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
         return Ok(None);
     };
     let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-    let refused = |shape: &str, why: &str| fill(shape, &[("id", &id), ("why", why)]);
+    let refused = |shape: &str, why: &str| refusal(event, shape, why);
     let Kind { of } =
         object_of(account.clone()).map_err(|why| refused(ACCOUNT_REFUSED_SHAPE, &why))?;
     let summary = payload["summary"].as_str().unwrap_or_default().to_string();
@@ -135,6 +291,8 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
         false => Ok(()),
     };
     let writes = stamp(event).filter(|by| is_writer(by)).and_then(unit_of);
+    let files = || answers(account).unwrap_or_default();
+    let parts = || part_answers(account).unwrap_or_default();
     match of {
         Of::Piece => {
             let OfPiece { unit, not_done } =
@@ -148,6 +306,8 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 unit,
                 summary,
                 not_done,
+                files: files(),
+                parts: parts(),
             })))
         }
         Of::Run => {
@@ -172,9 +332,194 @@ fn read(event: &Event) -> Result<Option<Account>, String> {
                 planned: of.planned,
                 delivered: of.delivered,
                 changed: of.changed,
+                files: files(),
+                parts: parts(),
             })))
         }
     }
+}
+
+/// The answers about files `account` carries, none where it carries no `files`, or why they cannot be
+/// read.
+fn answers(account: &Value) -> Result<Vec<Answer>, String> {
+    let repeats = |one: &Answer, other: &Answer| {
+        (other.path == one.path).then(|| format!("it is the second of {:?}", one.path))
+    };
+    entries(account, FILES_KEY, ACCOUNT_REFUSED_FILE, answer, repeats)
+}
+
+/// What `account` says parts of the project are for, nothing where it carries no `parts`, or why it cannot
+/// be read.
+fn part_answers(account: &Value) -> Result<Vec<PartAnswer>, String> {
+    let repeats = |one: &PartAnswer, other: &PartAnswer| {
+        let is_one = (one.of, &one.member) == (other.of, &other.member);
+        is_one.then(|| ACCOUNT_REFUSED_TWICE.to_string())
+    };
+    let text = ACCOUNT_REFUSED_PART;
+    entries(account, PARTS_KEY, text, part_answer, repeats)
+}
+
+/// What `read` makes of each entry of the list `account` carries under `key`, none where it carries none;
+/// or why one cannot be read, or what `repeats` says of one against one before it, in `text`, which names
+/// its place.
+fn entries<T>(
+    account: &Value,
+    key: &str,
+    text: &str,
+    read: impl Fn(&Value) -> Result<T, String>,
+    repeats: impl Fn(&T, &T) -> Option<String>,
+) -> Result<Vec<T>, String> {
+    let mut entries: Vec<T> = Vec::new();
+    let Some(list) = carried(account, key) else {
+        return Ok(entries);
+    };
+    for (at, entry) in list.as_array().ok_or("it is no list")?.iter().enumerate() {
+        let refused = |why: String| refused_at(text, at, &why);
+        let one = read(entry).map_err(refused)?;
+        if let Some(why) = entries.iter().find_map(|other| repeats(&one, other)) {
+            return Err(refused(why));
+        }
+        entries.push(one);
+    }
+    Ok(entries)
+}
+
+/// `text`, of an entry that cannot be taken, filled with its place in its list and why.
+pub(super) fn refused_at(text: &str, at: usize, why: &str) -> String {
+    fill(text, &[("at", &at.to_string()), ("why", why)])
+}
+
+/// The answer `entry` of `files` is, or what it lacks or has too much of.
+fn answer(entry: &Value) -> Result<Answer, String> {
+    let of: OfFile = object_of(entry.clone())?;
+    if !is_a_path(&of.path) {
+        let why = "is no path from the top of the repository";
+        return Err(format!("its path {:?} {why}", of.path));
+    }
+    let worded = |key: &str, words: Option<String>, says: fn(String) -> Says| {
+        words.map(|words| match words.trim().is_empty() {
+            true => Err(format!("its `{key}` is empty")),
+            false => Ok(says(words)),
+        })
+    };
+    let so = |key: &str, is_so: Option<bool>, says: Says| {
+        is_so.map(|is_so| match is_so {
+            true => Ok(says),
+            false => Err(format!("its `{key}` is not true")),
+        })
+    };
+    let said = [
+        worded("account", of.account, Says::Account),
+        so("holds", of.holds, Says::Holds),
+        worded("no_longer", of.no_longer, Says::NoLonger),
+        worded("only", of.only, Says::Only),
+        so("not_recorded", of.not_recorded, Says::NotRecorded),
+        worded("generated", of.generated, Says::Generated),
+    ];
+    let mut said = said.into_iter().flatten();
+    let (Some(says), None) = (said.next(), said.next()) else {
+        return Err("it has not exactly one answer".to_string());
+    };
+    Ok(Answer {
+        path: of.path,
+        says: says?,
+        over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
+    })
+}
+
+/// What `entry` of `parts` says, or what it lacks.
+fn part_answer(entry: &Value) -> Result<PartAnswer, String> {
+    let of: OfPart = object_of(entry.clone())?;
+    let member = match of.of {
+        PartKind::System => String::new(),
+        _ => of.member.unwrap_or_default(),
+    };
+    if member.trim().is_empty() && of.of != PartKind::System {
+        return Err("it names no `member`".to_string());
+    }
+    if of.account.trim().is_empty() {
+        return Err("its `account` is empty".to_string());
+    }
+    Ok(PartAnswer {
+        of: of.of,
+        member,
+        says: Says::Account(of.account),
+        over: recorded_under(entry, OVER_KEY).unwrap_or_default(),
+        members: recorded_under(entry, MEMBERS_KEY),
+    })
+}
+
+/// What rigger recorded with `entry` under `key`; none where it recorded nothing there, or that it could
+/// not tell.
+fn recorded_under<T: DeserializeOwned>(entry: &Value, key: &str) -> Option<T> {
+    serde_json::from_value(entry.get(key)?.clone()).ok()
+}
+
+/// Whether `path` names a file as git does: from the top of the repository, each part of it one of a
+/// name.
+pub fn is_a_path(path: &str) -> bool {
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// What `event`, an account, answers about files: nothing where it is none, answers nothing or what it
+/// answers cannot be read.
+pub fn answers_of(event: &Event) -> Vec<Answer> {
+    read_of(event, answers).unwrap_or_default()
+}
+
+/// What `event`, an account, says parts of the project are for, as [`answers_of`] has its answers.
+pub fn parts_of(event: &Event) -> Vec<PartAnswer> {
+    read_of(event, part_answers).unwrap_or_default()
+}
+
+/// What `read` makes of the `account` `event` carries, nothing where it carries none, or why it cannot be
+/// read.
+fn read_of<T>(
+    event: &Event,
+    read: impl Fn(&Value) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
+    let payload = payload(event).unwrap_or_default();
+    carried(&payload, ACCOUNT_KEY).map_or(Ok(Vec::new()), read)
+}
+
+/// Record with each answer about a file that `event` carries which account of that file existed for its
+/// writer, which `existed` answers by its path, whatever the writer said of it itself.
+pub fn say_what_existed(event: &mut Event, existed: impl Fn(&str) -> Existed) {
+    change_each(event, FILES_KEY, |_, entry| {
+        let over = existed(entry["path"].as_str().unwrap_or_default());
+        entry[OVER_KEY] = json!(over);
+    });
+}
+
+/// Record with each account of a part that `event` carries, `told` having one for each in their order, the
+/// members that part had for its writer, none where they could not be read, and which account of it
+/// existed, whatever the writer said of either itself. The system has no members to record.
+pub fn say_of_parts(event: &mut Event, told: &[(Option<Vec<String>>, Existed)]) {
+    change_each(event, PARTS_KEY, |at, entry| {
+        let (members, over) = &told[at];
+        entry[OVER_KEY] = json!(over);
+        match members {
+            Some(members) => entry[MEMBERS_KEY] = json!(members),
+            None if entry["of"] != PartKind::System.word() => {
+                entry[MEMBERS_KEY] = json!(MEMBERS_UNREAD);
+            }
+            None => drop(entry.as_object_mut().map(|of| of.remove(MEMBERS_KEY))),
+        }
+    });
+}
+
+/// Change each entry of the list the `account` of `event` carries under `key` by `change`, which is given
+/// its place; an event that carries none stays as it is.
+fn change_each(event: &mut Event, key: &str, mut change: impl FnMut(usize, &mut Value)) {
+    let mut payload = payload(event).unwrap_or_default();
+    let account = payload.get_mut(ACCOUNT_KEY);
+    let Some(list) = account.and_then(|account| account.get_mut(key)?.as_array_mut()) else {
+        return;
+    };
+    for (at, entry) in list.iter_mut().enumerate() {
+        change(at, entry);
+    }
+    event.data = payload.to_string().into_bytes();
 }
 
 /// The keys of `account`, which [`Kind`] has just read as an object, as those of one kind.
@@ -247,17 +592,35 @@ pub fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
 }
 
 /// The emit guard's account step: it refuses a `DecisionMade` whose `account` is malformed, that
-/// leaves words it owes blank or that the writer of its piece did not record ([`read`]), and a closing
-/// account of another run than the one the read `run` holds or by another than its check-in's writer.
+/// leaves words it owes blank or that the writer of its piece did not record ([`read`]), a closing
+/// account of another run than the one the read `run` holds or by another than its check-in's writer,
+/// and an account of either kind whose answers about files ([`answers`]) or whose accounts of parts
+/// ([`part_answers`]) cannot be read.
 pub fn refuse_emit(event: &Event, run: Option<&[Event]>) -> Result<(), String> {
-    let Some(Account::Run(account)) = read(event)? else {
+    let Some(account) = read(event)? else {
         return Ok(());
     };
-    let run = current_run(run.unwrap_or_default());
-    match Closers::of(&run, stages_of(&run).as_ref()).take(event, &account) {
-        true => Ok(()),
-        false => Err(refuse_closer(event, &account.run)),
+    if let Account::Run(account) = account {
+        let run = current_run(run.unwrap_or_default());
+        if !Closers::of(&run, stages_of(&run).as_ref()).take(event, &account) {
+            return Err(refuse_closer(event, &account.run));
+        }
     }
+    read_of(event, answers).map_err(|why| refusal(event, ACCOUNT_REFUSED_FILES, &why))?;
+    let parts = read_of(event, part_answers).map(drop);
+    parts.map_err(|why| refuse_parts(event, &why))
+}
+
+/// The emit guard's refusal of `event`, an account one of whose accounts of parts cannot be taken, for
+/// `why`, which names it.
+pub fn refuse_parts(event: &Event, why: &str) -> String {
+    refusal(event, ACCOUNT_REFUSED_PARTS, why)
+}
+
+/// `text`, the emit guard's refusal of `event`, for `why`.
+fn refusal(event: &Event, text: &str, why: &str) -> String {
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    fill(text, &[("id", &id), ("why", why)])
 }
 
 /// The account of a piece `event` is, if any.
@@ -281,17 +644,18 @@ struct Told<'e, T> {
 }
 
 /// The newest account the session `spawn` recorded, of those `told` reads, or that its seat recorded in a
-/// turn of the meeting on what it built ([`turn_of`]), where a change can make the one before untrue.
+/// turn of the meeting on what it built ([`turn_of`]), a rerun's too, where a change can make the one before
+/// untrue or reach a file it does not answer for.
 fn newest_of<'e, T>(
     events: &'e [Event],
     spawn: &str,
     told: impl Fn(&Event) -> Option<T>,
 ) -> Option<Told<'e, T>> {
-    let is_turn = |by: &str| {
-        let seat = unit_of(by).map(|unit| spawn_id(unit, spawn_role(by), attempt_of(by)));
-        turn_of(by).is_some() && seat.as_deref() == Some(spawn)
-    };
-    let is_own = |by: &&str| *by == spawn || is_turn(by);
+    let seat = (unit_of(spawn), spawn_role(spawn), attempt_of(spawn));
+    let is_its_seats = |by: &str| (unit_of(by), spawn_role(by), attempt_of(by)) == seat;
+    let has_turns = turn_of(spawn).is_none();
+    let is_own =
+        |by: &&str| *by == spawn || (has_turns && turn_of(by).is_some() && is_its_seats(by));
     let own = |(at, event): (usize, &'e Event)| {
         let by = stamp(event).filter(is_own)?;
         told(event).map(|account| Told { by, at, account })
@@ -306,11 +670,37 @@ pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
     newest_of(events, spawn, told).map(|of| of.account)
 }
 
+/// The session whose hand-back of `unit` at `attempt` was taken, once one was: the last that was asked to
+/// write it there, which a rerun is where the one before was refused or died.
+pub fn handed_back_by(events: &[Event], unit: &str, attempt: u32) -> String {
+    let wrote_it = |id: &String| {
+        is_writer(id)
+            && turn_of(id).is_none()
+            && (unit_of(id), attempt_of(id)) == (Some(unit), attempt)
+    };
+    let asked = recorded_lenient(events).into_keys().filter(wrote_it);
+    let last = asked.max_by_key(|id| retry_of(id));
+    last.unwrap_or_else(|| spawn_id(unit, ROLE_IMPLEMENTER, attempt))
+}
+
 /// The closing account of the run `events` hold that the session `spawn` recorded for its own
 /// hand-back, as [`account_of`] reads a piece's.
 pub fn closing_of(events: &[Event], spawn: &str) -> Option<RunAccount> {
     let closers = Closers::of(events, stages_of(events).as_ref());
     newest_of(events, spawn, |event| closers.told(event)).map(|of| of.account)
+}
+
+/// The files the writers of an earlier attempt of the piece the session `spawn` writes answered about,
+/// by path: none of those answers counts for this one.
+pub fn answered_before(events: &[Event], spawn: &str) -> BTreeSet<String> {
+    let is_earlier = |by: &&str| {
+        is_writer(by) && unit_of(by) == unit_of(spawn) && attempt_of(by) < attempt_of(spawn)
+    };
+    let earlier = events
+        .iter()
+        .filter(|e| stamp(e).filter(is_earlier).is_some());
+    let answers = earlier.flat_map(answers_of);
+    answers.map(|answer| answer.path).collect()
 }
 
 /// The newest account each unit's writers told, of those `told` reads, in the order those were told.
@@ -502,31 +892,123 @@ fn checked(
     Checked::Nobody
 }
 
-/// Whether `since` holds the request of an adjudicator of the hand-back of the session `by`, or its
-/// result, which stays on the log where the request went to the archive.
+/// Whether `since` holds the answer of an adjudicator of the hand-back of the session `by`, which
+/// `rigger reset --runs` leaves on the log, as it does not the request.
 fn was_judged(since: &[Event], by: &str) -> bool {
     let of_it = |id: &String| {
         spawn_role(id) == ROLE_ADJUDICATOR
             && unit_of(id) == unit_of(by)
             && attempt_of(id) == attempt_of(by)
     };
-    recorded_lenient(since).keys().any(of_it) || latest_results_lenient(since).keys().any(of_it)
+    latest_results_lenient(since).keys().any(of_it)
 }
 
-/// The agent that judges `unit`, a stage of `stages` or a unit of their fan-out template, on the
-/// panel its last review was routed to; its role where the run's workflow is not on record.
+/// The agent that judges `unit`, on the panel its last review was routed to ([`reviewers`]); its role
+/// where the run's workflow is not on record.
 fn adjudicator(unit: &str, state: &RunState, stages: Option<&BTreeMap<String, Stage>>) -> String {
-    let stage = stages.and_then(|stages| {
-        let template = || stages.get(&first_stage_named(stages, is_fan_out_template)?);
-        stages.get(unit).or_else(template)
-    });
-    let evidence = (state.units.get(unit)).and_then(|unit| unit.evidence.get(STATUS_REVIEW_TIER));
-    let tier = evidence.map_or(TIER_FULL, String::as_str);
-    let steps = stage.map(|st| st.review.at_tier(tier).steps());
-    let steps = steps.unwrap_or_default();
+    let steps = reviewers(unit, state, stages).unwrap_or_default();
     step_adjudicator(&steps)
         .unwrap_or(ROLE_ADJUDICATOR)
         .to_string()
+}
+
+/// The steps of the panel the last review of `unit`, a stage of `stages` or a unit of their fan-out
+/// template, was routed to, or its whole panel where none was; `None` where the run's workflow is not on
+/// record.
+fn reviewers(
+    unit: &str,
+    state: &RunState,
+    stages: Option<&BTreeMap<String, Stage>>,
+) -> Option<Vec<ReviewStep>> {
+    let stages = stages?;
+    let template = || stages.get(&first_stage_named(stages, is_fan_out_template)?);
+    let stage = stages.get(unit).or_else(template)?;
+    let evidence = (state.units.get(unit)).and_then(|unit| unit.evidence.get(STATUS_REVIEW_TIER));
+    let tier = evidence.map_or(TIER_FULL, String::as_str);
+    Some(stage.review.at_tier(tier).steps())
+}
+
+/// The account of the last hand-back taken of a piece, or of a run's check-in, as what it answers about
+/// files and says of parts stands by it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HandedBack {
+    pub unit: String,
+    /// The session that wrote it, or told it last.
+    pub by: String,
+    pub at: SystemTime,
+    pub answers: Vec<Answer>,
+    pub parts: Vec<PartAnswer>,
+    pub review: Review,
+}
+
+/// Who else reviewed what an account was handed back with, by agent id, or why nobody did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Review {
+    By(String),
+    RefusedBy(String),
+    /// The workflow of its run declares none.
+    Undeclared,
+    /// Its run ended before it.
+    RunEnded,
+    ToCome,
+}
+
+/// What each unit of `run`, the records of one run that `is_over` where another of its clone followed it,
+/// last handed back. A hand-back taken is a unit's `green`, whose replay key names the attempt, the lane's
+/// that won where lanes raced for it; its account is the newest the writer of that attempt told, in the
+/// meeting on its piece since included, so one of an earlier attempt, a lost lane or a session that died
+/// before it is none.
+pub(super) fn handed_back(run: &[Event], is_over: bool) -> Vec<HandedBack> {
+    let (state, stages) = (state_of(run), stages_of(run));
+    let closers = Closers::of(run, stages.as_ref());
+    let is_over = is_over || has_ended(run, &state);
+    let mut taken: BTreeMap<String, (usize, u32)> = BTreeMap::new();
+    for (at, event) in run.iter().enumerate() {
+        let attempt = event.meta.get(META_REPLAY_KEY).map(|key| attempt_of(key));
+        let said = Some(event).filter(|event| event.type_ == TYPE_UNIT_STATUS);
+        let said = said.and_then(|event| event.decode::<Value>());
+        let said = said.filter(|said| said["status"] == Status::Green.as_str());
+        let unit = said.and_then(|said| Some(said["id"].as_str()?.to_string()));
+        if let (Some(unit), Some(attempt)) = (unit, attempt) {
+            taken.insert(unit, (at, attempt));
+        }
+    }
+    let of_unit = |(unit, (taken, attempt)): (String, (usize, u32))| {
+        let is_its = |by: &&str| unit_of(by) == Some(&*unit) && attempt_of(by) == attempt;
+        let told = |event: &Event| told(event).is_some() || closers.told(event).is_some();
+        let mut accounts = run
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, event)| told(event));
+        let (at, by) = accounts.find_map(|(at, event)| Some((at, stamp(event).filter(is_its)?)))?;
+        let since = &run[at.max(taken)..];
+        let review = match checked(since, by, &state, stages.as_ref()) {
+            Checked::By(agent) => Review::By(agent),
+            Checked::RefusedBy(agent) => Review::RefusedBy(agent),
+            Checked::Nobody => match reviewers(&unit, &state, stages.as_ref()) {
+                Some(steps) if steps.is_empty() => Review::Undeclared,
+                // A panel that renders no verdict records none: what landed had passed it.
+                Some(steps) if step_adjudicator(&steps).is_none() && state.landed(&unit) => {
+                    let agents: Vec<&str> = (steps.iter().flat_map(ReviewStep::agents))
+                        .map(String::as_str)
+                        .collect();
+                    Review::By(agents.join(", "))
+                }
+                _ if is_over => Review::RunEnded,
+                _ => Review::ToCome,
+            },
+        };
+        Some(HandedBack {
+            by: by.to_string(),
+            at: run[at].recorded_at,
+            answers: answers_of(&run[at]),
+            parts: parts_of(&run[at]),
+            review,
+            unit,
+        })
+    };
+    taken.into_iter().filter_map(of_unit).collect()
 }
 
 /// Whether `unit`, of the run whose records are `run`, is done with its work unmerged: a drive's mark
@@ -597,9 +1079,8 @@ mod tests {
     use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        ended_unmerged as ended, ev_value, requested_spawn as requested, unit_status as status,
+        at, ended_unmerged as ended, ev_value, requested_spawn as requested, unit_status as status,
     };
-    use serde_json::json;
 
     /// The `DecisionMade` `d` of `summary` carrying `account`, recorded by the session `spawn`.
     fn carrying(spawn: &str, summary: &str, account: Value) -> Event {
@@ -619,6 +1100,8 @@ mod tests {
             unit: unit.to_string(),
             summary: summary.to_string(),
             not_done: not_done.to_string(),
+            files: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -786,6 +1269,451 @@ mod tests {
         }
     }
 
+    /// The account of `u` whose answers about files are `files`, told by its first session.
+    fn answering(files: Value) -> Event {
+        let account = json!({"of": "piece", "unit": "u", "not_done": "", "files": files});
+        carrying("u/implementer#0", "s", account)
+    }
+
+    /// An account of either kind carries what it answers about files to whoever reads it, by the session
+    /// that told it and by the unit alike.
+    #[test]
+    fn an_account_carries_its_answers() {
+        let files = json!([{"path": "a", "holds": true, "over": "none"}]);
+        let parts = json!([{"of": "system", "account": "It bills.", "over": "none"}]);
+        let told = vec![a_part(
+            PartKind::System,
+            "",
+            "It bills.",
+            None,
+            Existed::None,
+        )];
+        let answers = vec![Answer {
+            path: "a".to_string(),
+            says: Says::Holds,
+            over: Existed::None,
+        }];
+        let start = RunStarted {
+            run: "r".to_string(),
+            ..RunStarted::default()
+        };
+        let mut closing = of_the_run("r", "w");
+        closing["files"] = files.clone();
+        closing["parts"] = parts.clone();
+        let mut of_the_piece: Value = answering(files).decode().unwrap();
+        of_the_piece["account"]["parts"] = parts;
+        let events = [
+            start.to_event().unwrap(),
+            carrying("u/implementer#0", "s", of_the_piece["account"].take()),
+            carrying("checkin/implementer#0", "w", closing),
+        ];
+        let piece = PieceAccount {
+            files: answers.clone(),
+            parts: told.clone(),
+            ..said("u", "s", "")
+        };
+        let of_piece = [
+            account_of(&events, "u/implementer#0"),
+            of_piece(&events, "u"),
+        ];
+        assert_eq!(of_piece, [Some(piece.clone()), Some(piece)]);
+        let run = RunAccount {
+            files: answers,
+            parts: told,
+            ..closed("w")
+        };
+        let of_run = [
+            closing_of(&events, "checkin/implementer#0"),
+            of_run(&events),
+        ];
+        assert_eq!(of_run, [Some(run.clone()), Some(run)]);
+    }
+
+    /// The files an earlier attempt of a piece answered for are those its writers answered about, in any
+    /// account told at an attempt before the session's own; neither another try's of its own attempt nor
+    /// another piece's.
+    #[test]
+    fn what_an_earlier_attempt_answered_for_is_told_from_the_sessions_own() {
+        let tells = |spawn: &str, paths: &[&str]| {
+            let files: Vec<Value> = (paths.iter())
+                .map(|path| json!({"path": path, "account": "w"}))
+                .collect();
+            let unit = unit_of(spawn).unwrap();
+            let account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+            carrying(spawn, "s", account)
+        };
+        let events = [
+            tells("u/implementer#0", &["a"]),
+            tells("v/implementer#0", &["of another"]),
+            tells("u/implementer#1", &["b", "a"]),
+            tells("u/implementer#2", &["c"]),
+            tells("u/implementer#2~retry1", &["d"]),
+        ];
+        // (the session, the files earlier attempts answered for)
+        let cases: [(&str, &[&str]); 4] = [
+            ("u/implementer#0", &[]),
+            ("u/implementer#1", &["a"]),
+            ("u/implementer#2~retry1", &["a", "b"]),
+            ("v/implementer#1", &["of another"]),
+        ];
+        for (spawn, paths) in cases {
+            let answered: Vec<String> = answered_before(&events, spawn).into_iter().collect();
+            assert_eq!(answered, paths, "{spawn}");
+        }
+    }
+
+    /// An account answers about each file once, by its path from the top of the repository and exactly one
+    /// of six answers that has the words it owes or is true; anything else is refused, saying which entry
+    /// it is and why, and answers nothing to a reader, to which the record is an account all the same.
+    #[test]
+    fn an_answer_about_a_file_is_one_of_six_and_any_other_is_refused() {
+        let over = |over: Value| json!([{"path": "a", "holds": true, "over": over}]);
+        let holds = |over: Existed| vec![(Says::Holds, over)];
+        let of = |run: &str, unit: &str| Whose {
+            run: run.to_string(),
+            unit: unit.to_string(),
+        };
+        // (the case, the account's `files`, what each says and over which)
+        let words = || "in words".to_string();
+        let taken = [
+            ("none", Value::Null, vec![]),
+            ("an empty list", json!([]), vec![]),
+            (
+                "each of the six",
+                json!([
+                    {"path": "a", "account": "in words"},
+                    {"path": "b/c", "holds": true},
+                    {"path": "b/.d", "no_longer": "in words"},
+                    {"path": "b/..e", "only": "in words"},
+                    {"path": "f g", "not_recorded": true},
+                    {"path": "h", "generated": "in words"},
+                ]),
+                [
+                    Says::Account(words()),
+                    Says::Holds,
+                    Says::NoLonger(words()),
+                    Says::Only(words()),
+                    Says::NotRecorded,
+                    Says::Generated(words()),
+                ]
+                .map(|says| (says, Existed::Untold))
+                .to_vec(),
+            ),
+            (
+                "another null, and a key no answer has",
+                json!([{"path": "a", "holds": true, "only": null, "later": 1}]),
+                holds(Existed::Untold),
+            ),
+            ("over none", over(json!("none")), holds(Existed::None)),
+            (
+                "over one",
+                over(json!({"account": {"run": "r-1", "unit": "v"}})),
+                holds(Existed::Account(of("r-1", "v"))),
+            ),
+            (
+                "over one that could not be told",
+                over(json!("could not be told")),
+                holds(Existed::Untold),
+            ),
+            ("over nonsense", over(json!(7)), holds(Existed::Untold)),
+        ];
+        for (case, files, said) in taken {
+            let event = answering(files);
+            assert_eq!(refuse_emit(&event, None), Ok(()), "{case}");
+            let answers = answers_of(&event).into_iter();
+            let answers: Vec<_> = answers.map(|of| (of.says, of.over)).collect();
+            assert_eq!(answers, said, "{case}");
+        }
+
+        let entry = |at: usize, why: &str| {
+            let slots = [("at", &*at.to_string()), ("why", why)];
+            fill(ACCOUNT_REFUSED_FILE, &slots)
+        };
+        let path = |path: &str| {
+            let why = format!("its path {path:?} is no path from the top of the repository");
+            (json!([{"path": path, "holds": true}]), entry(0, &why))
+        };
+        let one = |key: &str, says: Value, why: &str| {
+            let second = json!({"path": "b", key: says});
+            (json!([{"path": "a", "holds": true}, second]), entry(1, why))
+        };
+        let refused = [
+            (json!({"a": "b"}), "it is no list".to_string()),
+            (
+                json!(["a"]),
+                entry(0, "invalid type: string \"a\", expected a map"),
+            ),
+            (json!([{"holds": true}]), entry(0, "missing field `path`")),
+            path(""),
+            path("/a"),
+            path("a/"),
+            path("a//b"),
+            path("./a"),
+            path("a/../b"),
+            one("account", json!(" "), "its `account` is empty"),
+            one("no_longer", json!(""), "its `no_longer` is empty"),
+            one("only", json!("\n"), "its `only` is empty"),
+            one("generated", json!(""), "its `generated` is empty"),
+            one("holds", json!(false), "its `holds` is not true"),
+            one(
+                "not_recorded",
+                json!(false),
+                "its `not_recorded` is not true",
+            ),
+            one(
+                "holds",
+                json!("yes"),
+                "`holds`: invalid type: string \"yes\", expected a boolean",
+            ),
+            one("says", json!("in words"), "it has not exactly one answer"),
+            (
+                json!([{"path": "a", "holds": true, "only": "in words"}]),
+                entry(0, "it has not exactly one answer"),
+            ),
+            (
+                json!([{"path": "a", "holds": true}, {"path": "a", "account": "in words"}]),
+                entry(1, "it is the second of \"a\""),
+            ),
+        ];
+        for (files, why) in refused {
+            let event = answering(files.clone());
+            let refusal = fill(ACCOUNT_REFUSED_FILES, &[("id", "d"), ("why", &why)]);
+            assert_eq!(refuse_emit(&event, None), Err(refusal), "{files}");
+            assert_eq!(answers_of(&event), [], "{files}");
+            assert!(is_an_account(&event), "{files}");
+        }
+    }
+
+    /// Which account existed is recorded with each answer, in place of what the writer said of it, and
+    /// nothing else of the record is changed; a record that answers nothing is left as it was.
+    #[test]
+    fn which_account_existed_is_recorded_with_each_answer() {
+        let existed = |path: &str| match path {
+            "a" => Existed::None,
+            "b" => Existed::Untold,
+            _ => Existed::Account(Whose {
+                run: "r-1".to_string(),
+                unit: path.to_string(),
+            }),
+        };
+        let mut event = answering(json!([
+            {"path": "a", "holds": true, "over": "could not be told"},
+            {"path": "b", "only": "x"},
+            {"path": "c", "account": "y", "more": [1]},
+        ]));
+        let over = json!({"account": {"run": "r-1", "unit": "c"}});
+        let expected = answering(json!([
+            {"path": "a", "holds": true, "over": "none"},
+            {"path": "b", "only": "x", "over": "could not be told"},
+            {"path": "c", "account": "y", "more": [1], "over": over},
+        ]));
+        say_what_existed(&mut event, existed);
+        let body = |event: &Event| event.decode::<Value>().unwrap();
+        assert_eq!(body(&event), body(&expected));
+        assert_eq!(event.meta, expected.meta);
+
+        for same in [
+            an_account("u/implementer#0", "u", "s", ""),
+            ev_value(TYPE_LESSON_LEARNED, json!({"id": "d"})),
+            ev_value(TYPE_DECISION_MADE, json!(["d", "account"])),
+        ] {
+            let mut event = same.clone();
+            say_what_existed(&mut event, existed);
+            assert_eq!(event, same);
+            assert_eq!(answers_of(&event), []);
+        }
+    }
+
+    /// What an account says a part of the project is for, its members as its writer's graph had them.
+    fn a_part(
+        of: PartKind,
+        member: &str,
+        words: &str,
+        members: Option<&[&str]>,
+        over: Existed,
+    ) -> PartAnswer {
+        PartAnswer {
+            of,
+            member: member.to_string(),
+            says: Says::Account(words.to_string()),
+            over,
+            members: members.map(|each| each.iter().map(|id| id.to_string()).collect()),
+        }
+    }
+
+    /// The account of the piece `u` that says what `parts` of the project are for.
+    fn telling(parts: Value) -> Event {
+        let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": parts});
+        carrying("u/implementer#0", "s", account)
+    }
+
+    /// WHAT AN ACCOUNT SAYS OF A PART names a group or a concept by one member, or the system, which has
+    /// none, and says in words what it is for; with the members and which account existed as rigger recorded
+    /// them. Anything else refuses the account that carries it, naming which entry and why, and two of one
+    /// part do.
+    #[test]
+    fn an_account_of_a_part_is_of_a_group_a_concept_or_the_system_and_any_other_is_refused() {
+        let group = |more: Value| {
+            let mut entry = json!({"of": "group", "member": "a", "account": "in words"});
+            let more = more.as_object().unwrap().clone();
+            entry.as_object_mut().unwrap().extend(more);
+            json!([entry])
+        };
+        let read = |members: Option<&[&str]>, over: Existed| {
+            vec![a_part(PartKind::Group, "a", "in words", members, over)]
+        };
+        let plain =
+            |of: PartKind, member: &str| a_part(of, member, "in words", None, Existed::Untold);
+        // (the case, the account's `parts`, what each says)
+        let taken = [
+            ("none", Value::Null, vec![]),
+            ("an empty list", json!([]), vec![]),
+            (
+                "one of each, and a second concept",
+                json!([
+                    {"of": "system", "account": "in words"},
+                    {"of": "group", "member": "a", "account": "in words"},
+                    {"of": "concept", "member": "a", "account": "in words"},
+                    {"of": "concept", "member": "b.md#c", "account": "in words", "later": 1},
+                ]),
+                vec![
+                    plain(PartKind::System, ""),
+                    plain(PartKind::Group, "a"),
+                    plain(PartKind::Concept, "a"),
+                    plain(PartKind::Concept, "b.md#c"),
+                ],
+            ),
+            (
+                "the system, with a member it does not take",
+                json!([{"of": "system", "member": "a", "account": "in words"}]),
+                vec![plain(PartKind::System, "")],
+            ),
+            (
+                "with its members, over none",
+                group(json!({"members": ["a", "a::b"], "over": "none"})),
+                read(Some(&["a", "a::b"]), Existed::None),
+            ),
+            (
+                "whose members could not be read",
+                group(json!({"members": "could not be read", "over": "could not be told"})),
+                read(None, Existed::Untold),
+            ),
+            (
+                "over one",
+                group(json!({"over": {"account": {"run": "r-1", "unit": "v"}}})),
+                read(
+                    None,
+                    Existed::Account(Whose {
+                        run: "r-1".to_string(),
+                        unit: "v".to_string(),
+                    }),
+                ),
+            ),
+        ];
+        for (case, parts, said) in taken {
+            let event = telling(parts);
+            assert_eq!(refuse_emit(&event, None), Ok(()), "{case}");
+            assert_eq!(parts_of(&event), said, "{case}");
+        }
+
+        let entry = |at: usize, why: &str| {
+            let slots = [("at", &*at.to_string()), ("why", why)];
+            fill(ACCOUNT_REFUSED_PART, &slots)
+        };
+        let twice =
+            |first: Value, second: Value| (json!([first, second]), entry(1, ACCOUNT_REFUSED_TWICE));
+        let system = || json!({"of": "system", "account": "in words"});
+        let no_member = "it names no `member`";
+        let refused = [
+            (system(), "it is no list".to_string()),
+            (
+                json!(["a"]),
+                entry(0, "invalid type: string \"a\", expected a map"),
+            ),
+            (
+                json!([{"member": "a", "account": "in words"}]),
+                entry(0, "missing field `of`"),
+            ),
+            (
+                json!([system(), {"of": "file", "member": "a", "account": "in words"}]),
+                entry(
+                    1,
+                    "`of`: unknown variant `file`, expected one of `group`, `concept`, `system`",
+                ),
+            ),
+            (
+                json!([{"of": "group", "account": "in words"}]),
+                entry(0, no_member),
+            ),
+            (
+                json!([{"of": "concept", "member": " ", "account": "in words"}]),
+                entry(0, no_member),
+            ),
+            (
+                json!([{"of": "system"}]),
+                entry(0, "missing field `account`"),
+            ),
+            (
+                json!([{"of": "system", "account": "\n"}]),
+                entry(0, "its `account` is empty"),
+            ),
+            twice(system(), system()),
+            twice(group(json!({}))[0].clone(), group(json!({}))[0].clone()),
+        ];
+        for (parts, why) in refused {
+            let event = telling(parts.clone());
+            let refusal = fill(ACCOUNT_REFUSED_PARTS, &[("id", "d"), ("why", &why)]);
+            assert_eq!(refuse_emit(&event, None), Err(refusal), "{parts}");
+            assert_eq!(parts_of(&event), [], "{parts}");
+            assert!(is_an_account(&event), "{parts}");
+        }
+    }
+
+    /// With each account of a part the members it had and which account existed are recorded, in place of what
+    /// its writer said of either, and nothing else of the record is changed; the system has no members to
+    /// record; a record that tells of no part is left as it was.
+    #[test]
+    fn the_members_of_a_part_and_which_account_existed_are_recorded_with_it() {
+        let mut event = telling(json!([
+            {"of": "group", "member": "a", "account": "x", "members": ["made up"], "over": "none"},
+            {"of": "concept", "member": "b", "account": "y", "more": [1]},
+            {"of": "system", "account": "z", "members": ["made up"]},
+        ]));
+        let over = json!({"account": {"run": "r-1", "unit": "c"}});
+        let expected = telling(json!([
+            {"of": "group", "member": "a", "account": "x", "members": ["a", "a::b"], "over": over},
+            {
+                "of": "concept", "member": "b", "account": "y", "more": [1],
+                "members": "could not be read", "over": "could not be told",
+            },
+            {"of": "system", "account": "z", "over": "none"},
+        ]));
+        let existed = Existed::Account(Whose {
+            run: "r-1".to_string(),
+            unit: "c".to_string(),
+        });
+        let members = ["a", "a::b"].map(str::to_string).to_vec();
+        let told = vec![
+            (Some(members), existed),
+            (None, Existed::Untold),
+            (None, Existed::None),
+        ];
+        say_of_parts(&mut event, &told);
+        let body = |event: &Event| event.decode::<Value>().unwrap();
+        assert_eq!(body(&event), body(&expected));
+        assert_eq!(event.meta, expected.meta);
+
+        for same in [
+            an_account("u/implementer#0", "u", "s", ""),
+            ev_value(TYPE_LESSON_LEARNED, json!({"id": "d"})),
+        ] {
+            let mut event = same.clone();
+            say_of_parts(&mut event, &told);
+            assert_eq!(event, same);
+            assert_eq!(parts_of(&event), []);
+        }
+    }
+
     /// A hand-back carries the newest account its own session recorded, a turn that session's seat took
     /// in the piece's meeting (spec 234) among them, and no other session's: not an earlier attempt's, not
     /// an earlier try's of the same attempt, not another piece's.
@@ -799,6 +1727,9 @@ mod tests {
             an_account("u/implementer#2", "u", "as built", ""),
             an_account("u/implementer#2~turn3", "u", "as mended", ""),
             an_account("u/implementer#3~turn1", "u", "of a later attempt", ""),
+            an_account("u/implementer#4", "u", "refused", ""),
+            an_account("u/implementer#4~retry4", "u", "as built again", ""),
+            an_account("u/implementer#4~turn1", "u", "as mended then", ""),
             carrying("u/implementer#0", "a decision", Value::Null),
         ];
         // (the session, the account it handed back with)
@@ -809,9 +1740,39 @@ mod tests {
             ("u/implementer#1~retry8", None),
             ("u/implementer#2", Some(said("u", "as mended", ""))),
             ("u/implementer#2~turn2", None),
+            (
+                "u/implementer#4~retry4",
+                Some(said("u", "as mended then", "")),
+            ),
         ];
         for (spawn, account) in cases {
             assert_eq!(account_of(&events, spawn), account, "{spawn}");
+        }
+    }
+
+    /// The session that handed back an attempt's work is the last asked to write it there, a rerun after every
+    /// one before it, and no turn of a meeting, no resolver of a conflict, no test author and no other piece's
+    /// or attempt's writer; the attempt's first where none is on record.
+    #[test]
+    fn an_attempt_was_handed_back_by_the_last_session_asked_to_write_it() {
+        let asked = [
+            "u/implementer#0",
+            "u/implementer#1",
+            "u/implementer#1~retry4",
+            "u/implementer#1~retry12",
+            "u/implementer#1~retry13",
+            "u/implementer#1~turn20",
+            "u/sdet-author#1~retry16",
+            "u-2/implementer#1~retry16",
+        ];
+        let events: Vec<Event> = asked.iter().map(|id| requested(id)).collect();
+        // (the attempt, the session that handed it back)
+        for (attempt, by) in [
+            (0, "u/implementer#0"),
+            (1, "u/implementer#1~retry12"),
+            (2, "u/implementer#2"),
+        ] {
+            assert_eq!(handed_back_by(&events, "u", attempt), by);
         }
     }
 
@@ -996,6 +1957,8 @@ mod tests {
             planned: format!("{words} planned"),
             delivered: format!("{words} delivered"),
             changed: format!("{words} changed"),
+            files: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -1203,13 +2166,18 @@ mod tests {
         ev_value(TYPE_UNIT_ESCALATED, json!({"id": unit}))
     }
 
+    /// The answer of the spawn `id`.
+    fn answered(id: &str) -> Event {
+        SpawnResult::ok(id, "done").to_event().unwrap()
+    }
+
     /// WHO CHECKED IT is the adjudicator whose verdict ended the review of the hand-back the account was
     /// made for, by its agent on the panel that review was routed to: checked by the one that approved
     /// it, refused by the one that sent it back, and by nobody where no verdict was given on it.
     #[test]
     fn a_closing_account_names_who_checked_or_refused_it_or_that_nobody_did() {
         let mine = |n: u32| closes(&format!("checkin/implementer#{n}"), "All");
-        let judge = |n: u32| requested(&format!("checkin/adjudicator#{n}"));
+        let judge = |n: u32| answered(&format!("checkin/adjudicator#{n}"));
         let ruling = |n: u32| {
             let ruled = SpawnResult::ok(format!("checkin/adjudicator#{n}"), "no");
             ruled.to_event().unwrap()
@@ -1221,7 +2189,11 @@ mod tests {
         // (the case, the run's records after its start, who checked the newest closing account)
         let cases = [
             ("not reviewed yet", vec![mine(0)], Checked::Nobody),
-            ("under review", vec![mine(0), judge(0)], Checked::Nobody),
+            (
+                "under review",
+                vec![mine(0), requested("checkin/adjudicator#0")],
+                Checked::Nobody,
+            ),
             (
                 "approved",
                 vec![mine(0), judge(0), approved()],
@@ -1721,5 +2693,242 @@ mod tests {
         for (case, run, settled) in cases {
             assert_eq!(is_settled(&run), settled, "{case}");
         }
+    }
+
+    /// WHAT A UNIT LAST HANDED BACK is the newest account the writer of the attempt of its last `green`
+    /// told, that of the lane that won, and what its builder told again in its meeting; with who reviewed
+    /// it, or why nobody did: the workflow declares no review, or the run ended before it.
+    #[test]
+    fn a_unit_reads_by_its_last_hand_back_and_who_reviewed_that() {
+        let tells = |spawn: &str| {
+            let files = json!([{"path": spawn, "holds": true}]);
+            let unit = unit_of(spawn).unwrap();
+            let mut account = json!({"of": "piece", "unit": unit, "not_done": "", "files": files});
+            account["parts"] = json!([{"of": "group", "member": "a::b", "account": "It bills."}]);
+            carrying(spawn, "s", account)
+        };
+        let closes = || {
+            let mut account = of_the_run("r", "All");
+            account["files"] = json!([{"path": "checkin/implementer#0", "holds": true}]);
+            carrying("checkin/implementer#0", "s", account)
+        };
+        let taken = |unit: &str, attempt: u32| {
+            let key = format!("{unit}/green#{attempt}");
+            status(unit, "green").with_meta(META_REPLAY_KEY, key)
+        };
+        let first = || {
+            vec![
+                dag(&["a", "b"], &[], &[]),
+                tells("a/implementer#0"),
+                taken("a", 0),
+            ]
+        };
+        let then = |more: Vec<Event>| [first(), more].concat();
+        let judge = || answered("a/adjudicator#0");
+        let by = |who: &str| Review::By(who.to_string());
+        let refused = |who: &str| Review::RefusedBy(who.to_string());
+        let told = |by: &'static str, review: Review| vec![(by, review)];
+        let routed =
+            json!({"id": "a", "status": STATUS_REVIEW_TIER, "evidence": {"review-tier": "light"}});
+        let routed = ev_value(TYPE_UNIT_STATUS, routed);
+        let again = vec![
+            failed("a", CAUSE_REJECT),
+            tells("a/implementer#1"),
+            taken("a", 1),
+        ];
+        let whole = checking_in();
+        let unreviewed = building(&[("a", json!({"agent": "worker"}))]);
+        let no_verdict = building(&[(
+            "a",
+            json!({"agent": "worker", "review": {"lenses": ["lens", "other"], "adversary": "foe"}}),
+        )]);
+        // (the case, the workflow, the run's records after its start, whether another of its clone followed
+        // it, the session each account is of and its review)
+        let cases = [
+            (
+                "told and not handed back",
+                &whole,
+                vec![tells("a/implementer#0")],
+                true,
+                vec![],
+            ),
+            (
+                "handed back with none",
+                &whole,
+                vec![taken("a", 0)],
+                true,
+                vec![],
+            ),
+            (
+                "handed back",
+                &whole,
+                first(),
+                false,
+                told("a/implementer#0", Review::ToCome),
+            ),
+            (
+                "another run followed",
+                &whole,
+                first(),
+                true,
+                told("a/implementer#0", Review::RunEnded),
+            ),
+            (
+                "its checks failed, and the run goes on",
+                &whole,
+                then(vec![failed("a", "gate:ok"), escalated("a")]),
+                false,
+                told("a/implementer#0", Review::ToCome),
+            ),
+            (
+                "its checks failed, and nothing else of the run is to come",
+                &whole,
+                then(vec![failed("a", "gate:ok"), escalated("a"), landed("b")]),
+                false,
+                told("a/implementer#0", Review::RunEnded),
+            ),
+            (
+                "approved",
+                &whole,
+                then(vec![judge(), status("a", "reviewed")]),
+                true,
+                told("a/implementer#0", by("judge")),
+            ),
+            (
+                "approved by a light panel",
+                &whole,
+                then(vec![routed, judge(), status("a", "reviewed")]),
+                true,
+                told("a/implementer#0", by("clerk")),
+            ),
+            (
+                "sent back",
+                &whole,
+                then(vec![judge(), failed("a", CAUSE_REJECT)]),
+                true,
+                told("a/implementer#0", refused("judge")),
+            ),
+            (
+                "sent back, and told again by a writer at work",
+                &whole,
+                then(vec![
+                    judge(),
+                    failed("a", CAUSE_REJECT),
+                    tells("a/implementer#1"),
+                ]),
+                false,
+                told("a/implementer#0", refused("judge")),
+            ),
+            (
+                "attempted again",
+                &whole,
+                then(again),
+                false,
+                told("a/implementer#1", Review::ToCome),
+            ),
+            (
+                "attempted again, and handed back with none",
+                &whole,
+                then(vec![failed("a", CAUSE_REJECT), taken("a", 1)]),
+                false,
+                vec![],
+            ),
+            (
+                "told again in the meeting",
+                &whole,
+                then(vec![
+                    tells("a/implementer#0~turn2"),
+                    status("a", "reviewed"),
+                ]),
+                false,
+                told("a/implementer#0~turn2", by("judge")),
+            ),
+            (
+                "handed back by a session after one that died",
+                &whole,
+                vec![
+                    tells("a/implementer#0"),
+                    tells("a/implementer#0~retry4"),
+                    taken("a", 0),
+                ],
+                false,
+                told("a/implementer#0~retry4", Review::ToCome),
+            ),
+            (
+                "raced for, the lane told last having lost",
+                &whole,
+                vec![
+                    tells("a/implementer#0"),
+                    tells("a/implementer#1"),
+                    taken("a", 0).with_meta(META_SPEC_WINNER, "a/implementer#0"),
+                    status("a", "reviewed"),
+                ],
+                false,
+                told("a/implementer#0", by("judge")),
+            ),
+            (
+                "a check-in",
+                &whole,
+                vec![closes(), taken("checkin", 0), status("checkin", "reviewed")],
+                false,
+                told("checkin/implementer#0", by("inspector")),
+            ),
+            (
+                "a workflow that declares no review",
+                &unreviewed,
+                then(vec![landed("a")]),
+                true,
+                told("a/implementer#0", Review::Undeclared),
+            ),
+            (
+                "a panel that renders no verdict, its review still to come",
+                &no_verdict,
+                first(),
+                false,
+                told("a/implementer#0", Review::ToCome),
+            ),
+            (
+                "a panel that renders no verdict, past its review",
+                &no_verdict,
+                then(vec![landed("a")]),
+                false,
+                told("a/implementer#0", by("lens, other, foe")),
+            ),
+        ];
+        for (case, workflow, records, is_over, expected) in cases {
+            let run = [vec![started(workflow)], records].concat();
+            let read = handed_back(&run, is_over);
+            let read: Vec<_> = read.iter().map(|of| (&*of.by, of.review.clone())).collect();
+            assert_eq!(read, expected, "{case}");
+        }
+
+        let dated = |mut event: Event, secs: u64| {
+            event.recorded_at = at(secs);
+            event
+        };
+        let run = [
+            started(&whole),
+            dated(tells("a/implementer#0"), 7),
+            dated(taken("a", 0), 9),
+        ];
+        let expected = HandedBack {
+            unit: "a".to_string(),
+            by: "a/implementer#0".to_string(),
+            at: at(7),
+            answers: vec![Answer {
+                path: "a/implementer#0".to_string(),
+                says: Says::Holds,
+                over: Existed::Untold,
+            }],
+            parts: vec![a_part(
+                PartKind::Group,
+                "a::b",
+                "It bills.",
+                None,
+                Existed::Untold,
+            )],
+            review: Review::ToCome,
+        };
+        assert_eq!(handed_back(&run, false), [expected]);
     }
 }

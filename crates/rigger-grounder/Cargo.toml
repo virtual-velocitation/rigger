@@ -14,20 +14,20 @@ path = "src/lib.rs"
 # `any(feature = "store", not(feature = "core"))` there carries the same gate here, and the root
 # forwards both features.
 default = ["store"]
-store = ["rigger-domain/store", "rigger-config-files/store", "rigger-store/store", "rigger-process/store"]
-core = ["rigger-domain/core", "rigger-config-files/core", "rigger-store/core", "rigger-process/core"]
+store = ["rigger-domain/store", "rigger-config/store", "rigger-code-store/store", "rigger-os/store"]
+core = ["rigger-domain/core", "rigger-config/core", "rigger-code-store/core", "rigger-os/core"]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
 # The workflow-definition extraction parses `.rigger/workflow.yml` through the operator-tree
 # reader (a same-ring edge).
-rigger-config-files = { path = "../rigger-config-files", default-features = false }
+rigger-config = { path = "../rigger-config", default-features = false }
 # The code store the symbols grounder reads and the scoped project walk.
-rigger-store = { path = "../rigger-store", default-features = false }
+rigger-code-store = { path = "../rigger-code-store", default-features = false }
 # The host shell command a declared extractor's session starts through, and the whole-line writer
 # the code store's read of the declared extractors and their sessions say a refusal through, on a
 # stderr a run shares with its dash (a same-ring edge).
-rigger-process = { path = "../rigger-process", default-features = false }
+rigger-os = { path = "../rigger-os", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -61,7 +61,7 @@ tree-sitter-python = "0.23"
 [dev-dependencies]
 # The lookup's tests hand it a tree source: a directory's, and a memory source that holds no
 # worktree. `store` and `core` above forward its lane.
-rigger-store = { path = "../rigger-store", default-features = false, features = ["doubles"] }
+rigger-code-store = { path = "../rigger-code-store", default-features = false, features = ["doubles"] }
 tempfile = "3"
 
 [lints]

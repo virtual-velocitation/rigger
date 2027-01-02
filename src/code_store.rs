@@ -4,15 +4,15 @@
 //! [`CodeStore::open`], which is `open_current`: the conductor after a landed merge, `graph build`
 //! and `setup` as writers, and every reader.
 
+use rigger_code_store::code::{DirTreeSource, Mode, Opened, Store};
 use rigger_domain::code_facts::Stamp;
 use rigger_domain::code_view::{
     AdvanceCodeStore, CodeView, Compared, Head, OpenCodeView, TreeSource, WorktreeDiff,
 };
 use rigger_domain::composed::Label;
 use rigger_grounder::facts::{open_store, read_head, store_fingerprint};
-use rigger_store::code::{DirTreeSource, Mode, Opened, Store};
-use rigger_worktree_git::discover::Repository;
-use rigger_worktree_git::tree_source::GitTreeSource;
+use rigger_worktree::discover::Repository;
+use rigger_worktree::tree_source::GitTreeSource;
 use std::path::{Path, PathBuf};
 
 /// The code store of one project, bound to its root: the operator checkout that owns `.rigger/`.

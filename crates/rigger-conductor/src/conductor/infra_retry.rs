@@ -3,9 +3,9 @@ use super::*;
 impl RunCtx<'_> {
     /// Record an infrastructure failure of `unit`'s stage run at `attempt` under `infra`'s
     /// ordinal (F3): never charged - no `remediate`, no `UnitFailed` - but marked
-    /// [`STATUS_INFRA_RETRY`] with its `cause` and `evidence`, and the `missed` spawn when an
-    /// author's missed handover caused it ([`META_SPAWN`], which the rerun reads back to continue
-    /// that session, [`missed_handover`]). Returns the state the stage reruns under (the next
+    /// [`STATUS_INFRA_RETRY`] with its `cause` and `evidence`, and, when an author's `missed`
+    /// handover caused it, its spawn ([`META_SPAWN`]) and what it lacked, which the rerun reads back to
+    /// continue that session and tell it so ([`missed_handover`]). Returns the state the stage reruns under (the next
     /// retry ordinal) while the taxonomy's infra limit allows another run; past it, marks
     /// [`STATUS_INFRA_HALT`] and returns the error that halts the step: [`handover_halt`] after
     /// a missed handover, [`infra_halt`] after any other outage.
@@ -16,17 +16,16 @@ impl RunCtx<'_> {
         infra: InfraRetries,
         cause: &str,
         evidence: &str,
-        missed: Option<&str>,
+        missed: Option<&HandoverMiss>,
     ) -> Result<InfraRetries, Error> {
         let detail = format!("{cause}: {evidence}");
-        let spawn = missed.unwrap_or_default();
         self.emit_infra_mark(
             unit,
             STATUS_INFRA_RETRY,
             attempt,
             infra.ordinal,
             &detail,
-            spawn,
+            missed,
         )?;
         if !infra.exhausted(self.taxonomy.infra_limit()) {
             return Ok(infra.after(STATUS_INFRA_RETRY, missed.is_some()));
@@ -37,7 +36,7 @@ impl RunCtx<'_> {
             attempt,
             infra.ordinal,
             &detail,
-            spawn,
+            missed,
         )?;
         Err(if missed.is_some() {
             handover_halt(unit, attempt, infra.misses + 1, evidence)
@@ -118,8 +117,9 @@ impl RunCtx<'_> {
     }
 
     /// Append one infra mark ([`STATUS_INFRA_RETRY`] / [`STATUS_INFRA_HALT`]) for `unit`'s run
-    /// at `(attempt, ordinal)`, its `detail` riding as the unit's evidence under the status and
-    /// the author `spawn` whose missed handover caused it, when not empty, as its [`META_SPAWN`].
+    /// at `(attempt, ordinal)`, its `detail` riding as the unit's evidence under the status and, when
+    /// an author's `missed` handover caused it, that spawn as its [`META_SPAWN`] and what it lacked under
+    /// [`MISSING`].
     pub(super) fn emit_infra_mark(
         &self,
         unit: &str,
@@ -127,18 +127,22 @@ impl RunCtx<'_> {
         attempt: u32,
         ordinal: u32,
         detail: &str,
-        spawn: &str,
+        missed: Option<&HandoverMiss>,
     ) -> Result<(), Error> {
+        let mut mark = json!({
+            "id": unit,
+            "status": status,
+            "attempt": attempt,
+            "evidence": { status: detail },
+        });
+        if let Some(missed) = missed {
+            mark[MISSING] = json!(missed.missing);
+        }
         self.emit_keyed_meta(
             &infra_mark_key(unit, status, attempt, ordinal),
             ledger::TYPE_UNIT_STATUS,
-            json!({
-                "id": unit,
-                "status": status,
-                "attempt": attempt,
-                "evidence": { status: detail },
-            }),
-            &[(META_SPAWN, spawn)],
+            mark,
+            &[(META_SPAWN, missed.map_or("", |missed| &missed.id))],
         )
     }
 }
