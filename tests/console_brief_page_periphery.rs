@@ -126,22 +126,27 @@ fn an_opened_run_shows_its_brief_above_its_account() {
 
 /// A PIECE NOT LANDED KEEPS ITS ACCOUNT: given a run with a piece that landed and one that has not, each
 /// with an account, WHEN its brief is drawn, THEN the account of each stands whole after what happens next,
-/// with what it left undone, and the landed one alone has a line among what landed.
+/// with what it left undone, and the landed ones alone have a line among what landed; AND an account whose
+/// words for what was not done are blank says nothing of it, on its piece's line or in the account.
 #[test]
 fn a_piece_not_landed_keeps_its_account() {
     let records = planned(vec![
         (40, account("a", "")),
         (41, account("b", "the legend")),
         (42, landed("a")),
+        (43, account("c", " \n")),
+        (44, landed("c")),
     ]);
     let brief = whole_brief_of(records, "", Archive::Read);
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().slice(-3).map(function(block){{ return block[0]; }}), ["next", "accounts", "footer"], "after what happens next");
         same(drawn().find(function(block){{ return block[0] === "accounts"; }}),
-          ["accounts", ["account", "a", "a is drawn."], ["account", "b", "b is drawn.", "the legend"]], "each whole");
+          ["accounts", ["account", "a", "a is drawn."], ["account", "b", "b is drawn.", "the legend"],
+            ["account", "c", "c is drawn."]], "each whole");
         same(drawn().find(function(block){{ return block[0] === "landed"; }}),
-          ["landed", ["landed", "a", "a is drawn.", at(42), "0"]], "what landed");"#
+          ["landed", ["landed", "a", "a is drawn.", at(42), "0"], ["landed", "c", "c is drawn.", at(44), "0"]],
+          "what landed");"#
     ));
     let claim = "a piece not landed keeps its account";
     drive_page(&opened(), "UTC", true, &drive, claim);
