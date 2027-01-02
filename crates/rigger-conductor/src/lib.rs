@@ -1,9 +1,9 @@
 //! Rigger's application ring, ring 2 of the workspace: the conductor, the top-level use case
 //! that walks the stage DAG, runs each stage's agent through the `AgentDriver` interface and its gates
 //! through the gate runner, advances units under the safety rails and emits the event stream the
-//! ledger and the context graph project from. It still names several adapters directly (each
-//! edge marked in deny.toml as owed for removal); the root `rigger` crate re-exports
-//! it under its historical `rigger::conductor` path.
+//! ledger and the context graph project from. It names no adapter: what it asks of the world it is
+//! handed in [`conductor::Deps`]. The root `rigger` crate re-exports it under its historical
+//! `rigger::conductor` path.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod asked;
@@ -44,6 +44,8 @@ use rigger_agent_host::driver;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
+use rigger_domain::spawn_store;
+#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
     blocker, canary, config, failure, ingest, instructions, ledger, metrics, playbooks, retention,
     run, safety,
@@ -52,10 +54,8 @@ use rigger_domain::{
 use rigger_domain::{spec, test_cases};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_os::spawn_files;
-#[cfg(any(feature = "store", not(feature = "core")))]
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_persistence::run_store;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_persistence::spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod contextgraph {
     pub use rigger_domain::contextgraph::*;
@@ -72,6 +72,9 @@ mod eventstore {
     /// The append-only double the seam tests share, defined once with the fixtures.
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
+    pub use rigger_domain::eventstore::*;
+    /// The stores the tests run over.
+    #[cfg(test)]
     pub use rigger_persistence::eventstore::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]

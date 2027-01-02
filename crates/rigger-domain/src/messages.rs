@@ -19,7 +19,7 @@
 //! what a push of one needs of a session's host ([`HostPush`]), every message of the record a page at a time,
 //! with what closed each ask, and among them every question and each answer to one ([`Conversation`], spec 321),
 //! and the emit guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
-//! name. It is pure and reads no clock: the persistence crate's `message_store` appends a message and
+//! name. It is pure and reads no clock: `message_store` appends a message and
 //! enters, on the same record, what each reader was given ([`crate::telling::receipt`], spec 245).
 
 use std::borrow::Cow;

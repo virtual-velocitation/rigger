@@ -17,7 +17,7 @@
 //! A spawn the API refused (an error of a class whose row rejects,
 //! [`Disposition::Rejected`](rigger_domain::agent::Disposition::Rejected), the host closed `fault`)
 //! is the conductor's fault, never the API's: the decorator holds the run for the orchestrator on
-//! it ([`crate::run_store::hold_on_a_fault`], naming the spawn and its unit on the fault's first
+//! it ([`rigger_domain::run_store::hold_on_a_fault`], naming the spawn and its unit on the fault's first
 //! line, the size of the prompt the conductor gave it and the refusal after), for a person when the
 //! same refusal recurs after a release, a seat of a meeting refused in a later turn among them, and
 //! parks the spawn, recording nothing, so the drive ends with no attempt charged and no lesson, every
@@ -168,7 +168,7 @@ impl<'a> HeldDriver<'a> {
     }
 
     /// Hold the run on `e`, the API's refusal of `turn` of `unit`, as a fault
-    /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that turn's spawn: the
+    /// of the conductor's ([`rigger_domain::run_store::hold_on_a_fault`]), and park that turn's spawn: the
     /// fault's first line names the spawn and its unit, the line the same refusal recurring after a
     /// release is told apart by, so a turn of a unit's meeting, each a spawn of its own, is named there as
     /// its seat's at its attempt. The next says which turn it is, the size in characters of what it was
@@ -189,7 +189,7 @@ impl<'a> HeldDriver<'a> {
             turn.given,
             strip_failure_marker(e)
         );
-        crate::run_store::hold_on_a_fault(self.store, &fault).ok()?;
+        rigger_domain::run_store::hold_on_a_fault(self.store, &fault).ok()?;
         self.parked.store(true, Ordering::SeqCst);
         *self.rejected.lock().expect("rejected spawn lock") = Some(fault);
         Some(parked_spawn(&turn.id))

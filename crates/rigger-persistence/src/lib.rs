@@ -14,10 +14,11 @@ pub mod listening_store;
 /// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lockfile;
-/// Messages between the orchestrators of a project's clones (spec 216): see that module's own doc.
+/// Messages between the orchestrators of a project's clones (spec 216), sent from this machine: see that
+/// module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod message_store;
-/// The write half of `progress` (spec 93, criterion 1): see that module's own doc.
+/// The domain's rules for what a spawn says of its progress: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod progress_store;
 /// The move of a project's record from its local file onto a server (spec 217): see that module's
@@ -29,10 +30,10 @@ pub mod record_move;
 /// without a coordination protocol. Discovery only - never a source of truth, never a credential.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod registry;
-/// The write half of `run` (spec 93, criterion 1): see that module's own doc.
+/// A run started on this machine: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod run_store;
-/// The write half of `spawn` (spec 93, criterion 1): see that module's own doc.
+/// The domain's rules for a spawn's request and its result: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spawn_store;
 /// The one opener every SQLite store connection goes through: see that module's own doc.
@@ -40,12 +41,13 @@ pub mod spawn_store;
 pub mod sqlite;
 
 // The domain modules the moved code names by their historical `crate::` paths.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_domain::{contextgraph, progress};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{contextgraph, progress, retention, run};
-#[cfg(any(feature = "store", not(feature = "core")))]
+use rigger_domain::{retention, run};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod spawn {
     /// The minimal request the spawn store's tests build, defined once with the shared fixtures.
-    #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
     pub(crate) use crate::test_support::test_request;
     pub use rigger_domain::spawn::*;
 }

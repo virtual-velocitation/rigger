@@ -390,7 +390,7 @@ impl RunCtx<'_> {
     /// HOLD THE RUN FOR ITS QUESTIONS (spec 202), called once nothing in it can go on, a piece its
     /// workflow pauses for manual review included: where an open question still holds a piece, the
     /// run holds itself for the orchestrator, naming what is left to have answered
-    /// ([`RunCtx::left_to_answer`], [`crate::run_store::hold_for_answers`]). Where none does, the hold
+    /// ([`RunCtx::left_to_answer`], [`rigger_domain::run_store::hold_for_answers`]). Where none does, the hold
     /// it took for them, if one stands, is ended and a run ends as it ends. Returns whether it is left
     /// waiting.
     pub(super) fn hold_for_answers(&self) -> Result<bool, Error> {
@@ -398,18 +398,20 @@ impl RunCtx<'_> {
             self.end_answers_hold()?;
             return Ok(false);
         };
-        crate::run_store::hold_for_answers(&self.deps.folding(), &left).map_err(infra_fault)?;
+        rigger_domain::run_store::hold_for_answers(&self.deps.folding(), &left)
+            .map_err(infra_fault)?;
         Ok(true)
     }
 
     /// End the hold the run took for its questions, where it stands
-    /// ([`crate::run_store::release_answers_hold`]): once a piece goes on, and once nothing is left to
+    /// ([`rigger_domain::run_store::release_answers_hold`]): once a piece goes on, and once nothing is left to
     /// have answered, whether or not a piece can go on, since one that needs a piece handed back may
     /// be answered and unable to start.
     pub(super) fn end_answers_hold(&self) -> Result<(), Error> {
         let now = std::time::SystemTime::now();
         let by = crate::run::HOLD_BY_CONDUCTOR;
-        crate::run_store::release_answers_hold(&self.deps.folding(), by, now).map_err(infra_fault)
+        rigger_domain::run_store::release_answers_hold(&self.deps.folding(), by, now)
+            .map_err(infra_fault)
     }
 
     /// END `unit`'s stage at its attempt numbered `attempt` with its work unmerged and the unit not

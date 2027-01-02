@@ -387,7 +387,7 @@ pub fn open_launches(progress_events: &[Event]) -> Vec<(&Event, SpawnLaunched)> 
 
 /// The [`SpawnLaunched`] records of `spawn` among `progress_events`, one run's records (spec 105,
 /// RESUME BY SESSION), in stream order, the opening and closing records of every launch alike. A
-/// record that does not decode names nothing. PURE: the persistence crate's `launch_records` reads the
+/// record that does not decode names nothing. PURE: `progress_store::launch_records` reads the
 /// run's records and folds them here.
 pub fn launch_records_of(progress_events: &[Event], spawn: &str) -> Vec<SpawnLaunched> {
     decoded_launches(progress_events)
@@ -470,7 +470,7 @@ pub fn at_work(progress_events: &[Event], spawn: &str) -> Option<AtWork> {
 
 /// The ordinal of the launch after `latest`, the last record of one spawn's latest launch in one
 /// run ([`latest_launch_of`]): its ordinal plus one, or 0 when the run holds no launch of the
-/// spawn. PURE: the persistence crate's `next_launch` and the headless host's first launch number a
+/// spawn. PURE: `progress_store::next_launch` and the headless host's first launch number a
 /// launch here.
 pub fn next_launch_after(latest: Option<&SpawnLaunched>) -> u32 {
     latest.map_or(0, |latest| latest.launch + 1)
