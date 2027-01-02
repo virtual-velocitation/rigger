@@ -117,15 +117,24 @@ impl ConsoleSession {
         fold_beside(&asked_before, events, self.max_retries)
     }
 
-    /// The launch records that count at `position`, by which `events` are the session's. At the newest
-    /// record it holds every one does, since a relaunch makes no record of the run; at an earlier one
-    /// those recorded no later than the last of `events`, in the whole seconds the page is sent.
-    fn launches_at(&self, position: u64, events: &[Event]) -> Vec<Event> {
-        let newest = self.events.iter().map(|event| event.position).max();
-        let last = events.iter().max_by_key(|event| event.position);
+    /// The launch records that count at the position by which `events` are the session's. At the newest
+    /// record of the run every one held does, since a relaunch makes no record of the run; at an earlier
+    /// one those recorded no later than the run's last record by then, in the whole seconds the page is
+    /// sent. A record of a question the stream carried from another run is none of this one's.
+    fn launches_at(&self, events: &[Event]) -> Vec<Event> {
+        let run = current_run_id(&self.events);
+        let is_the_runs = |event: &&Event| {
+            let of = event.meta.get(META_RUN_ID);
+            of.is_none() || of == run.as_ref()
+        };
+        let last_of = |events: &[Event]| {
+            let of_the_run = events.iter().filter(is_the_runs);
+            let last = of_the_run.max_by_key(|event| event.position);
+            last.map(|event| (event.position, event.recorded_at))
+        };
+        let (newest, last) = (last_of(&self.events), last_of(events));
         let counts = |launch: &&Event| {
-            newest.is_none_or(|newest| newest <= position)
-                || last.is_some_and(|last| launch.recorded_at <= last.recorded_at)
+            last == newest || last.is_some_and(|(_, at)| launch.recorded_at <= at)
         };
         self.launches.iter().filter(counts).cloned().collect()
     }
@@ -558,7 +567,7 @@ fn op_of_the_run<T: serde::Serialize>(
             let events = events_up_to(&session.events, Some(asked.position));
             let asked_before = events_up_to(&session.asked_before, Some(asked.position));
             let records = read_beside(&asked_before, &events);
-            let launches = session.launches_at(asked.position, &events);
+            let launches = session.launches_at(&events);
             match read(&records, &launches, session.max_retries, asked.stages) {
                 Ok(answer) => OfTheRunReply::Started(answer),
                 Err(e) => return error_reply(format!("view: {e}")),
