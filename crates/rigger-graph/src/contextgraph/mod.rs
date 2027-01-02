@@ -23,7 +23,11 @@ pub use rigger_domain::contextgraph::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
     code_view::Head,
-    run::{self, accounts::PartKind, part_accounts::parts},
+    run::{
+        self,
+        accounts::PartKind,
+        part_accounts::{parts, Refusal},
+    },
 };
 
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -179,7 +183,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
 /// then a decision whose `account` is malformed, blank, or not its piece's writer's or its run's
-/// check-in's, or whose answers about files or accounts of parts of the project cannot be read
+/// check-in's, or, of a correction, the owner's, or whose answers about files or accounts of parts of the
+/// project cannot be read, and a decision an agent made that would end a correction of his
 /// ([`rigger_domain::run::accounts::refuse_emit`]),
 /// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
 /// ([`rigger_domain::run::landing::refuse_emit`]),
@@ -192,9 +197,12 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// the owner a question an answer stands for, or is another's while an answer of the owner's stands,
 /// and a claim on one already asked that names no question, rules something or takes the id of any
 /// record ([`rigger_domain::questions::refuse_emit`]),
-/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), and last an
+/// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]), then an
 /// account of a part that names a member of none, or of several, or the part of another
-/// ([`run::part_accounts::parts::recorded`]). A
+/// ([`run::part_accounts::parts::recorded`]), and last an account that says something of a file or a part whose
+/// correction by the owner exists for its writer and does not name that, or that names one where another thing,
+/// or nothing, does ([`run::part_accounts::refuse_unseen`]), the one refusal that says of each such entry what
+/// exists and whether the id it names was ever a correction of that ([`Refusal::unseen`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
@@ -207,9 +215,10 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// emit ..."; each surface prefixes its own name.
 ///
 /// Of an account it refuses nothing of that answers about files, it records with each answer which account of
-/// that file existed for its writer ([`run::accounts::say_what_existed`]), as `line` shows what of every
-/// run's work is on the main line and what the writer's tree renamed; that one emit reads what every run
-/// told of those files besides ([`run::part_accounts::existing`]). So of one that tells what parts of the
+/// that file, or which correction of the owner's, existed for its writer
+/// ([`run::accounts::say_what_existed`]), as `line` shows what of every run's work is on the main line and what
+/// the writer's tree renamed; that one emit reads what every run told of those files besides
+/// ([`run::part_accounts::existing`]). So of one that tells what parts of the
 /// project are for, with the members each group and concept has ([`run::accounts::say_of_parts`]) in the
 /// writer's tree, what its work added included ([`run::part_accounts::parts::Tree`]), by the graph, which
 /// `head` opens for that emit alone; where it cannot be read the emit is taken and says so.
@@ -220,13 +229,14 @@ pub fn check_emit(
     event: &mut Event,
     line: &dyn run::part_accounts::MainLine,
     head: &dyn Fn() -> Result<Head, String>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
     {
-        return Err(format!(
+        let why = format!(
             "refusing to emit: {} payload: not a JSON object",
             event.type_
-        ));
+        );
+        return Err(why.into());
     }
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
@@ -248,7 +258,7 @@ pub fn check_emit(
     rigger_domain::obligations::refuse_emit(event, run)?;
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
-    // An account is a run's spawn's, so what it says is of the run read.
+    // An account is a run's spawn's, so what it says is of the run read; a correction answers nothing here.
     let (answers, told) = (
         run::accounts::answers_of(event),
         run::accounts::parts_of(event),
@@ -261,25 +271,56 @@ pub fn check_emit(
     let Some(writer) = writer else {
         return Ok(());
     };
-    if !told.is_empty() {
-        let has_members = told.iter().any(|one| one.of != PartKind::System);
-        let head = has_members.then(head).and_then(Result::ok);
-        let tree = head.as_ref().and_then(parts::Tree::of);
-        let parts = tree.as_ref().map(parts::Tree::parts);
-        let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
-        let recorded = recorded.map_err(|e| e.to_string())?;
-        let recorded = recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?;
-        run::accounts::say_of_parts(event, &recorded);
-    }
-    if !answers.is_empty() {
-        let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
-        let exists = run::part_accounts::existing(store, stream, line, &writer, &paths);
-        let exists = exists.map_err(|e| e.to_string())?;
-        run::accounts::say_what_existed(event, |path| {
-            let at = paths.iter().position(|of| *of == path);
-            at.map_or_else(Default::default, |at| exists[at].existed())
-        });
-    }
+    let has_members = told.iter().any(|one| one.of != PartKind::System);
+    let head = has_members.then(head).and_then(Result::ok);
+    let tree = head.as_ref().and_then(parts::Tree::of);
+    let graph = tree.as_ref().map(parts::Tree::parts);
+    let recorded = match told.is_empty() {
+        true => Vec::new(),
+        false => {
+            let recorded = parts::recorded(store, stream, line, &writer, graph.as_ref(), &told);
+            let recorded = recorded.map_err(|e| e.to_string())?;
+            recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?
+        }
+    };
+    let paths: Vec<&str> = answers.iter().map(|answer| &*answer.path).collect();
+    let exists = match paths.is_empty() {
+        true => Vec::new(),
+        false => run::part_accounts::existing(store, stream, line, &writer, &paths)
+            .map_err(|e| e.to_string())?,
+    };
+    let of_files = answers.iter().zip(&exists);
+    let of_files = of_files.map(|(answer, exists)| {
+        let path = rigger_domain::prompt_surface::debug_escaped(&answer.path);
+        (path, answer.correction.as_deref(), exists)
+    });
+    let of_parts = told.iter().zip(&recorded);
+    let of_parts = of_parts.map(|(part, (_, exists))| {
+        let named = rigger_domain::prompt_surface::debug_escaped(&part.named());
+        (named, part.correction.as_deref(), exists)
+    });
+    let was_his = |at: usize, id: &str| {
+        let was = match at.checked_sub(paths.len()) {
+            None => {
+                let path = paths[at];
+                run::part_accounts::was_corrected_by(store, stream, line, &writer, path, id)
+            }
+            Some(at) => {
+                let (graph, told) = (graph.as_ref(), &told[at]);
+                parts::was_corrected_by(store, stream, line, &writer, graph, told, id)
+            }
+        };
+        was.map_err(|e| e.to_string())
+    };
+    run::part_accounts::refuse_unseen(event, of_files.chain(of_parts), was_his)?;
+    let recorded: Vec<_> = (recorded.into_iter())
+        .map(|(members, exists)| (members, exists.existed()))
+        .collect();
+    run::accounts::say_of_parts(event, &recorded);
+    run::accounts::say_what_existed(event, |path| {
+        let at = paths.iter().position(|of| *of == path);
+        at.map_or_else(Default::default, |at| exists[at].existed())
+    });
     Ok(())
 }
 
@@ -438,6 +479,7 @@ mod tests {
             &line,
             &crate::test_support::no_head,
         )
+        .map_err(|refused| refused.why)
     }
 
     /// A RECORD IS A JSON OBJECT: the emit guard refuses a payload that is any other value, an
@@ -762,6 +804,7 @@ mod tests {
                 opened.take().expect("the graph is opened once")
             };
             let said = check_emit(&log, "run", &mut event, &line, &open);
+            let said = said.map_err(|refused| refused.why);
             let body: Value = event.decode().unwrap();
             let held = body["account"]["parts"].clone();
             let (recorded, said_of_it) = match expected {
@@ -771,6 +814,179 @@ mod tests {
             assert_eq!((said, held), (said_of_it, recorded), "{parts}");
             assert_eq!(asked.get(), times, "{parts}");
         }
+    }
+
+    /// AN ACCOUNT OF A GROUP THE OWNER CORRECTED that does not name his correction is refused and left as it was
+    /// given (spec 249); where the graph cannot say which group it is of, it is taken, named or not, and says that
+    /// what existed could not be told.
+    #[test]
+    fn an_account_of_a_corrected_group_is_refused_only_where_the_graph_says_which_it_is() {
+        use crate::test_support::{
+            matching_head, of_run, run_started, view_of_parts, HandBuiltLog, LineSeen,
+        };
+        use rigger_domain::prompt_surface::{
+            fill, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_WITH,
+        };
+        use serde_json::{json, Value};
+        let members: &[&str] = &["src/a.rs", "src/a.rs::f"];
+        let record = |id: &str, account: Value| {
+            let body = json!({"id": id, "summary": "s", "account": account}).to_string();
+            Event::new(TYPE_DECISION_MADE, body.into_bytes())
+        };
+        let entry =
+            json!({"of": "group", "member": "src/a.rs", "account": "x", "members": members});
+        let correction = json!({"of": "correction", "parts": [entry]});
+        let start = of_run(run_started("b-1", &[]), "b-1", "/b");
+        let log = HandBuiltLog::new("run", vec![start, record("his", correction)]);
+        let line = LineSeen::default();
+        let accounts = parts::PartAccounts::read(&log, "run", &line)
+            .unwrap()
+            .unwrap();
+        let readable = || matching_head(view_of_parts(&[members], &[], &[], &[]));
+        let head = readable();
+        let tree = parts::Tree::of(&head);
+        let another = run::part_accounts::Writer::of(&line, &[]);
+        let (_, mut told) = accounts
+            .known(tree.as_ref(), &another, &["src/a.rs"])
+            .remove(0);
+        // How many of the members it was written for are in it, which a writer is given at its launch.
+        told.pop();
+        let part = fill(PART_WITH, &[("of", "group"), ("member", "src/a.rs")]);
+        let slots = [
+            ("part", &*part),
+            ("correction", "his"),
+            ("told", &told.join("\n")),
+        ];
+        let entry = fill(ACCOUNT_UNSEEN, &slots);
+        let refusal = fill(ACCOUNT_REFUSED_UNSEEN, &[("id", "b"), ("entries", &entry)]);
+        // (whether the graph can be read, what the entry names, what is recorded as what existed, none where it is
+        // refused)
+        let cases = [
+            (true, None, None),
+            (true, Some("his"), Some(json!({"correction": "his"}))),
+            (true, Some("hers"), None),
+            (false, None, Some(json!("could not be told"))),
+            (false, Some("his"), Some(json!("could not be told"))),
+        ];
+        for (can_be_read, named, over) in cases {
+            let mut part = json!({"of": "group", "member": "src/a.rs", "account": "x"});
+            if let Some(named) = named {
+                part["correction"] = json!(named);
+            }
+            let account = json!({"of": "piece", "unit": "u", "not_done": "", "parts": [part]});
+            let given = record("b", account).with_meta(META_SPAWN, "u/implementer#0");
+            let given = of_run(given, "b-1", "/b");
+            let head = || match can_be_read {
+                true => Ok(readable()),
+                false => Err("no graph".to_string()),
+            };
+            let case = format!("{can_be_read}: {named:?}");
+            let mut event = given.clone();
+            let said = check_emit(&log, "run", &mut event, &line, &head);
+            let said = said.map_err(|refused| refused.why);
+            let Some(over) = over else {
+                assert_eq!((said, event), (Err(refusal.clone()), given), "{case}");
+                continue;
+            };
+            assert_eq!(said, Ok(()), "{case}");
+            let body: Value = event.decode().unwrap();
+            assert_eq!(body["account"]["parts"][0]["over"], over, "{case}");
+        }
+    }
+
+    /// WHAT THE GUARD SAYS OF EACH ENTRY IT REFUSES FOR WANT OF WHAT EXISTS (spec 249): the file or the part, and
+    /// whether the id it names was never a correction of that, which one he replaced since was. Of a refusal for
+    /// anything else it says none.
+    #[test]
+    fn a_refusal_says_of_each_entry_whether_the_id_it_names_was_ever_a_correction_of_its_part() {
+        use crate::test_support::{
+            matching_head, of_run, run_started, view_of_parts, HandBuiltLog, LineSeen,
+        };
+        use rigger_domain::prompt_surface::{fill, PART_SYSTEM, PART_WITH};
+        use serde_json::{json, Value};
+        let members: &[&str] = &["src/a.rs", "src/a.rs::f"];
+        let record = |id: &str, account: Value| {
+            let body = json!({"id": id, "summary": "s", "account": account}).to_string();
+            Event::new(TYPE_DECISION_MADE, body.into_bytes())
+        };
+        let corrects = |id: &str, key: &str, mut entry: Value| {
+            entry["account"] = json!("x");
+            record(id, json!({"of": "correction", key: [entry]}))
+        };
+        let file = |path: &str| json!({"path": path});
+        let group = json!({"of": "group", "member": "src/a.rs", "members": members});
+        let system = json!({"of": "system"});
+        let log = HandBuiltLog::new(
+            "run",
+            vec![
+                of_run(run_started("b-1", &[]), "b-1", "/b"),
+                corrects("file-was", "files", file("src/a.rs")),
+                corrects("file-is", "files", file("src/a.rs")),
+                corrects("group-was", "parts", group.clone()),
+                corrects("group-is", "parts", group),
+                corrects("system-was", "parts", system.clone()),
+                corrects("system-is", "parts", system),
+            ],
+        );
+        let of_group = fill(PART_WITH, &[("of", "group"), ("member", "src/a.rs")]);
+        // What the writer's account names of two files, a group and the system, and the entries refused, each with
+        // whether its id was never a correction of that.
+        type Refused<'t> = &'t [(&'t str, bool)];
+        let cases: [([&str; 4], Refused); 3] = [
+            (
+                ["file-was", "file-was", "group-was", "system-was"],
+                &[
+                    ("src/a.rs", false),
+                    ("src/b.rs", true),
+                    (&of_group, false),
+                    (PART_SYSTEM, false),
+                ],
+            ),
+            (
+                ["group-is", "", "system-is", "file-is"],
+                &[
+                    ("src/a.rs", true),
+                    ("src/b.rs", true),
+                    (&of_group, true),
+                    (PART_SYSTEM, true),
+                ],
+            ),
+            (
+                ["file-is", "system-is", "group-is", "system-is"],
+                &[("src/b.rs", true)],
+            ),
+        ];
+        let line = LineSeen::default();
+        let head = || Ok(matching_head(view_of_parts(&[members], &[], &[], &[])));
+        let emits = |account: Value| {
+            let account = json!({
+                "of": "piece", "unit": "u", "not_done": "",
+                "files": account["files"], "parts": account["parts"],
+            });
+            let event = record("b", account).with_meta(META_SPAWN, "u/implementer#0");
+            check_emit(&log, "run", &mut of_run(event, "b-1", "/b"), &line, &head)
+        };
+        for ([a, b, group, system], refused) in cases {
+            let said = emits(json!({
+                "files": [
+                    {"path": "src/a.rs", "account": "x", "correction": a},
+                    {"path": "src/b.rs", "account": "x", "correction": b},
+                ],
+                "parts": [
+                    {"of": "group", "member": "src/a.rs", "account": "x", "correction": group},
+                    {"of": "system", "account": "x", "correction": system},
+                ],
+            }));
+            let unseen = said.unwrap_err().unseen;
+            let unseen = unseen.iter().map(|one| (&*one.part, one.is_made_up));
+            assert_eq!(
+                unseen.collect::<Vec<_>>(),
+                refused,
+                "{a} {b} {group} {system}"
+            );
+        }
+        let blank = json!({"files": [{"path": "src/a.rs", "account": " "}], "parts": []});
+        assert_eq!(emits(blank).unwrap_err().unseen, []);
     }
 
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose

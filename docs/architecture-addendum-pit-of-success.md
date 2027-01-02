@@ -537,7 +537,8 @@ diff, reads **historical** when it was recorded before the read's `RunStarted`, 
 reason `recorded before this run`, unless the run that recorded it is still live beside this
 one, as another clone's may be. In a clone that has started no run there is no such
 `RunStarted`, so no finding is labelled by its run. The rules are checked in that order, and every other
-record reads **live**. A lesson is labelled on the same evidence as a decision, and
+record reads **live**. What the owner says a part of the project is for is labelled by none of them: it reads
+**live** while it stands and **historical** once it does not, with what ended it (spec 249). A lesson is labelled on the same evidence as a decision, and
 neither a decision nor a lesson takes a label by its run. The run boundary stays in the
 rank, below the label. Ceremony ranks last and the caller's own unit's records first;
 inside each of those tiers every **live** record ranks above every **historical** one,

@@ -15,6 +15,7 @@ use rigger::matters::{self, Matter};
 use rigger::obligations;
 use rigger::operator_lines::{NOTHING_NEEDS_YOU, NOT_YOURS_YET};
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
+use rigger::worktree::InRepo;
 use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
 use rigger_domain::run::accounts::{self, Checked, Closing};
@@ -936,8 +937,10 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     // findings by type (spec 101) - every record committed before this call but those
     // `rigger_domain::telling::is_listed` leaves out, never the whole log.
     // The runs other clones have live are read only where one may have recorded a peer.
-    let peers = over_the_run_store(|_, _, store| {
-        let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone);
+    // Git is asked only where an account was written over a correction of the owner's that it holds.
+    let peers = over_the_run_store(|loc, _, store| {
+        let line = InRepo(&loc.repo_root());
+        let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone, &line);
         Ok(read?)
     })?;
 

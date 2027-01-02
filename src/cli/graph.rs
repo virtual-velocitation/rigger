@@ -3,8 +3,8 @@ use super::{
     mcpserver, open_graph, open_head, open_project_code_store, over_the_run_store_at,
     owning_graph_to_read, refresh_registry_entry, relaunch, require_store_dir,
     require_store_dir_in, resolve_store, session_spawn, store_to_write_in, tree_source,
-    ContextGraph, IfMoved, Located, Path, PathBuf, Position, ReadGraph, Res, Sidecar, Site,
-    SiteOpens,
+    ContextGraph, EventStore, IfMoved, Located, Path, PathBuf, Position, ReadGraph, Res, Sidecar,
+    Site, SiteOpens, StoreLocation, StoreSelection,
 };
 use rigger::code_facts::Recorded;
 use rigger::operator_lines;
@@ -359,7 +359,7 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 /// since, and the working tree, and a declared extractor's answer through a session it closes, though its
 /// read, as every reader's, may advance the code store and memo a changed file's facts; deterministic for a given tree, graph, log,
 /// history and extractor.
-fn cmd_graph_show(entity: &str, tests: Tests) -> Res {
+pub(super) fn cmd_graph_show(entity: &str, tests: Tests) -> Res {
     let site = Site::here();
     let records = owning_graph_to_read(&site)?;
     let read = ReadGraph::new(&records, &site)?;
@@ -383,7 +383,10 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
     print_tests_hidden(hidden);
     let held = tree.as_deref().ok();
     let repo = root.as_ref().ok().and_then(|root| root.to_str());
-    let line = rigger::worktree::InRepo(repo.unwrap_or_default());
+    let line = rigger::worktree::InTree {
+        repo: repo.unwrap_or_default(),
+        tree: &held.map_or_else(String::new, |tree| tree.to_string_lossy().into_owned()),
+    };
     let parts = graph.code_view().map(Parts::of);
     let told = mcpserver::what_for(parts.as_ref(), held, entity, &located, |asked| {
         let told = over_the_log(site, |store| {
@@ -989,7 +992,6 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // traffic in the run for a while. Best-effort/warn-only; never fails the emit.
     refresh_registry_entry(&loc, &selection);
     let site = Site::here();
-    let tree = site.tree()?;
     over_the_run_store_at(&loc, &selection, |store| {
         // Same args shape the MCP tool receives, so the append - the shared core both surfaces
         // call - behaves identically here and over MCP. A non-empty spawn id (the flag's, else the
@@ -1007,19 +1009,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
                 .expect("json! built an object")
                 .insert("meta".to_string(), serde_json::Value::Object(meta));
         }
-        // The event goes on the log FIRST; `graph.db` is opened only after (spec 101), and a fold
-        // that cannot happen is reported as not folded, with the reason, instead of claimed.
-        let emitted = mcpserver::emit_event(
-            store,
-            conductor::STREAM,
-            &rigger::worktree::InTree {
-                repo: &loc.repo_root(),
-                tree: &tree.to_string_lossy(),
-            },
-            &|| open_head(&site, &tree),
-            || loc.graph(&selection),
-            &tool_args,
-        )?;
+        let emitted = emitted(store, &loc, &selection, &site, &tool_args)?;
         println!(
             "{}",
             operator_lines::emitted_line(typ, emitted.position, &fold_clause(&emitted.fold))
@@ -1038,6 +1028,34 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         }
         Ok(())
     })
+}
+
+/// What `args`, in the shape the MCP tool receives, ask to be emitted from `site`, appended to the run stream of
+/// `store`, the one `loc` and `selection` name, as every emit is ([`mcpserver::emit_event`]). The event goes on
+/// the log FIRST; `graph.db` is opened only after (spec 101), and a fold that cannot happen is reported as not
+/// folded, with the reason, instead of claimed.
+pub(super) fn emitted(
+    store: &dyn EventStore,
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    site: &Site,
+    args: &serde_json::Value,
+) -> Result<mcpserver::Emitted, Box<dyn std::error::Error>> {
+    let tree = site.tree()?;
+    let line = rigger::worktree::InTree {
+        repo: &loc.repo_root(),
+        tree: &tree.to_string_lossy(),
+    };
+    let head = || open_head(site, &tree);
+    let graph = || loc.graph(selection);
+    Ok(mcpserver::emit_event(
+        store,
+        conductor::STREAM,
+        &line,
+        &head,
+        graph,
+        args,
+    )?)
 }
 
 #[cfg(test)]

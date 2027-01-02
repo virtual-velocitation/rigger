@@ -1,7 +1,7 @@
 use super::{
     contextgraph, infra_fault, keyed_events_lost, ledger, without_halt_markers, Appended, Error,
-    Event, EventStore, Ordering, RunCtx, Value, EMIT_REFUSED_MARKER, META_REPLAY_KEY, META_SPAWN,
-    TYPE_BLAST_RADIUS_COMPUTED,
+    Event, EventStore, Ordering, Refusal, RunCtx, Value, EMIT_REFUSED_MARKER, META_REPLAY_KEY,
+    META_SPAWN, TYPE_BLAST_RADIUS_COMPUTED,
 };
 use crate::run::STREAM;
 
@@ -147,10 +147,11 @@ impl RunCtx<'_> {
     /// has in that tree's graph. A record
     /// the guard refuses lands nothing, and the refusal is the callback's error, so it is the
     /// spawn's, marked with [`EMIT_REFUSED_MARKER`]: the implementer's attempt is charged with it,
-    /// and every other author's spawn re-runs once told why ([`rerun_once_on_refusal`](super::faults::rerun_once_on_refusal)); neither is
-    /// rerun as infra. A store fault appending it reaches the spawn as its text alone, its
-    /// [`infra_fault`] marker stripped: the agent and the driver read the store's words, and the
-    /// spawn's failure is handled as the driver's own error. The callback has no word for what a
+    /// unless it says what that session could not have known, for which alone it is rerun uncharged
+    /// ([`RunCtx::run_single_stage`]); a speculation lane loses on it; and every other author's spawn
+    /// re-runs once told why ([`rerun_once_on_refusal`](super::faults::rerun_once_on_refusal)). A store fault appending it reaches the
+    /// spawn as its text alone, its [`infra_fault`] marker stripped: the agent and the driver read the
+    /// store's words, and the spawn's failure is handled as the driver's own error. The callback has no word for what a
     /// claim on a question holds (spec 202): the one host that calls it reads what its agent printed
     /// once that agent has ended, so it reads no reply, and the question's own line says it.
     pub(super) fn emit_agent(
@@ -161,11 +162,29 @@ impl RunCtx<'_> {
         spawn: &str,
         dir: &str,
     ) -> Result<(), Error> {
+        self.emit_agent_or(type_, payload, actor, spawn, dir, |_| ())
+    }
+
+    /// [`Self::emit_agent`], handing `refused` the guard's refusal whole, of which the spawn's error carries the
+    /// words alone.
+    pub(super) fn emit_agent_or(
+        &self,
+        type_: &str,
+        payload: Value,
+        actor: &str,
+        spawn: &str,
+        dir: &str,
+        refused: impl FnOnce(Refusal),
+    ) -> Result<(), Error> {
         let stamps = [(contextgraph::META_ACTOR, actor), (META_SPAWN, spawn)];
         let mut ev = event_with_meta(type_, payload, &stamps)?;
         let (line, head) = (self.line_in(dir), || self.head_in(dir));
-        (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &*line, &head)
-            .map_err(|refusal| Error(format!("{EMIT_REFUSED_MARKER}{refusal}")))?;
+        let judged = (self.deps.check_emit)(self.deps.store, STREAM, &mut ev, &*line, &head);
+        judged.map_err(|refusal| {
+            let marked = Error(format!("{EMIT_REFUSED_MARKER}{}", refusal.why));
+            refused(refusal);
+            marked
+        })?;
         self.append_and_fold(ev)
             .map(|_| ())
             .map_err(without_halt_markers)

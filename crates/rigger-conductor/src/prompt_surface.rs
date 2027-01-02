@@ -175,7 +175,9 @@ pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record th
      plain sentences for a person who does not read code, what this run as a whole does to the \
      system and why, never which files or functions changed. Write it from what the run set out to \
      do, its pieces with their accounts, and what you changed yourself, and write it where you had \
-     nothing to change. It is the one account you owe. Your reviewers check it, and the record says \
+     nothing to change. Where a piece wrote over the owner's correction of what a file or a part of the \
+     project is for, as you were told beside that piece, or you did so yourself, it says that the run revised \
+     the owner's words, on what, and what is said of it now. It is the one account you owe. Your reviewers check it, and the record says \
      who did. Every hand-back needs its own: record it again in this session where an earlier one \
      stands, in the same words where nothing it says has changed. Work handed over without one is \
      not taken, and you are run again.";
@@ -196,8 +198,9 @@ pub const ACCOUNT_FILES: &str = ",{shape}\"<a file your work changed>\",\"accoun
      for>\"}]";
 
 /// CONTRACT: what a writer answers about the files its work changed (spec 221), after its ask,
-/// [`AUTHOR_ACCOUNT`] or [`CLOSING_ACCOUNT`]: which files, the kinds of answer and where each fits, and
-/// that the hand-back is refused where one has none.
+/// [`AUTHOR_ACCOUNT`] or [`CLOSING_ACCOUNT`]: which files, the kinds of answer and where each fits, that one
+/// about a file the owner corrected names his correction (spec 249), and that the hand-back is refused where a
+/// file has none.
 pub const FILES_ASK: &str = "\n\nThe account's `files` has one answer for each file your work leaves changed \
      from where its branch began, whichever session or attempt changed it, a renamed one under its new \
      path. A test, a file you deleted and one whose account says that nobody writes it need none. An \
@@ -213,15 +216,24 @@ pub const FILES_ASK: &str = "\n\nThe account's `files` has one answer for each f
      The first and the last always fit. The second and the third fit only where an account exists, and \
      the fourth and the fifth only where none does: that is the one your own run landed last, else the \
      one that stands. `rigger graph --show <path>` tells what is on record of a file. Where two accounts \
-     may be the latest and none stands, write the file's account anew. Work handed over with a file that has no answer that fits is not taken, and you are \
+     may be the latest and none stands, write the file's account anew.\n\
+     The owner may have corrected what a file is for. His words then are the account that exists, \
+     unless your own run landed an account written over them. An answer about such a file carries \
+     \"correction\":\"<the id of his decision>\" beside its path, which is told with his words; without it, or \
+     with an id of another, your record is refused and tells you what exists. Answer for his words as for any \
+     account. Where you write the file's account anew, it replaces them once it is on the main line, so say in \
+     your account of your work that it revises the owner's words.\n\
+     Work handed over with a file that has no answer that fits is not taken, and you are \
      run again.";
 
 /// FRAMING: what a writer is given, after [`FILES_ASK`], of the files it was started on that have an
-/// account (spec 221), one [`FILE_ON_RECORD`] each in `{files}`; left out where none has.
+/// account (spec 221) or a correction by the owner (spec 249), one [`FILE_ON_RECORD`] each in `{files}`; left
+/// out where none has.
 pub const FILES_KNOWN: &str = "\n\nWhat is on record of the files this work starts from:\n{files}";
 
 /// CONTRACT: what a writer may say of a group of the code, a concept or the system (spec 221), after
-/// [`FILES_ASK`]: when, its shape, and that no hand-back is refused for want of one.
+/// [`FILES_ASK`]: when, its shape, that it names the owner's correction as an answer does and the piece's account
+/// says so, and that no hand-back is refused for want of one.
 pub const PARTS_ASK: &str = "\n\nWhere your work changes what a whole part of the project is for, the \
      account says that too, under `parts` beside `files`, one entry for each such part:\n\
      \"parts\":[{\"of\":\"group\",\"member\":\"<one file, definition or document in it>\",\"account\":\"<what it is \
@@ -231,24 +243,32 @@ pub const PARTS_ASK: &str = "\n\nWhere your work changes what a whole part of th
      graph, never the number or the name of the part; of a file several concepts cite, name instead a \
      document or a definition in the one you mean. The part is taken as your tree has it by then, so a \
      file or a definition your work added may be named too, though `--show` names no part of it before it \
-     lands. Write one only where what the part is for has \
-     changed or nobody has said it and your work made it so. Work handed over without one is taken, and \
+     lands. Where the owner corrected what the part is for, the entry carries his `correction` as an answer about \
+     a file does, and your account of your work says that it revises the owner's words. Write one only \
+     where what the part is for has changed or nobody has said it and your work made it so. Work handed over without one is taken, and \
      your reviewers look for one that is owed.";
 
 /// FRAMING: what a writer is given, after [`FILES_KNOWN`], of the groups and the concepts the files it was
-/// started on are in and of the system, where they have an account (spec 221), one [`FILE_ON_RECORD`] each
-/// in `{parts}`; left out where none has.
+/// started on are in and of the system, where they have an account (spec 221) or a correction by the owner
+/// (spec 249), one [`FILE_ON_RECORD`] each in `{parts}`; left out where none has.
 pub const PARTS_KNOWN: &str =
     "\n\nWhat is on record of the system, and of the groups and concepts the \
      files this work starts from are in:\n{parts}";
 
-/// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`] and [`FILES_SILENT`]: its account,
-/// or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
+/// FRAMING: what an agent given the decisions that govern its files is given of the owner's corrections (spec 249)
+/// of those files, of the system and of the groups and concepts those files are in, one [`FILE_ON_RECORD`] each in
+/// `{corrections}`; left out where none exists for its run.
+pub const CORRECTIONS_KNOWN: &str =
+    "\n\nWhat the owner says these files and the parts of the project they \
+     are in are for. His words are a ruling: plan by them and judge by them.\n{corrections}";
+
+/// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`], [`FILES_SILENT`] and
+/// [`CORRECTIONS_KNOWN`]: its account, the owner's correction of it or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
 pub const FILE_ON_RECORD: &str = "- {path}\n{told}";
 
 /// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
 /// 218): what the run set out to do in `{criteria}`, one line each or [`PLAN_NO_CRITERIA`], and one
-/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`.
+/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`, with each [`RUN_PLAN_REVISED`] of the run.
 pub const RUN_PLAN: &str = "\n\nTHIS RUN, which its closing account is of, set out to do:\n\
      {criteria}Its plan's pieces, each with its writer's account:\n{pieces}";
 
@@ -261,6 +281,13 @@ pub const RUN_PLAN_ACCOUNT: &str = "{summary} Asked and not done: {not_done}";
 
 /// FRAMING: what [`RUN_PLAN_PIECE`] says of a piece that has no account.
 pub const RUN_PLAN_NO_ACCOUNT: &str = "No account of it is recorded.";
+
+/// FRAMING: after [`RUN_PLAN_PIECE`], each account the piece `{unit}` wrote over the owner's correction of a file
+/// or a part of the project (spec 249), which is `{part}`, that now exists for the run: his words in `{owners}` and
+/// the account's in `{words}`; left out where the run wrote over none.
+pub const RUN_PLAN_REVISED: &str =
+    "  {unit} wrote over the owner's correction of {part}. His words: \
+     {owners}\n  The account it wrote, which replaces them once it is on the main line: {words}\n";
 
 /// FRAMING: the task a rerun continues an author session with after that session's last result
 /// ended without its hand-over line, before [`AUTHOR_HANDOVER`].
@@ -296,11 +323,18 @@ pub const FILES_SILENT: &str =
 pub const FILE_ANSWERED_BEFORE: &str = "  An earlier attempt of this work answered for it, and a \
      rejected attempt's answers do not count.\n";
 
-/// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
-/// cannot be continued: the worktree holds that session's partial work.
+/// FRAMING: what a rerun is told that does not continue the session that missed its hand-over, in its fresh
+/// prompt or the task an earlier attempt's session goes on with: the worktree holds that session's partial work.
 pub const PRIOR_PARTIAL_WORK: &str = "\n\nA prior session on this task ended without handing \
      its work over: this worktree holds that session's partial, uncommitted work. Read it (`git \
      status`, `git diff`) and finish from it rather than starting over.";
+
+/// FRAMING: what a writer is told after [`PRIOR_PARTIAL_WORK`] of the sessions of its attempt whose account the
+/// emit guard refused for not naming what exists (spec 249), which they had not been told: each refusal of the
+/// guard's in `{refusals}`, the oldest first, an empty line between two.
+pub const UNTOLD_REFUSALS: &str =
+    "\n\nAn account of this work was refused, for what its session had not been told. Of two refusals that \
+     name one file or part, the later holds:\n{refusals}";
 
 /// CONTRACT: the line an author's final message ends with to hand its work over, which
 /// [`AUTHOR_HANDOVER`] names and the conductor's handover check reads.
@@ -597,25 +631,29 @@ pub const REVIEW_ACCOUNT_ALL_DONE: &str = "nothing.";
 
 /// FRAMING: the closing account of its run a check-in recorded with the change a review round judges
 /// (spec 218), where [`REVIEW_ACCOUNT`] stands for a piece's, ahead of the run it is of
-/// ([`RUN_PLAN`]), each of its words on one line.
+/// ([`RUN_PLAN`]), each of its words on one line. That it says where the run revised the owner's words (spec 249)
+/// is its round's to judge.
 pub const REVIEW_CLOSING_ACCOUNT: &str =
     "\n\nTHE RUN'S CLOSING ACCOUNT, recorded by the check-in under \
      review for a person who does not read code: {summary}\nPlanned: {planned}\nDelivered: \
      {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
-     something its reader would want to know, that is a finding.\n";
+     something its reader would want to know, that is a finding. So it is where a piece, as told beside it \
+     below, or the check-in itself wrote over the owner's correction of what a file or a part of the project is \
+     for, and the closing account does not say that the run revised his words.\n";
 
 /// FRAMING: what the writer of `{unit}` answered, in the account it recorded with the change a review
 /// round judges, about each file that leaves changed (spec 221), one [`REVIEW_ANSWER`] each in
 /// `{answers}`, after [`REVIEW_ACCOUNT`] or [`REVIEW_CLOSING_ACCOUNT`]; left out where it answered about
 /// none.
 pub const REVIEW_ANSWERS: &str = "\nWHAT {unit} ANSWERED OF EACH FILE IT CHANGED, and beneath an answer \
-     that the account of the file still holds, or no longer does, that account:\n{answers}Judge each \
-     with the change, as the account itself.\n";
+     that the account of the file still holds, or no longer does, that account; and beneath any answer given \
+     over the owner's correction of the file, his words, which an account written over them replaces once it \
+     is on the main line:\n{answers}Judge each with the change, as the account itself.\n";
 
 /// FRAMING: one answer of [`REVIEW_ANSWERS`]: its file in `{path}`, the key it was given under in
-/// `{key}`, its words in `{words}` and the account it is of in `{account}`, one line each, or
-/// [`REVIEW_ANSWER_UNTOLD`]; each of the last two empty where it has none.
+/// `{key}`, its words in `{words}` and the account, or the owner's correction, it is of in `{account}`, one line
+/// each, or [`REVIEW_ANSWER_UNTOLD`]; each of the last two empty where it has none.
 pub const REVIEW_ANSWER: &str = "- {path} ({key}){words}\n{account}";
 
 /// FRAMING: what stands for the account an answer of [`REVIEW_ANSWERS`] is of where nothing tells which.
@@ -623,15 +661,16 @@ pub const REVIEW_ANSWER_UNTOLD: &str = "  which account that is could not be tol
 
 /// FRAMING: what a reviewer of work whose writer recorded an account is told of the parts of the project
 /// (spec 221), after [`REVIEW_ANSWERS`]: to look for an account that is owed, what the writer said of any,
-/// one [`REVIEW_PART`] each in `{written}`, and what is on record of the system and of the groups and the
-/// concepts the files it changed are in, one [`FILE_ON_RECORD`] each in `{parts}`; [`REVIEW_PARTS_NONE`] in
-/// place of none of either.
+/// one [`REVIEW_PART`] each in `{written}`, with the owner's words beneath one written over his correction (spec
+/// 249), and what is on record of the system and of the groups and the concepts the files it changed are in,
+/// one [`FILE_ON_RECORD`] each in `{parts}`; [`REVIEW_PARTS_NONE`] in place of none of either.
 pub const REVIEW_PARTS: &str = "\nWHAT THE PARTS OF THE PROJECT ARE FOR. Whoever changes what a group of \
      the code, a concept or the system as a whole is for writes what it is for now. Nothing was refused \
      here for want of one, so look for one that is owed: where the change makes an account below untrue, \
      or gives one of these parts another purpose, and no account of that part was written with it, that \
-     is a finding like any other.\nWritten with the change:\n{written}On record of the system, and of \
-     the groups and concepts the files it changed are in:\n{parts}";
+     is a finding like any other. Beneath an account written over the owner's correction of its part stand his \
+     words, which it replaces once it is on the main line.\nWritten with the change:\n{written}On \
+     record of the system, and of the groups and concepts the files it changed are in:\n{parts}";
 
 /// FRAMING: one account of a part in [`REVIEW_PARTS`]: the piece that wrote it in `{unit}`, the part in
 /// `{part}` and its words in `{words}`.
@@ -1022,6 +1061,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             RUN_PLAN_ACCOUNT,
             REVIEW_ACCOUNT_ALL_DONE,
             RUN_PLAN_NO_ACCOUNT,
+            RUN_PLAN_REVISED,
         ],
         "conductor::ReviewPacket::block" => [
             REVIEW_PACKET_HEADER,
@@ -1056,6 +1096,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PARTS_ASK,
             PARTS_KNOWN,
         ],
+        "conductor::RunCtx::corrections_known" => [CORRECTIONS_KNOWN, FILE_ON_RECORD],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
         "conductor::resume_missed" => [
             MISSED_HANDOVER,
@@ -1064,6 +1105,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             MISSED_ANSWERS,
         ],
         "conductor::RunCtx::silent_block" => [FILES_SILENT, FILE_ON_RECORD, FILE_ANSWERED_BEFORE],
+        "conductor::RunCtx::missed_block" => [UNTOLD_REFUSALS],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],

@@ -533,7 +533,8 @@ pub fn is_parked(e: &Error) -> bool {
 /// Sentinel prefixed to the [`Error`] a spawn's in-process emit callback returns when the emit
 /// guard refused a record the agent emitted (the guard's doc, `contextgraph::check_emit`'s in the
 /// graph adapter, lists what it refuses), so the conductor tells the refusal (a defect in what
-/// the agent printed, charged to the implementer's attempt or re-run once with the refusal in every other author's prompt)
+/// the agent printed, charged to the implementer's attempt, unless it says what its session had not been
+/// told, lost by a speculation lane, or re-run once with the refusal in every other author's prompt)
 /// from a spawn fault (an outage, rerun uncharged) without reading the guard's prose. It crosses the `AgentDriver` interface inside the spawn's error, as [`PARKED_MARKER`]
 /// does, in the same control-character idiom; [`strip_failure_marker`] drops it before the
 /// text reaches an agent's prompt or the operator.

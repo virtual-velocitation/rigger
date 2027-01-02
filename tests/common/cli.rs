@@ -4358,6 +4358,41 @@ pub fn answer_given(path: &str, words: &str) -> String {
     rigger_domain::prompt_surface::fill(answer, &slots)
 }
 
+/// What a check-in and its reviewers are given of a run that set out to meet `criterion`, each of whose `pieces`
+/// landed with the account [`emit_answers`] records: the piece, what that serves, and of each account it wrote over
+/// the owner's correction the part, his words and its own.
+pub fn plan_given(criterion: &str, pieces: &[(&str, &str, &[[&str; 3]])]) -> String {
+    use rigger_conductor::prompt_surface::{
+        REVIEW_ACCOUNT_ALL_DONE, RUN_PLAN, RUN_PLAN_ACCOUNT, RUN_PLAN_PIECE, RUN_PLAN_REVISED,
+    };
+    let as_before = ("summary", "The system behaves as before.");
+    let account = fill(
+        RUN_PLAN_ACCOUNT,
+        &[as_before, ("not_done", REVIEW_ACCOUNT_ALL_DONE)],
+    );
+    let piece = |(unit, serves, revised): &(&str, &str, &[[&str; 3]])| {
+        let slots = [
+            ("unit", *unit),
+            ("stands", "landed"),
+            ("serves", serves),
+            ("account", &*account),
+        ];
+        let over_his = |[part, owners, words]: &[&str; 3]| {
+            let slots = [
+                ("unit", *unit),
+                ("part", part),
+                ("owners", owners),
+                ("words", words),
+            ];
+            fill(RUN_PLAN_REVISED, &slots)
+        };
+        fill(RUN_PLAN_PIECE, &slots) + &revised.iter().map(over_his).collect::<String>()
+    };
+    let criteria = format!("- {criterion}\n");
+    let pieces: String = pieces.iter().map(piece).collect();
+    fill(RUN_PLAN, &[("criteria", &criteria), ("pieces", &pieces)])
+}
+
 /// What the conductor appends to the task of the writer of the piece `unit`: the [`writers_ask`], then
 /// the [`handover_contract`].
 pub fn writers_contract(unit: &str) -> String {
