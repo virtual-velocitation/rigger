@@ -19,6 +19,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub use rigger_domain::gate::BuildBudget;
+
 /// The machine-wide slot directory every rigger process on the machine shares absent
 /// explicit configuration: the OS temp dir, NOT the repo - the budget spans every project
 /// checked out on this machine, so it cannot live under any one project's `.rigger/`. A
@@ -33,40 +35,8 @@ pub fn default_slot_dir() -> PathBuf {
 /// frees; long enough not to hammer the filesystem while every slot stays held.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// BuildBudget is the resolved, PURE config a caller re-derives per call (mirroring
-/// [`crate::gate::BuildEnv`]) from the committed `build.max_concurrent` value: how many
-/// slots exist and where their lock files live. It holds no lock itself - [`acquire`] mints
-/// the actual guard.
-///
-/// `Default` (`max_concurrent: 0`, an empty `slot_dir`) is the unlimited, no-gating shape -
-/// the same "unset means nothing happens" convention a [`crate::gate::BuildEnv`] declaring
-/// nothing follows, exporting nothing - so a caller that never resolves one from config gates
-/// nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BuildBudget {
-    max_concurrent: u32,
-    slot_dir: PathBuf,
-}
-
-impl BuildBudget {
-    /// Resolve the budget from the workflow's `build.max_concurrent` config (spec 65): `0`
-    /// means unlimited - every [`acquire`]
-    /// call is admitted immediately and no slot directory is ever created or touched. A
-    /// positive N caps concurrent builds at N, machine-wide, under `slot_dir`.
-    ///
-    /// [`acquire`]: BuildBudget::acquire
-    pub fn new(max_concurrent: u32, slot_dir: PathBuf) -> BuildBudget {
-        BuildBudget {
-            max_concurrent,
-            slot_dir,
-        }
-    }
-
-    /// How many builds may run at once, machine-wide: `0` is unlimited.
-    pub fn slots(&self) -> u32 {
-        self.max_concurrent
-    }
-
+/// Takes one of a [`BuildBudget`]'s slots.
+pub trait AcquireSlot {
     /// Acquire one of the `max_concurrent` machine-wide slots, BLOCKING until one is free.
     /// `max_concurrent == 0` (unlimited) returns immediately holding no lock at all - the
     /// unlimited path never touches the filesystem.
@@ -88,25 +58,29 @@ impl BuildBudget {
     ///
     /// The guard's [`SlotGuard::waited`] is how long this call waited for a slot: zero when
     /// the first pass found one free, else the time from the call to the slot it took.
-    pub fn acquire(&self) -> std::io::Result<SlotGuard> {
-        if self.max_concurrent == 0 {
+    fn acquire(&self) -> std::io::Result<SlotGuard>;
+}
+
+impl AcquireSlot for BuildBudget {
+    fn acquire(&self) -> std::io::Result<SlotGuard> {
+        if self.slots() == 0 {
             return Ok(SlotGuard::default());
         }
-        if let Err(e) = fs::create_dir_all(&self.slot_dir) {
+        if let Err(e) = fs::create_dir_all(self.slot_dir()) {
             return Ok(SlotGuard {
                 held: None,
                 waited: Duration::ZERO,
                 unenforced: format!(
                     "slot directory {} could not be created: {e}",
-                    self.slot_dir.display()
+                    self.slot_dir().display()
                 ),
             });
         }
         let (started, mut polled) = (Instant::now(), false);
         loop {
             let (mut held, mut failure) = (false, None);
-            for i in 0..self.max_concurrent {
-                let path = self.slot_dir.join(format!("slot-{i}.lock"));
+            for i in 0..self.slots() {
+                let path = self.slot_dir().join(format!("slot-{i}.lock"));
                 let slot = OpenOptions::new()
                     .create(true)
                     .write(true)
