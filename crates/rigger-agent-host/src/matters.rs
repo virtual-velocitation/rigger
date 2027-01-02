@@ -69,7 +69,7 @@ pub struct Reading<'a> {
     /// What each piece that waits for its questions waits on, as `questions::waiting` answers.
     pub waiting: &'a BTreeMap<String, Waiting>,
     pub now: SystemTime,
-    /// When the marker of each spawn was last touched, by spawn id ([`liveness::marker_touches`]).
+    /// When the marker of each spawn was last touched, by spawn id ([`spawn_files::marker_touches`]).
     pub touched: &'a BTreeMap<String, SystemTime>,
     /// When each supervisor beat of the run landed, in log order ([`liveness::beat_times`]).
     pub beats: &'a [SystemTime],

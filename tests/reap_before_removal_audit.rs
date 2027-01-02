@@ -73,7 +73,7 @@
 //!   discloses as not safely bridgeable by a plain text scan.
 //!
 //! SCOPE: `src/` and each member crate's `crates/<name>/src/` only, recursively
-//! (`crates/rigger-agent-host/src/driver/replay.rs` included) - never `tests/`. Spec
+//! (`crates/rigger-os/src/spawn_files.rs` included) - never `tests/`. Spec
 //! 79's Done-when line is literally "walks `src/`", and its Notes name why: "the pid-namespace
 //! test runner already contains TEST-spawned orphans; this spec is about the OPERATOR-side
 //! runtime paths, which run in no namespace." A test fixture's own tempdir teardown (e.g.

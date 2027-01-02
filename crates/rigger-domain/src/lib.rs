@@ -54,6 +54,9 @@ pub mod labels;
 pub mod ledger;
 /// What a clone chose to listen to (spec 223): see that module's own doc.
 pub mod listening;
+/// When a spawn's silence is a fault: the rules over its records and its marker's times.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod liveness;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;

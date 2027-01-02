@@ -39,10 +39,10 @@ fn review_cache(dir: &str) -> Option<String> {
 /// The build cache of the reviewer at `dir` whose role token is `role`: a directory of its own
 /// inside the unit's [`review_cache`], so no two reviewers of a unit build into one, and whatever
 /// removes the review cache removes them all. Named by the injective
-/// [`marker_filename`](crate::liveness::marker_filename), so two role tokens never share one. A
+/// [`marker_filename`](crate::spawn_files::marker_filename), so two role tokens never share one. A
 /// role token stays the same over a respawn and a later round, and so does its cache.
 pub(super) fn reviewer_cache(dir: &str, role: &str) -> Option<String> {
-    let own = crate::liveness::marker_filename(role)?;
+    let own = crate::spawn_files::marker_filename(role)?;
     review_cache(dir).map(|shared| format!("{shared}/{own}"))
 }
 

@@ -36238,7 +36238,7 @@ fn should_reap_singleton_public_contract_holds_at_the_crate_boundary() {
 
 /// Spec 62, criterion 5 - the PUBLIC contract of [`rigger::liveness::any_marker_fresh`] at the
 /// CRATE BOUNDARY, mirroring `should_reap_singleton_public_contract_holds_at_the_crate_boundary`
-/// above for its sibling new pub fn in this same unit. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove
+/// above for its sibling new pub fn in this same unit. `crates/rigger-os/src/spawn_files.rs`'s own module tests prove
 /// the function white-box (inside the module, including its recursive walk and unreadable-entry
 /// degrade); `a_reap_on_idle_singleton_survives_a_fresh_agent_liveness_marker_after_the_registry_ages_out`
 /// proves it end to end through the real watcher inside the built binary. Neither calls the
@@ -36293,7 +36293,7 @@ fn any_marker_fresh_public_contract_holds_at_the_crate_boundary() {
 /// Spec 103, THE HALTED-SPAWN CHECKPOINT - the PUBLIC contract of
 /// [`rigger::liveness::spawn_is_halted`] at the CRATE BOUNDARY, mirroring
 /// `any_marker_fresh_public_contract_holds_at_the_crate_boundary` above for this criterion's own
-/// new pub fn. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove it white-box, inside the module
+/// new pub fn. `tests/spawn_liveness_periphery.rs` proves it over a real store
 /// (including the bounded/unbounded-sibling and same-run-scoping edge cases);
 /// `tests/halted_spawn_wip_recovery_periphery.rs` proves the cross-module seam - `conductor.rs`'s
 /// `RunCtx::halted_spawn_checkpoint_permitted` calling into it - end to end through the real

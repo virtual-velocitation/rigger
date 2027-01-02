@@ -48,7 +48,7 @@ deny = [
 
     # The adapters the conductor still calls. `rigger-conductor` is owed for removal from each of these
     # seven: it goes as the conductor takes interfaces, and a wrapper is only ever removed.
-    { crate = "rigger-agent-host", wrappers = ["rigger", "rigger-conductor", "rigger-servers", "rigger-worktree"] },
+    { crate = "rigger-agent-host", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },
     { crate = "rigger-config", wrappers = ["rigger", "rigger-conductor", "rigger-grounder"] },
     { crate = "rigger-gates", wrappers = ["rigger", "rigger-conductor", "rigger-config"] },
     { crate = "rigger-grounder", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },

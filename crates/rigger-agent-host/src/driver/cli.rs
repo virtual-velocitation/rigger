@@ -16,12 +16,12 @@ use crate::agent::{AgentDriver, AgentResult, Error, SpawnOpts, TYPE_UNIT_PROPOSE
 use crate::claude_auth::SessionHost;
 use crate::config::AgentDef;
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
-use crate::driver::replay::{blocking_spawn_scratch_dir, reclaim_finished_spawn_scratch};
 use crate::driver::{
     allowed_tools_args, bin_or_path_default, effort_args, harness_env, model_args, progress_framed,
     spawn_config_args, system_prompt_file, LaunchSession, SystemPromptFile, MISSING_SESSION,
 };
 use crate::prompt_surface::CLI_PROGRESS_VERB;
+use crate::spawn_files::{blocking_spawn_scratch_dir, reclaim_finished_spawn_scratch};
 use rigger_domain::prompt_surface::fill;
 
 /// Driver spawns agents via the `claude` CLI.
@@ -795,9 +795,9 @@ thinking out loud, not json\n\
             dir: dir.to_string_lossy().into_owned(),
             ..SpawnOpts::new(test_spawn_host())
         };
-        let leaf = crate::driver::replay::spawn_scratch_path(&root, "r1", &opts.id).unwrap();
+        let leaf = crate::spawn_files::spawn_scratch_path(&root, "r1", &opts.id).unwrap();
         let sibling =
-            crate::driver::replay::spawn_scratch_path(&root, "r1", "u/adjudicator#0").unwrap();
+            crate::spawn_files::spawn_scratch_path(&root, "r1", "u/adjudicator#0").unwrap();
         for d in [&leaf, &sibling] {
             std::fs::create_dir_all(d.join("target")).unwrap();
             std::fs::write(d.join("target/build.log"), "built").unwrap();
@@ -885,7 +885,7 @@ thinking out loud, not json\n\
             persona,
             "the whole persona arrived through the system-prompt file"
         );
-        let leaf = crate::driver::replay::spawn_scratch_path(
+        let leaf = crate::spawn_files::spawn_scratch_path(
             &scratch.path().to_string_lossy(),
             "r1",
             &opts.id,

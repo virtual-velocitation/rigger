@@ -14,7 +14,7 @@ pub mod prompt_surface;
 
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::{driver, matters, sidecar};
+use rigger_agent_host::{matters, sidecar};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_conductor::conductor;
 #[cfg(any(feature = "store", not(feature = "core")))]

@@ -1,7 +1,7 @@
 //! Rigger's agent-host adapters, ring 3 of the workspace: the drivers behind the `AgentDriver`
-//! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), the
-//! per-spawn liveness markers, a run's matters, the peers side-car, the installed Claude Code hooks
-//! and the supervised child guard. They know `std::process`, the filesystem, the stores and the domain;
+//! interface (the headless Claude Code host, the CLI, the Workflow and the replay driver), a
+//! run's matters, the peers side-car, the installed Claude Code hooks and the supervised child
+//! guard. They know `std::process`, the filesystem, the stores and the domain;
 //! the root `rigger` crate re-exports every module under its historical path.
 
 /// The session host, which binary it is and how it is started, and the one reader of `claude
@@ -27,8 +27,6 @@ pub mod claude_version;
 pub mod driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub mod liveness;
 /// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
 /// becomes the owner's.
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -47,9 +45,9 @@ use rigger_domain::contextgraph;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::retention;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_domain::{agent, failure, hold_probe, ledger, progress, run};
+use rigger_domain::{agent, failure, hold_probe, ledger, liveness, progress, run};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{child_tree, reap, subprocess};
+use rigger_os::{child_tree, reap, spawn_files, subprocess};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::{progress_store, run_store, spawn_store};
 #[cfg(any(feature = "store", not(feature = "core")))]

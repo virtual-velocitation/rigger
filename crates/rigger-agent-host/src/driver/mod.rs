@@ -315,7 +315,7 @@ impl Drop for SystemPromptFile {
 /// that owns it ([`SystemPromptFile`]). An empty `system_prompt` writes nothing.
 ///
 /// `spawn_scratch` is the spawn's own scratch directory
-/// ([`replay::spawn_scratch_path`]), created here when absent; the spawn's terminus reclaims
+/// ([`crate::spawn_files::spawn_scratch_path`]), created here when absent; the spawn's terminus reclaims
 /// that directory whole, so the file shares its lifecycle (and the orphan sweep covers a host
 /// that crashed mid-spawn). A spawn with no scratch directory - a spawn with no worktree on
 /// the cli host, or any spawn of a run with no repository - writes a uniquely named file in

@@ -2667,7 +2667,6 @@ name = "rigger-worktree"
 version = "0.1.0"
 dependencies = [
  "rigger",
- "rigger-agent-host",
  "rigger-code-store",
  "rigger-domain",
  "rigger-os",

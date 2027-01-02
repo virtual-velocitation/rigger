@@ -1531,7 +1531,8 @@ removal.
 - Ring 2, application: `rigger-conductor` is the conductor use case that walks the stage DAG,
   runs each stage's agent and gates and emits the event stream.
 - Ring 3, adapters: `rigger-persistence` (the event stores), `rigger-graph` (the
-  context-graph projector), `rigger-os` (process spawn, the reaper and the build budget),
+  context-graph projector), `rigger-os` (process spawn, the reaper, the build budget and the
+  files of a spawn),
   `rigger-worktree` (per-unit worktrees and landing), `rigger-gates` (the gate
   runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the source
   ingest) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.

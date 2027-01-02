@@ -24,9 +24,7 @@ use crate::agent::{
 };
 use crate::claude_auth::SessionHost;
 use crate::config::AgentDef;
-use crate::driver::replay::{
-    answered, read_or_park, reclaim_spawn_registered_scratch, spawn_scratch_path, Logged,
-};
+use crate::driver::replay::{answered, read_or_park, Logged};
 use crate::driver::{
     allowed_tools_args, bin_or_path_default, effort_args, flag_args, harness_env, json_arg,
     model_args, progress_framed, spawn_config_args, system_prompt_file, LaunchSession,
@@ -47,6 +45,7 @@ use crate::run::read::{
 use crate::run::{STREAM, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::run_store;
 use crate::spawn::SpawnResult;
+use crate::spawn_files::{self, reclaim_spawn_registered_scratch, spawn_scratch_path};
 use crate::spawn_store;
 use rigger_domain::prompt_surface::fill;
 
@@ -125,7 +124,7 @@ pub struct Driver<'a> {
     /// The run's scratch root (architecture addendum §4.2): the raw stream-json
     /// transcript lands at `<scratch_root>/agent-stream/<run>/<spawn>.<launch>.jsonl`
     /// (see [`stream_path`]) and the liveness marker at
-    /// `<scratch_root>/agent-live/<run>/<spawn>` (see [`crate::liveness::marker_path`]).
+    /// `<scratch_root>/agent-live/<run>/<spawn>` (see [`crate::spawn_files::marker_path`]).
     /// Empty disables both (no scratch root configured / a test that does not care).
     pub scratch_root: String,
     /// THE STOP's own grace period (spec 104 criterion 6, architecture addendum §4.6):
@@ -378,8 +377,8 @@ impl Driver<'_> {
         // The spawn is live from its launch, not from its session's first line: its marker
         // stands before its scratch is written, so no reader classes that scratch dead while the
         // session starts.
-        liveness::touch_marker(
-            liveness::marker_path(&self.scratch_root, &opts.run_id, &opts.id).as_deref(),
+        spawn_files::touch_marker(
+            spawn_files::marker_path(&self.scratch_root, &opts.run_id, &opts.id).as_deref(),
         );
         let roots = write_roots(opts.working_dir(), container.as_deref())?;
         // The persona travels as a file in the spawn's scratch, never as an argv string (see
@@ -757,7 +756,7 @@ impl Driver<'_> {
             return self.end_for_its_room(reaper, pipes, opts, id);
         }
 
-        let marker = liveness::marker_path(&self.scratch_root, &opts.run_id, &opts.id);
+        let marker = spawn_files::marker_path(&self.scratch_root, &opts.run_id, &opts.id);
         let mut stream_file = open_stream_file(
             stream_path(&self.scratch_root, &opts.run_id, &opts.id, launch.ordinal).as_deref(),
         );
@@ -986,7 +985,7 @@ impl Driver<'_> {
 
             // "every line touches the spawn's liveness marker - the host proves life,
             // the agent is never asked to" (architecture addendum §4.2).
-            liveness::touch_marker(marker.as_deref());
+            spawn_files::touch_marker(marker.as_deref());
             write_stream_line(&mut stream_file, &line);
 
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -2149,8 +2148,8 @@ fn canary_args(model: &str) -> Vec<String> {
 
 /// The scratch subdirectory a spawn's raw stream-json transcript lives under (spec 104
 /// criterion 2, architecture addendum §4.2) - a sibling of `agent-live`
-/// ([`crate::liveness::MARKER_SUBDIR`]) and `agent-scratch`
-/// ([`crate::driver::replay::spawn_scratch_path`]). Public for the binary's two readers of the
+/// ([`crate::spawn_files::MARKER_SUBDIR`]) and `agent-scratch`
+/// ([`crate::spawn_files::spawn_scratch_path`]). Public for the binary's two readers of the
 /// layout: a done run's scratch teardown, which removes this area's per-run entries beside its
 /// siblings', and a command that runs this host outside a loop run (`rigger critique`, spec 112),
 /// which finds the run directory the transcripts [`remove_transcripts`] removes sit in, and
@@ -2159,15 +2158,15 @@ pub const AGENT_STREAM_SUBDIR: &str = "agent-stream";
 
 /// The raw stream-json transcript path for one launch:
 /// `<scratch_root>/agent-stream/<sanitized run_id>/<sanitized spawn_id>.<launch>.jsonl`
-/// (an EMPTY `run_id` omits the run subdir). Built on [`liveness::scratch_subpath`] - the
-/// ONE shared layout [`liveness::marker_path`] and
-/// [`crate::driver::replay::spawn_scratch_path`] build on too (spec 104 round-4 REQUIRED
+/// (an EMPTY `run_id` omits the run subdir). Built on [`spawn_files::scratch_subpath`] - the
+/// ONE shared layout [`spawn_files::marker_path`] and
+/// [`crate::spawn_files::spawn_scratch_path`] build on too (spec 104 round-4 REQUIRED
 /// FIX 3), just with this function's own `.<launch>.jsonl` suffix appended onto the
 /// leaf it returns - so a spawn's stream, scratch and liveness marker can never alias a
 /// sibling's path, and the empty-`scratch_root`/degenerate-id degrade (see that
 /// function's own doc) lives in exactly one place rather than a copy per call site.
 fn stream_path(scratch_root: &str, run_id: &str, spawn_id: &str, launch: u32) -> Option<PathBuf> {
-    let leaf = liveness::scratch_subpath(scratch_root, AGENT_STREAM_SUBDIR, run_id, spawn_id)?;
+    let leaf = spawn_files::scratch_subpath(scratch_root, AGENT_STREAM_SUBDIR, run_id, spawn_id)?;
     let name = leaf.file_name()?.to_str()?;
     Some(leaf.with_file_name(format!("{name}.{launch}.jsonl")))
 }
@@ -2193,7 +2192,8 @@ fn transcript_launch(leaf: &str, file: &str) -> Option<u32> {
 /// or spawn id removes nothing. Best-effort, as the transcript itself is: a file that cannot be
 /// removed stays.
 pub fn remove_transcripts(scratch_root: &str, run_id: &str, spawn_id: &str) {
-    let Some(leaf) = liveness::scratch_subpath(scratch_root, AGENT_STREAM_SUBDIR, run_id, spawn_id)
+    let Some(leaf) =
+        spawn_files::scratch_subpath(scratch_root, AGENT_STREAM_SUBDIR, run_id, spawn_id)
     else {
         return;
     };
@@ -4394,7 +4394,7 @@ mod tests {
         // Spec 104 round-4 REQUIRED FIX 3 regression, pinned directly at this call site
         // (the periphery suite's `spawn_with_an_empty_scratch_root_never_writes_relative_
         // to_cwd` already proves it end to end through `spawn()`; this is the cheap, pure
-        // unit-level proof of the same guard, now delegated to `liveness::scratch_subpath`).
+        // unit-level proof of the same guard, now delegated to `spawn_files::scratch_subpath`).
         stream_path_is_none_rather_than_relative_for_an_empty_scratch_root:
             assert_eq!(stream_path("", "run-1", "u1/implementer#0", 0), None);
     }
