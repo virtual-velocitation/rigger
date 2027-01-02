@@ -208,7 +208,7 @@ fn a_view_failing_at_every_notice_stops_no_replay_and_no_recovery_of_the_stream(
         __tick(); cursor("LIVE . event 6/6", "to the head");
         same(__tick, null, "where it ends");
         const closed = source; closed.readyState = EventSource.CLOSED; closed.onerror(); await settle();
-        same([source !== closed, source.url], [true, "/api/console/stream?since=5"], "a closed stream is opened anew");
+        same([source !== closed, source.url], [true, "/api/console/stream?since=5"], "a closed stream is opened anew"); source.onopen();
         cursor("LIVE . event 5/5", "at what the store holds");
         push("UnitStarted"); cursor("LIVE . event 6/6", "and moves the page"); await settle();
         same(failures("theater"), ["This view failed: Error: always"], "the one act that fails says so once");

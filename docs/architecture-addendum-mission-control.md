@@ -1036,13 +1036,14 @@ answers; the page works out only the frontier's age and which agents at work a m
 copy shows neither the rail nor the strip.
 
 The **statusline** is one line: unit focus, review round, units landed of the units the run
-owes (its recorded DAG's units and every unit it started), health word, step age, live or
-replay - produced by the core's `statusline` function. It says done only once every owed unit
+owes (its recorded DAG's units and every unit it started), health word, step age - produced by the core's `statusline` function. It says done only once every owed unit
 has landed. `rigger status --line` prints
 the same line, and `rigger setup` registers that command as the editor's status line, so the
 line the editor shows under the conversation and the line the console shows are one text, but for
 one word: while a matter of the run is the reader's, the console's health word says that a person is
-needed, and the command, which reads the record alone, does not count a matter.
+needed, and the command, which reads the record alone, does not count a matter. At its right end the console's
+says which moment it is of: `live`, `replay` with the time at the slider's position in the reader's zone, which it
+names, or `stopped updating`.
 
 The page's **header** names the run that line describes: its id as `rigger status` prints it and
 the spec it was started from, or "spec not recorded". A spec recorded by its whole path is told by
@@ -1053,12 +1054,14 @@ otherwise it says that the run could not be read.
 #### 6.9 The scrubber, replay and the palette
 
 The scrubber's range is the run's console events; its marks are verdicts (red reject, green
-approve), integrations (accent, taller) and the plan approval, each with a tooltip; its ticks
+approve), integrations (accent, taller) and the plan critique (violet approve, red reject), each saying its piece, its time and, of a verdict, its round under the
+pointer and, with the slider at its event, in the readout's full words and to assistive technology; its ticks
 are wall-clock hours, each labelled with its time in the reader's zone where the label does not overlap the one
 before it. Dragging scrubs; the play button replays from the cursor at five events
-per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
-event; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
-live it is, each time in the reader's zone, which it names; where no time is recorded, `LIVE` or `replay` stands with the position alone. The URL
+per second, its sign a pause while it does; space toggles play, but on a focused button, which it presses; the arrow keys step one
+event, on the focused slider too, where `Home` goes to the first event and `End` to live; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
+live it is, each time in the reader's zone, which it names; where no time is recorded, `LIVE` or `replay` stands with the position alone. A dot pulses before `LIVE`, standing still under
+`prefers-reduced-motion`; at the head of a page that stopped updating that stands in the place of `LIVE`. The URL
 carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
 (`Ctrl/Cmd-K`) jumps to a view or an agent, to live, or to a
@@ -1178,7 +1181,7 @@ align. The faces are embedded in the binary as Latin-subset woff2 files (all thr
 published under the SIL Open Font License, whose text ships beside them) and served from
 `/console/fonts/`, so the page loads nothing from the network; the fallback stacks are the
 mock's. Themes follow the system, with a toggle that persists in the browser; the dark theme
-is designed, not inverted. Motion is limited to the heartbeat pulse, the card hover lift and the
+is designed, not inverted. Motion is limited to the heartbeat pulse, the dot before `LIVE`, the card hover lift and the
 scrubber fill, and all of it stops under `prefers-reduced-motion`. Every interactive element
 has a visible focus ring in the accent colour.
 

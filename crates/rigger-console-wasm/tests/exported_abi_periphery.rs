@@ -1819,8 +1819,8 @@ fn console_call_palette_commands_answers_the_scrubbed_window_even_after_a_live_p
 /// in-process tests (`scrub_track_marks_unit_verdicts_red_and_green`) or this crate's
 /// private `dispatch_tests`, both of which call `dispatch`/`scrub_track` directly and never
 /// go through `console_call`'s pointer-packing marshaling. A REJECT answers a different
-/// reply length than an APPROVE would (their tooltips differ: "u1: reject" vs "u1:
-/// approve"), each matching `console::scrub_track`'s own direct answer for the identical
+/// reply length than an APPROVE would (their verdicts differ: "reject" vs
+/// "approve"), each matching `console::scrub_track`'s own direct answer for the identical
 /// adjudicator result - proving the verdict literal itself, not just a mark's bare
 /// presence, survives the ABI.
 #[test]

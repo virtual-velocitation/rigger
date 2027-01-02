@@ -73,8 +73,10 @@
 
 *{box-sizing:border-box}
 html,body{height:100%}
-html{scrollbar-color:var(--line2) transparent} /* every scrollbar, in the colours of its theme */
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+/* Every scrollbar, in the colours of its theme. Nothing of the page is behind the window's own, so its
+   track has a colour; a box's shows the box. */
+html{scrollbar-color:var(--line2) var(--bg)}
+body{scrollbar-color:var(--line2) transparent;margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
@@ -176,10 +178,17 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .track .rail .tick{position:absolute;top:0;width:1px;height:4px;background:var(--line2);transform:translateX(-50%)}
 .track .ticks{position:absolute;left:0;right:0;top:0;font-family:var(--mono);font-size:10.5px;line-height:1;color:var(--muted)}
 .track .ticks span{position:absolute;transform:translateX(-50%)}
+.live{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-family:var(--ui);font-size:11px;letter-spacing:.06em}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
 /* As wide as its longest text, of ten-digit positions, so that the track stays still under the pointer that
    slides along it while the text changes. */
 .cursor{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:60ch;text-align:right}
-@media (max-width:600px){footer.scrub{grid-template-columns:auto 1fr}.cursor{grid-column:1/-1;min-width:0}}
+@media (max-width:900px){footer.scrub{grid-template-columns:auto 1fr}.cursor{grid-column:1/-1;min-width:0}}
+/* The line and, at its right end, which moment is shown: one bar, of which a hidden part takes no room. */
+.statusrow{display:flex}
+.statusrow #statusline{flex:1;min-width:0}
+.statusrow #statusMoment{white-space:nowrap}
 .statusline{display:flex;align-items:center;gap:12px;padding:6px 18px;border-top:1px solid var(--line);background:var(--bg);font-family:var(--mono);font-size:12px;color:var(--muted)}
 
 /* ---------- palette (spec 94 c4, THE PALETTE) ---------- */
@@ -302,7 +311,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     </div>
     <div class="cursor mono" id="cursor"></div>
   </footer>
-  <div class="statusline mono" id="statusline"></div>
+  <div class="statusrow">
+    <div class="statusline mono" id="statusline"></div>
+    <div class="statusline mono" id="statusMoment"></div>
+  </div>
 </div>
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
@@ -1024,6 +1036,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     sayAt("needsStopped", words);
     sayRun();
     sayDots();
+    renderCursor();
   }
 
   // The page stopped updating at `at`, in milliseconds after the epoch. Where that is said already, it
@@ -1251,8 +1264,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (!state.error) RUN.shown = state.run;
     sayRun();
     sayRunNow();
-    renderCursor();
     renderTrack();
+    renderCursor();
   }
 
   // The header names the run shown. With none shown it says that none is recorded or that the run
@@ -1271,17 +1284,36 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
-  // What the readout beside the track says of the moment the slider is at: the time of the run's newest record
-  // then, and how far before live that is. Where either time is not known it says nothing of it.
+  // What stands in the place of live at the head of a page that is not being updated.
+  var STOPPED = "stopped updating";
+
+  // What the readout beside the track, and the right end of the status line, say of the moment the slider is at: the time of the run's newest record
+  // then, and how far before live that is. Where either time is not known it says nothing of it. In full, and to
+  // assistive technology, it says the words of the mark it stands on too. The track is drawn first.
   function renderCursor() {
     var at = NOW.figures && NOW.figures.newest;
     var place = "event " + STATE.cursor + "/" + STATE.head;
     var time = at ? clockText(at, true) + " . " : "";
-    var ago = at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
+    var isStopped = STATE.live && notUpdated() !== "";
+    var isLive = STATE.live && !isStopped;
+    var ago = isStopped ? STOPPED : at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
     var el = document.getElementById("cursor");
-    el.textContent = STATE.live ? "LIVE " + (time || ". ") + place : time + place + " . " + ago;
-    el.title = at ? whenText(at) : "";
-    document.getElementById("range").setAttribute("aria-valuetext", (at ? el.title + " . " : "") + place);
+    if (isLive) {
+      var live = textEl("span", "live", "");
+      live.appendChild(document.createElement("i"));
+      live.appendChild(textEl("span", "", "LIVE"));
+      el.replaceChildren();
+      partsIn(el, [live, " " + (time || ". ") + place]);
+    } else {
+      el.textContent = time + place + " . " + ago;
+    }
+    var moment = isStopped ? STOPPED : "replay" + (at ? " . " + clockText(at, true) : "");
+    document.getElementById("statusMoment").textContent = isLive ? "live" : moment;
+    var mark = TRACK.marks.find(function (one) {
+      return one.position === STATE.cursor;
+    });
+    el.title = (at ? [whenText(at)] : []).concat(mark ? [markWords(mark)] : []).join(" . ");
+    document.getElementById("range").setAttribute("aria-valuetext", (el.title ? el.title + " . " : "") + place);
   }
 
   var MARK_COLOR_VAR = {
@@ -1306,37 +1338,62 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // How far apart two labels of the track stand at least, in pixels: one is five characters, about 32 wide.
   var LABEL_ROOM = 40;
 
+  // The marks and the ticks the track shows, as the core last answered them.
+  var TRACK = { marks: [], ticks: [] };
+
+  // How near the pointer a mark or a tick is that it is on, in pixels: a mark is 6 wide.
+  var POINTER_ROOM = 5;
+
+  // The words of the mark or the tick nearest `x`, in pixels along the slider, "" with none there.
+  function wordsAt(x) {
+    var width = document.getElementById("range").clientWidth;
+    var room = POINTER_ROOM;
+    var nearest = null;
+    TRACK.marks.concat(TRACK.ticks).forEach(function (item) {
+      var off = Math.abs(alongTrack(item.position) * width - x);
+      if (off >= room) return;
+      room = off;
+      nearest = item;
+    });
+    if (!nearest) return "";
+    return TRACK.marks.indexOf(nearest) === -1 ? whenText(nearest.at) : markWords(nearest);
+  }
+
   // The ticks, each under the time of its hour, and the marks. A label with no room after the one kept before
   // it is left out.
-  function paintTrack(track) {
+  function paintTrack() {
     var rail = document.getElementById("rail");
     rail.replaceChildren();
     var labels = document.getElementById("ticks");
     labels.replaceChildren();
     var width = labels.clientWidth;
     var kept = -Infinity;
-    (track.ticks || []).forEach(function (t) {
+    TRACK.ticks.forEach(function (t) {
       var el = document.createElement("div");
       el.className = "tick";
       el.style.left = alongTrack(t.position) * 100 + "%";
-      el.title = whenText(t.at);
       rail.appendChild(el);
       var x = alongTrack(t.position) * width;
       if (x - kept < LABEL_ROOM) return;
       kept = x;
       var label = textEl("span", "", clockText(t.at));
       label.style.left = el.style.left;
-      label.title = el.title;
       labels.appendChild(label);
     });
-    (track.marks || []).forEach(function (m) {
+    TRACK.marks.forEach(function (m) {
       var el = document.createElement("div");
       el.className = "mark mark-" + m.kind + (m.tall ? " tall" : "");
       el.style.left = alongTrack(m.position) * 100 + "%";
       el.style.background = "var(" + (MARK_COLOR_VAR[m.color] || "--accent") + ")";
-      el.title = m.tooltip;
       rail.appendChild(el);
     });
+  }
+
+  // What a mark says: its piece, its round, what came of it and when.
+  function markWords(mark) {
+    var round = mark.attempt ? " r" + mark.attempt : "";
+    var when = mark.at ? " \u00b7 " + clockText(mark.at, true) : "";
+    return mark.unit + round + " " + (mark.verdict || "integrated") + when;
   }
 
   function renderTrack() {
@@ -1355,7 +1412,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (fill && knob && STATE.head > 0) {
       fill.style.width = knob.style.left = alongTrack(STATE.cursor) * 100 + "%";
     }
-    paintTrack(callOp("scrub_track", {}));
+    var track = callOp("scrub_track", {});
+    TRACK = { marks: track.marks || [], ticks: track.ticks || [] };
+    paintTrack();
   }
 
   // How long after an answer a view asks again for what changes with no event recorded here.
@@ -1993,13 +2052,27 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       clearInterval(STATE.playTimer);
       STATE.playTimer = null;
     }
+    sayPlay("Play", "\u25b6");
+  }
+
+  // What pressing the play button does, by its name and its sign.
+  function sayPlay(name, sign) {
     var play = document.getElementById("play");
-    if (play) play.setAttribute("aria-label", "Play");
+    play.setAttribute("aria-label", name);
+    play.textContent = sign;
   }
 
   function stepEvent(dir) {
     stopPlaying();
     goTo(nextPosition(STATE.cursor, dir), false);
+  }
+
+  function stepBack() {
+    stepEvent(-1);
+  }
+
+  function stepOn() {
+    stepEvent(1);
   }
 
   function jumpToLive() {
@@ -2018,8 +2091,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     STATE.playing = true;
     STATE.live = false;
     tell("moved");
-    var play = document.getElementById("play");
-    if (play) play.setAttribute("aria-label", "Pause");
+    sayPlay("Pause", "\u23f8");
     STATE.playTimer = setInterval(function () {
       var to = nextPosition(STATE.cursor, 1);
       if (to >= STATE.head) {
@@ -2306,8 +2378,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         // A record that comes makes the newest one before it an earlier moment, at which only the
         // launches made by then count.
         sayRunNow();
-        renderCursor();
         renderTrack();
+        renderCursor();
       }
       if (wire.type === "RunStarted") {
         // The stream sends the records of the clone's current run, so its start is that run's.
@@ -2740,6 +2812,30 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         var pos = parseInt(range.value, 10);
         goTo(pos, pos >= STATE.head);
       });
+      // It lies over the marks and the ticks, so it says their words for them.
+      range.addEventListener("pointermove", function (e) {
+        range.title = wordsAt(e.offsetX);
+      });
+      range.addEventListener("pointerleave", function () {
+        range.title = "";
+      });
+      // Its own keys go by event too: the browser's would go by position, most of which hold none.
+      var keys = {
+        ArrowLeft: stepBack,
+        ArrowDown: stepBack,
+        ArrowRight: stepOn,
+        ArrowUp: stepOn,
+        Home: function () {
+          stopPlaying();
+          goTo(firstPosition(), false);
+        },
+        End: jumpToLive,
+      };
+      range.addEventListener("keydown", function (e) {
+        if (!keys[e.key] || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        keys[e.key]();
+      });
     }
     window.addEventListener("resize", renderTrack); // which labels fit follows the width
     var play = document.getElementById("play");
@@ -2763,9 +2859,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowLeft") {
-        stepEvent(-1);
+        stepBack();
       } else if (e.key === "ArrowRight") {
-        stepEvent(1);
+        stepOn();
       } else if (e.key === "End") {
         jumpToLive();
       } else if (/^[0-7]$/.test(e.key)) {
@@ -2800,7 +2896,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       ". " + COPY_OF.holds + " " + sentence(UNCHECKED);
     line.hidden = false;
     document.getElementById("app").className = "copy";
-    ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
+    ["projsel", "runid", "health", "dock", "scrub", "statusline", "statusMoment"].forEach(function (id) {
       document.getElementById(id).hidden = true;
     });
     document.getElementById("paletteInput").placeholder = "Jump to a view";
