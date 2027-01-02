@@ -224,6 +224,36 @@ mod tests {
         }
     }
 
+    /// RIGGER'S MARK is what [`made_by_rigger`] gives and nothing else a record of rigger's own may carry:
+    /// a replay key, or a run id on a record of no clone, is not it.
+    #[test]
+    fn riggers_mark_is_the_one_it_gives_and_no_other_sign_of_its_own() {
+        let marked = made_by_rigger(event("Any", &[]));
+        // (the record, whether it is rigger's own, whether it carries the mark)
+        let rows = [
+            (marked, Some(RIGGER), true),
+            (event("Any", &[(META_REPLAY_KEY, "k")]), Some(RIGGER), false),
+            (event("Any", &[(META_RUN_ID, "run-a")]), Some(RIGGER), false),
+            (event("Any", &[(META_CLONE, "/work/a")]), None, false),
+            (event("Any", &[]), None, false),
+        ];
+        for (record, own, is_marked) in rows {
+            let case = format!("{:?}", record.meta);
+            assert_eq!(riggers_own(&record), own, "{case}");
+            assert_eq!(is_made_by_rigger(&record), is_marked, "{case}");
+        }
+    }
+
+    /// A CLONE'S KEY IN A GROUP'S NAME keeps its path and its host apart, and is what the group of its
+    /// starts is named by.
+    #[test]
+    fn a_clones_group_key_keeps_its_path_and_host_apart() {
+        assert_ne!(group_key(("/work/a", "bhost")), group_key(("/work/ab", "host")));
+        let clone = engine();
+        let key = group_key(clone.clone_id());
+        assert_eq!(clone.starts_group(), format!("run-starts/{key}"));
+    }
+
     /// GIVEN a clone, WHEN a record is asked whether it is of that clone, THEN one naming its path on
     /// its host is, one naming either otherwise is not, and one naming no clone is.
     #[test]

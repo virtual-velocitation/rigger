@@ -435,7 +435,7 @@ mod tests {
     };
     use rigger_domain::labels::{Label, Listens};
     use rigger_domain::messages::{Passed, Sought, Spoken, Standing};
-    use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
+    use rigger_domain::run::stamp::{clone_of, owned, Stamp, META_ORCHESTRATOR, META_RIGGERS_OWN};
 
     fn memory() -> Store {
         Store::open(":memory:").unwrap()
@@ -1130,8 +1130,8 @@ mod tests {
             );
             assert_eq!(sent.to, [clone("a")].into(), "{spawn}");
         }
-        let taken = take(&of(&backend, "a"), &memory(), "r", &clone("a"));
-        assert_eq!(texts(taken.unwrap()), ["hi", "hi"], "its own run's clone");
+        let taken = handed(&backend, &terminal("a"));
+        assert_eq!(taken, ["hi", "hi"], "its own run's clone");
 
         let later = Event::new("RunStarted", br#"{"run":"r-later"}"#.to_vec())
             .with_meta("run_id", "r-later");
@@ -1143,158 +1143,498 @@ mod tests {
         assert_eq!(newest().agent, Some(agent("r-later", builder, None)));
     }
 
-    /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in
-    /// order, its own messages passed over, and one with nothing new asks the group once, is handed the
-    /// last message it read and no other, and marks nothing.
+    /// The session `id` of the clone `name`, as its host names it.
+    fn session(name: &str, id: &str) -> Reader {
+        Reader::of(Some(id.to_string()), clone(name))
+    }
+
+    /// A terminal of the clone `name`, whose host names no session.
+    fn terminal(name: &str) -> Reader {
+        Reader::of(None, clone(name))
+    }
+
+    /// An old file of a clone's that names no message as given.
+    fn unmarked() -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// The words of the messages `reader` is handed on `store`, through its own clone's store.
+    fn handed(store: &dyn EventStore, reader: &Reader) -> Vec<String> {
+        let (path, _) = &reader.clone;
+        let name = path.rsplit('/').next().unwrap();
+        texts(take(&of(store, name), reader, &unmarked).unwrap())
+    }
+
+    /// Every record of the project on `store`.
+    fn log(store: &dyn EventStore) -> Vec<Event> {
+        let log = Namespaced::new(store, "p").read_stream(STREAM, 0, Direction::Forward);
+        log.unwrap()
+    }
+
+    /// The records of the group `group` on `store`, oldest first.
+    fn in_group(store: &dyn EventStore, group: &str) -> Vec<Event> {
+        let group = Namespaced::new(store, "p").read_group(STREAM, group, 0);
+        group.unwrap()
+    }
+
+    /// The receipts of `reader` on `store`, oldest first.
+    fn receipts(store: &dyn EventStore, reader: &Reader) -> Vec<telling::Receipt> {
+        let group = in_group(store, &reader.group());
+        group.iter().filter_map(telling::receipt_of).collect()
+    }
+
+    /// Where the message of the words `text` stands on `store`.
+    fn place_of(store: &dyn EventStore, text: &str) -> Place {
+        let said = |event: &&Event| message(event).is_some_and(|said| said.text == text);
+        let found = in_group(store, GROUP);
+        let found = found.iter().find(said).unwrap();
+        (found.position, found.id.clone())
+    }
+
+    /// ONCE, AND FOR WHAT IS NEW (spec 245): a session's first look says on the record where it starts, and
+    /// each later one answers what was sent to its clone since, in order, its clone's own messages passed
+    /// over. What it was handed is a receipt in its own group, which names it, each message and how far it
+    /// is. A look reads groups alone, never the log.
     #[test]
-    fn a_take_answers_each_message_once_and_costs_the_new_ones() {
-        let (backend, progress) = (memory(), memory());
+    fn a_take_answers_each_message_once_and_enters_a_receipt_of_what_it_handed() {
+        let backend = memory();
         for name in ["a", "b"] {
             records(&backend, name);
         }
+        let reader = session("b", "s-1");
         let counted = ReadCountingStore::new(&backend);
-        let taken = || take(&of(&counted, "b"), &progress, "r", &clone("b"));
-        assert_eq!(texts(taken().unwrap()), [""; 0]);
+        assert_eq!(handed(&counted, &reader), [""; 0]);
+        let at_the_start = telling::ReadIn {
+            clone: clone("b"),
+            started: None,
+            at: None,
+        };
+        let first = telling::Receipt {
+            session: "s-1".to_string(),
+            read: vec![at_the_start],
+        };
+        assert_eq!(receipts(&backend, &reader), [first.clone()]);
+        assert_eq!(handed(&counted, &reader), [""; 0]);
+        assert_eq!(receipts(&backend, &reader), [first.clone()], "once");
+
         for (from, text) in [("a", "one"), ("b", "mine"), ("a", "two")] {
             say(&of(&backend, from), text).unwrap();
         }
-        assert_eq!(texts(taken().unwrap()), ["one", "two"]);
-        assert_eq!(counted.materialized(), 3);
-        let marks = || progress.read_stream(GIVEN, 0, Direction::Forward).unwrap();
-        assert_eq!(marks().len(), 1);
-        assert_eq!(texts(taken().unwrap()), [""; 0]);
-        assert_eq!(counted.materialized(), 3 + 1, "the last one read alone");
-        assert_eq!(marks().len(), 1);
-        let groups = |read: &CountedRead| matches!(read, CountedRead::Group { .. });
+        assert_eq!(handed(&counted, &reader), ["one", "two"]);
+        let past_two = telling::ReadIn {
+            clone: clone("b"),
+            started: None,
+            at: Some(place_of(&backend, "two")),
+        };
+        let second = telling::Receipt {
+            session: "s-1".to_string(),
+            read: vec![past_two],
+        };
+        assert_eq!(receipts(&backend, &reader), [first, second]);
+        let entry = in_group(&backend, &reader.group()).pop().unwrap();
+        assert_eq!(
+            clone_of(&entry).map(owned),
+            Some(clone("b")),
+            "its clone's stamp"
+        );
+        let told: serde_json::Value = entry.decode().unwrap();
+        let named: Vec<_> = told["told"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["position"].as_u64().unwrap())
+            .collect();
+        let places = ["one", "two"].map(|text| place_of(&backend, text).0);
+        assert_eq!(named, places, "each message handed over");
+        assert_eq!(handed(&counted, &reader), [""; 0]);
+        let groups = |read: &CountedRead| {
+            matches!(
+                read,
+                CountedRead::Group { .. } | CountedRead::LatestInGroup { .. }
+            )
+        };
         assert!(counted.reads().iter().all(groups), "{:?}", counted.reads());
-        say(&of(&backend, "b"), "mine again").unwrap();
-        assert_eq!(texts(taken().unwrap()), [""; 0]);
-        assert_eq!(marks().len(), 2, "its own is read past once");
     }
 
-    /// Of two takes at once the one whose mark lands second is given only what the first was not.
+    /// TWO SESSIONS OF ONE CLONE (spec 245): one that has made a look and was given nothing is given the
+    /// message the other was handed since, and each is given it once.
     #[test]
-    fn a_take_another_overtakes_is_given_what_is_left() {
-        let (backend, progress) = (memory(), memory());
-        records(&backend, "b");
+    fn two_sessions_of_a_clone_are_each_given_a_message_once() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let [first, second] = ["s-1", "s-2"].map(|id| session("b", id));
+        assert_eq!(handed(&backend, &first), [""; 0], "its first look");
         say(&of(&backend, "a"), "one").unwrap();
-        let counted = ReadCountingStore::new(&backend);
-        let other = &progress;
-        counted.after_call(0, move |inner| {
-            let first = take(&of(inner, "b"), other, "r", &clone("b")).unwrap();
-            assert_eq!(texts(first), ["one"]);
-        });
-        let store = of(&counted, "b");
-        let second = take(&store, &progress, "r", &clone("b")).unwrap();
-        assert_eq!(texts(second), [""; 0]);
+        assert_eq!(handed(&backend, &second), ["one"]);
+        assert_eq!(handed(&backend, &first), ["one"]);
+        for reader in [&first, &second] {
+            assert_eq!(handed(&backend, reader), [""; 0], "{reader:?}, again");
+        }
     }
 
-    /// A CLONE THAT CHANGES ITS RECORD: positions are one record's own, so on another it is given each
-    /// message it was not given before, by its id, wherever that one stands, and once; and so with a
-    /// progress store begun afresh that kept what it was given.
+    /// A SESSION ENDS WITH MESSAGES UNREAD (spec 245): the session that starts in its clone next is given
+    /// those and none before them, and one after that nothing.
     #[test]
-    fn a_clone_on_another_record_is_given_only_what_it_was_not_given() {
-        let (first, progress, second) = (memory(), memory(), memory());
+    fn a_new_session_is_given_what_the_one_before_left_unread_and_none_before_it() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        say(&of(&backend, "a"), "one").unwrap();
+        assert_eq!(handed(&backend, &session("b", "ended")), ["one"]);
+        for text in ["two", "three"] {
+            say(&of(&backend, "a"), text).unwrap();
+        }
+        assert_eq!(handed(&backend, &session("b", "next")), ["two", "three"]);
+        assert_eq!(handed(&backend, &session("b", "last")), [""; 0]);
+    }
+
+    /// A TERMINAL, WHOSE HOST NAMES NO SESSION (spec 245), is given nothing a session of its clone was,
+    /// also where one session was handed up to the tenth message and then another up to the fifth: it
+    /// starts where the clone's furthest reader stands, not the last. A session that starts after it is
+    /// given nothing it was.
+    #[test]
+    fn a_terminal_is_given_nothing_a_session_was_and_a_new_session_nothing_it_was() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        for said in 1..=10 {
+            say(&of(&backend, "a"), &format!("message {said}")).unwrap();
+        }
+        let further = session("b", "further");
+        assert_eq!(handed(&backend, &further).len(), 10);
+        // Another session's receipt of a hand-over that ends at the fifth, which passes nobody.
+        let nearer = session("b", "nearer");
+        let up_to_the_fifth = telling::ReadIn {
+            clone: clone("b"),
+            started: None,
+            at: Some(place_of(&backend, "message 5")),
+        };
+        let receipt = telling::receipt(&nearer.group(), "nearer", &[], vec![up_to_the_fifth]);
+        let entered = of(&backend, "b").append(STREAM, ExpectedRevision::Any, &[receipt]);
+        entered.unwrap();
+        assert_eq!(handed(&backend, &terminal("b")), [""; 0]);
+
+        say(&of(&backend, "a"), "message 11").unwrap();
+        assert_eq!(handed(&backend, &terminal("b")), ["message 11"]);
+        assert_eq!(handed(&backend, &terminal("b")), [""; 0], "once");
+        assert_eq!(handed(&backend, &session("b", "new")), [""; 0]);
+        let unread: Vec<String> = (6..=11).map(|said| format!("message {said}")).collect();
+        assert_eq!(handed(&backend, &nearer), unread, "its own stay unread");
+        assert_eq!(handed(&backend, &further), ["message 11"]);
+    }
+
+    /// A SESSION THAT LOOKS FROM TWO CLONES (spec 245): given one message for the clone B alone and a later
+    /// one for every clone, a session handed the later one in the clone A that then looks from B is given
+    /// the first and not the later one again; a session that starts in B after it is given neither; and
+    /// what is said next comes to it once, in whichever clone it looks from first.
+    #[test]
+    fn a_session_in_a_second_clone_is_given_what_it_was_not_given_in_the_first() {
+        let backend = memory();
+        for name in ["a", "b", "c"] {
+            records(&backend, name);
+        }
+        let to_b = BTreeSet::from(["to:b".parse().unwrap()]);
+        say_about(&of(&backend, "c"), "for b", to_b).unwrap();
+        say(&of(&backend, "c"), "for all").unwrap();
+        let (in_a, in_b) = (session("a", "s"), session("b", "s"));
+        assert_eq!(handed(&backend, &in_a), ["for all"]);
+        assert_eq!(handed(&backend, &in_b), ["for b"]);
+        assert_eq!(handed(&backend, &session("b", "new")), [""; 0]);
+        assert_eq!(handed(&backend, &in_a), [""; 0]);
+
+        say(&of(&backend, "c"), "later").unwrap();
+        assert_eq!(handed(&backend, &in_b), ["later"]);
+        assert_eq!(handed(&backend, &in_a), [""; 0], "given in the other");
+        let places = receipts(&backend, &in_a).pop().unwrap().read;
+        let clones: Vec<_> = places.into_iter().map(|read| read.clone).collect();
+        assert_eq!(clones, ["a", "b"].map(clone), "one receipt says both");
+    }
+
+    /// A CLONE WHOSE ONLY RECORD IS A RECEIPT (spec 245) has not recorded: a message with no label sent
+    /// after it is not sent to that clone.
+    #[test]
+    fn a_clone_whose_only_record_is_a_receipt_is_sent_no_message() {
+        let backend = memory();
+        records(&backend, "b");
+        let looks = session("c", "s");
+        assert_eq!(handed(&backend, &looks), [""; 0]);
+        assert_eq!(receipts(&backend, &looks).len(), 1);
+        say(&of(&backend, "a"), "hi").unwrap();
+        assert_eq!(recorded(&backend), ["/work/b"]);
+        assert_eq!(handed(&backend, &looks), [""; 0]);
+        assert_eq!(handed(&backend, &session("b", "s")), ["hi"]);
+    }
+
+    /// RECEIPTS AFTER THE NEWEST MESSAGE (spec 245): a send finds that message all the same, reads each
+    /// receipt since as a record that names no clone, and lands behind them.
+    #[test]
+    fn a_send_finds_the_newest_message_with_receipts_after_it() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        say(&of(&backend, "a"), "first").unwrap();
+        assert_eq!(handed(&backend, &session("b", "s")), ["first"]);
+        assert_eq!(handed(&backend, &session("c", "s")), [""; 0]);
+        let since = log(&backend).len() - 3;
+        let counted = ReadCountingStore::new(&backend);
+        let second = say(&of(&counted, "a"), "second").unwrap();
+        assert_eq!(
+            counted.materialized(),
+            1 + 1 + since,
+            "the message, and from it on"
+        );
+        let newest = newest(&of(&backend, "a")).unwrap().unwrap();
+        assert_eq!(newest.id, second);
+        assert_eq!(recorded(&backend), ["/work/a", "/work/b"]);
+        assert_eq!(handed(&backend, &session("b", "s")), ["second"]);
+    }
+
+    /// The entry of an old file's marks that names `ids` as given, as a rigger from before the receipts
+    /// wrote it.
+    fn old_mark(ids: &[&str]) -> Event {
+        let given = json!({"record": "r", "last": [7, "an-event"], "ids": ids});
+        let data = json!({"id": "rigger say", "activity": "gave a session", "given": given});
+        Event::new(TYPE_AGENT_PROGRESS, data.to_string().into_bytes())
+    }
+
+    /// THE ONE READ OF AN OLD FILE'S MARKS: every message its entries name, whatever else the file holds.
+    #[test]
+    fn an_old_files_marks_name_each_message_it_says_was_given() {
+        let progress = memory();
+        assert_eq!(marked_given(&progress).unwrap(), [""; 0]);
+        let entries = [old_mark(&["m-1", "m-2"]), old_mark(&[]), old_mark(&["m-3"])];
+        progress
+            .append("messages-given", ExpectedRevision::Any, &entries)
+            .unwrap();
+        let other = Event::new(TYPE_AGENT_PROGRESS, br#"{"id":"u","activity":"a"}"#.to_vec());
+        progress
+            .append("messages-given", ExpectedRevision::Any, &[other])
+            .unwrap();
+        assert_eq!(marked_given(&progress).unwrap(), ["m-1", "m-2", "m-3"]);
+    }
+
+    /// THE UPGRADE (spec 245): where the record names no furthest reader of a clone, a session's first look
+    /// starts after the newest message the clone's old file names as given, so it is given what the marks do
+    /// not name and nothing else; marks that name no message of the record start it at the record's start;
+    /// and once the record names a furthest reader the file is not read.
+    #[test]
+    fn a_clone_whose_old_file_holds_marks_is_given_what_they_do_not_name() {
+        let backend = memory();
+        records(&backend, "b");
+        let ids: Vec<String> = ["one", "two", "three", "four"]
+            .into_iter()
+            .map(|text| say(&of(&backend, "a"), text).unwrap())
+            .collect();
+        let look = |id: &str, marks: &dyn Fn() -> Result<Vec<String>, Error>| {
+            texts(take(&of(&backend, "b"), &session("b", id), marks).unwrap())
+        };
+        // Named out of order, with one that is another record's.
+        let marks = || Ok(vec![ids[1].clone(), "message-elsewhere".into(), ids[0].clone()]);
+        assert_eq!(look("no-hand-over", &|| Ok(ids.clone())), [""; 0]);
+        assert_eq!(look("s-1", &marks), ["three", "four"]);
+        let unread = || -> Result<Vec<String>, Error> { panic!("a furthest reader is named") };
+        assert_eq!(look("s-2", &unread), [""; 0]);
+        assert_eq!(look("s-1", &unread), [""; 0]);
+
+        let other = memory();
+        records(&other, "b");
+        say(&of(&other, "a"), "one").unwrap();
+        let elsewhere = || Ok(vec!["message-elsewhere".to_string()]);
+        let given = take(&of(&other, "b"), &terminal("b"), &elsewhere).unwrap();
+        assert_eq!(texts(given), ["one"]);
+    }
+
+    /// A MOVE BEGINS THE OLD FILE AFRESH (spec 245), so it first enters, as the clone's own, where the marks
+    /// say the clone stands: a session that first looks after it is given what the marks do not name. Where
+    /// the record names a furthest reader of the clone, or the marks name no message of it, nothing is
+    /// entered.
+    #[test]
+    fn a_start_entered_behind_an_old_files_marks_is_where_the_next_session_starts() {
+        let backend = memory();
+        records(&backend, "b");
+        let ids: Vec<String> = ["one", "two", "three"]
+            .into_iter()
+            .map(|text| say(&of(&backend, "a"), text).unwrap())
+            .collect();
+        let entries = || log(&backend).len();
+        let before = entries();
+        let enter = |marked: Vec<String>| {
+            start_behind_marks(&of(&backend, "b"), &clone("b"), marked).unwrap();
+        };
+        enter(vec!["message-elsewhere".to_string()]);
+        enter(Vec::new());
+        assert_eq!(entries(), before, "no message of this record is named");
+        enter(ids[..2].to_vec());
+        assert_eq!(entries(), before + 2, "its receipt, and that it is furthest");
+        enter(ids.clone());
+        assert_eq!(entries(), before + 2, "a furthest reader is named");
+        assert_eq!(handed(&backend, &session("b", "s")), ["three"]);
+        assert_eq!(handed(&backend, &terminal("b")), [""; 0]);
+    }
+
+    /// WHAT A LOOK COSTS (spec 245): one with nothing unread appends nothing and reads its reader's newest
+    /// receipt and the last message that one names, as many events with a thousand receipts of its own on
+    /// the record as with one.
+    #[test]
+    fn a_look_with_nothing_unread_appends_nothing_and_costs_the_same_among_a_thousand_receipts() {
+        let cost = |own: usize| {
+            let backend = memory();
+            for name in ["a", "b"] {
+                records(&backend, name);
+            }
+            let reader = session("b", "s");
+            assert_eq!(handed(&backend, &reader), [""; 0], "its first look");
+            for said in 0..own {
+                say(&of(&backend, "a"), "hi").unwrap();
+                assert_eq!(handed(&backend, &reader), ["hi"], "message {said}");
+            }
+            // Its first look's, then one for each hand-over.
+            assert_eq!(receipts(&backend, &reader).len(), 1 + own);
+            let before = log(&backend).len();
+            let counted = ReadCountingStore::new(&backend);
+            assert_eq!(handed(&counted, &reader), [""; 0]);
+            assert_eq!(log(&backend).len(), before, "{own}: nothing is appended");
+            let read = |read: &CountedRead| match read {
+                CountedRead::LatestInGroup { group, .. } => (group.clone(), 0),
+                CountedRead::Group {
+                    group,
+                    materialized,
+                    ..
+                } => (group.clone(), *materialized),
+                other => panic!("{own}: {other:?}"),
+            };
+            counted.reads().iter().map(read).collect::<Vec<_>>()
+        };
+        let own = session("b", "s").group();
+        let reads = vec![(own.clone(), 0), (own, 1), (GROUP.to_string(), 1)];
+        assert_eq!(cost(1), reads);
+        assert_eq!(cost(1000), reads);
+    }
+
+    /// TWO CALLS OF ONE READER AT ONCE: wherever the other's whole look lands between two reads of this
+    /// one's, the message is handed to one of them, and one receipt names it.
+    #[test]
+    fn of_two_looks_of_one_reader_at_once_one_is_handed_a_message() {
+        let unread = || {
+            let backend = memory();
+            records(&backend, "b");
+            say(&of(&backend, "a"), "one").unwrap();
+            backend
+        };
+        let reader = session("b", "s");
+        let alone = unread();
+        let counted = ReadCountingStore::new(&alone);
+        assert_eq!(handed(&counted, &reader), ["one"]);
+        for at in 0..counted.reads().len() {
+            let backend = unread();
+            let counted = ReadCountingStore::new(&backend);
+            let (tell, told) = std::sync::mpsc::channel();
+            let other = reader.clone();
+            counted.after_call(at, move |inner| {
+                tell.send(handed(inner, &other)).unwrap();
+            });
+            let mut both = handed(&counted, &reader);
+            both.extend(told.try_recv().expect("the other looked"));
+            assert_eq!(both, ["one"], "behind read {at}");
+            let naming: Vec<_> = receipts(&backend, &reader)
+                .into_iter()
+                .filter(|receipt| receipt.read[0].at.is_some())
+                .collect();
+            assert_eq!(naming.len(), 1, "behind read {at}");
+        }
+    }
+
+    /// A RECORD THAT MOVED: where a reader's place no longer stands at its position, as on a record copied
+    /// onto a server, it is found there by its message, and the reader is given what was sent after it and
+    /// nothing twice.
+    #[test]
+    fn a_reader_whose_place_moved_is_found_by_its_message_and_given_nothing_twice() {
+        let (first, second) = (memory(), memory());
         records(&first, "b");
         for text in ["one", "two"] {
             say(&of(&first, "a"), text).unwrap();
         }
-        let b = clone("b");
-        assert_eq!(
-            texts(take(&of(&first, "b"), &progress, "r", &b).unwrap()),
-            ["one", "two"]
-        );
+        let reader = session("b", "s");
+        assert_eq!(handed(&first, &reader), ["one", "two"]);
         say(&of(&first, "a"), "three").unwrap();
-        let log = of(&first, "a").read_stream(STREAM, 0, Direction::Forward);
         // Every record one place further on: "two" stands where "three" did.
-        let copied = [vec![Event::new("Work", b"{}".to_vec())], log.unwrap()].concat();
+        let copied = [vec![Event::new("Work", b"{}".to_vec())], log(&first)].concat();
         let there = Namespaced::new(&second, "p");
         there
             .append(STREAM, ExpectedRevision::NoStream, &copied)
             .unwrap();
-        let afresh = memory();
-        keep_given(&afresh, given_ids(&progress).unwrap()).unwrap();
-        for progress in [&progress, &afresh] {
-            let taken = || texts(take(&there, progress, "other", &b).unwrap());
-            assert_eq!(taken(), ["three"]);
-            assert_eq!(taken(), [""; 0]);
-        }
+        assert_eq!(handed(&second, &reader), ["three"]);
+        assert_eq!(handed(&second, &reader), [""; 0]);
+        assert_eq!(handed(&second, &terminal("b")), [""; 0]);
     }
 
-    /// A RECORD PUT BACK: where the record a clone knows by one name is put back to an earlier copy, a
-    /// take and a running reader are given each message sent on it since and none again, whether it is
-    /// shorter than the clone had read, as long, or longer; and so where the whole one is put back again.
+    /// ONE SENT BY `rigger emit` COUNTS FOR NOTHING (spec 245): a record of a receipt's shape, in a reader's
+    /// group or the clone's, that rigger did not mark as its own leaves the reader where its true receipts
+    /// say, before one of them and after.
     #[test]
-    fn a_record_put_back_gives_what_was_sent_on_it_since_and_nothing_twice() {
-        let b = clone("b");
-        for since in 0..4 {
-            let (whole, earlier, progress) = (memory(), memory(), memory());
-            records(&whole, "b");
-            say(&of(&whole, "a"), "one").unwrap();
-            let log = of(&whole, "a").read_stream(STREAM, 0, Direction::Forward);
-            let copy = Namespaced::new(&earlier, "p");
-            copy.append(STREAM, ExpectedRevision::NoStream, &log.unwrap())
-                .unwrap();
-            for text in ["two", "three"] {
-                say(&of(&whole, "a"), text).unwrap();
-            }
-            let mut running = Heard::of(&progress, "r").unwrap();
-            let mut look = |record: &Store| {
-                let store = of(record, "b");
-                let rung = texts(running.hear(&store, &b).unwrap());
-                let taken = || texts(take(&store, &progress, "r", &b).unwrap());
-                let first = taken();
-                assert_eq!(rung, first, "{since} since");
-                assert_eq!(taken(), [""; 0], "{since} since, again");
-                first
-            };
-            assert_eq!(look(&whole), ["one", "two", "three"]);
-
-            let said: Vec<String> = (0..since).map(|at| format!("since {at}")).collect();
-            for text in &said {
-                say(&of(&earlier, "a"), text).unwrap();
-            }
-            assert_eq!(look(&earlier), said);
-            say(&of(&earlier, "a"), "next").unwrap();
-            assert_eq!(look(&earlier), ["next"], "{since} since");
-
-            assert_eq!(look(&whole), [""; 0], "{since} since, the whole one");
-            say(&of(&whole, "a"), "four").unwrap();
-            assert_eq!(look(&whole), ["four"], "{since} since");
-        }
-    }
-
-    /// A RECORD BEGUN AGAIN: one that holds no message yet is read past nothing, and the messages the
-    /// clone was given stay given where the record that held them is put back.
-    #[test]
-    fn a_record_begun_again_forgets_no_message_given() {
-        let (whole, empty, progress) = (memory(), memory(), memory());
-        let b = clone("b");
-        records(&whole, "b");
-        say(&of(&whole, "a"), "one").unwrap();
-        for (record, given) in [(&whole, &["one"][..]), (&empty, &[]), (&whole, &[])] {
-            let taken = take(&of(record, "b"), &progress, "r", &b).unwrap();
-            assert_eq!(texts(taken), given);
-        }
-    }
-
-    /// A reader keeps its own place: what it heard is not marked given, and it starts from what was.
-    #[test]
-    fn a_reader_hears_each_message_once_and_marks_nothing() {
-        let (backend, progress) = (memory(), memory());
+    fn a_record_rigger_did_not_mark_its_own_is_no_receipt() {
+        let backend = memory();
         records(&backend, "b");
-        let b = clone("b");
+        say(&of(&backend, "a"), "one").unwrap();
+        let reader = session("b", "s");
+        let emitted = |group: &str, at: Option<Place>| {
+            let read = telling::ReadIn {
+                clone: clone("b"),
+                started: None,
+                at,
+            };
+            let mut emitted = telling::receipt(group, "s", &[], vec![read]);
+            emitted.meta.remove(META_RIGGERS_OWN);
+            let landed = of(&backend, "b").append(STREAM, ExpectedRevision::Any, &[emitted]);
+            landed.unwrap();
+        };
+        let past_one = Some(place_of(&backend, "one"));
+        emitted(&reader.group(), past_one.clone());
+        emitted(&telling::readers_group(("/work/b", "host")), past_one);
+        assert_eq!(receipts(&backend, &reader), []);
+        assert_eq!(handed(&backend, &reader), ["one"]);
+        emitted(&reader.group(), None);
+        emitted(&telling::readers_group(("/work/b", "host")), None);
+        assert_eq!(handed(&backend, &reader), [""; 0]);
+        assert_eq!(handed(&backend, &terminal("b")), [""; 0]);
+    }
+
+    /// THE BELL'S READER marks nothing: it starts where its reader stands, its session's own receipts or,
+    /// for a session new to the clone and for a terminal, the clone's furthest reader's, hears each message
+    /// sent since once, and leaves out what its reader was handed by the time it looks.
+    #[test]
+    fn a_reader_that_marks_nothing_starts_where_its_reader_stands_and_hears_each_message_once() {
+        let backend = memory();
+        records(&backend, "b");
+        say(&of(&backend, "a"), "one").unwrap();
+        let reader = session("b", "s");
+        assert_eq!(handed(&backend, &reader), ["one"]);
+        say(&of(&backend, "a"), "two").unwrap();
         let store = of(&backend, "b");
-        for text in ["one", "two"] {
-            say(&of(&backend, "a"), text).unwrap();
-            if text == "one" {
-                take(&store, &progress, "r", &b).unwrap();
-            }
+        let before = log(&backend).len();
+        for reader in [reader.clone(), session("b", "new"), terminal("b")] {
+            let mut heard = Heard::of(&store, &reader, &unmarked).unwrap();
+            let hear = |heard: &mut Heard| texts(heard.hear(&store, &reader).unwrap());
+            assert_eq!(hear(&mut heard), ["two"], "{reader:?}");
+            assert_eq!(hear(&mut heard), [""; 0], "{reader:?}, again");
         }
-        for _ in 0..2 {
-            let mut heard = Heard::of(&progress, "r").unwrap();
-            assert_eq!(texts(heard.hear(&store, &b).unwrap()), ["two"]);
-            assert_eq!(texts(heard.hear(&store, &b).unwrap()), [""; 0]);
-        }
+        assert_eq!(log(&backend).len(), before, "nothing is marked");
+
+        let mut heard = Heard::of(&store, &reader, &unmarked).unwrap();
+        let ungiven = |heard: &mut Heard| {
+            let heard = heard.hear_ungiven(&store, &reader, &unmarked);
+            texts(heard.unwrap())
+        };
+        assert_eq!(handed(&backend, &reader), ["two"]);
+        say(&of(&backend, "a"), "three").unwrap();
+        assert_eq!(ungiven(&mut heard), ["three"], "two was handed over");
+        say(&of(&backend, "a"), "four").unwrap();
+        assert_eq!(handed(&backend, &reader), ["three", "four"]);
+        assert_eq!(ungiven(&mut heard), [""; 0], "four was handed over");
     }
 }

@@ -429,7 +429,8 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
 mod tests {
     use super::*;
     use crate::messages::{sent, Agent, Named, Saying};
-    use crate::run::stamp::Stamp;
+    use crate::eventstore::META_GROUP;
+    use crate::run::stamp::{made_by_rigger, Stamp, META_RIGGERS_OWN};
     use crate::test_support::{answering, asking_about, ev_at};
 
     /// The session `s` of `u/implementer#1`, which continues `prior` of `u/implementer#0`, told the questions
@@ -757,6 +758,7 @@ mod tests {
         };
         let mut unstamped = telling("s", 6);
         unstamped.meta.clear();
+        let riggers = made_by_rigger(unstamped.clone());
         // (the case, the record after the ruling, whether that is an entry, whether it tells)
         let rows = [
             ("the session at work", telling("s", 6), true, true),
@@ -764,6 +766,7 @@ mod tests {
             ("another session", telling("other", 6), true, false),
             ("another record of the id", telling("s", 5), true, false),
             ("no spawn's", unstamped, false, false),
+            ("no spawn's, marked rigger's own", riggers, true, false),
         ];
         for (case, record, is_entry, tells) in rows {
             assert_eq!(is_a_telling(&record), is_entry, "{case}");
@@ -772,5 +775,82 @@ mod tests {
         }
         assert!(!is_a_telling(&ruling), "a ruling is no entry");
         assert_eq!(entry_of(&[], "u/implementer#0", &at_work()), None);
+    }
+
+    /// A RECEIPT (spec 245) is an entry rigger marked its own, in the group it is entered for: it reads back
+    /// as the reader, a session or the clone itself, and the places it was entered with, is no decision to
+    /// list, and tells no agent's session of that id that a record was told. The same record without the
+    /// mark, as `rigger emit` sends one, is none, and neither is an agent's entry.
+    #[test]
+    fn a_receipt_reads_back_what_it_was_entered_with_and_only_under_riggers_mark() {
+        let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+        let place = |at: u64| Some((at, format!("e-{at}")));
+        let read = vec![
+            ReadIn {
+                clone: clone("a"),
+                started: None,
+                at: place(7),
+            },
+            ReadIn {
+                clone: clone("b"),
+                started: place(3),
+                at: place(3),
+            },
+        ];
+        let ruling = recorded(6, json!({"id": "d", "governs": ["specs/x.md"]}));
+        let given = [("d".to_string(), 6)];
+        for session in ["s", ""] {
+            let entered = standing(receipt("a-group", session, &given, read.clone()), 8);
+            let group = entered.meta.get(META_GROUP).map(String::as_str);
+            assert_eq!(group, Some("a-group"), "{session:?}");
+            let reads = Receipt {
+                session: session.to_string(),
+                read: read.clone(),
+            };
+            assert_eq!(receipt_of(&entered), Some(reads), "{session:?}");
+            assert!(is_a_telling(&entered), "{session:?}");
+            assert!(!is_listed(&entered), "{session:?}");
+            let still_due = ids(&[ruling.clone(), entered.clone()]);
+            assert_eq!(still_due, ["d"], "{session:?}: no agent's entry");
+
+            let mut emitted = entered;
+            emitted.meta.remove(META_RIGGERS_OWN);
+            assert_eq!(receipt_of(&emitted), None, "{session:?}, unmarked");
+            assert!(!is_a_telling(&emitted), "{session:?}, unmarked");
+        }
+        let [one, other] = [(); 2].map(|()| receipt("g", "s", &[], Vec::new()));
+        assert_ne!(graph_node_id(&one), graph_node_id(&other), "each is a record");
+        let told = Due {
+            id: "d".to_string(),
+            position: 6,
+            what: What::Ruling(String::new()),
+        };
+        let agents = entry_of(&[told], "u/implementer#0", &at_work()).unwrap();
+        assert_eq!(receipt_of(&agents), None, "an agent's entry");
+    }
+
+    /// EACH READER HAS A GROUP OF ITS OWN (spec 245): a session's is its id's wherever it looks from, a
+    /// clone's own is its path's and host's, kept apart, and neither is another's or the group that names a
+    /// clone's furthest reader.
+    #[test]
+    fn each_reader_has_a_group_of_its_own_and_each_clone_one_for_its_furthest_reader() {
+        let (a, b) = (("/work/a", "host"), ("/work/b", "host"));
+        let groups = [
+            receipts_group(Some("s-1"), a),
+            receipts_group(Some("s-2"), a),
+            receipts_group(None, a),
+            receipts_group(None, b),
+            receipts_group(None, ("/work/a", "bhost")),
+            receipts_group(None, ("/work/ab", "host")),
+            readers_group(a),
+            readers_group(b),
+            crate::messages::GROUP.to_string(),
+        ];
+        let distinct: BTreeSet<&String> = groups.iter().collect();
+        assert_eq!(distinct.len(), groups.len(), "{groups:?}");
+        assert_eq!(receipts_group(Some("s-1"), b), groups[0], "a session's own");
+        // One whose id reads like a clone's group is still a session.
+        let like_a_clones = groups[2].rsplit('/').next().unwrap();
+        assert!(!groups.contains(&receipts_group(Some(like_a_clones), a)));
     }
 }

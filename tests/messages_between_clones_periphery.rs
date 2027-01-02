@@ -4306,3 +4306,257 @@ fn the_owners_word_is_handed_over_as_his_across_a_move_onto_a_server() {
         assert_eq!(call(other), json!({}), "given once");
     });
 }
+
+/// What the hook prints for a tool call of the session `session` of the orchestrator in `root`.
+fn call_of(root: &Path, session: &str) -> Value {
+    call_with(root, &[], json!({ "session_id": session }))
+}
+
+/// EACH SESSION FOR ITSELF (spec 245): given two sessions open in one clone, one of which made a tool call
+/// before anything was said, when a message is sent and the other is handed it, then the first is handed it
+/// too at its next call, and neither again, and a session that starts after both is handed nothing. And
+/// given sessions that end with messages unread, when a new one starts in the clone, then it is handed
+/// those and none before them, and a session still open is handed them too.
+#[test]
+fn each_session_of_a_clone_is_given_a_message_once_and_a_new_one_what_was_left_unread() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    assert_eq!(call_of(console, "early"), json!({}));
+    let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
+    let one = [said("one")];
+    assert_eq!(call_of(console, "other"), given(&one));
+    assert_eq!(call_of(console, "early"), given(&one));
+    for session in ["early", "other", "later"] {
+        assert_eq!(call_of(console, session), json!({}), "{session}");
+    }
+    let left = ["two", "three"].map(said);
+    assert_eq!(call_of(console, "next"), given(&left), "a new session");
+    assert_eq!(call_of(console, "next"), json!({}), "once");
+    assert_eq!(call_of(console, "early"), given(&left), "one still open");
+}
+
+/// A TERMINAL IS NO SESSION (spec 245): given a clone whose session was handed a message, when `rigger say
+/// --read` is run there with no session named, then it prints nothing that session was given and what was
+/// said since once; a session that starts after it is handed nothing it printed, and the first session
+/// still what it was not handed itself. Run where the host names a session, the command reads as that
+/// session, so the hook of the same session hands nothing it printed.
+#[test]
+fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_given_nothing_it_printed()
+{
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
+    let read = |envs: &[(&str, &str)]| run_rigger_envs_ok(console, &["say", "--read"], envs);
+    let printed = |line: &String| format!("{}\n", heard(std::slice::from_ref(line)));
+    let one = said("one");
+    assert_eq!(call_of(console, "s-1"), given(std::slice::from_ref(&one)));
+    assert_eq!(read(&[]), "", "what a session was given");
+    let two_ = said("two");
+    assert_eq!(read(&[]), printed(&two_));
+    assert_eq!(read(&[]), "", "once");
+    assert_eq!(call_of(console, "s-2"), json!({}), "a new session");
+    assert_eq!(call_of(console, "s-1"), given(&[two_]), "its own");
+
+    let three = said("three");
+    let in_a_session = [("CLAUDE_CODE_SESSION_ID", "s-2")];
+    assert_eq!(read(&in_a_session), printed(&three));
+    assert_eq!(call_of(console, "s-2"), json!({}), "the same session");
+    assert_eq!(read(&[]), "", "the terminal, after it");
+}
+
+/// ONE SESSION IN TWO CLONES (spec 245): given two clones on one host, a message for the second alone and a
+/// later one for every clone, when a session is handed the later one in the first clone and then makes a
+/// call from the second, then it is handed the one for that clone and not the later one again; and a
+/// session that starts in the second after it is handed neither.
+#[test]
+fn a_session_that_looks_from_a_second_clone_is_given_what_it_was_not_given_in_the_first() {
+    let three = Clones::on_one_record(3, 2);
+    three.records_as(2, "docs");
+    let (engine, console, docs) = (three.root(0), three.root(1), three.root(2));
+    let for_docs = say_about(engine, "engine", &["to:docs"], "for docs");
+    let for_all = say(engine, "engine", "for all");
+    let for_docs = three.line(0, "engine", &for_docs, "about to:docs | for docs");
+    let for_all = three.line(0, "engine", &for_all, "for all");
+    assert_eq!(call_of(console, "s"), given(&[for_all]));
+    assert_eq!(call_of(docs, "s"), given(&[for_docs]));
+    assert_eq!(call_of(docs, "new"), json!({}), "a new session there");
+    assert_eq!(call_of(console, "s"), json!({}), "back in the first");
+}
+
+/// A RECEIPT IS NO RECORD OF ITS CLONE'S (spec 245): given a clone that has recorded nothing, when a session
+/// of it makes a tool call, so that a receipt is its only record, and a message with no label is sent
+/// after, then that clone is not sent it, and one that had recorded is.
+#[test]
+fn a_clone_whose_only_record_is_a_receipt_is_sent_no_message_without_a_label() {
+    let three = Clones::on_one_record(3, 2);
+    let before = read_run_events(three.shared.path()).len();
+    assert_eq!(call(three.root(2)), json!({}));
+    let entered = &read_run_events(three.shared.path())[before..];
+    let receipts: Vec<bool> = entered.iter().map(rigger_domain::telling::is_a_telling).collect();
+    assert_eq!(receipts, [true], "its look's receipt");
+    let stamped = rigger_domain::run::stamp::clone_of(&entered[0]).map(|(path, _)| path.to_string());
+    assert_eq!(stamped, Some(clone_at(three.root(2)).0), "with its clone's stamp");
+
+    let id = say(three.root(0), "engine", "hello");
+    assert_eq!(call(three.root(2)), json!({}), "the clone of the receipt");
+    let line = three.line(0, "engine", &id, "hello");
+    assert_eq!(call(three.root(1)), given(&[line]));
+}
+
+/// The entry by which a rigger from before the receipts marked, in a clone's own progress store, that the
+/// clone was given the messages `ids`.
+fn marked_given_before(root: &Path, ids: &[&str]) {
+    let given = json!({"record": "events.db", "last": null, "ids": ids});
+    let data = json!({"id": "rigger say", "activity": "gave a session", "given": given});
+    let mark = ev_value(rigger::progress::TYPE_AGENT_PROGRESS, data);
+    with_store_file(root, "progress.db", |store| {
+        let marked = store.append(
+            "messages-given",
+            rigger::eventstore::ExpectedRevision::Any,
+            &[mark],
+        );
+        marked.unwrap();
+    });
+}
+
+/// THE UPGRADE (spec 245): given a clone whose own progress store marks one message as given, as a rigger
+/// from before the receipts left it, and whose record holds no receipt, when its session makes its first
+/// tool call, then it is handed the message the marks do not name and nothing else; the session after it is
+/// handed nothing, and neither is a terminal.
+#[test]
+fn a_clone_whose_old_file_holds_marks_is_handed_what_they_do_not_name() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let given_before = say(engine, "engine", "given before");
+    let id = say(engine, "engine", "not yet");
+    let unread = [two.line(0, "engine", &id, "not yet")];
+    marked_given_before(console, &[&given_before]);
+    assert_eq!(call_of(console, "s-1"), given(&unread));
+    assert_eq!(call_of(console, "s-1"), json!({}), "once");
+    assert_eq!(call_of(console, "s-2"), json!({}), "the session after it");
+    assert_eq!(run_rigger_ok(console, &["say", "--read"]), "");
+}
+
+/// THE UPGRADE, ACROSS A MOVE (spec 245): given a clone whose own progress store marks one message as given
+/// and whose record holds no receipt, when its record is moved onto a server, which begins that store
+/// afresh, and its session then makes its first tool call, then it is handed the message the marks do not
+/// name and nothing else.
+#[test]
+fn a_move_onto_a_server_keeps_where_an_old_files_marks_say_a_clone_stands() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, console) = (two.root(0), two.root(1));
+        let given_before = say(engine, "engine", "given before");
+        let id = say(engine, "engine", "not yet");
+        let unread = [two.line(0, "engine", &id, "not yet")];
+        marked_given_before(console, &[&given_before]);
+        for root in [console, engine] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        assert_eq!(call_of(console, "s-1"), given(&unread));
+        assert_eq!(call_of(console, "s-1"), json!({}), "once");
+        assert_eq!(call_of(console, "s-2"), json!({}), "the session after it");
+    });
+}
+
+/// A RECEIPT IS LISTED NOWHERE, AND ONE BY `rigger emit` COUNTS FOR NOTHING (spec 245): given a message for
+/// a clone and a record of a receipt's shape that its orchestrator emitted, naming the session and that
+/// message as read, when the session makes a tool call, then it is handed the message all the same; and the
+/// receipt of that hand-over is in neither `rigger peers` nor `rigger prime`, whose listings stand as they
+/// were.
+#[test]
+fn a_receipt_is_in_no_list_of_decisions_and_an_emitted_one_counts_for_nothing() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let id = say(engine, "engine", "hello");
+    let events = read_run_events(two.shared.path());
+    let sent = events
+        .iter()
+        .find(|e| e.decode().is_some_and(|data: Value| data["id"] == id));
+    let sent = sent.expect("the message is on the record");
+    let (path, host) = (clone_at(console).0, this_host());
+    let place = json!([sent.position, sent.id]);
+    let read = json!([{"clone": [path, host], "started": null, "at": place}]);
+    let emitted = json!({
+        "id": "told-by-hand", "summary": "Told session s",
+        "told": {"session": "s", "records": [{"id": id, "position": sent.position}], "read": read},
+    });
+    run_rigger_ok(console, &["emit", "DecisionMade", &emitted.to_string()]);
+    let listed = || [["peers"], ["prime"]].map(|verb| run_rigger_ok(console, &verb));
+    let before = listed();
+    let line = two.line(0, "engine", &id, "hello");
+    assert_eq!(call(console), given(&[line]), "the emitted one counts for nothing");
+    assert_eq!(call(console), json!({}), "the true one does");
+    assert_eq!(listed(), before, "no receipt is listed");
+}
+
+/// ON BOTH KINDS OF STORE (spec 245): the same looks, through a local file's store and through a server's,
+/// hand each reader the same: two sessions of a clone each a message once, a terminal nothing a session was
+/// given, a new session nothing the terminal was, and a session in a second clone what it was not given in
+/// the first. The server's half needs a container runtime, and is skipped with a notice where there is none.
+#[test]
+fn a_reader_is_handed_the_same_on_a_local_record_and_on_a_server() {
+    use rigger::eventstore::kurrentdb::Store as Server;
+    use rigger::eventstore::namespace::Namespaced;
+    use rigger::eventstore::sqlite::Store as Local;
+    use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+    use rigger::message_store::{say as send, take, Reader};
+    use rigger::messages::Saying;
+    use rigger::run::stamp::Stamp;
+
+    let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+    let looks = |backend: &dyn EventStore| -> Vec<Vec<String>> {
+        let of = |name: &str| {
+            let by = Stamp::of_clone(&clone(name).0, "host", None);
+            Namespaced::new(backend, "p").stamped(Some(by))
+        };
+        for name in ["b", "c"] {
+            let work = Event::new("Work", b"{}".to_vec());
+            let recorded = of(name).append(rigger::conductor::STREAM, ExpectedRevision::Any, &[work]);
+            recorded.unwrap();
+        }
+        let say = |text: &str, about: &[&str]| {
+            let saying = Saying {
+                text: text.to_string(),
+                about: about.iter().map(|label| label.parse().unwrap()).collect(),
+                ..Saying::default()
+            };
+            send(&of("a"), &saying, None).unwrap();
+        };
+        let handed = |name: &str, session: Option<&str>| {
+            let reader = Reader::of(session.map(String::from), clone(name));
+            let given = take(&of(name), &reader, &|| Ok(Vec::new())).unwrap();
+            given.into_iter().map(|message| message.text).collect()
+        };
+        let mut handed_over = vec![handed("b", Some("s-1"))];
+        say("one", &[]);
+        handed_over.push(handed("b", Some("s-2")));
+        handed_over.push(handed("b", Some("s-1")));
+        handed_over.push(handed("b", None));
+        say("two", &[]);
+        handed_over.push(handed("b", None));
+        handed_over.push(handed("b", Some("new")));
+        say("for c", &["to:c"]);
+        say("three", &[]);
+        handed_over.push(handed("b", Some("s-1")));
+        handed_over.push(handed("c", Some("s-1")));
+        handed_over.push(handed("c", Some("s-1")));
+        handed_over
+    };
+    let expected: [&[&str]; 9] = [
+        &[],
+        &["one"],
+        &["one"],
+        &[],
+        &["two"],
+        &[],
+        &["two", "three"],
+        &["for c"],
+        &[],
+    ];
+    assert_eq!(looks(&Local::open(":memory:").unwrap()), expected, "a file");
+    with_kurrentdb(|conn| {
+        assert_eq!(looks(&Server::open(conn).unwrap()), expected, "a server");
+    });
+}

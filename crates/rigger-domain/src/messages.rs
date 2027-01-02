@@ -1393,6 +1393,22 @@ pub(crate) mod tests {
         }
     }
 
+    /// A RECEIPT MAKES ITS CLONE NONE THAT HAS RECORDED (spec 245): it is passed over, though it carries
+    /// its clone's stamp; the same record without rigger's mark is a decision of that clone's orchestrator.
+    #[test]
+    fn a_receipt_names_no_clone_as_one_that_has_recorded() {
+        let by = Stamp::of_clone("/work/a", "host", None);
+        let receipt = by.mark(crate::telling::receipt("g", "s", &[], Vec::new()));
+        let mut named = Named::new();
+        note(&mut named, &receipt);
+        assert_eq!(named, Named::new());
+        let mut emitted = receipt;
+        emitted.meta.remove(crate::run::stamp::META_RIGGERS_OWN);
+        note(&mut named, &emitted);
+        let clone = ("/work/a".to_string(), "host".to_string());
+        assert_eq!(named, Named::from([(clone, "a".to_string())]));
+    }
+
     /// WHOSE NAME IT IS (spec 223): a clone goes by the name on the newest run start or record its
     /// orchestrator made, whatever name the run's driver and agents record under since; one no such
     /// record names goes by the first there is; and a record of no clone names nobody.
