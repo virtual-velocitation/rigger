@@ -536,8 +536,8 @@ still and how many others are, and how many of the part's files changed on the m
 part no account fits reads "not recorded" and lists the earlier accounts that had a member in it, or that name
 one and whose members could not be read, each by an address. `--show` and the `show` of `rigger_graph` read a
 part by its id, the system by `.` and an earlier account by its address, and name of a file the group it is in
-and the concepts that cite it. Only these, a launch, a review and an emit that carries `parts` read what the
-whole log tells of parts.
+and the concepts that cite it. Only these, a launch, a review, an emit that carries `parts` and the owner's
+correction of a part read what the whole log tells of parts.
 
 An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
 under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
@@ -552,6 +552,29 @@ does not. Else it cannot be told where one of them answered while it could not b
 answered and has no place on the main line that can be told. The commits of no run that may be such a piece's
 are one change with its run: none that the run was made on or merged in, and none where the piece left the
 file as it was.
+
+**The owner corrects any of these.** `rigger correct <part> "<words>"` records, in his words, what a file, a
+group, a concept or the system is for, and `rigger correct <part> --accept` that he accepts the account beside
+them. The first is a `DecisionMade` whose `account` is `of: "correction"`, with one entry in `files` or in `parts`
+saying `account`. The command records with it the account that stood on the main line (`over`), the `members` of a
+group or a concept, the `base` a run started there would record (`recorded_run_base`) and the `commit` that was
+at. The second is a decision whose `supersedes` names the correction that stands, as that of a second correction
+does. What either holds is made in one place (`parts::owner_says`), and each prints what `--show` then says. Both
+are his alone: the command is refused in a run, and the emit guard refuses a correction an agent records and an
+agent's decision that names one in `supersedes`. Only a record made at a terminal, with no agent in its stamps, is
+read as a correction or as the end of one.
+
+Which correction stands has one home, beside the order of accounts (`part_accounts::which_stands`): the last of
+that part on the log, unless a later decision of the owner's ended it by name. So one he replaced never comes back,
+and no commit, no landing and no end or reset of a run ends one. A file's is followed forward along the main line
+from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
+fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
+recorded. A read gives it as what the part is for, the owner's and "not reviewed" since he wrote it, and beside it
+the account that would stand without it, which is the one he corrected or was written without sight of his words.
+Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part with the
+earlier accounts. A correction answers for no piece and no run, so what reads a hand-back or a closing account
+never meets it, and a writer is given, and its answers are recorded over, the account beneath it. With none on
+record a read asks git nothing more.
 Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
 and the account is given all the same.
 
