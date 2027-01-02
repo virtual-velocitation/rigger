@@ -159,10 +159,6 @@ mod graph_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/hold_probe.rs"]
 mod hold_probe_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/ingest.rs"]
-mod ingest_fixtures;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/instructions.rs"]
@@ -196,8 +192,6 @@ mod test_support {
     pub use crate::event_fixtures::*;
     pub use crate::extractors_fixtures::*;
     pub use crate::graph_fixtures::*;
-    #[cfg(any(feature = "store", not(feature = "core")))]
-    pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::obligations_fixtures::*;
     #[cfg(any(feature = "store", not(feature = "core")))]

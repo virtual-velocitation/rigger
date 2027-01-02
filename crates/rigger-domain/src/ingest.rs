@@ -158,37 +158,6 @@ pub fn reasserted_derived_types() -> Vec<&'static str> {
         .collect()
 }
 
-/// The log's side of perception as a PURE REFERENCE over a slice of the log: each batch
-/// identity with its latest recorded generation, derived from the events handed in.
-///
-/// This is the reference [`latest_generation`], answered by the store's group lookup, is held to:
-/// the two answer the same on the same log. The rule, in the order it is applied:
-///
-/// 1. **Type first.** Only a recording of perception is eligible
-///    ([`PERCEPTION_TYPES`](crate::retention::PERCEPTION_TYPES)): a keyed derived row or the
-///    ledger entry that stands for a batch of them. Every other event is passed over whatever its
-///    replay key looks like, so a unit or stage whose id happened to read like an ingest prefix
-///    could never have its lifecycle key mistaken for a project fact.
-/// 2. **Then the whole key.** A recording's key is parsed for its batch identity and content
-///    generation ([`derived_key_parts`]); a key that is not that shape names no generation and is
-///    passed over.
-/// 3. **Latest per file, never ever-recorded.** The stream is read in append order, so the last
-///    generation seen is the identity's latest recording. A file's earlier generations are
-///    deliberately absent.
-///
-/// This is project-scoped ON PURPOSE: perception is of the project's files, not of a run.
-pub fn project_scoped_latest_generations(
-    prior: &[Event],
-) -> std::collections::HashMap<String, String> {
-    prior
-        .iter()
-        // TYPE first: an event that is no recording never reaches the key parse at all.
-        .filter(|e| crate::retention::PERCEPTION_TYPES.contains(&e.type_.as_str()))
-        .filter_map(|e| derived_key_parts(e.meta.get(META_REPLAY_KEY)?))
-        .map(|(identity, generation)| (identity.to_string(), generation.to_string()))
-        .collect()
-}
-
 /// Exactly the events `appended` reports the store placed, each stamped with the position the
 /// store issued for it (see [`FoldingStore::append_and_fold`]) and with `stream`, the stream it
 /// was appended to, so a fold of the copy reads it as the log does (spec 124, THE APPENDER):
@@ -453,158 +422,38 @@ pub struct AppendedAndFolded {
     pub fold: Fold,
 }
 
-/// The key readers' OWN contract, at the unit level: which recorded keys and generations they name,
-/// given a stream. Both lanes compile them: they read recorded events, they do not walk a tree.
+/// The key parser's OWN contract, at the unit level: which identity and generation a recorded key
+/// names.
 #[cfg(test)]
-mod dedup_tests {
-    use super::{derived_key_parts, META_REPLAY_KEY};
-    use crate::contextgraph::{
-        TYPE_CODE_ENTITY_EXTRACTED, TYPE_DOC_CONCEPT_EXTRACTED, TYPE_EDGE_INFERRED,
-        TYPE_REVIEW_FINDING,
-    };
-    use crate::eventstore::Event;
-    use crate::test_support::reference_replay_keys;
-    use std::collections::BTreeSet;
+mod key_tests {
+    use super::derived_key_parts;
 
-    fn keyed(type_: &str, key: &str) -> Event {
-        Event::new(type_, Vec::new()).with_meta(META_REPLAY_KEY, key)
-    }
-
-    #[test]
-    fn the_suppression_predicate_is_type_first_whole_key_and_latest_generation_only() {
-        let stream = vec![
-            // A file's code batch, then the SAME file's design batch: two independent identities,
-            // because the identity carries the `<prefix>` segment.
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/a.rs@h1#0"),
-            keyed(TYPE_EDGE_INFERRED, "gc/src/a.rs@h1#1"),
-            keyed(TYPE_DOC_CONCEPT_EXTRACTED, "gd/src/a.rs@h1#0"),
-            // A DOMAIN event whose replay key is spelled exactly like a content key. Type first:
-            // it is never eligible, so no domain event can be dropped by this path.
-            keyed(TYPE_REVIEW_FINDING, "gc/src/b.rs@h1#0"),
-            // A derived event whose key is NOT the content-key shape names no generation, so it
-            // suppresses nothing (the fail-safe direction: it re-emits).
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/c.rs"),
-            // A file path containing both `@` and `#`: the tail and the hash split from the RIGHT,
-            // so the identity is still the whole `<prefix>/<file>` span.
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/we@ird#1/x.rs@h3#0"),
-            // A LATER generation of the first file's code batch retires its earlier keys.
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/a.rs@h2#0"),
-            // A derived event carrying no replay key at all is simply passed over.
-            Event::new(TYPE_CODE_ENTITY_EXTRACTED, Vec::new()),
-        ];
-
-        let keys = reference_replay_keys(&stream);
-
-        assert_eq!(
-            keys,
-            BTreeSet::from([
-                "gc/src/a.rs@h2#0".to_string(),
-                "gd/src/a.rs@h1#0".to_string(),
-                "gc/we@ird#1/x.rs@h3#0".to_string(),
-            ]),
-            "only the LATEST generation of each derived-type, well-formed identity is returned"
-        );
-        assert!(
-            !keys.contains("gc/src/a.rs@h1#0") && !keys.contains("gc/src/a.rs@h1#1"),
-            "a superseded generation's keys must NOT suppress - that is what makes a revert re-emit"
-        );
-        assert!(
-            !keys.contains("gc/src/b.rs@h1#0"),
-            "a domain event is ineligible however its replay key is spelled"
-        );
-        assert!(
-            reference_replay_keys(&[]).is_empty(),
-            "an empty stream suppresses nothing"
-        );
-    }
-
-    /// The reference reads the recordings of perception and nothing else (spec 107): a ledger
-    /// entry is a recording like a keyed derived row, so an identity's latest generation is that
-    /// of whichever was appended last - the entry after a derived row, the derived row after an
-    /// entry, the later of two entries, a revert to an earlier generation included - while an
-    /// event of another type, a recording with no replay key and one whose key is no content key
-    /// name no generation.
-    #[test]
-    fn the_reference_answers_each_identitys_latest_recorded_generation() {
-        use crate::ingest::project_scoped_latest_generations;
-        use crate::retention::TYPE_GENERATION_INGESTED;
-        use std::collections::HashMap;
-
-        let stream = vec![
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/a.rs@h1#0"),
-            keyed(TYPE_GENERATION_INGESTED, "gc/src/a.rs@h9#3"),
-            keyed(TYPE_GENERATION_INGESTED, "gd/docs/a.md@h4#1"),
-            keyed(TYPE_GENERATION_INGESTED, "gd/docs/a.md@h5#1"),
-            keyed(TYPE_GENERATION_INGESTED, "gd/docs/a.md@h4#1"),
-            keyed(TYPE_GENERATION_INGESTED, "gc/src/c.rs@h2#1"),
-            keyed(TYPE_EDGE_INFERRED, "gc/src/c.rs@h3#0"),
-            keyed(TYPE_REVIEW_FINDING, "gc/src/b.rs@h1#0"),
-            keyed(TYPE_GENERATION_INGESTED, "gc/src/d.rs"),
-            Event::new(TYPE_GENERATION_INGESTED, Vec::new()),
-        ];
-
-        assert_eq!(
-            project_scoped_latest_generations(&stream),
-            HashMap::from(
-                [
-                    ("gc/src/a.rs", "h9"),
-                    ("gd/docs/a.md", "h4"),
-                    ("gc/src/c.rs", "h3"),
-                ]
-                .map(|(identity, generation)| (identity.to_string(), generation.to_string()))
-            )
-        );
-        assert_eq!(project_scoped_latest_generations(&[]), HashMap::new());
-    }
-
+    /// `@` is an ordinary character in a real path (a vendored `pkg@1.2.3/` directory, a scoped
+    /// package folder), and only the key form's OWN trailing `@<hash>` separates identity from
+    /// generation: a split from the LEFT would collapse two different files onto one identity.
     #[test]
     fn two_files_whose_paths_contain_an_at_sign_stay_two_batch_identities() {
-        // The identity/generation split direction is load-bearing and rigger is project-agnostic:
-        // `@` is an ordinary character in a real path (a vendored `pkg@1.2.3/` directory, a scoped
-        // package folder), and only the key form's OWN trailing `@<hash>` separates identity from
-        // generation. Splitting from the LEFT instead would cut both keys below at their FIRST `@`,
-        // collapsing two different files onto the single identity `gc/vendor/pkg` - and since their
-        // (mis-parsed) generations then differ, the later file would RETIRE the earlier file's keys
-        // and strip them from the suppression set. Two unrelated files must never share one batch
-        // identity, whatever their paths spell.
-        let stream = vec![
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/vendor/pkg@1.2.3/a.rs@h1#0"),
-            keyed(TYPE_EDGE_INFERRED, "gc/vendor/pkg@1.2.3/a.rs@h1#1"),
-            keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/vendor/pkg@4.5.6/b.rs@h2#0"),
-        ];
-
         assert_eq!(
-            reference_replay_keys(&stream),
-            BTreeSet::from([
-                "gc/vendor/pkg@1.2.3/a.rs@h1#0".to_string(),
-                "gc/vendor/pkg@1.2.3/a.rs@h1#1".to_string(),
-                "gc/vendor/pkg@4.5.6/b.rs@h2#0".to_string(),
-            ]),
-            "every file's own keys survive: no file's batch may retire another file's"
-        );
-
-        // The same rule at the parser: the identity is the WHOLE `<prefix>/<file>` span, so every
-        // `@` and `#` inside the path belongs to the file, never to the generation or the index.
-        assert_eq!(
-            derived_key_parts("gc/vendor/pkg@1.2.3/a.rs@h1#0"),
-            Some(("gc/vendor/pkg@1.2.3/a.rs", "h1")),
+            [
+                "gc/vendor/pkg@1.2.3/a.rs@h1#0",
+                "gc/vendor/pkg@4.5.6/b.rs@h2#0",
+                "gd/a#1/b@2/c.md@deadbeef#12",
+            ]
+            .map(derived_key_parts),
+            [
+                Some(("gc/vendor/pkg@1.2.3/a.rs", "h1")),
+                Some(("gc/vendor/pkg@4.5.6/b.rs", "h2")),
+                Some(("gd/a#1/b@2/c.md", "deadbeef")),
+            ],
             "identity and generation split from the RIGHT, at the key authority's own separators"
-        );
-        assert_eq!(
-            derived_key_parts("gd/a#1/b@2/c.md@deadbeef#12"),
-            Some(("gd/a#1/b@2/c.md", "deadbeef")),
-            "a path carrying both `@` and `#` still yields the whole path as the identity"
         );
     }
 
+    /// The rows cover every reject arm the parser has. They are not one row per arm: a guard
+    /// testing two conditions needs a row per condition, and two differently shaped keys can land
+    /// on the same arm.
     #[test]
     fn a_key_that_is_not_the_content_key_shape_names_no_generation() {
-        // Rule 2 of the predicate's contract, and the fail-safe direction it encodes: a derived
-        // event whose replay key is not `<prefix>/<file>@<hash>#<i>` names no generation, so it is
-        // passed over and its emit is NEVER suppressed. The rows below cover EVERY reject arm the
-        // parser has, so deleting any ARM fails this test rather than surviving it. They are NOT
-        // one row per arm: a guard testing two conditions needs a row per condition, and two
-        // differently-shaped keys can land on the same arm.
         for key in [
             "gcsrca.rs@h1#0",    // no `/` anywhere: the prefix split itself finds no separator
             "gcsrc/a.rs@h1",     // `gcsrc` parses AS the prefix, so this rejects at the `#` tail
@@ -621,10 +470,6 @@ mod dedup_tests {
                 derived_key_parts(key),
                 None,
                 "{key:?} is not the content-key shape, so it names no batch identity"
-            );
-            assert!(
-                reference_replay_keys(&[keyed(TYPE_CODE_ENTITY_EXTRACTED, key)]).is_empty(),
-                "{key:?} must suppress nothing - a key we cannot parse re-emits (fail-safe)"
             );
         }
 
