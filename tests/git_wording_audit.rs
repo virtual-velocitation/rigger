@@ -1,4 +1,4 @@
-//! THE GIT WORDING AUDIT: the git interface (`crates/rigger-worktree-git/src/`) decides what a
+//! THE GIT WORDING AUDIT: the git interface (`crates/rigger-worktree/src/`) decides what a
 //! commit, a merge or a cherry-pick did from git's state, never from a phrase git prints: a later
 //! git words them differently, and a branch on the old words is then never taken. Each phrase
 //! below, on a line of that crate's production code, fails the suite, naming file and line; a
@@ -10,7 +10,7 @@ use source_audit::Finding;
 use std::path::Path;
 
 /// The production code of the git interface.
-const GIT_INTERFACE: &str = "crates/rigger-worktree-git/src/";
+const GIT_INTERFACE: &str = "crates/rigger-worktree/src/";
 
 /// The phrases git prints for the states the interface reads, in lower case: each is found
 /// however a line spells its case.
@@ -60,7 +60,7 @@ mod tests {
     use source_audit::none;
 
     /// A file of the git interface.
-    const INTERFACE_FILE: &str = "crates/rigger-worktree-git/src/x.rs";
+    const INTERFACE_FILE: &str = "crates/rigger-worktree/src/x.rs";
 
     /// The `(file, line)` of each finding a fixture tree holding `content` at `rel` yields.
     fn flagged(rel: &str, content: &str) -> Vec<(String, usize)> {

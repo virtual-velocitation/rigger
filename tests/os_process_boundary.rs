@@ -1,5 +1,5 @@
 //! THE PROCESS BOUNDARY SCAN (spec 125, criterion 9): a fact about a running process comes
-//! through the process interface (`rigger_process::os_process`), whose Linux adapter is the one
+//! through the process interface (`rigger_os::os_process`), whose Linux adapter is the one
 //! production file that reads `/proc`. A string literal starting `/proc` in production code under
 //! `src/` or a crate's `src/`, outside that adapter, fails the suite, naming file and line; a
 //! `#[cfg(test)]` module and a comment line are not production code and are skipped.
@@ -10,7 +10,7 @@ use source_audit::Finding;
 use std::path::Path;
 
 /// The process interface's Linux adapter, the one production file that reads `/proc`.
-const LINUX_ADAPTER: &str = "crates/rigger-process/src/os_process/linux.rs";
+const LINUX_ADAPTER: &str = "crates/rigger-os/src/os_process/linux.rs";
 
 /// The start of a string literal naming a path under `/proc`.
 const PROC_LITERAL: &str = "\"/proc";

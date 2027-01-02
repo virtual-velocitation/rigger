@@ -1,22 +1,22 @@
 //! Periphery for spec 93, criterion 3 ("THE BUILD EMBEDS IT"): `build.rs`'s nested
-//! `wasm32-unknown-unknown` cross-compile of `crates/console-core`, and its embedding into
+//! `wasm32-unknown-unknown` cross-compile of `crates/rigger-console-wasm`, and its embedding into
 //! the served `/console/core.wasm` route.
 //!
-//! `crates/rigger-dash/build/console_wasm.rs` is `#[path]`-included by both `build.rs` (compiled into the
+//! `crates/rigger-servers/build/console_wasm.rs` is `#[path]`-included by both `build.rs` (compiled into the
 //! build-script crate) and this file (compiled into this integration-test binary), the same
 //! technique `tests/gitsemver_derivation.rs` and `tests/build_watch_paths.rs` already use for
 //! the identical reason: a build script cannot be exercised by `cargo test` directly.
 //!
 //! Every check in THIS file is pure Rust over `console_wasm`'s functions - no subprocess,
 //! no cross-compile - and runs on every `cargo test`, always. The one check that is not
-//! cheap - independently re-cross-compiling `console-core` for `wasm32-unknown-unknown` a
+//! cheap - independently re-cross-compiling `rigger-console-wasm` for `wasm32-unknown-unknown` a
 //! second time and comparing it byte-for-byte against the artifact `build.rs` already
-//! embedded - needs the embedded `CONSOLE_CORE_WASM` constant `crates/rigger-dash/src/dash.rs` deliberately
+//! embedded - needs the embedded `CONSOLE_CORE_WASM` constant `crates/rigger-servers/src/dash.rs` deliberately
 //! keeps private (a `pub` accessor with no real production consumer would itself be a
-//! dead-code candidate spec 87's audit must disposition), so it lives in `crates/rigger-dash/src/dash.rs`'s
+//! dead-code candidate spec 87's audit must disposition), so it lives in `crates/rigger-servers/src/dash.rs`'s
 //! own `#[cfg(test)] mod tests` instead, `#[ignore]`d and run alone by the weekly `test` job of
 //! `.github/workflows/rust.yml`, as the compile checks in `tests/core_lane_purity_audit.rs` and
-//! `crates/console-core/tests/exports.rs` are for an identical real, permanent per-`cargo test`
+//! `crates/rigger-console-wasm/tests/exports.rs` are for an identical real, permanent per-`cargo test`
 //! cross-compile cost.
 //!
 //! SDET addition: `build_wasm_artifact` itself - the one nested-cargo-invocation seam,
@@ -38,7 +38,7 @@
 
 use crate::common;
 
-#[path = "../crates/rigger-dash/build/console_wasm.rs"]
+#[path = "../crates/rigger-servers/build/console_wasm.rs"]
 #[allow(dead_code)]
 mod console_wasm;
 
@@ -150,20 +150,23 @@ fn core_module_paths_reads_the_real_committed_audit_record() {
 #[test]
 fn nested_target_dir_is_one_per_outer_profile_directory_and_falls_back_to_out_dir() {
     for (out_dir, parent) in [
-        ("t/debug/build/rigger-dash-0a/out", "t/debug"),
-        ("t/debug/build/rigger-dash-1b/out", "t/debug"),
-        ("t/debug/build/rigger-dash/0a/out", "t/debug"),
+        ("t/debug/build/rigger-servers-0a/out", "t/debug"),
+        ("t/debug/build/rigger-servers-1b/out", "t/debug"),
+        ("t/debug/build/rigger-servers/0a/out", "t/debug"),
         // No `build` where cargo puts one: OUT_DIR itself, never a `build` further up.
-        ("t/other/rigger-dash-0a/out", "t/other/rigger-dash-0a/out"),
         (
-            "build/t/debug/other/rigger-dash-0a/out",
-            "build/t/debug/other/rigger-dash-0a/out",
+            "t/other/rigger-servers-0a/out",
+            "t/other/rigger-servers-0a/out",
+        ),
+        (
+            "build/t/debug/other/rigger-servers-0a/out",
+            "build/t/debug/other/rigger-servers-0a/out",
         ),
         ("out", "out"),
     ] {
         assert_eq!(
             console_wasm::nested_target_dir(std::path::Path::new(out_dir)),
-            std::path::Path::new(parent).join("console-core-wasm-target"),
+            std::path::Path::new(parent).join("rigger-console-wasm-target"),
             "{out_dir}"
         );
     }
@@ -290,7 +293,7 @@ fn build_wasm_artifact_scrubs_every_inherited_cargo_feature_env_var_before_spawn
 }
 
 /// `RUSTFLAGS` must never reach the nested command (an ambient value the outer build was
-/// configured with must not silently retarget console-core's own cross-compile), nor must
+/// configured with must not silently retarget rigger-console-wasm's own cross-compile), nor must
 /// `CARGO_ENCODED_RUSTFLAGS`, which cargo sets in every build script's environment to the
 /// outer host's flags (a host linker flag such as `-fuse-ld=mold` breaks the wasm link) and
 /// which a nested cargo reads ahead of `RUSTFLAGS`; and the
@@ -356,7 +359,7 @@ fn build_wasm_artifact_invokes_the_expected_release_locked_command_line() {
         .find(|l| l.starts_with("ARGS:"))
         .expect("the fixture always records an ARGS line");
     let expected = format!(
-        "ARGS:build --release --locked -p console-core --target wasm32-unknown-unknown \
+        "ARGS:build --release --locked -p rigger-console-wasm --target wasm32-unknown-unknown \
          --target-dir {}",
         target_dir.display()
     );
@@ -367,7 +370,7 @@ fn build_wasm_artifact_invokes_the_expected_release_locked_command_line() {
 }
 
 /// The success path's return value: the release artifact's path under the caller's own
-/// `target_dir`, joined `<target>/release/console_core.wasm` - the exact path `dash.rs`'s
+/// `target_dir`, joined `<target>/release/rigger_console_wasm.wasm` - the exact path `dash.rs`'s
 /// `OUT_DIR` copy destination is built from in `build.rs`.
 #[test]
 fn build_wasm_artifact_returns_the_release_artifact_path_on_success() {
@@ -381,8 +384,8 @@ fn build_wasm_artifact_returns_the_release_artifact_path_on_success() {
         target_dir
             .join("wasm32-unknown-unknown")
             .join("release")
-            .join("console_core.wasm"),
-        "the returned path must be target_dir/<target>/release/console_core.wasm"
+            .join("rigger_console_wasm.wasm"),
+        "the returned path must be target_dir/<target>/release/rigger_console_wasm.wasm"
     );
 }
 
@@ -395,7 +398,7 @@ fn build_wasm_artifact_returns_err_never_panics_on_a_nonzero_exit() {
 
     let err = result.expect_err("a nonzero exit must be reported as Err, never a panic");
     assert!(
-        err.contains("console-core") && err.contains("wasm32-unknown-unknown"),
+        err.contains("rigger-console-wasm") && err.contains("wasm32-unknown-unknown"),
         "the error must name the package and target: {err}"
     );
 }

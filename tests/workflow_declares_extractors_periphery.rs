@@ -57,10 +57,10 @@ use common::cli::{
     head_of, repository_code_store, run_rigger_ok, show_lines, source_repository, SOURCE,
 };
 use common::fixtures::git_ok;
+use rigger_code_store::code::{fingerprint, Store};
 use rigger_domain::code_view::CodeView;
 use rigger_domain::groupings::ProductionGroupings;
 use rigger_grounder::facts::{FactsExtractor, ProjectExtractor};
-use rigger_store::code::{fingerprint, Store};
 use std::collections::BTreeSet;
 
 /// The workflow's path in a repository, as git names it.

@@ -437,16 +437,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "console-core"
-version = "0.1.0"
-dependencies = [
- "rigger-console",
- "rigger-domain",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2358,19 +2348,19 @@ dependencies = [
  "libc",
  "miniz_oxide",
  "regex",
+ "rigger-agent-host",
+ "rigger-code-store",
  "rigger-conductor",
- "rigger-config-files",
+ "rigger-config",
  "rigger-console",
- "rigger-dash",
  "rigger-domain",
- "rigger-driver",
- "rigger-gates-shell",
- "rigger-graph-sqlite",
+ "rigger-gates",
+ "rigger-graph",
  "rigger-grounder",
- "rigger-process",
- "rigger-store",
- "rigger-store-sqlite",
- "rigger-worktree-git",
+ "rigger-os",
+ "rigger-persistence",
+ "rigger-servers",
+ "rigger-worktree",
  "rusqlite",
  "rustix 1.1.4",
  "serde",
@@ -2386,18 +2376,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigger-agent-host"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "rigger",
+ "rigger-domain",
+ "rigger-os",
+ "rigger-persistence",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "rigger-code-store"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "ignore",
+ "memmap2",
+ "rigger-domain",
+ "tempfile",
+]
+
+[[package]]
 name = "rigger-conductor"
 version = "0.1.0"
 dependencies = [
- "rigger-config-files",
+ "rigger-agent-host",
+ "rigger-config",
  "rigger-domain",
- "rigger-driver",
- "rigger-gates-shell",
- "rigger-graph-sqlite",
+ "rigger-gates",
+ "rigger-graph",
  "rigger-grounder",
- "rigger-process",
- "rigger-store-sqlite",
- "rigger-worktree-git",
+ "rigger-os",
+ "rigger-persistence",
+ "rigger-worktree",
  "ring",
  "serde",
  "serde_json",
@@ -2407,11 +2426,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-config-files"
+name = "rigger-config"
 version = "0.1.0"
 dependencies = [
  "rigger-domain",
- "rigger-gates-shell",
+ "rigger-gates",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2428,24 +2447,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-dash"
-version = "0.3.0"
+name = "rigger-console-wasm"
+version = "0.1.0"
 dependencies = [
- "miniz_oxide",
- "rigger-conductor",
  "rigger-console",
  "rigger-domain",
- "rigger-driver",
- "rigger-graph-sqlite",
- "rigger-grounder",
- "rigger-process",
- "rigger-store",
- "rigger-store-sqlite",
- "rigger-worktree-git",
  "serde",
  "serde_json",
- "serial_test",
- "tempfile",
 ]
 
 [[package]]
@@ -2463,41 +2471,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-driver"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "regex",
- "rigger",
- "rigger-domain",
- "rigger-process",
- "rigger-store-sqlite",
- "serde",
- "serde_json",
- "serial_test",
- "tempfile",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "rigger-gates-shell"
+name = "rigger-gates"
 version = "0.1.0"
 dependencies = [
  "rigger-domain",
- "rigger-process",
+ "rigger-os",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
-name = "rigger-graph-sqlite"
+name = "rigger-graph"
 version = "0.1.0"
 dependencies = [
  "rigger",
  "rigger-domain",
- "rigger-process",
- "rigger-store-sqlite",
+ "rigger-os",
+ "rigger-persistence",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2513,10 +2503,10 @@ dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
- "rigger-config-files",
+ "rigger-code-store",
+ "rigger-config",
  "rigger-domain",
- "rigger-process",
- "rigger-store",
+ "rigger-os",
  "serde",
  "serde_json",
  "tantivy",
@@ -2531,7 +2521,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-process"
+name = "rigger-os"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -2545,23 +2535,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-store"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "ignore",
- "memmap2",
- "rigger-domain",
- "tempfile",
-]
-
-[[package]]
-name = "rigger-store-sqlite"
+name = "rigger-persistence"
 version = "0.1.0"
 dependencies = [
  "kurrentdb",
  "rigger-domain",
- "rigger-process",
+ "rigger-os",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2573,14 +2552,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigger-worktree-git"
+name = "rigger-servers"
+version = "0.3.0"
+dependencies = [
+ "miniz_oxide",
+ "rigger-agent-host",
+ "rigger-code-store",
+ "rigger-conductor",
+ "rigger-console",
+ "rigger-domain",
+ "rigger-graph",
+ "rigger-grounder",
+ "rigger-os",
+ "rigger-persistence",
+ "rigger-worktree",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+]
+
+[[package]]
+name = "rigger-worktree"
 version = "0.1.0"
 dependencies = [
  "rigger",
+ "rigger-agent-host",
+ "rigger-code-store",
  "rigger-domain",
- "rigger-driver",
- "rigger-process",
- "rigger-store",
+ "rigger-os",
  "serde_json",
  "tempfile",
  "thiserror",

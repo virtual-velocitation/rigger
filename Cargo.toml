@@ -13,16 +13,16 @@ repository = "https://github.com/virtual-velocitation/rigger"
 # on ONLY this package by default (cargo's documented default-members rule: a non-virtual
 # workspace's default members are the root package alone, unless overridden; empirically
 # verified via `cargo metadata --no-deps` and by grepping a real build/clippy run's output
-# for `console-core`, 0 hits). `crates/console-core` is built as a workspace member only via
-# `-p console-core`, `--workspace`, or `cd`ing into it; a build of the root package reaches it
-# only through rigger-dash's build script, which compiles it for the browser and embeds it. The
+# for `rigger-console-wasm`, 0 hits). `crates/rigger-console-wasm` is built as a workspace member only via
+# `-p rigger-console-wasm`, `--workspace`, or `cd`ing into it; a build of the root package reaches it
+# only through rigger-servers's build script, which compiles it for the browser and embeds it. The
 # one command that takes the member in unasked is `cargo fmt --check`, which
 # formats every workspace member regardless of default-members (also verified) - harmless,
-# since `crates/console-core` is kept fmt-clean in its own right. `resolver = "2"` is
+# since `crates/rigger-console-wasm` is kept fmt-clean in its own right. `resolver = "2"` is
 # edition 2021's default for a non-virtual root anyway; named explicitly so the workspace's
 # resolution behavior never depends on an implicit default.
 [workspace]
-members = [".", "crates/console-core", "crates/rigger-domain", "crates/rigger-store-sqlite", "crates/rigger-graph-sqlite", "crates/rigger-process", "crates/rigger-worktree-git", "crates/rigger-gates-shell", "crates/rigger-driver", "crates/rigger-grounder", "crates/rigger-config-files", "crates/rigger-conductor", "crates/rigger-console", "crates/rigger-dash", "crates/rigger-store"]
+members = [".", "crates/rigger-console-wasm", "crates/rigger-domain", "crates/rigger-persistence", "crates/rigger-graph", "crates/rigger-os", "crates/rigger-worktree", "crates/rigger-gates", "crates/rigger-agent-host", "crates/rigger-grounder", "crates/rigger-config", "crates/rigger-conductor", "crates/rigger-console", "crates/rigger-servers", "crates/rigger-code-store"]
 resolver = "2"
 
 # THE PRINCIPLES AS LINTS (workspace split, step 0): an enum whose largest variant dwarfs the
@@ -141,7 +141,7 @@ default = ["store"]
 # feature, `store` included), and that build must keep the full I/O surface - the
 # `not(core)` half of the predicate is what actually carries it. `store` stays the
 # name-carrying half of the check.
-store = ["rigger-domain/store", "rigger-store-sqlite/store", "rigger-graph-sqlite/store", "rigger-process/store", "rigger-worktree-git/store", "rigger-gates-shell/store", "rigger-driver/store", "rigger-grounder/store", "rigger-config-files/store", "rigger-conductor/store", "rigger-console/store", "rigger-dash/store", "rigger-store/store"]
+store = ["rigger-domain/store", "rigger-persistence/store", "rigger-graph/store", "rigger-os/store", "rigger-worktree/store", "rigger-gates/store", "rigger-agent-host/store", "rigger-grounder/store", "rigger-config/store", "rigger-conductor/store", "rigger-console/store", "rigger-servers/store", "rigger-code-store/store"]
 # THE PURE SUBSET (spec 93, criterion 1): a `core` module imports none of `std::fs`,
 # `std::process`, `std::net`, `std::time::SystemTime::now`, `rusqlite`, `tokio`,
 # `rustix`, `ignore` or `uuid` - every time and age it needs is an input. Every
@@ -150,7 +150,7 @@ store = ["rigger-domain/store", "rigger-store-sqlite/store", "rigger-graph-sqlit
 # builds only the pure subset, natively and for `wasm32-unknown-unknown`. Carries no
 # dependency of its own: the pure subset needs nothing beyond `serde`/`serde_json`,
 # already unconditional.
-core = ["rigger-domain/core", "rigger-store-sqlite/core", "rigger-graph-sqlite/core", "rigger-process/core", "rigger-worktree-git/core", "rigger-gates-shell/core", "rigger-driver/core", "rigger-grounder/core", "rigger-config-files/core", "rigger-conductor/core", "rigger-console/core", "rigger-dash/core", "rigger-store/core"]
+core = ["rigger-domain/core", "rigger-persistence/core", "rigger-graph/core", "rigger-os/core", "rigger-worktree/core", "rigger-gates/core", "rigger-agent-host/core", "rigger-grounder/core", "rigger-config/core", "rigger-conductor/core", "rigger-console/core", "rigger-servers/core", "rigger-code-store/core"]
 
 [dependencies]
 # The domain ring (workspace split): its lanes follow this crate's `store`/`core` features.
@@ -158,30 +158,30 @@ rigger-domain = { path = "crates/rigger-domain", default-features = false }
 # The persistence adapters (workspace split, ring 3). Not optional: the pure `namespace`
 # decorator and the connection-string redaction are always compiled, exactly as they were in
 # the root; the crate's own `store`/`core` features (forwarded above) gate the rest.
-rigger-store-sqlite = { path = "crates/rigger-store-sqlite", default-features = false }
+rigger-persistence = { path = "crates/rigger-persistence", default-features = false }
 # The context-graph projector (workspace split, ring 3). Not optional for the same reason: its
 # `contextgraph` module compiles in every lane, the projector itself behind the store gate.
-rigger-graph-sqlite = { path = "crates/rigger-graph-sqlite", default-features = false }
+rigger-graph = { path = "crates/rigger-graph", default-features = false }
 # The process adapters (workspace split, ring 3): the process-spawn interface, the reaper, the build
 # budget and the parallel map. Not optional, like the adapters above; its own `store`/`core`
 # features (forwarded above) gate every module exactly as the root gated them.
-rigger-process = { path = "crates/rigger-process", default-features = false }
+rigger-os = { path = "crates/rigger-os", default-features = false }
 # The git worktree adapter (workspace split, ring 3). Not optional, like the adapters above;
 # its own `store`/`core` features (forwarded above) gate it exactly as the root gated it.
-rigger-worktree-git = { path = "crates/rigger-worktree-git", default-features = false }
+rigger-worktree = { path = "crates/rigger-worktree", default-features = false }
 # The gate adapter (workspace split, ring 3). Not optional, like the adapters above; its own
 # `store`/`core` features (forwarded above) gate it exactly as the root gated it.
-rigger-gates-shell = { path = "crates/rigger-gates-shell", default-features = false }
+rigger-gates = { path = "crates/rigger-gates", default-features = false }
 # The agent-host adapters (workspace split, ring 3). Not optional, like the adapters above; its
 # own `store`/`core` features (forwarded above) gate it exactly as the root gated it.
-rigger-driver = { path = "crates/rigger-driver", default-features = false }
+rigger-agent-host = { path = "crates/rigger-agent-host", default-features = false }
 # The grounding adapters (workspace split, ring 3). Not optional, like the adapters above; its
 # own `store`/`core` features (forwarded above) gate it exactly as the root gated it.
 rigger-grounder = { path = "crates/rigger-grounder", default-features = false }
 # The operator-tree adapter (workspace split, ring 3): the loaded config and the `.rigger/` readers.
 # Not optional: its `config` module compiles in every lane, exactly as it did in the root; its own
 # `store`/`core` features (forwarded above) gate the rest.
-rigger-config-files = { path = "crates/rigger-config-files", default-features = false }
+rigger-config = { path = "crates/rigger-config", default-features = false }
 # The application ring (workspace split, ring 2): the conductor use case. Not optional, like the
 # adapters above; its own `store`/`core` features (forwarded above) gate it exactly as the root
 # gated it.
@@ -193,9 +193,9 @@ rigger-console = { path = "crates/rigger-console", default-features = false }
 # The delivery ring (workspace split, ring 4): the HTTP dashboard and the MCP server. Not optional,
 # like the crates above; its own `store`/`core` features (forwarded above) gate it exactly as the
 # root gated it, and its build script embeds the console core only in the lanes that compile it.
-rigger-dash = { path = "crates/rigger-dash", default-features = false }
+rigger-servers = { path = "crates/rigger-servers", default-features = false }
 # The owned store (ring 3): the shared file format and the code store, its lanes forwarded above.
-rigger-store = { path = "crates/rigger-store", default-features = false }
+rigger-code-store = { path = "crates/rigger-code-store", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # The declarative failure taxonomy (spec 10, unit 2) matches a failure's captured
 # output against a rule's `output_regex`. Pure-Rust and non-optional: `output_regex`
@@ -252,7 +252,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 [dev-dependencies]
 tempfile = "3"
 # Opens what a saved copy of the console page holds, for the suites that read one. Pinned to the SAME
-# spec as rigger-dash's own, which compresses it, so Cargo unifies to one build.
+# spec as rigger-servers's own, which compresses it, so Cargo unifies to one build.
 miniz_oxide = "0.9"
 # A raw connection for the periphery layer to open a BUILT graph.db as an independent
 # reader and inspect what the public `Projector` API deliberately does not expose: the
@@ -272,7 +272,7 @@ testcontainers = { version = "0.27" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # `O_NONBLOCK` for the test witness's FIFO read end (`tests/common/witness.rs`), opened before any
-# writer exists. Already in the lock through `rigger-process`, so no new crate is built.
+# writer exists. Already in the lock through `rigger-os`, so no new crate is built.
 libc = "0.2"
 
 # Clippy and a test build otherwise compile the build scripts' own dependencies differently, so every C library built twice.

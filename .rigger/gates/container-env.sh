@@ -5,7 +5,7 @@
 # the machine's container runtime does not answer.
 #
 # WHY. The KurrentDB event-store adapter's contract test
-# (crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs), like the root package's
+# (crates/rigger-persistence/src/eventstore/kurrentdb.rs), like the root package's
 # KurrentDB-backed tests, starts a real server through testcontainers and prints "skipping"
 # and passes when it reaches no container runtime - right on a machine that has none.
 # testcontainers looks for docker only (DOCKER_HOST, then docker's own socket paths), so on a

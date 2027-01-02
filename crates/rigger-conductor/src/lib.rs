@@ -36,51 +36,51 @@ pub mod room;
 pub mod verdict_mac;
 
 // The modules the moved code names by their historical `crate::` paths.
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_agent_host::driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_config_files::config;
+use rigger_agent_host::hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_config_files::config_store;
+use rigger_agent_host::liveness;
+#[cfg(any(feature = "store", not(feature = "core")))]
+use rigger_config::config;
+#[cfg(any(feature = "store", not(feature = "core")))]
+use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
     blocker, canary, failure, instructions, ledger, metrics, playbooks, retention, run, safety,
 };
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-use rigger_driver::driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_driver::hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_driver::liveness;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_gates_shell::gate;
+use rigger_gates::gate;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::{grounder, ingest};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_process::{budget, parallel};
+use rigger_os::{budget, parallel};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_store_sqlite::run_store;
+use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_store_sqlite::spawn_store;
+use rigger_persistence::spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_worktree_git::worktree;
+use rigger_worktree::worktree;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod contextgraph {
     pub use rigger_domain::contextgraph::*;
     /// The one emit guard the tests bind a run's `Deps::check_emit` to, as the composition root
     /// does.
     #[cfg(test)]
-    pub use rigger_graph_sqlite::contextgraph::check_emit;
+    pub use rigger_graph::contextgraph::check_emit;
     /// The SQLite projector the tests project the run's events through.
     #[cfg(test)]
-    pub use rigger_graph_sqlite::contextgraph::sqlite;
+    pub use rigger_graph::contextgraph::sqlite;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod eventstore {
     /// The append-only double the seam tests share, defined once with the fixtures.
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
-    pub use rigger_store_sqlite::eventstore::*;
+    pub use rigger_persistence::eventstore::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {
@@ -156,7 +156,7 @@ mod host_fixtures;
 // `rigger::holders`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(unused_imports)]
-use rigger_process::{holders, reap};
+use rigger_os::{holders, reap};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/ingest.rs"]

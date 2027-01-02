@@ -214,7 +214,7 @@ fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
     commit_tree(root);
     let lock = std::fs::File::options()
         .write(true)
-        .open(rigger_store::code::Store::new(root).lock_path())
+        .open(rigger_code_store::code::Store::new(root).lock_path())
         .unwrap();
     lock.lock().unwrap();
     assert_eq!(

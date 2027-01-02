@@ -21,7 +21,7 @@ use std::path::Path;
 
 /// The ONE scoped directory-walk skeleton EVERY walk shares: grep's `ground` (this module) and
 /// the symbol `build_index`. They differ ONLY in the per-file LEAF ACTION they pass as
-/// `on_file`: grep searches lines, the index extracts symbols. The walk itself is the store's [`rigger_store::walk::walk_scoped`],
+/// `on_file`: grep searches lines, the index extracts symbols. The walk itself is the store's [`rigger_code_store::walk::walk_scoped`],
 /// which the code store's directory source walks with too, so the scope can never drift between
 /// ingest, grounding and the code store.
 ///
@@ -47,7 +47,7 @@ pub(crate) fn walk_guarded_within<F>(
 where
     F: FnMut(&Path) -> ControlFlow<()>,
 {
-    rigger_store::walk::walk_scoped(root, named, on_file)
+    rigger_code_store::walk::walk_scoped(root, named, on_file)
 }
 
 /// The path of `file`, a file a walk under `root` visited, relative to `root`: the ONE spelling

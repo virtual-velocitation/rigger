@@ -1,7 +1,7 @@
 use super::onto::{reset_onto, ONTO};
 use super::*;
 use rigger::operator_lines::{self, ONTO_USAGE};
-use rigger_process::host::clone_is_gone;
+use rigger_os::host::clone_is_gone;
 use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 
 /// `rigger reset` - the supported prunes, one flag per accumulation, and the move of the whole record
@@ -423,12 +423,12 @@ fn reset_modes(args: &[String]) -> Result<ResetModes, Box<dyn std::error::Error>
 /// `rigger reset --scratch-orphans`: reclaim every root under `<cache-home>/rigger` whose
 /// repo no longer exists ([`rigger::worktree::sweep_orphan_scratch_roots`]) and report how
 /// many went. The directory is resolved from the ambient `XDG_CACHE_HOME` and the home directory
-/// ([`rigger_process::home_dir`]) exactly as the default scratch-root rung resolves it, so the
+/// ([`rigger_os::home_dir`]) exactly as the default scratch-root rung resolves it, so the
 /// sweep and the placement can never name different directories.
 fn reset_scratch_orphans() -> Res {
     let Some(cache_home) = rigger::driver::replay::cache_home_from(
         std::env::var_os(rigger::driver::replay::CACHE_HOME_ENV),
-        rigger_process::home_dir(),
+        rigger_os::home_dir(),
     ) else {
         return Err(
             "reset --scratch-orphans: neither XDG_CACHE_HOME nor a home directory is known, so \
@@ -517,7 +517,7 @@ fn build_cache_reclaim_report(outcome: BuildCacheReclaim) -> Result<String, Stri
 }
 
 /// `rigger reset --derived`'s clear of the code store's facts memo
-/// ([`rigger_store::code::Store::memo_dir`]) in the project at `root`: the whole directory goes,
+/// ([`rigger_code_store::code::Store::memo_dir`]) in the project at `root`: the whole directory goes,
 /// since a read extracts again any file whose entry it needs, and a reader racing it extracts its
 /// files again. It runs last in `--derived`, once the delete has run, so a `--derived` refused on
 /// its backend, on a live run or on a rebuild leaves the memo as it stands. Answers the line that
@@ -530,7 +530,7 @@ fn build_cache_reclaim_report(outcome: BuildCacheReclaim) -> Result<String, Stri
 /// writes and reads from within rigger's own process, never a working directory: no process
 /// rigger runs is ever started with its cwd inside it, so nothing can be rooted there to reap.
 fn clear_code_facts_memo(root: &Path) -> Option<String> {
-    let memo = rigger_store::code::Store::new(root).memo_dir();
+    let memo = rigger_code_store::code::Store::new(root).memo_dir();
     let bytes = dir_size_bytes(&memo);
     match std::fs::remove_dir_all(&memo) {
         Ok(()) => Some(format!(
@@ -2237,7 +2237,7 @@ mod tests {
         let mut raced = false;
         for round in 0..50 {
             let root = tempfile::tempdir().unwrap();
-            let memo = rigger_store::code::Store::new(root.path()).memo_dir();
+            let memo = rigger_code_store::code::Store::new(root.path()).memo_dir();
             std::fs::create_dir_all(&memo).unwrap();
             for n in 0..SEEDS {
                 std::fs::write(memo.join(format!("seeded-{n}.facts")), [b'x'; SEED]).unwrap();
@@ -2923,7 +2923,7 @@ mod tests {
         ];
         for (case, entries, want) in cases {
             let root = tempfile::tempdir().unwrap();
-            let memo = rigger_store::code::Store::new(root.path()).memo_dir();
+            let memo = rigger_code_store::code::Store::new(root.path()).memo_dir();
             if let Some(entries) = entries {
                 std::fs::create_dir_all(&memo).unwrap();
                 for (at, len) in entries.iter().enumerate() {

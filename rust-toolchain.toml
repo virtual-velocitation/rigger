@@ -3,5 +3,5 @@
 [toolchain]
 channel = "1.95.0"
 components = ["clippy", "rustfmt"]
-# crates/rigger-dash's build script cross-compiles crates/console-core for this target.
+# crates/rigger-servers's build script cross-compiles crates/rigger-console-wasm for this target.
 targets = ["wasm32-unknown-unknown"]

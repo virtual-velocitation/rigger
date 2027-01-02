@@ -7,7 +7,7 @@
 //! obligation's age, on both sides of the bound.
 //!
 //! NOT OWNED HERE: `bound`, `overdue` and `line` over hand-built values (`rigger-domain`'s
-//! `obligations.rs` tests), the key's parse table (`rigger-config-files`' `config_store.rs`
+//! `obligations.rs` tests), the key's parse table (`rigger-config`'s `config_store.rs`
 //! tests), and any command printing an obligation (spec 138's owed, prime and watch criteria).
 
 use std::time::Duration;

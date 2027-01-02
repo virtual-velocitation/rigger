@@ -1,5 +1,5 @@
 //! PERIPHERY (API / integration) test for spec 143, criterion 1 - THE MOVE LOSES NO ROW - driven
-//! from OUTSIDE the store crate, through the surface a caller of `rigger::eventstore` is handed:
+//! from OUTSIDE the persistence crate, through the surface a caller of `rigger::eventstore` is handed:
 //! `Store::archive_episodes` and the `Archived` it answers with.
 //!
 //! The store's own table compares each file's raw rows with the connection in hand. This file

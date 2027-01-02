@@ -22,7 +22,7 @@
 //! words (criterion 2).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
-//! (`tests/telling_periphery.rs`), and how each backend finds a message, which the store crate's contract suite asks of it.
+//! (`tests/telling_periphery.rs`), and how each backend finds a message, which the persistence crate's contract suite asks of it.
 
 use crate::common;
 use common::cli::{

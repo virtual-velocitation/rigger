@@ -1,5 +1,5 @@
 //! THE WHOLE-LINE STDERR AUDIT: a run and the dash it starts share one stderr, so every line
-//! either process says there goes through `rigger_process::whole_line`, which formats the line
+//! either process says there goes through `rigger_os::whole_line`, which formats the line
 //! first and hands it to the stream in one write. `eprintln!` and `eprint!` write each formatted
 //! piece separately, so the other process's line lands inside theirs. A call to either macro in
 //! production code under `src/` or a crate's `src/` fails the suite, naming file and line: library

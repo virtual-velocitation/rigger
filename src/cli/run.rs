@@ -351,7 +351,7 @@ const SCRATCH_CLAIM: &str = "clone.lock";
 /// read and written under that file's lock, so of two clones starting at once one is refused. It is
 /// not held past this call: it stays in the root it describes, for the clone's next start to find as
 /// its own. A clone is its path: a machine renamed since keeps its claim. A clone gone from its own
-/// host ([`rigger_process::host::clone_is_gone`]) gives the root up, and a claim that does not read,
+/// host ([`rigger_os::host::clone_is_gone`]) gives the root up, and a claim that does not read,
 /// which only a write cut short leaves, is nobody's.
 pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &str) -> Res {
     let Some(root) = scratch else {
@@ -394,8 +394,8 @@ fn scratch_root_of_no_other(
     let (claimed, lock) = claim?;
     let (here, host) = clone_at(cwd);
     let claimed = serde_json::from_str::<(String, String)>(&claimed).ok();
-    if let Some((clone, on)) = claimed
-        .filter(|(clone, on)| *clone != here && !rigger_process::host::clone_is_gone(clone, on))
+    if let Some((clone, on)) =
+        claimed.filter(|(clone, on)| *clone != here && !rigger_os::host::clone_is_gone(clone, on))
     {
         return Err(format!(
             "{command}: refusing - the scratch root {root} is the one the clone {clone} on {on} \
@@ -3309,7 +3309,7 @@ mod tests {
     fn a_scratch_root_is_claimed_unless_another_clone_that_may_stand_claimed_it() {
         let [here, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let path = |dir: &Path| canonical_or_spelled(dir).to_string_lossy().into_owned();
-        let host = rigger_process::host::host_name();
+        let host = rigger_os::host::host_name();
         let renamed = format!("was-{host}");
         let claim = |clone: &str, on: &str| serde_json::to_string(&(clone, on)).unwrap();
         let gone = path(&other.path().join("gone"));

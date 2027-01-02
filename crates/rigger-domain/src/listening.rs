@@ -2,7 +2,7 @@
 //! one, is a [`TYPE_DECISION_MADE`] made at a terminal, in the group [`GROUP`], whose [`LISTENING_KEY`]
 //! holds the label and whether the clone it is of chooses it from then on. This module holds the event
 //! that records one ([`choice`]), what every one on the record comes to ([`chosen`]) and the one test of
-//! whether a record is one ([`is_a_listening`]). It is pure and reads no clock: the store crate's
+//! whether a record is one ([`is_a_listening`]). It is pure and reads no clock: the persistence crate's
 //! `listening_store` appends one, and [`crate::run::read::read_chosen`] reads them.
 
 use std::collections::{BTreeMap, BTreeSet};

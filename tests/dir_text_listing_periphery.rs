@@ -7,8 +7,8 @@ use common::fixtures::{
     assert_outside_any_repository, plant_listing_corners, plant_unreadable, LISTING_CORNERS_VISITED,
 };
 use common::witness::make_fifo;
+use rigger_code_store::code::DirTreeSource;
 use rigger_domain::code_view::TreeSource;
-use rigger_store::code::DirTreeSource;
 use std::path::Path;
 
 /// GIVEN a directory in no git repository holding the listing corners and, per row, nothing

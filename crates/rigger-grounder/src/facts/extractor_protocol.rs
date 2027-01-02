@@ -12,7 +12,7 @@ use rigger_domain::contextgraph::query::{
     path_leaf, qualified_name, MEMBER_SEPARATOR, PATH_SEPARATOR,
 };
 use rigger_domain::contextgraph::reference_candidate_kinds;
-use rigger_process::subprocess;
+use rigger_os::subprocess;
 use serde::{Deserialize, Serialize};
 
 use super::CodeSymbols;

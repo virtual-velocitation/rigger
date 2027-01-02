@@ -4,8 +4,8 @@
 //! directory boundary proves the coupling resolves those calls onto their definitions.
 
 use rigger::code_store::CodeStore;
+use rigger_code_store::code::{Mode, Snapshot};
 use rigger_domain::code_view::CodeView;
-use rigger_store::code::{Mode, Snapshot};
 
 use crate::common;
 use common::fixtures::{two_subsystem_sources, write_files};

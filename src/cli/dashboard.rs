@@ -11,7 +11,7 @@ use rigger_domain::review::{MeetingShown, Meetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
-use rigger_process::host::clone_is_gone;
+use rigger_os::host::clone_is_gone;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;

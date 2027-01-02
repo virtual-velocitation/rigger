@@ -253,9 +253,9 @@ pub fn all_groups() -> Vec<&'static Group> {
         #[cfg(any(feature = "store", not(feature = "core")))]
         rigger_conductor::prompt_surface::prompt_groups(),
         #[cfg(any(feature = "store", not(feature = "core")))]
-        rigger_driver::prompt_surface::prompt_groups(),
+        rigger_agent_host::prompt_surface::prompt_groups(),
         #[cfg(any(feature = "store", not(feature = "core")))]
-        rigger_dash::prompt_surface::prompt_groups(),
+        rigger_servers::prompt_surface::prompt_groups(),
         prompt_groups(),
     ]
     .into_iter()
@@ -274,8 +274,8 @@ mod tests {
         let crate_lists = [
             rigger_domain::prompt_surface::prompt_groups(),
             rigger_conductor::prompt_surface::prompt_groups(),
-            rigger_driver::prompt_surface::prompt_groups(),
-            rigger_dash::prompt_surface::prompt_groups(),
+            rigger_agent_host::prompt_surface::prompt_groups(),
+            rigger_servers::prompt_surface::prompt_groups(),
             prompt_groups(),
         ];
         let expected: Vec<(&str, &str, &str)> = crate_lists

@@ -16,7 +16,7 @@ promise that resolves to text or to null, so rigger infers what it needs to know
 
 | Rigger needs to know | What it has today | Observed cost |
 |---|---|---|
-| why an agent died | `null` from the script API; a generic non-zero exit in `crates/rigger-driver/src/driver/cli.rs:88`; no Rust path maps 401, 429 or 529 | a login expiry stopped a run; status read "working, nothing needs a human" for 17 h |
+| why an agent died | `null` from the script API; a generic non-zero exit in `crates/rigger-agent-host/src/driver/cli.rs:88`; no Rust path maps 401, 429 or 529 | a login expiry stopped a run; status read "working, nothing needs a human" for 17 h |
 | whether an agent is alive | a marker file the agent is asked to touch | the first step after the outage read the marker 61,963 s stale, recorded a liveness fault and halted; manual re-drive |
 | where an agent works | a sentence in its prompt; its tool cwd is the operator checkout | 20+ edits landed in the operator checkout; the next landing was refused |
 | which session is the agent's | a search of harness files for the spawn id | no transcript or token totals in the log |
@@ -210,7 +210,7 @@ for people.
 
 A host-initiated stop (wall clock, operator) closes the session's input stream, waits a
 grace period, then ends the session's process tree through the handle the driver holds
-(`crates/rigger-process/src/child_tree.rs`): the child it spawned and the containment it
+(`crates/rigger-os/src/child_tree.rs`): the child it spawned and the containment it
 created for that child. Never a pid read from elsewhere, a group or a shell-out.
 
 An ordinary end, once the session's main has exited, ends the same tree through the same

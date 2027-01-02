@@ -30,7 +30,7 @@
 //!     internal shape (how `gate::hold_shared_lock` takes the shared lock and
 //!     `subprocess::inherit_on_exec` hands its descriptor across exec, the guard probe's fault
 //!     decision, holding the guard SHARED for a genuinely guarded cargo invocation) - pinned in
-//!     `crates/rigger-gates-shell/src/gate.rs`, `crates/rigger-process/src/subprocess.rs` and
+//!     `crates/rigger-gates/src/gate.rs`, `crates/rigger-os/src/subprocess.rs` and
 //!     `crates/rigger-conductor/src/conductor.rs`;
 //!     the probe fault's literal message - pinned in `crates/rigger-conductor/src/conductor.rs`'s
 //!     `assert_probe_fault_halts_the_step`, which this file's run test prints through; and
