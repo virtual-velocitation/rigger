@@ -1870,8 +1870,8 @@ pub(crate) mod tests {
 
     /// WHAT OF A MEETING IS STILL TO BE TOLD (spec 245), behind the messages on the record: the files no notice of
     /// these two runs is about, with how many those are about, each counted once, and nothing where that is every
-    /// file. A notice of another pair, one of these runs in it or none, and a peer's message about the same runs
-    /// and files tell nothing of it.
+    /// file. A notice of one of these runs and a third, and a peer's message about the same runs and files, tell
+    /// nothing of it.
     #[test]
     fn a_meeting_is_left_with_the_files_no_notice_of_its_runs_names() {
         let about = |files: &[&str]| -> Vec<String> {
@@ -1941,6 +1941,34 @@ pub(crate) mod tests {
             let left = whole.left_of(&said).map(|left| left.into_owned());
             assert_eq!(left, expected, "row {n}");
         }
+    }
+
+    /// THE COUNTS STAND ON A SESSION'S LINE (spec 245): a notice of more files than a line runs to, of two runs by
+    /// ids as long as rigger mints, is cut among its files, behind both counts.
+    #[test]
+    fn a_notice_of_many_files_is_cut_behind_its_counts() {
+        let mut runs = two_runs();
+        for live in &mut runs {
+            live.run = format!("{:-<36}", live.run);
+        }
+        let named = |files: &str| {
+            let told = fill(MESSAGE_MEETS_TOLD, &[("count", "12")]);
+            let slots = [
+                ("run", &*runs[0].run),
+                ("orchestrator", "engine"),
+                ("other_run", &runs[1].run),
+                ("other_orchestrator", "rigger"),
+                ("told", &told),
+                ("new", "40"),
+                ("files", files),
+            ];
+            fill(MESSAGE_MEETS, &slots)
+        };
+        let files = (10..50).map(|n| format!("src/file_{n}.rs")).collect();
+        let (runs, whole) = (runs.clone(), named("src/file_10.rs, src/file_11.rs"));
+        let text = Saying::of(Meeting { runs, files }, 12).text;
+        let cut = one_line(&text);
+        assert!(cut.len() < text.len() && cut.starts_with(&whole), "{cut}");
     }
 
     /// WHAT IS SAID ONCE (specs 222, 227 and 245): that two runs meet in a file, which is told apart file by file
