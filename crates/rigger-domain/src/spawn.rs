@@ -113,6 +113,12 @@ pub const TYPE_SPAWN_REQUESTED: &str = "SpawnRequested";
 
 /// The role token for the unit's implementer (the stage's own `agent`).
 pub const ROLE_IMPLEMENTER: &str = "implementer";
+/// The deterministic-id role token for a plan-critique planner RE-SPAWN (Unit 1, spec
+/// 10). Distinct from [`ROLE_IMPLEMENTER`] (which the plan stage's first-wave spawn
+/// uses), so a re-plan spawn id (`plan/replan#<critique-attempt>`) never collides with
+/// the planner's original `plan/implementer#0` and a replay driver parks/replays each
+/// re-plan independently.
+pub const ROLE_REPLAN: &str = "replan";
 /// The role token of a unit review's first adversary step; a later one is
 /// [`review_step_role`]'s `adversary@<k>`.
 pub const ROLE_ADVERSARY: &str = "adversary";

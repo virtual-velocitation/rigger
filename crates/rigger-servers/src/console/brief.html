@@ -13,7 +13,6 @@
     .brief ul{padding-left:20px}
     .brief li{margin-bottom:6px}
     .brief .said{white-space:pre-wrap}
-    .brief .reason{display:block;color:var(--ink2)}
     /* The open run (spec 301). */
     #openTop a{color:var(--accent)}
     #openTop h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
@@ -525,12 +524,13 @@ view("brief", function (page) {
       lacks ? block("archive", [textEl("p", "hint", lacks), textEl("p", "hint", NOT_TOLD)]) : [],
       figuresBlock(answer, lacks !== ""),
       summaryBlock(answer, lacks !== ""),
-      accountsBlock(answer),
+      closingBlock(answer),
       partBlock("landed", "Landed", answer.landed, landedLine),
-      partBlock("failed", "Rejects and why", answer.failed, failedLine),
+      partBlock("rejected", "Rejects and why", answer.rejected, rejectedLine),
       partBlock("decisions", "Decisions taken", answer.decisions, decisionLine),
       nextBlock(answer),
       releaseBlock(release),
+      accountsBlock(answer),
       block("footer", [textEl("p", "hint", "This page is made from the run's own records, in the words they hold.")])
     );
     runBrief.replaceChildren.apply(runBrief, blocks);
@@ -677,15 +677,15 @@ view("brief", function (page) {
     return [", checked by nobody"];
   }
 
-  // The closing account, and under it each piece's own, which a run from before accounts has none of.
-  function accountsBlock(answer) {
+  function closingBlock(answer) {
     var closing = answer.closing;
-    return block(
-      "accounts",
-      [lineOf("p", closing.state, CLOSING_IS[closing.state](closing))].concat(
-        answer.accounts ? entriesOf(answer.accounts, accountLine) : []
-      )
-    );
+    return block("closing", [lineOf("p", closing.state, CLOSING_IS[closing.state](closing))]);
+  }
+
+  // Each piece's own account, whole, landed or not, which a run from before accounts has none of.
+  function accountsBlock(answer) {
+    var title = "What each piece says it changed";
+    return answer.accounts ? partBlock("accounts", title, answer.accounts, accountLine) : [];
   }
 
   function accountLine(account) {
@@ -693,52 +693,48 @@ view("brief", function (page) {
       "li",
       "account",
       [page.fact(account.unit), ": ", said(account.summary)].concat(
-        account.not_done ? [" Not done: ", said(account.not_done)] : []
+        account.not_done.trim() ? [" Not done: ", said(account.not_done)] : []
       )
     );
   }
 
+  // A landed piece in one line: what its account says it changed, else what was asked of it, and, where
+  // its account says so, that something was not done. The words of that stand whole in its account below.
   function landedLine(landed) {
     return lineOf(
       "li",
-      "landed",
+      landed.asked ? "landed-asked" : "landed",
       [page.fact(landed.unit)].concat(
-        landed.criterion ? [" - ", said(landed.criterion)] : [],
+        landed.account ? [" - ", said(landed.account)] : [],
+        landed.asked ? [" - asked: ", said(landed.asked)] : [],
         ", landed at ",
         said(whenText(landed.at)),
         landed.commit ? [", commit ", page.fact(landed.commit)] : ", with no commit on record",
         ", rejects before: ",
-        page.fact(landed.rejects)
+        page.fact(landed.rejects),
+        landed.left_undone ? [lineOf("span", "left-undone", [", something was not done"])] : []
       )
     );
   }
 
-  // What the failure of an attempt is called by its cause (rigger_domain::ledger), ahead of its reasons.
-  function causeParts(cause) {
-    if (cause === "reject") return [" was rejected"];
-    if (cause.startsWith("gate:")) return [" failed the check"];
-    if (cause === "git-refused") return [" was refused by git"];
-    return [" failed, its cause: ", page.fact(cause)];
-  }
-
-  function failedLine(failed) {
-    var reasons = failed.reasons.map(function (reason) {
-      var line = textEl("div", "reason", "");
-      line.appendChild(said(reason));
-      return line;
-    });
+  // An attempt a review rejected in one line: why, where anything says, and how many findings more.
+  function rejectedLine(rejected) {
     return lineOf(
       "li",
-      failed.cause,
-      [page.fact(failed.unit), ", attempt ", page.fact(failed.attempt)].concat(causeParts(failed.cause), reasons)
+      "reject",
+      [page.fact(rejected.unit), ", attempt ", page.fact(rejected.attempt), " was rejected"].concat(
+        rejected.why ? [" - ", said(rejected.why)] : [],
+        rejected.more ? [" (further findings: ", page.fact(rejected.more), ")"] : []
+      )
     );
   }
 
+  // A decision, whole, with whether the planner or the operator made it.
   function decisionLine(taken) {
     return lineOf(
       "li",
       "decision",
-      [page.fact(taken.id), " (", said(page.byText(taken.by)), "): ", said(taken.words)].concat(
+      [page.fact(taken.id), " (", said(taken.by), "): ", said(taken.words)].concat(
         taken.replaced_by ? [" Replaced by ", page.fact(taken.replaced_by), "."] : []
       )
     );

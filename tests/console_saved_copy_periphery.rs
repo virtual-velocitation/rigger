@@ -282,7 +282,7 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         same(texts(el("openAccount")), [absent, "What was asked", "specs/1-a.md", "What came of it", "Piece", "Where it stood last", "When",
           "u1", "landed", when], "its account");
         same(el("runBrief").kids.map(function(block){{ return block.getAttribute("data-part"); }}),
-          ["headline", "archive", "figures", "summary", "accounts", "landed", "decisions", "next", "footer"], "its brief");
+          ["headline", "archive", "figures", "summary", "closing", "landed", "decisions", "next", "footer"], "its brief");
         same(texts(el("openStory")), ["The story", absent, when, "The plan: u1", when, "u1 started",
           when, "u1 landed"], "its story");
         const row = function(line){{ return [[when]].concat(line.map(function(cell){{ return [cell]; }})); }};
