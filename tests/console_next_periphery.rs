@@ -666,7 +666,7 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
             launched(Object.assign({{}}, CLOSING, {{ launch: 2, position: CLOSING.position + 2, recorded_at: OPENING.recorded_at + 60 }}));
             same(drawn(), NOBODY, "the launch closes while it is the newest");
             recorded(HEAD + 2, 120); same(drawn(), WORKS, "a record comes, and the one shown was made while the agent worked");
-            cursor("event " + (HEAD + 1) + "/" + (HEAD + 2) + " . replay", "the slider stays there");
+            same(document.getElementById("range").value, String(HEAD + 1), "the slider stays there");
             "##
         ),
     );
