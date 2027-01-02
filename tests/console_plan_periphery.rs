@@ -198,3 +198,19 @@ fn the_plan_follows_the_position_the_slider_shows() {
     let claim = "the Plan follows the slider";
     drive_page("#/plan?at=1", "UTC", true, &drive, claim);
 }
+
+/// THE GRAPH IS SCROLLED BY THE KEYBOARD: it can be reached with it, and the two keys that scroll it
+/// sideways are kept from the page, which would step the run by them; every other key goes on to the page.
+#[test]
+fn the_keys_that_scroll_the_graph_do_not_step_the_run() {
+    let drive = over_the_plan(
+        r#"
+        await settle();
+        const reaches = function(key){ let on = true;
+          at("planGraph").fire("keydown", { key: key, stopPropagation: function(){ on = false; } }); return on; };
+        same(["ArrowLeft", "ArrowRight", "End", " ", "5"].map(reaches), [false, false, true, true, true], "what reaches the page");
+        "#,
+    );
+    let claim = "the keys that scroll the graph are its own";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
