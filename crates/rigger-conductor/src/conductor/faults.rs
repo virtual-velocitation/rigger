@@ -480,7 +480,8 @@ pub(super) fn infra_halt(unit: &str, attempt: u32, cause: &str, evidence: &str) 
 /// The halt error a unit's stage returns once its infra reruns reach the taxonomy's infra limit
 /// on an author's missed handover ([`CAUSE_INFRA_HANDOVER`]): [`infra_halt`]'s shape, naming what
 /// a handover is, how many `misses` the bound counted, and what the infra-retry marks hold to tell a
-/// refused tool call from a session that stopped or printed a last line of its own.
+/// refused tool call from a session that stopped or printed a last line of its own, and either from an
+/// account refused for what its writer had not been told.
 pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &str) -> Error {
     let times = if misses == 1 { "time" } else { "times" };
     Error(fault_text(
@@ -491,7 +492,8 @@ pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &st
              unit is charged no attempt"
         ),
         format!(
-            "It ended so {misses} {times}. Each infra-retry mark records what was missing, the \
+            "It ended so {misses} {times}. Each infra-retry mark records the refusal of an account, where \
+             one was refused for what its writer had not been told, or else what was missing, the \
              session's last line and its permission denials: denials mean a tool call the session \
              needed was refused, so grant it; none mean the session stopped early or printed a last line of its own, \
              so check the author persona asks for no final line. Then re-run: the unit resumes at \
@@ -574,7 +576,7 @@ impl InfraRetries {
 ///   (spec 88 criterion 4: the conductor's OWN scope check refuses the unit's output,
 ///   the same kind of refusal a review verdict is), and a record the implementer emitted
 ///   that the emit guard refused ([`Deps::check_emit`]: the guard refuses the unit's output
-///   the same way).
+///   the same way), but an account refused for what its session had not been told.
 /// - [`CAUSE_INTEGRATE_CONFLICT`]: the merge landed cleanly but the POST-MERGE re-gate
 ///   went red on the tree itself - a batch-mate's already-integrated change combined into a
 ///   broken tree; an all-infra red there is [`CAUSE_INFRA_GATE`], as any gate's is -
@@ -597,7 +599,8 @@ impl InfraRetries {
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
 ///   implementer or the sdet-author) that ended without its handover line, or a writer that
 ///   recorded no account it owes or left a file it changed with no answer that fits
-///   ([`RunCtx::handover_miss`]), whose rerun continues that session.
+///   ([`RunCtx::handover_miss`]), whose rerun continues that session, or whose account was refused for what
+///   it had not been told ([`HandoverMiss::refused`]).
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
 ///   (git refusing a checkpoint commit or the merge of the run branch into its worktree, or
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,

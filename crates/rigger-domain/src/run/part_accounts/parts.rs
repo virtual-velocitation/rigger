@@ -11,9 +11,9 @@
 //! by the groups and the concepts of that writer's own tree, what its work added and deleted included
 //! ([`Tree`]), since the graph's are of the commit it was last brought to. The owner's correction of a part is
 //! that part's by the same rule on members, and is what exists of it for a writer as one of a file is
-//! ([`PartAccounts::exists`]); and what he does to it, or to a file's, is made here as the command
-//! records it ([`owner_says`], spec 249). Git is the caller's to ask ([`MainLine`]), and the graph the
-//! caller's to open.
+//! ([`PartAccounts::exists`]); whether an id ever was one is told by the same rule ([`was_corrected_by`]); and
+//! what he does to it, or to a file's, is made here as the command records it ([`owner_says`], spec 249). Git is
+//! the caller's to ask ([`MainLine`]), and the graph the caller's to open.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -608,6 +608,34 @@ pub fn recorded(
         each.push((cluster.map(|cluster| cluster.members.clone()), exists));
     }
     Ok(Ok(each))
+}
+
+/// WHETHER `id` IS OR WAS THE OWNER'S CORRECTION of the part that `told`, one [`recorded`] takes, is of among
+/// `parts`, standing or ended: of that part, or of one that was and of whose members it has some. None was where
+/// `parts` is none, but of the system.
+pub fn was_corrected_by(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    writer: &Writer,
+    parts: Option<&Parts>,
+    told: &PartAnswer,
+    id: &str,
+) -> Result<bool, Error> {
+    let part = match told.of {
+        PartKind::System => Some(Part::SYSTEM),
+        _ => parts.and_then(|parts| parts.named(told).ok()),
+    };
+    let accounts = PartAccounts::read(store, stream, line)?;
+    let Some((accounts, part)) = accounts.zip(part) else {
+        return Ok(false);
+    };
+    let is_of_it = |one: &OnRecord, says: &PartAnswer| {
+        let fit = accounts.fit_of_correction(parts, part, one, says, Some(writer));
+        !matches!(fit, Fit::Apart)
+    };
+    let mut corrected = accounts.accounts.corrected_parts();
+    Ok(corrected.any(|(one, says)| one.correction.id == id && is_of_it(one, says)))
 }
 
 impl<'l> PartAccounts<'l> {

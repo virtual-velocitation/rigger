@@ -22,7 +22,11 @@ pub use rigger_domain::contextgraph::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
     code_view::Head,
-    run::{self, accounts::PartKind, part_accounts::parts},
+    run::{
+        self,
+        accounts::PartKind,
+        part_accounts::{parts, Refusal},
+    },
 };
 
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -196,7 +200,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// account of a part that names a member of none, or of several, or the part of another
 /// ([`run::part_accounts::parts::recorded`]), and last an account that says something of a file or a part whose
 /// correction by the owner exists for its writer and does not name that, or that names one where another thing,
-/// or nothing, does ([`run::part_accounts::refuse_unseen`]). A
+/// or nothing, does ([`run::part_accounts::refuse_unseen`]), the one refusal that says of each such entry what
+/// exists and whether the id it names was ever a correction of that ([`Refusal::unseen`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
 /// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
@@ -223,13 +228,14 @@ pub fn check_emit(
     event: &mut Event,
     line: &dyn run::part_accounts::MainLine,
     head: &dyn Fn() -> Result<Head, String>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     if !serde_json::from_slice::<serde_json::Value>(&event.data).is_ok_and(|data| data.is_object())
     {
-        return Err(format!(
+        let why = format!(
             "refusing to emit: {} payload: not a JSON object",
             event.type_
-        ));
+        );
+        return Err(why.into());
     }
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
@@ -264,14 +270,14 @@ pub fn check_emit(
     let Some(writer) = writer else {
         return Ok(());
     };
+    let has_members = told.iter().any(|one| one.of != PartKind::System);
+    let head = has_members.then(head).and_then(Result::ok);
+    let tree = head.as_ref().and_then(parts::Tree::of);
+    let graph = tree.as_ref().map(parts::Tree::parts);
     let recorded = match told.is_empty() {
         true => Vec::new(),
         false => {
-            let has_members = told.iter().any(|one| one.of != PartKind::System);
-            let head = has_members.then(head).and_then(Result::ok);
-            let tree = head.as_ref().and_then(parts::Tree::of);
-            let parts = tree.as_ref().map(parts::Tree::parts);
-            let recorded = parts::recorded(store, stream, line, &writer, parts.as_ref(), &told);
+            let recorded = parts::recorded(store, stream, line, &writer, graph.as_ref(), &told);
             let recorded = recorded.map_err(|e| e.to_string())?;
             recorded.map_err(|why| run::accounts::refuse_parts(event, &why))?
         }
@@ -292,7 +298,20 @@ pub fn check_emit(
         let named = rigger_domain::prompt_surface::debug_escaped(&part.named());
         (named, part.correction.as_deref(), exists)
     });
-    run::part_accounts::refuse_unseen(event, of_files.chain(of_parts))?;
+    let was_his = |at: usize, id: &str| {
+        let was = match at.checked_sub(paths.len()) {
+            None => {
+                let path = paths[at];
+                run::part_accounts::was_corrected_by(store, stream, line, &writer, path, id)
+            }
+            Some(at) => {
+                let (graph, told) = (graph.as_ref(), &told[at]);
+                parts::was_corrected_by(store, stream, line, &writer, graph, told, id)
+            }
+        };
+        was.map_err(|e| e.to_string())
+    };
+    run::part_accounts::refuse_unseen(event, of_files.chain(of_parts), was_his)?;
     let recorded: Vec<_> = (recorded.into_iter())
         .map(|(members, exists)| (members, exists.existed()))
         .collect();

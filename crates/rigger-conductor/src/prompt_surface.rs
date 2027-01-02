@@ -307,11 +307,18 @@ pub const FILES_SILENT: &str =
 pub const FILE_ANSWERED_BEFORE: &str = "  An earlier attempt of this work answered for it, and a \
      rejected attempt's answers do not count.\n";
 
-/// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
-/// cannot be continued: the worktree holds that session's partial work.
+/// FRAMING: what a rerun is told that does not continue the session that missed its hand-over, in its fresh
+/// prompt or the task an earlier attempt's session goes on with: the worktree holds that session's partial work.
 pub const PRIOR_PARTIAL_WORK: &str = "\n\nA prior session on this task ended without handing \
      its work over: this worktree holds that session's partial, uncommitted work. Read it (`git \
      status`, `git diff`) and finish from it rather than starting over.";
+
+/// FRAMING: what a writer is told after [`PRIOR_PARTIAL_WORK`] of the sessions of its attempt whose account the
+/// emit guard refused for not naming what exists (spec 249), which they had not been told: each refusal of the
+/// guard's in `{refusals}`, the oldest first, an empty line between two.
+pub const UNTOLD_REFUSALS: &str =
+    "\n\nAn account of this work was refused, for what its session had not been told. Of two refusals that \
+     name one file or part, the later holds:\n{refusals}";
 
 /// CONTRACT: the line an author's final message ends with to hand its work over, which
 /// [`AUTHOR_HANDOVER`] names and the conductor's handover check reads.
@@ -1077,6 +1084,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             MISSED_ANSWERS,
         ],
         "conductor::RunCtx::silent_block" => [FILES_SILENT, FILE_ON_RECORD, FILE_ANSWERED_BEFORE],
+        "conductor::RunCtx::missed_block" => [UNTOLD_REFUSALS],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],

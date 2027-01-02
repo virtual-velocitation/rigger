@@ -1252,7 +1252,7 @@ fn append_emit(
     // The one emit guard every emit surface runs, on the event as built with its stamps and
     // BEFORE the append, so what it refuses lands nothing.
     rigger_graph::contextgraph::check_emit(store, stream, &mut event, line, head)
-        .map_err(|e| format!("rigger_emit: {e}"))?;
+        .map_err(|refusal| format!("rigger_emit: {}", refusal.why))?;
 
     let (at, position) = store
         .append(stream, ExpectedRevision::Any, std::slice::from_ref(&event))

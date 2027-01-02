@@ -4,7 +4,9 @@
 //! status`; one whose writer never records any, which is not integrated; one whose writer leaves one of the
 //! files it changed unanswered (spec 221), and is told which; one sent back, whose next attempt is held to
 //! its own answers; one a second driver goes on with; one whose writer starts from a file with a disputed
-//! account, or from one the owner corrected (spec 249), and one whose writer changes such a file unasked; and one
+//! account, or from one the owner corrected (spec 249), and one whose writer changes such a file unasked, also on
+//! the host that reads a session's records once that has ended, where what it was told decides whether its refused
+//! account costs an attempt; and one
 //! lanes race for, which is told in the winner's words, and as not landed where its stage
 //! merges nothing, which a lane that leaves its file unanswered loses, and which is handed over saying so
 //! where every lane loses. `rigger emit`

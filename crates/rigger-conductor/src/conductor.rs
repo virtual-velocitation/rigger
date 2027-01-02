@@ -4,6 +4,7 @@
 //! stream that both the ledger and the context graph project from. It is the
 //! top-level use case; it depends only on interfaces and domain, never on an adapter.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -62,8 +63,8 @@ use crate::prompt_surface::{
     REVIEW_PARTS_NONE, ROUND_CHECK_IN, ROUND_FINDINGS_ALL, ROUND_FINDINGS_YOURS, ROUND_LEAD_IN,
     ROUND_NO_FINDING, ROUND_OUTSIDE_DELTA, ROUND_PATTERN, ROUND_REQUIRED_HEADER,
     ROUND_REQUIRED_NONE, RUN_NOTES_CLOSING, RUN_NOTES_HEADER, RUN_PLAN, RUN_PLAN_ACCOUNT,
-    RUN_PLAN_NO_ACCOUNT, RUN_PLAN_PIECE, SPEC_LINE, TASK_BLOCK, UPHELD_NOTES, UPHELD_PROTOCOL,
-    WAITED, WAITED_APPROVED, WAITED_CONFLICT, WAITED_LEFT, WAITED_LEFT_NOTHING,
+    RUN_PLAN_NO_ACCOUNT, RUN_PLAN_PIECE, SPEC_LINE, TASK_BLOCK, UNTOLD_REFUSALS, UPHELD_NOTES,
+    UPHELD_PROTOCOL, WAITED, WAITED_APPROVED, WAITED_CONFLICT, WAITED_LEFT, WAITED_LEFT_NOTHING,
     WAITED_NOT_APPROVED,
 };
 use crate::run::{accounts, fault_text, landing, Definition};
@@ -112,7 +113,7 @@ use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCK
 use rigger_domain::message_store;
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
-use rigger_domain::run::part_accounts::MainLine;
+use rigger_domain::run::part_accounts::{MainLine, Refusal};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 use rigger_domain::run_store::{CloneIsGone, Starting};
 #[cfg(test)]
@@ -3025,14 +3026,15 @@ pub struct Deps<'a> {
 /// The emit guard's shape ([`Deps::check_emit`]): the store an event would land in, the stream, the
 /// event as built with its stamps, which the guard completes where it answers about files or tells of
 /// parts of the project, what of every run's work is on the main line, and the code view of the emitter's
-/// tree, opened only where it is called, answering why it is refused.
+/// tree, opened only where it is called, answering why it is refused, with each entry of an account it
+/// refuses for want of what exists of a file or a part ([`Refusal::unseen`]).
 pub type EmitGuard = dyn Fn(
         &dyn EventStore,
         &str,
         &mut Event,
         &dyn MainLine,
         &dyn Fn() -> Result<Head, String>,
-    ) -> Result<(), String>
+    ) -> Result<(), Refusal>
     + Sync;
 
 impl<'a> Deps<'a> {
@@ -4410,6 +4412,7 @@ impl RunCtx<'_> {
                 }) => self.silent_files(&events, id, account, wt)?,
                 _ => Vec::new(),
             },
+            refused: String::new(),
         };
         if missing == Missing::default() {
             return Ok(None);
@@ -5719,9 +5722,9 @@ impl RunCtx<'_> {
             // [`SPAWN_CRASH_MARKER`]) that failed this attempt as an outage: the F3 evidence
             // names it, and the rerun keeps the committed implementation.
             let mut tier_crash: Option<String> = None;
-            // The author spawn whose missed handover failed this attempt as an outage
-            // ([`CAUSE_INFRA_HANDOVER`]): its infra-retry mark names it, so the rerun continues
-            // that session.
+            // The author spawn whose missed handover, or whose account refused for what it had not been
+            // told, failed this attempt as an outage ([`CAUSE_INFRA_HANDOVER`]): its infra-retry mark
+            // names it, so the rerun continues that session, where it is known, and is told what it missed.
             let mut missed: Option<HandoverMiss> = None;
             // The cause wire (spec 69, criterion 3): set at whichever branch below
             // actually fails this attempt, so the single convergent `UnitFailed` emit
@@ -5824,23 +5827,22 @@ impl RunCtx<'_> {
                 }
                 // A rerun after this attempt's implementer missed its handover continues the
                 // session that missed; its fresh prompt, read when that session cannot be
-                // continued, says the tree holds that session's partial work. Either names the
-                // files it left with no answer, as its hand-back was judged, with what is on
-                // record of each now.
+                // continued, says the tree holds that session's partial work. Either gives each
+                // refusal of an account the attempt's sessions ended on, and names the files the
+                // last left with no answer, as its hand-back was judged, with what is on record of
+                // each now.
                 let run = self.read_current_run()?;
                 let missed_before = match infra.ordinal {
                     0 => None,
                     _ => missed_handover(&run, &st.name, ROLE_IMPLEMENTER, attempts),
                 };
-                let silent = match &missed_before {
-                    Some(missed) => {
-                        self.silent_block(&run, &implementer_id, dir, &missed.missing.files)?
-                    }
+                let lacked = match &missed_before {
+                    Some(missed) => self.missed_block(&run, &implementer_id, dir, missed)?,
                     None => String::new(),
                 };
                 let died = unanswered_at(&run, &implementer_id);
-                prompt.push_str(missed_handover_note(missed_before.as_ref()));
-                prompt.push_str(&silent);
+                let partial = format!("{}{lacked}", missed_handover_note(missed_before.as_ref()));
+                prompt.push_str(&partial);
                 prompt.push_str(&handover);
                 // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-
                 // undercosted): stamp META_SPAWN alongside the actor, not only the actor,
@@ -5852,9 +5854,13 @@ impl RunCtx<'_> {
                 // the ONLY channel a driver that hands a record through it has for a
                 // UnitProposed's attribution, so it must stamp it itself here. Harmless (and
                 // consistent with `run_reviewer`'s identical pattern) for a plain implementer's own
-                // DecisionMade emits, which carry no episode significance.
-                let emit =
-                    |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &implementer_id, dir);
+                // DecisionMade emits, which carry no episode significance. What the emit guard
+                // last refused of it is kept whole, for the charge below.
+                let refused = RefCell::new(None);
+                let emit = |t: &str, v: Value| {
+                    let keep = |refusal| _ = refused.replace(Some(refusal));
+                    self.emit_agent_or(t, v, &st.agent, &implementer_id, dir, keep)
+                };
                 let build_env = self.build_env()?;
                 // cwd-isolation invariant (the worktree-isolation fix): an implementer
                 // that is SUPPOSED to be isolated must never run in the live main
@@ -5876,7 +5882,8 @@ impl RunCtx<'_> {
                 // session its earlier attempt ran as, its resume task what the unit waited for,
                 // if it did, and the prior-failure block - the session already holds the criterion
                 // and the slice. A rerun after a missed
-                // handover resumes the session that missed instead.
+                // handover resumes the session that missed instead, or, where that is not known,
+                // the earlier attempt's, told of the one between.
                 // The ONE build-environment authority resolved at this spawn's own per-unit
                 // cache: the implementer's own `cargo build`/`cargo test` invocations see
                 // what a gate build for this `dir` sees, over the same per-unit cache,
@@ -5927,7 +5934,7 @@ impl RunCtx<'_> {
                     ..self.spawn_opts()
                 };
                 let opts = match missed_before.filter(|missed| !missed.session.is_empty()) {
-                    Some(missed) => resume_missed(fresh, &missed, &silent, &handover),
+                    Some(missed) => resume_missed(fresh, &missed, &lacked, &handover),
                     None => self.continue_prior_session(
                         fresh,
                         ROLE_IMPLEMENTER,
@@ -5936,19 +5943,32 @@ impl RunCtx<'_> {
                                 + &prior.block(&st.name, attempts),
                         )
                         .filter(|block| !block.trim().is_empty())
-                        .map(|block| block + &handover),
+                        .map(|block| block + &partial + &handover),
                     )?,
                 };
                 let spawned = isolation_check
                     .and_then(|()| self.deps.driver.spawn(&agent_def, &prompt, &opts, &emit));
+                let who = format!("agent {:?}: the implementer", st.agent);
                 let miss = match &spawned {
+                    // An account refused for what its session had not been told ([`answers::is_news`]) is
+                    // no defect of the attempt: a host that answers an emit within the session would
+                    // have let it put that right.
+                    Err(e) if carries_marker(e, EMIT_REFUSED_MARKER) => {
+                        let started = match &*opts.resumed_from {
+                            "" => &prompt,
+                            _ => &opts.resume_task,
+                        };
+                        let untold = refused.take();
+                        let untold = untold.filter(|refusal| answers::is_news(refusal, started));
+                        untold.map(|refusal| HandoverMiss::refused(&who, &opts.id, refusal))
+                    }
                     // One taken before, by the green its attempt records, is not judged again:
                     // what its tree holds by now is no longer only what it handed back.
                     Ok(result)
                         if !is_producer(st) && !self.was_taken(st, attempts, &opts.id)? =>
                     {
                         self.handover_miss(HandBack {
-                            who: &format!("agent {:?}: the implementer", st.agent),
+                            who: &who,
                             id: &opts.id,
                             result,
                             owes: owes.map(|account| Owed { account, tree: wt }),
@@ -5961,12 +5981,14 @@ impl RunCtx<'_> {
                     // An implementer session that ended without handing over (a denied
                     // command, a turn that ended mid-work) stopped before its work was done, and
                     // one that told no account it owes, or left a file it changed with no answer,
-                    // is not taken: it
-                    // takes the crash arm's disposition below, before any `green` stamp or
+                    // is not taken, nor is one whose account was refused for what it had not been
+                    // told: it takes the crash arm's disposition below, before any `green` stamp or
                     // checkpoint, and reruns uncharged over the tree it left, continuing the
-                    // session that missed.
-                    Ok(result) if miss.is_some() => {
-                        self.record_session(&opts, &result)?;
+                    // session that missed, which a refused one's error does not name.
+                    spawned if miss.is_some() => {
+                        if let Ok(result) = &spawned {
+                            self.record_session(&opts, result)?;
+                        }
                         spawn_err = miss.as_ref().map(HandoverMiss::evidence);
                         missed = miss;
                         cause = CAUSE_INFRA_HANDOVER.to_string();
@@ -6004,7 +6026,7 @@ impl RunCtx<'_> {
                     // UnitFailed and no remediation, so the step ends once every in-flight
                     // spawn is parked and a later step over the log replays the result.
                     Err(e) if is_parked(&e) => return Err(e),
-                    // A record this spawn emitted that the emit guard refused
+                    // Any other record this spawn emitted that the emit guard refused
                     // ([`Deps::check_emit`]) is a defect in what the attempt printed, not an
                     // outage: an uncharged rerun would reprint it. It is charged like a review
                     // reject - CAUSE_REJECT already covers "this unit's output was refused" -
@@ -12049,19 +12071,22 @@ struct HandBack<'h> {
 }
 
 /// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, an answer that fits for each
-/// of `files`, by path, or several of them. A record of one says what its writer is told, whatever its tree
-/// holds by then ([`Missing::on`]), and how a lane's meeting ended is read from its `files`
-/// ([`crate::metrics::MeetingEnd::Failed`]).
+/// of `files`, by path, or several of them; or, of a session that handed nothing back since its account was
+/// `refused` for what it had not been told ([`answers::is_news`]), that refusal alone. A record of one says what
+/// its writer is told, whatever its tree holds by then ([`Missing::on`]), and how a lane's meeting ended is read
+/// from its `files` ([`crate::metrics::MeetingEnd::Failed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Missing {
     line: bool,
     account: Option<AccountOf>,
     files: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    refused: String,
 }
 
 impl Missing {
-    /// What is missing, as [`HandoverMiss::evidence`] names it.
+    /// What a hand-back lacks, as [`HandoverMiss::evidence`] names it.
     fn named(&self) -> String {
         let line = (self.line).then(|| format!("no {AUTHOR_HANDOVER_LINE} line"));
         let account = self.account.map(|of| of.lacking().to_string());
@@ -12084,7 +12109,8 @@ fn no_answer(files: &[String]) -> String {
 }
 
 /// An author session whose work is not taken: it ended without handing it over, with no account it owes, or
-/// with a file it changed left unanswered ([`RunCtx::handover_miss`]).
+/// with a file it changed left unanswered ([`RunCtx::handover_miss`]), or its account was refused for what it
+/// had not been told ([`HandoverMiss::refused`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HandoverMiss {
     /// The author, as its arm names it.
@@ -12101,16 +12127,37 @@ struct HandoverMiss {
 }
 
 impl HandoverMiss {
-    /// What the miss failed with: the author, what is missing, the session's last line and its
-    /// denial count, so an operator tells a refused tool call from a forgotten line, account or answer.
+    /// That of the session `id` of `who`, which ended on the emit guard's `refusal` of its account: its output
+    /// was not read, so neither its last line nor its denials are known.
+    fn refused(who: &str, id: &str, refusal: Refusal) -> Self {
+        HandoverMiss {
+            who: who.to_string(),
+            id: id.to_string(),
+            missing: Missing {
+                refused: refusal.why,
+                ..Missing::default()
+            },
+            last_line: String::new(),
+            denials: None,
+        }
+    }
+
+    /// What the miss failed with: the author and the refusal of its account, or what is missing, the session's
+    /// last line and its denial count, so an operator tells a refused tool call from a forgotten line, account
+    /// or answer.
     fn evidence(&self) -> String {
+        let (who, refused) = (&self.who, &self.missing.refused);
+        if !refused.is_empty() {
+            return format!(
+                "{who}: its account was refused for what it had not been told: {refused}"
+            );
+        }
         let denials = self
             .denials
             .map_or_else(|| "unknown".to_string(), |n| n.to_string());
         format!(
-            "{}: the session ended without handing over ({}); its last line {:?}; permission \
+            "{who}: the session ended without handing over ({}); its last line {:?}; permission \
              denials: {denials}",
-            self.who,
             self.missing.named(),
             self.last_line
         )
@@ -12136,20 +12183,25 @@ fn bounded_last_line(output: &str) -> String {
 
 /// A missed handover a rerun follows ([`missed_handover`]).
 struct Missed {
-    /// The session that missed, empty when it recorded none: a rerun that cannot be continued,
-    /// whose fresh prompt then says the tree holds that session's partial work.
+    /// The session that missed, empty when it recorded none, as one whose account was refused does not: one that
+    /// cannot be continued, so what the rerun is told, its fresh prompt or the task an earlier attempt's session
+    /// goes on with, says the tree holds that session's partial work.
     session: String,
-    /// What its hand-back lacked, as the mark of the miss says.
+    /// What its hand-back lacked, or the refusal it ended on, as the mark of the miss says.
     missing: Missing,
+    /// Each refusal a session of the same attempt ended on so, the oldest first, as no session that ended on one
+    /// goes on to remember it.
+    refusals: Vec<String>,
 }
 
 /// The missed handover `role`'s rerun at `attempt` of `unit` follows: `Some` when `unit`'s latest
-/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), with what it lacked;
-/// `None` when the latest rerun at `attempt` was no miss of `role`'s.
+/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), with what it lacked and the
+/// refusals of the accounts before it; `None` when the latest rerun at `attempt` was no miss of `role`'s.
 fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Option<Missed> {
-    let (_, _, mark) = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
-        .filter(|(_, at, _)| *at == u64::from(attempt))
-        .last()?;
+    let marks = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY]);
+    let marks = marks.filter(|(_, at, _)| *at == u64::from(attempt));
+    let marks: Vec<&Event> = marks.map(|(_, _, mark)| mark).collect();
+    let mark = marks.last()?;
     let missed = (mark.meta.get(META_SPAWN))
         .filter(|id| crate::spawn::spawn_role(id) == role)?
         .clone();
@@ -12160,11 +12212,14 @@ fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Op
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
         missing: Missing::on(mark),
+        refusals: (marks.iter().map(|mark| Missing::on(mark).refused))
+            .filter(|refused| !refused.is_empty())
+            .collect(),
     })
 }
 
-/// What an author rerun's fresh prompt says after a `missed` handover ([`missed_handover`]):
-/// [`PRIOR_PARTIAL_WORK`], read when the session that missed cannot be continued, else nothing.
+/// What an author rerun that does not continue the session that `missed` its handover ([`missed_handover`]) is
+/// told of that: [`PRIOR_PARTIAL_WORK`]; nothing where none was missed.
 fn missed_handover_note(missed: Option<&Missed>) -> &'static str {
     if missed.is_some() {
         PRIOR_PARTIAL_WORK

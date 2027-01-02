@@ -23,7 +23,8 @@
 //! while no other file is there ([`is_anothers`]); for a writer, by what that line called it where the writer's run
 //! left that ([`Writer::then`]). While it stands it is what exists for a writer, unless an
 //! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
-//! refused where it does not name that ([`refuse_unseen`]).
+//! refused where it does not name that ([`refuse_unseen`]), which says too whether the id it names was ever a
+//! correction of that ([`was_corrected_by`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -692,40 +693,98 @@ pub fn answered(
     Ok(answers.iter().map(of).collect())
 }
 
+/// WHETHER `id` IS OR WAS THE OWNER'S CORRECTION of the file `writer` means by `path`, standing or ended, `line`
+/// answering what git shows.
+pub fn was_corrected_by(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+    writer: &Writer,
+    path: &str,
+    id: &str,
+) -> Result<bool, Error> {
+    let decisions = read_decisions(store, stream)?;
+    let names = writer.names(path);
+    let corrections = Accounts::corrections_of(line, &decisions, Some(writer), &names);
+    let is_it = |one: &OnRecord| one.correction.id == id && one.is_of(writer, &names);
+    Ok(corrections.iter().any(is_it))
+}
+
+/// A refusal of the emit guard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// What the one that emitted the record is told.
+    pub why: String,
+    /// Each entry of an account it refuses for want of what exists ([`refuse_unseen`]); none where it refuses
+    /// anything else.
+    pub unseen: Vec<Unseen>,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Refusal {
+            why,
+            unseen: Vec::new(),
+        }
+    }
+}
+
+/// What an account says of a file or a part without what exists of it in front of its writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unseen {
+    /// How the file or the part is called.
+    pub part: String,
+    /// What the refusal says of it.
+    pub told: String,
+    /// What exists of it for the writer.
+    pub exists: Standing,
+    /// Whether it names an id that was never a correction of that file or part.
+    pub is_made_up: bool,
+}
+
 /// THE EMIT GUARD'S REFUSAL OF WHAT A WRITER SAYS OF A FILE OR A PART WITHOUT WHAT EXISTS OF IT IN FRONT OF IT
 /// (spec 249): of `event`, its account, where one of `entries` is not right, each how the file or the part is
 /// called, the correction its entry names, if any, and what exists of it for the writer. Where that is the
 /// owner's correction, an entry names that one; where it is anything else, or nothing, none; and where nothing
 /// could be told of what exists, whichever it names is taken, as no one can say that it is another. The one
-/// refusal tells each entry that is not right, with what exists.
+/// refusal tells each entry that is not right, with what exists; of one that names an id, `was_his` answers, by
+/// its place among `entries`, whether that is or was a correction of it, or why that could not be read.
 pub fn refuse_unseen<'e>(
     event: &Event,
     entries: impl IntoIterator<Item = (String, Option<&'e str>, &'e Standing)>,
-) -> Result<(), String> {
-    let wrong = |(part, named, exists): (String, Option<&str>, &Standing)| {
+    was_his: impl Fn(usize, &str) -> Result<bool, String>,
+) -> Result<(), Refusal> {
+    let mut unseen = Vec::new();
+    for (at, (part, named, exists)) in entries.into_iter().enumerate() {
         let (text, correction) = match (exists, named) {
-            (Standing::Corrected(of), named) if named == Some(&of.correction.id) => return None,
+            (Standing::Corrected(of), named) if named == Some(&of.correction.id) => continue,
             (Standing::Corrected(of), _) => (ACCOUNT_UNSEEN, of.correction.id.clone()),
-            (Standing::CannotTell(each), _) if each.is_empty() => return None,
-            (_, named) => (ACCOUNT_NOT_IT, debug_escaped(named?)),
+            (Standing::CannotTell(each), _) if each.is_empty() => continue,
+            (_, Some(named)) => (ACCOUNT_NOT_IT, debug_escaped(named)),
+            (_, None) => continue,
         };
         let slots = [
             ("part", &*part),
             ("correction", &correction),
             ("told", &exists.lines().join("\n")),
         ];
-        Some(fill(text, &slots))
-    };
-    let wrong: Vec<String> = entries.into_iter().filter_map(wrong).collect();
-    if wrong.is_empty() {
+        unseen.push(Unseen {
+            told: fill(text, &slots),
+            part,
+            exists: exists.clone(),
+            is_made_up: match named {
+                Some(id) => !was_his(at, id)?,
+                None => false,
+            },
+        });
+    }
+    if unseen.is_empty() {
         return Ok(());
     }
-    let entries = wrong.join("\n");
-    Err(refused_for(
-        event,
-        ACCOUNT_REFUSED_UNSEEN,
-        ("entries", &entries),
-    ))
+    let entries: Vec<&str> = unseen.iter().map(|one| &*one.told).collect();
+    let entries = ("entries", &*entries.join("\n"));
+    let why = refused_for(event, ACCOUNT_REFUSED_UNSEEN, entries);
+    Err(Refusal { why, unseen })
 }
 
 /// A file a piece of work left changed, one it deleted apart.
@@ -1721,6 +1780,21 @@ impl Standing {
             }
             Standing::Stands(stands) => stands.called(PART_STANDS),
             Standing::Corrected(of) => of.lines(),
+        }
+    }
+
+    /// The lines of it by which it is told from any other: what each account or the correction says, and who said
+    /// so and when; none where there is none.
+    pub fn known_by(&self) -> Vec<String> {
+        let said = |lines: Vec<String>| lines.into_iter().take(2);
+        match self {
+            Standing::NotRecorded => Vec::new(),
+            Standing::CannotTell(each) => {
+                let each = each.iter().flat_map(|of| said(of.lines(PART_UNORDERED)));
+                each.collect()
+            }
+            Standing::Stands(stands) => said(stands.account.lines(PART_STANDS)).collect(),
+            Standing::Corrected(of) => said(of.correction.lines(PART_STANDS)).collect(),
         }
     }
 
