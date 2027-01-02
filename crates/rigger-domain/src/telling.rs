@@ -10,7 +10,7 @@
 //! ([`is_a_telling`]) and the one rule of what is listed among what peers decided ([`is_listed`]). Where a
 //! session began is [`crate::progress::at_work`]'s to say, what its agent listens to
 //! [`crate::run::live::heard_by`]'s, and the writer that reads the log and
-//! appends the entry is the store crate's `run_store::tell`. It is pure and reads no clock.
+//! appends the entry is the persistence crate's `run_store::tell`. It is pure and reads no clock.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;

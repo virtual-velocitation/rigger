@@ -1,11 +1,11 @@
 //! The frames a process host closes a spawn's task with, which the driver's tests and the binary's
 //! periphery share, each filled from the driver's own texts.
 
-use rigger_domain::agent::SPAWN_PROGRESS_TOOL;
-use rigger_domain::prompt_surface::fill;
-use rigger_driver::prompt_surface::{
+use rigger_agent_host::prompt_surface::{
     CLI_PROGRESS_VERB, PROGRESS_FRAME, PROGRESS_LINE, STREAM_PROGRESS_VERB,
 };
+use rigger_domain::agent::SPAWN_PROGRESS_TOOL;
+use rigger_domain::prompt_surface::fill;
 
 /// The separator a process host's frame opens with, between a spawn's task and its progress line.
 pub fn driver_separator() -> String {

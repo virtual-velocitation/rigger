@@ -29,7 +29,7 @@
 //! reader reads, which draws no warning, and the one warning printed when `claude` is absent or gives no report, the
 //! exit status unchanged on every row: 0 on a sound project, and a failure still on a project whose
 //! run store cannot be selected. The reader's `loggedIn` key and its deadline are tested beside it
-//! in `crates/rigger-driver/src/claude_auth.rs`; its `authMethod` key is tested only here, through
+//! in `crates/rigger-agent-host/src/claude_auth.rs`; its `authMethod` key is tested only here, through
 //! the binary.
 
 use crate::common;

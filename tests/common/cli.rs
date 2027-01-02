@@ -3260,7 +3260,7 @@ pub fn head_of(root: &Path) -> String {
 
 /// The code store of the repository `root` lies in, discovered there.
 pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
-    let checkout = rigger_worktree_git::discover::discover(root).expect("discovery reads");
+    let checkout = rigger_worktree::discover::discover(root).expect("discovery reads");
     rigger::code_store::CodeStore::in_repository(checkout.expect("a repository"))
 }
 
@@ -3269,7 +3269,7 @@ pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
 /// code store to.
 pub struct BuiltGraph {
     pub records: Projector,
-    pub view: rigger_store::code::Snapshot,
+    pub view: rigger_code_store::code::Snapshot,
 }
 
 impl BuiltGraph {
@@ -3277,7 +3277,7 @@ impl BuiltGraph {
     /// advanced, so a build that left it behind the head fails here.
     pub fn of(root: &Path) -> Self {
         let opened = repository_code_store(root)
-            .open(rigger_store::code::Mode::Read)
+            .open(rigger_code_store::code::Mode::Read)
             .expect("the code store opens");
         assert!(
             opened.behind.is_none(),
@@ -3455,7 +3455,7 @@ pub fn refused_derived_reset(
 /// Seeds the code store's facts memo of the project at `root` with two entries, of 10 and 20
 /// bytes, and answers its directory: the memo [`SEEDED_MEMO_REMOVED_LINE`] names.
 pub fn seed_code_facts_memo(root: &Path) -> PathBuf {
-    let memo = rigger_store::code::Store::new(root).memo_dir();
+    let memo = rigger_code_store::code::Store::new(root).memo_dir();
     std::fs::create_dir_all(&memo).unwrap();
     std::fs::write(memo.join("a.facts"), [0u8; 10]).unwrap();
     std::fs::write(memo.join("b.facts"), [0u8; 20]).unwrap();
@@ -3464,7 +3464,7 @@ pub fn seed_code_facts_memo(root: &Path) -> PathBuf {
 
 /// The bytes the facts memo's entries in the project at `root` hold, or `None` with no memo.
 pub fn code_facts_memo_bytes(root: &Path) -> Option<u64> {
-    let entries = std::fs::read_dir(rigger_store::code::Store::new(root).memo_dir()).ok()?;
+    let entries = std::fs::read_dir(rigger_code_store::code::Store::new(root).memo_dir()).ok()?;
     Some(entries.map(|e| e.unwrap().metadata().unwrap().len()).sum())
 }
 

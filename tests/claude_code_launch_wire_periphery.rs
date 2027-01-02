@@ -6,7 +6,7 @@
 //! failed task write - that no child survives it - which only a real, externally-observed pid
 //! can prove.
 //!
-//! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `crates/rigger-driver/src/driver/claude_code.rs`'s
+//! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `crates/rigger-agent-host/src/driver/claude_code.rs`'s
 //! own `mod tests`, and `src/progress.rs`'s / `src/progress_store.rs`'s own `mod tests`,
 //! prove `Driver::launch`, `build_args`, `SpawnLaunched::to_stamped_event` and
 //! `progress_store::record_launch` IN PROCESS - every one of them against
@@ -44,7 +44,7 @@
 //!
 //! NOT OWNED HERE, but for the scratch path rules of spec 313: argv/cwd/env shape (`build_args`, `launch`'s own process plumbing with
 //! both fields already set, INCLUDING the new `--fallback-model` flag - one more field of
-//! the same already-exempted shape) - `crates/rigger-driver/src/driver/claude_code.rs`'s own tests already
+//! the same already-exempted shape) - `crates/rigger-agent-host/src/driver/claude_code.rs`'s own tests already
 //! drive the real fixture binary and assert every one of those; THE STREAM reader, session
 //! resume and failure classification - criterion 2 onward, the stream periphery's, past this
 //! file's one `spawn()` row on a failed task write; the spawn-bound MCP server,
@@ -69,7 +69,7 @@ use rigger::eventstore::sqlite::Store;
 use rigger::progress::{AgentProgress, TYPE_AGENT_PROGRESS};
 use rigger::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 
-/// The checked-in fixture `crates/rigger-driver/src/driver/claude_code.rs`'s own tests already point `bin` at -
+/// The checked-in fixture `crates/rigger-agent-host/src/driver/claude_code.rs`'s own tests already point `bin` at -
 /// see its header comment (`tests/fixtures/claude-code-echo-agent.sh`) for why it is
 /// checked in rather than written at test time.
 fn fixture_bin() -> String {

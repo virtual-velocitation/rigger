@@ -21,10 +21,10 @@ use crate::contextgraph::{
     REFERRER_LABELS,
 };
 use crate::text_scan_fixtures::{skip_line, utf16le_with_bom};
+use rigger_code_store::code::doubles::MemSource;
+use rigger_code_store::code::DirTreeSource;
 use rigger_domain::code_view::{Compared, Tests, TreeSource};
 use rigger_domain::composed::Label;
-use rigger_store::code::doubles::MemSource;
-use rigger_store::code::DirTreeSource;
 
 /// The label [`Held`] answers under: it describes `c1` and withholds nothing.
 fn held_label() -> Label {
@@ -641,7 +641,7 @@ fn a_held_index_ranks_ties_as_a_fresh_index_over_the_same_sources() {
 fn diverged() -> (
     tempfile::TempDir,
     rigger_domain::composed::Indexed,
-    rigger_store::code::Overlay,
+    rigger_code_store::code::Overlay,
 ) {
     use rigger_domain::code_facts::{Def, FileFacts, Mention, MentionKind};
     let dir = tree(&[
@@ -703,7 +703,7 @@ fn diverged() -> (
         file("added.rs", "widget_added", Vec::new()),
         file("edited.rs", "widget_renamed", vec![calls_kept]),
     ];
-    let overlay = rigger_store::code::Overlay::new(Box::new(view), &diff, changed);
+    let overlay = rigger_code_store::code::Overlay::new(Box::new(view), &diff, changed);
     (dir, records, overlay)
 }
 

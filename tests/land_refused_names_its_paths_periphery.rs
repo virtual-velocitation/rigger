@@ -7,7 +7,7 @@
 //! path (and any unit branch whose tip already carries byte-identical content there, proof
 //! the blocked content is not lost work) and charges no remediation attempt.
 //!
-//! `crates/rigger-worktree-git/src/worktree.rs`'s own `mod tests` proves `Worktree::land` itself
+//! `crates/rigger-worktree/src/worktree.rs`'s own `mod tests` proves `Worktree::land` itself
 //! reads from the checkout which files a refused landing would have overwritten and returns
 //! `LandOutcome::Blocked` with them, and that `worktree::blob_at`/`worktree::unit_branches` read committed content
 //! and the unit-branch list correctly - none of that is re-derived here. This file owns the

@@ -20,6 +20,9 @@ use std::collections::{btree_map, hash_map, BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rigger_code_store::code::{
+    fingerprint, open_current, open_head, DirTreeSource, Memo, Mode, Opened,
+};
 use rigger_domain::code_facts::{
     Def, DocConcept, DocLink, FileFacts, Half, Mention, MentionKind, ModuleDecl, Scope, WfNode,
     WfRelation,
@@ -29,8 +32,7 @@ use rigger_domain::contextgraph::definition_precedence;
 use rigger_domain::contextgraph::query::qualified_name;
 use rigger_domain::groupings::ProductionGroupings;
 use rigger_domain::playbooks::fnv1a_64;
-use rigger_process::whole_line;
-use rigger_store::code::{fingerprint, open_current, open_head, DirTreeSource, Memo, Mode, Opened};
+use rigger_os::whole_line;
 
 use self::extractor_protocol::{request_line, symbols_answered, Session};
 use crate::config::{check_extractors, ExtractorDecl, RIGGER_DIR, WORKFLOW_FILE};
@@ -923,13 +925,13 @@ pub(crate) mod tests {
     use crate::python_definition_sources::PYTHON_DEFINITIONS_SOURCE;
     use crate::rust_definition_sources::RUST_DEFINITIONS_SOURCE;
     use crate::symbol_index::{mention_in, THREE_READS_AND_THREE_CALLS_SOURCE};
+    use rigger_code_store::code::Store;
     use rigger_domain::code_view::{CodeView, SourceLines};
     use rigger_domain::config::ExtractorDecl;
     use rigger_domain::contextgraph::{
         KIND_AGENT, KIND_DESIGN_DOC, KIND_GATE, KIND_RATIONALE, KIND_STAGE, REL_EXPLAINS, REL_RUNS,
         REL_SPECIFIES,
     };
-    use rigger_store::code::Store;
     use std::collections::BTreeMap;
 
     /// The entry of the file at `path`, its blob named for the path.
@@ -3189,7 +3191,7 @@ Unclosed"#,
 
     /// RUST DOC SPANS ARE EXTRACTED and THE DOC TEXT IS STRIPPED agree: the span the bundled
     /// extraction gives a Rust file and each of its definitions, read back from the file through
-    /// the worktree's line reader ([`rigger_store::code::WorktreeLines`]), gives the row's doc
+    /// the worktree's line reader ([`rigger_code_store::code::WorktreeLines`]), gives the row's doc
     /// text, so the tree's doc-line rule and the text's lexer count the same lines:
     /// `#[doc(hidden)]`, `////`, `/**/`, `/***/`, an `include_str!` or `concat!` value and
     /// `cfg_attr` none, a raw value, a doc block and a doc attribute one, and a doc line above
@@ -3232,7 +3234,7 @@ Unclosed"#,
             ("/// Use.\nuse x;\nfn u() {}\n", None, &[("u", None)]),
         ];
         let worktree = tempfile::tempdir().unwrap();
-        let lines = rigger_store::code::WorktreeLines::new(worktree.path());
+        let lines = rigger_code_store::code::WorktreeLines::new(worktree.path());
         for (source, doc, defs) in rows {
             std::fs::write(worktree.path().join("lib.rs"), source).unwrap();
             let text = |span: Option<(u32, u32)>| {

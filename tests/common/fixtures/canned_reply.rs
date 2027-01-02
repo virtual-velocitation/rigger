@@ -1,4 +1,4 @@
-//! A listener that answers with one canned reply, shared by the dash crate's probe tests and the
+//! A listener that answers with one canned reply, shared by the servers crate's probe tests and the
 //! root suites.
 
 /// A loopback listener answering every connection with `reply`, once it has read what was asked;

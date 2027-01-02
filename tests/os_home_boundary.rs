@@ -1,5 +1,5 @@
 //! THE HOME BOUNDARY SCAN (spec 125, criterion 11): the user's home directory is read in one place,
-//! `rigger_process::home_dir`, so its file is the one production file that names the `HOME`
+//! `rigger_os::home_dir`, so its file is the one production file that names the `HOME`
 //! variable. A `"HOME"` string literal in production code under `src/` or a crate's `src/`,
 //! outside that file, fails the suite, naming file and line; a `#[cfg(test)]` module and a comment
 //! line are not production code and are skipped.
@@ -10,7 +10,7 @@ use source_audit::Finding;
 use std::path::Path;
 
 /// The home read, the one production file that names the `HOME` variable.
-const HOME_READ: &str = "crates/rigger-process/src/home.rs";
+const HOME_READ: &str = "crates/rigger-os/src/home.rs";
 
 /// The `HOME` variable's name as a string literal.
 const HOME_LITERAL: &str = "\"HOME\"";
@@ -62,8 +62,8 @@ mod tests {
             [("crates/c/src/lib.rs".to_string(), 2)]
         );
         a_home_read_beside_the_home_read_is_named: assert_eq!(
-            flagged("crates/rigger-process/src/lib.rs", "fn f() {\n    let _ = std::env::var_os(\"HOME\");\n}\n"),
-            [("crates/rigger-process/src/lib.rs".to_string(), 2)]
+            flagged("crates/rigger-os/src/lib.rs", "fn f() {\n    let _ = std::env::var_os(\"HOME\");\n}\n"),
+            [("crates/rigger-os/src/lib.rs".to_string(), 2)]
         );
         a_home_read_in_another_home_rs_is_named: assert_eq!(
             flagged("crates/c/src/home.rs", "fn f() {\n    let _ = std::env::var_os(\"HOME\");\n}\n"),

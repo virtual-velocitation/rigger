@@ -53,10 +53,10 @@ fn the_sweep_reads_every_registry_module() {
     assert_eq!(
         swept,
         [
+            "crates/rigger-agent-host/src/prompt_surface.rs",
             "crates/rigger-conductor/src/prompt_surface.rs",
-            "crates/rigger-dash/src/prompt_surface.rs",
             "crates/rigger-domain/src/prompt_surface.rs",
-            "crates/rigger-driver/src/prompt_surface.rs",
+            "crates/rigger-servers/src/prompt_surface.rs",
             "src/prompt_surface.rs",
         ]
     );

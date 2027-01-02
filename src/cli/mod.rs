@@ -43,7 +43,7 @@ use rigger::sidecar::{PeerDecision, Sidecar};
 use rigger::spawn::{SpawnEvent, CONN_ENV};
 use rigger::worktree::{RunBranchSetup, Worktree};
 use rigger::{hooks, mcpserver, playbooks, progress, spawn, spawn_store, spec, subprocess, watch};
-use rigger_worktree_git::discover::{discover, rev_parse, Location, Repository};
+use rigger_worktree::discover::{discover, rev_parse, Location, Repository};
 
 use rigger::config::{INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE};
 use rigger::prompt_surface::GREP_GUARD_MESSAGE;
@@ -2264,7 +2264,7 @@ fn canonical_or_spelled(dir: &Path) -> PathBuf {
 /// The clone at `dir` as it stands now: its full path and this machine's name.
 fn clone_at(dir: &Path) -> (String, String) {
     let path = canonical_or_spelled(dir).to_string_lossy().into_owned();
-    (path, rigger_process::host::host_name())
+    (path, rigger_os::host::host_name())
 }
 
 /// Whose the records of the clone holding the store at `loc` are (spec 215), of no run yet: its
@@ -2646,7 +2646,7 @@ impl OpenGraph for ReadGraph<'_> {
         ask: &mut dyn FnMut(&dyn ContextGraph) -> Result<(), contextgraph::Error>,
     ) -> Result<(), contextgraph::Error> {
         let head = self.head().map_err(contextgraph::Error)?;
-        let lines = rigger_store::code::WorktreeLines::new(&head.worktree);
+        let lines = rigger_code_store::code::WorktreeLines::new(&head.worktree);
         let composed =
             rigger_domain::composed::Composed::near_head(self.records, &head, filter, &lines)?;
         ask(&composed)
@@ -2668,10 +2668,10 @@ fn tree_source(
     worktree: &Path,
 ) -> Result<Box<dyn rigger_domain::code_view::TreeSource + Send + Sync>, String> {
     Ok(match site.repository()? {
-        Some(checkout) => Box::new(rigger_worktree_git::tree_source::GitTreeSource::new(
+        Some(checkout) => Box::new(rigger_worktree::tree_source::GitTreeSource::new(
             checkout.clone(),
         )),
-        None => Box::new(rigger_store::code::DirTreeSource::new(worktree)),
+        None => Box::new(rigger_code_store::code::DirTreeSource::new(worktree)),
     })
 }
 
@@ -4581,7 +4581,7 @@ fn watch_poll_over(
     let recorded = recorded_dash_url(loc);
     let (dash, dash_breadcrumb_written_at) = match (recorded, marker) {
         // A recorded URL with a parseable port is the canonical authority, exactly as
-        // `dash::dash_status` (crates/rigger-dash/src/dash.rs) decides it for the mismatched-marker case
+        // `dash::dash_status` (crates/rigger-servers/src/dash.rs) decides it for the mismatched-marker case
         // sibling criterion u69c4 hardened: the probe targets the URL'S OWN port, and a
         // marker's pid is named ONLY when its port matches the url's - a mismatched
         // marker's pid belongs to some other dash and is never printed as this url's.
@@ -6060,7 +6060,7 @@ fn footprint_report(
     let agent_scratch_well_formed_total =
         dir_size_bytes(&agent_scratch_root).saturating_sub(ad_hoc_bytes);
     let code_facts_memo = (rigger_dir.parent())
-        .map(|root| rigger_store::code::Store::new(root).memo_dir())
+        .map(|root| rigger_code_store::code::Store::new(root).memo_dir())
         .unwrap_or_default();
     vec![
         FootprintCategory {
@@ -8891,7 +8891,7 @@ mod tests {
         let archive = rigger::retention::EPISODE_ARCHIVE;
         write_file(&rigger_dir.join(archive), &[0u8; 60]);
         write_file(&rigger_dir.join(format!("{archive}-wal")), &[0u8; 6]);
-        let memo = rigger_store::code::Store::new(root.path()).memo_dir();
+        let memo = rigger_code_store::code::Store::new(root.path()).memo_dir();
         write_file(&memo.join("a.facts"), &[0u8; 25]);
 
         let scratch = root.path().join("scratch");
@@ -11083,7 +11083,7 @@ mod tests {
     /// record names this clone's path; else the machine's name. A clone with no such store is given none.
     #[test]
     fn a_clones_stamp_keeps_the_host_its_own_progress_store_names() {
-        let now = rigger_process::host::host_name();
+        let now = rigger_os::host::host_name();
         let was = format!("was-{now}");
         let dir = tempfile::tempdir().unwrap();
         let here = canonical_or_spelled(dir.path());

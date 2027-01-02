@@ -1,6 +1,6 @@
 //! The fake buses the Linux keep-awake adapter's tests serve on private abstract sockets: a fake
 //! logind and a fake desktop portal, the probes of a client's connection to one, and the calls
-//! the adapter makes to each. `rigger-process` mounts this file twice: in its unit tests, where the
+//! the adapter makes to each. `rigger-os` mounts this file twice: in its unit tests, where the
 //! adapter's test module reads it, and in its graphical-session suite, which drives the adapter
 //! through the crate's public API. It names no crate path, so both mount it alike. Linux alone, as
 //! abstract socket names are.

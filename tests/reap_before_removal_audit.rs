@@ -1,7 +1,7 @@
 //! Spec 79 criterion 2, THE BARE-REMOVAL AUDIT: the whole-tree companion to criterion 1's
 //! reap-before-removal rewiring (`clear_worktree_dir`, `reclaim_cache_sibling`,
 //! `reclaim_worktree_on_branch`, `Worktree::discard`, `Worktree::remove` -
-//! crates/rigger-worktree-git/src/worktree.rs). This test walks every `.rs` file
+//! crates/rigger-worktree/src/worktree.rs). This test walks every `.rs` file
 //! under `src/` and fails, naming file and line, on any `fs::remove_dir_all(...)` or
 //! `git worktree remove` call site that is NEITHER routed through a reap-then-remove path NOR
 //! carries a claimed-exemption comment this test independently verifies is present (spec 79's
@@ -16,7 +16,7 @@
 //!    (`reap::reap_authorized`, `reap::reap_processes_rooted_under`,
 //!    `worktree::reap_dir_before_removal`) - or, for a call SITE that merely delegates to one
 //!    of the sanctioned wrapper helper (`reap_then_remove_dir`
-//!    in crates/rigger-process/src/reap.rs) rather than removing directly, that wrapper call itself - on a line
+//!    in crates/rigger-os/src/reap.rs) rather than removing directly, that wrapper call itself - on a line
 //!    STRICTLY BEFORE the removal's own line (never merely "anywhere in the same function",
 //!    ROUND-2 FIX: a prior round of this file accepted unordered co-occurrence, which marked
 //!    the exact inverted remove-then-reap anti-pattern spec 79's own Design text forbids as
@@ -73,7 +73,7 @@
 //!   discloses as not safely bridgeable by a plain text scan.
 //!
 //! SCOPE: `src/` and each member crate's `crates/<name>/src/` only, recursively
-//! (`crates/rigger-driver/src/driver/replay.rs` included) - never `tests/`. Spec
+//! (`crates/rigger-agent-host/src/driver/replay.rs` included) - never `tests/`. Spec
 //! 79's Done-when line is literally "walks `src/`", and its Notes name why: "the pid-namespace
 //! test runner already contains TEST-spawned orphans; this spec is about the OPERATOR-side
 //! runtime paths, which run in no namespace." A test fixture's own tempdir teardown (e.g.
@@ -495,7 +495,7 @@ fn comment_text(line: &str) -> Option<&str> {
 /// Deliberately NARROWER than the sibling [`exemption_window`] bound used for the
 /// EXEMPTION_MARKER check just above, which ALSO resets on a preceding [`worktree_remove_shape`]
 /// line: this codebase's own real routed site (`clear_worktree_dir` in
-/// `crates/rigger-worktree-git/src/worktree.rs`) reaps ONCE, then attempts a `git worktree
+/// `crates/rigger-worktree/src/worktree.rs`) reaps ONCE, then attempts a `git worktree
 /// remove`, falling back to a bare `fs::remove_dir_all` of the SAME directory only when that
 /// attempt fails - an ALTERNATE textual form of the one removal the single preceding reap call
 /// already covers, not a second, independently-scoped resource; resetting the bound on that
@@ -504,7 +504,7 @@ fn comment_text(line: &str) -> Option<&str> {
 /// spuriously flag both real sites. A preceding BARE `fs::remove_dir_all`, by contrast,
 /// unconditionally and terminally removes its own target; a second one later in the same
 /// function is - verified against every real multi-removal site in this tree today
-/// (`reclaim_cache_sibling` in `crates/rigger-worktree-git/src/worktree.rs`, whose three sibling removals each carry their
+/// (`reclaim_cache_sibling` in `crates/rigger-worktree/src/worktree.rs`, whose three sibling removals each carry their
 /// OWN immediately-preceding dedicated reap call, and remain correctly, individually covered
 /// under this narrower bound) - removing a DIFFERENT directory, so it is a real boundary
 /// between two independently-reaped resources. See the module doc's own DISCLOSED LIMITS entry
@@ -934,7 +934,7 @@ fn f(dir_a: &str, dir_b: &str) {
 
         /// ROUND-5 FIX regression guard: the windowing fix above must NOT sever a real,
         /// already-shipped idiom this exact tree uses (`clear_worktree_dir` in
-        /// `crates/rigger-worktree-git/src/worktree.rs`) - reap once, attempt a `git
+        /// `crates/rigger-worktree/src/worktree.rs`) - reap once, attempt a `git
         /// worktree remove`, and fall back to a bare `fs::remove_dir_all` of the SAME directory
         /// only when that attempt fails. The one preceding reap call must still cover the bare
         /// fallback even though a [`worktree_remove_shape`] line (itself also a removal-shaped scan
@@ -1183,7 +1183,7 @@ fn f(dir_a: &str, dir_b: &str) {
         );
 
         /// ROUND-2 FIX (upholding `adv-u79c2-authorized-root-value-blind-textual-match`):
-        /// `reap_dir_before_removal(dir, "")` is crates/rigger-worktree-git/src/worktree.rs's own sanctioned no-op form
+        /// `reap_dir_before_removal(dir, "")` is crates/rigger-worktree/src/worktree.rs's own sanctioned no-op form
         /// (its doc comment: "Pass `""` when the caller has no such root... the reap becomes
         /// a no-op") - a GUARANTEED no-op at runtime, textually indistinguishable from a
         /// genuinely-effective call under a name-only substring match. It must never cover.
@@ -1342,7 +1342,7 @@ fn g(dir: &str) {
         assert_eq!(
             files
                 .iter()
-                .filter(|f| **f == "crates/rigger-worktree-git/src/worktree.rs")
+                .filter(|f| **f == "crates/rigger-worktree/src/worktree.rs")
                 .count(),
             2,
             "{hits:?}"

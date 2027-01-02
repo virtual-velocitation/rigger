@@ -76,7 +76,7 @@ use common::repo::{
 };
 use common::rigger_bin;
 use common::workflow_probe::write_workflow;
-use rigger_dash::prompt_surface;
+use rigger_servers::prompt_surface;
 
 /// Append `line` (plus a newline) to the file at `path`, standing in for a hand edit that a
 /// deterministic render would never produce - used to drive a committed file OUT of sync
@@ -160,9 +160,9 @@ fn emit_appends_and_folds_then_peers_shows_it() {
 /// The six files one `rigger_peers` call named when its whole-history reply overflowed the
 /// host's stdio frame and closed the session's transport.
 const SIX_HOT_FILES: [&str; 6] = [
-    "crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs",
+    "crates/rigger-graph/src/contextgraph/sqlite.rs",
     "src/cli/setup.rs",
-    "crates/rigger-store-sqlite/src/eventstore/sqlite.rs",
+    "crates/rigger-persistence/src/eventstore/sqlite.rs",
     "tests/ledger_rebuild.rs",
     "tests/compaction_generations_periphery.rs",
     "tests/common/fixtures/mod.rs",
@@ -5509,7 +5509,7 @@ fn holding_the_pipes_past_the_end<'a>(land: impl Fn() + 'a) -> impl FnMut(&Path)
                 .expect("the session's pipe opens from outside its tree")
         };
         // Gone once it is, or once it is a zombie its parent has not yet reaped.
-        let gone = || rigger_process::os_process::state(pid).is_none_or(|state| state == 'Z');
+        let gone = || rigger_os::os_process::state(pid).is_none_or(|state| state == 'Z');
         match pipes {
             None if !landed => {
                 pipes = Some([open(2), open(3)]);
@@ -12624,7 +12624,7 @@ rigger::test_cases! {
     /// Spec 121's THE REGISTRY HOLDS EVERY PROMPT TEXT at the built binary's spawn-bound server:
     /// given a project, when a spawn's agent lists the tools of `rigger mcp --spawn` over stdio,
     /// then every tool and argument description the list carries, in document order, is the
-    /// `rigger_dash::prompt_surface` const THE NAMING RULE names for its stem.
+    /// `rigger_servers::prompt_surface` const THE NAMING RULE names for its stem.
     a_spawns_mcp_server_advertises_the_registry_const_named_for_each_stem:
         assert_a_surface_advertises(
             temp_store_project,
@@ -24127,7 +24127,7 @@ fn validate_reports_footprint_by_category_and_flags_a_dead_share_breach() {
     // The code store's facts memo, reported as its own category: an entry of the fingerprint a
     // first validate advanced the store to, the only fingerprint the store's reaper keeps.
     validate_footprint_advisories(root, &scratch, &cache_home);
-    let memo = rigger_store::code::Store::new(root).memo_dir();
+    let memo = rigger_code_store::code::Store::new(root).memo_dir();
     let fingerprint = advanced_code_store_fingerprint(&memo);
     seed_bytes(
         memo.join(format!("{fingerprint}-0000000000000000-0.facts")),
@@ -30706,7 +30706,7 @@ fn status_prints_no_dashboard_line_when_none_was_ever_recorded() {
 }
 
 /// spec 22, criterion 2 (the ACCEPT arm - sibling to the refuse arm proven directly in
-/// `crates/rigger-dash/src/mcpserver.rs`): the shared `emit_event` core still ACCEPTS every agent-emittable
+/// `crates/rigger-servers/src/mcpserver.rs`): the shared `emit_event` core still ACCEPTS every agent-emittable
 /// context event and appends it, so both the CLI (`rigger emit`) and the MCP
 /// (`rigger_emit`) surfaces that share this one core keep working after the allowlist
 /// guard. The allowlist is exactly the three context-graph events an agent records
@@ -30726,7 +30726,7 @@ fn emit_event_accepts_every_agent_context_event_and_appends_it() {
     use serde_json::json;
 
     // The complete agent-emittable allowlist, each referenced from the SAME defining
-    // constant the production allowlist (`EMITTABLE_TYPES` in `crates/rigger-dash/src/mcpserver.rs`) is built
+    // constant the production allowlist (`EMITTABLE_TYPES` in `crates/rigger-servers/src/mcpserver.rs`) is built
     // from, so the test's notion of "accepted" cannot drift from the producers'. The
     // constants are independent of the allowlist array, so dropping a type FROM
     // `EMITTABLE_TYPES` still turns this test RED (the type is emitted here and refused
@@ -36238,7 +36238,7 @@ fn should_reap_singleton_public_contract_holds_at_the_crate_boundary() {
 
 /// Spec 62, criterion 5 - the PUBLIC contract of [`rigger::liveness::any_marker_fresh`] at the
 /// CRATE BOUNDARY, mirroring `should_reap_singleton_public_contract_holds_at_the_crate_boundary`
-/// above for its sibling new pub fn in this same unit. `crates/rigger-driver/src/liveness.rs`'s own module tests prove
+/// above for its sibling new pub fn in this same unit. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove
 /// the function white-box (inside the module, including its recursive walk and unreadable-entry
 /// degrade); `a_reap_on_idle_singleton_survives_a_fresh_agent_liveness_marker_after_the_registry_ages_out`
 /// proves it end to end through the real watcher inside the built binary. Neither calls the
@@ -36293,7 +36293,7 @@ fn any_marker_fresh_public_contract_holds_at_the_crate_boundary() {
 /// Spec 103, THE HALTED-SPAWN CHECKPOINT - the PUBLIC contract of
 /// [`rigger::liveness::spawn_is_halted`] at the CRATE BOUNDARY, mirroring
 /// `any_marker_fresh_public_contract_holds_at_the_crate_boundary` above for this criterion's own
-/// new pub fn. `crates/rigger-driver/src/liveness.rs`'s own module tests prove it white-box, inside the module
+/// new pub fn. `crates/rigger-agent-host/src/liveness.rs`'s own module tests prove it white-box, inside the module
 /// (including the bounded/unbounded-sibling and same-run-scoping edge cases);
 /// `tests/halted_spawn_wip_recovery_periphery.rs` proves the cross-module seam - `conductor.rs`'s
 /// `RunCtx::halted_spawn_checkpoint_permitted` calling into it - end to end through the real
@@ -38703,7 +38703,7 @@ fn describe_held_port_public_contract_holds_at_the_crate_boundary() {
 
     // Held: bind a listener in this process and describe its own address - the discovered
     // holder must be THIS test process. Checked as the exact `by pid {N}` attribution phrase
-    // [`format_held_port`] (crates/rigger-dash/src/dash.rs) renders, not a raw pid-string substring test: this
+    // [`format_held_port`] (crates/rigger-servers/src/dash.rs) renders, not a raw pid-string substring test: this
     // project's mandatory pid-namespace test sandbox (.cargo/pidns-runner.sh, every test binary
     // here runs AS PID 1 of its own fresh namespace) makes a raw `contains(&pid.to_string())`
     // meaningless, since "1" is trivially a substring of the loopback address "127.0.0.1" that
@@ -40752,7 +40752,7 @@ fn with_shown_tree_graph(
 ) {
     let extract = rigger_grounder::facts::FactsExtractor;
     let view = common::fixtures::files_view(&extract, &common::fixtures::SHOWN_TREE_SOURCES);
-    let lines = rigger_store::code::WorktreeLines::new(root);
+    let lines = rigger_code_store::code::WorktreeLines::new(root);
     let docs = rigger::composed::DocReader {
         lines: &lines,
         extract: &extract,

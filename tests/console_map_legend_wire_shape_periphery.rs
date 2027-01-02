@@ -1,7 +1,7 @@
 //! Periphery (contract) test for spec 84 criterion 3's own LEGEND wire output: `LegendEntry`
 //! (every row `console::map::legend` answers, and `graph_query`'s `map_legend` kind wraps in a
 //! `{"entries": [...]}` envelope - see `op_graph_query`'s own doc in
-//! `crates/console-core/src/lib.rs`) is the row shape a WebAssembly host's JS caller parses to
+//! `crates/rigger-console-wasm/src/lib.rs`) is the row shape a WebAssembly host's JS caller parses to
 //! paint the persistent legend.
 //!
 //! `console::map`'s own unit tests read `LegendEntry`'s fields directly (`.id`, `.colour`, ...) -
