@@ -205,6 +205,12 @@ impl Unit {
         self.attempts + since.len() as u32 - u32::from(free)
     }
 
+    /// The number a person reads the attempt this unit is at by: one more than those counted against it
+    /// before that attempt ([`Self::counted_before`]), 1 for the first.
+    pub fn reads_as(&self) -> u32 {
+        self.counted_before(self.at_attempt) + 1
+    }
+
     /// The spec-defect stop this unit carries (spec 112, criterion 5): its escalation's reason
     /// while the unit stays escalated and the reason is non-empty, else `None` - the one fact
     /// the step's halt and every needs-you surface derive a stop from.

@@ -1870,12 +1870,13 @@ pub struct RunMeetingsView {
     pub meetings: Vec<PieceRowView>,
 }
 
-/// The meeting on one attempt of a piece as its run's entry has it: what it is on, how it stands, and when it
-/// began, in Unix seconds.
+/// The meeting on one attempt of a piece as its run's entry has it: what it is on, the number that attempt
+/// reads as ([`MeetingShown::reads_as`]), how it stands, and when it began, in Unix seconds.
 #[derive(Debug, Serialize)]
 pub struct PieceRowView {
     #[serde(flatten)]
     pub on: MetOn,
+    pub reads_as: Option<u32>,
     #[serde(flatten)]
     pub stands: MeetingStands,
     pub began: u64,
@@ -1922,6 +1923,7 @@ impl RoomView {
             let last = lasts.max_by_key(|last| last.at)?;
             let rows = run.meetings.iter().map(|meeting| PieceRowView {
                 on: meeting.on.clone(),
+                reads_as: meeting.reads_as,
                 stands: meeting.stands.clone(),
                 began: unix_seconds(meeting.began.when),
             });

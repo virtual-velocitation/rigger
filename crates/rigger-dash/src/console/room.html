@@ -70,12 +70,12 @@ view("room", function (page) {
   // THE CONFERENCE ROOM (specs 236 and 239): the meetings on specs and on the pieces of each clone's newest
   // run, as the server reads each from the record, and beside the transcript of one the decisions made in
   // it, each leading to the message that made it. What a meeting is on names it: its `spec`, or its `run`,
-  // `piece` and `attempt`. The address of a spec's is `meeting/<spec>` and of a message of it
-  // `message/<its place>/<spec>`, the spec's path last, since it holds slashes; that of a piece's is
-  // `piece/<run>/<piece>/<attempt>` and of a message of it that and its place. Where an address names
-  // neither, the meeting last spoken in is drawn and named in the address, so the room does not leave it
-  // when another speaks. Live, it asks again by itself after each answer; at a moment it shows what was
-  // recorded by then.
+  // `piece` and `attempt`, which a person reads by another number, `reads_as`. The address of a spec's is
+  // `meeting/<spec>` and of a message of it `message/<its place>/<spec>`, the spec's path last, since it
+  // holds slashes; that of a piece's is `piece/<run>/<piece>/<attempt>` and of a message of it that and its
+  // place. Where an address names neither, the meeting last spoken in is drawn and named in the address, so
+  // the room does not leave it when another speaks. Live, it asks again by itself after each answer; at a
+  // moment it shows what was recorded by then.
   var ROOM = "/api/console/room";
   var STANDS = {
     open: "Open",
@@ -306,7 +306,7 @@ view("room", function (page) {
     li.appendChild(textEl("div", "hint", last));
     var meetings = li.appendChild(document.createElement("ul"));
     one.meetings.forEach(function (met) {
-      meetings.appendChild(meetingLine(met, met.piece, beganText(met), item.shown, links));
+      meetings.appendChild(meetingLine(met, met.piece, attemptText(met), item.shown, links));
     });
     return li;
   }
@@ -329,17 +329,18 @@ view("room", function (page) {
     return "started " + page.whenText(run.started) + (run.clone ? " in " + run.clone : "");
   }
 
-  // To the second, which tells apart two attempts of a piece raced at once.
-  function beganText(met) {
-    return "meeting began " + page.whenText(met.began, true);
+  // Which attempt the meeting `met` is on, by the number a person reads it by, and when it began: to the
+  // second, which tells apart two attempts of a piece raced at once, as they read one number.
+  function attemptText(met) {
+    return "attempt " + met.reads_as + ", meeting began " + page.whenText(met.began, true);
   }
 
-  // What the meeting under `key`, one of `run`'s, is of, and when it began.
+  // What the meeting under `key`, one of `run`'s, is of, which attempt it is on and when it began.
   function ofRun(run, key) {
     var met = run.meetings.find(function (one) {
       return keyOf(one) === key;
     });
-    return "Run of " + specOf(run) + ", " + startOf(run) + "; " + beganText(met);
+    return "Run of " + specOf(run) + ", " + startOf(run) + "; " + attemptText(met);
   }
 
   // One entry of the list of decisions, which leads to its message in the meeting on `on`.

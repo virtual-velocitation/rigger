@@ -2163,6 +2163,9 @@ impl From<&Event> for Moment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeetingShown {
     pub on: MetOn,
+    /// The number a person reads the attempt it is on by ([`ledger::Unit::reads_as`]), the one its piece was
+    /// at when its first record was made; `None` for one on a spec.
+    pub reads_as: Option<u32>,
     pub stands: MeetingStands,
     pub entries: Vec<Entry>,
     pub began: Moment,
@@ -2181,6 +2184,7 @@ impl MeetingShown {
             on: MetOn::Spec {
                 spec: record.spec.clone(),
             },
+            reads_as: None,
             stands: MeetingStands::from(&record.standing()?),
             began: first.into(),
             last: Moment {
@@ -2345,13 +2349,14 @@ impl Meetings {
     }
 }
 
-/// What the record of the run `run` holds of its meeting on the piece `piece` at `attempt` (spec 239): the
-/// requests and the results of its turns, in log order, and how and where the attempt ended, `None` while it
-/// has not.
+/// What the record of the run `run` holds of its meeting on the piece `piece` at `attempt` (spec 239), which
+/// `reads_as` the number [`MeetingShown::reads_as`] says: the requests and the results of its turns, in log
+/// order, and how and where the attempt ended, `None` while it has not.
 struct PieceRecord<'a> {
     run: &'a str,
     piece: String,
     attempt: u32,
+    reads_as: u32,
     turns: Vec<&'a Event>,
     end: Option<(MeetingEnd, Moment)>,
 }
@@ -2360,22 +2365,33 @@ impl<'a> PieceRecord<'a> {
     /// Every meeting on a piece of the run `run`, by `records`, its own in log order: one for each attempt a
     /// turn was recorded on, however often the attempt was rerun.
     fn each(run: &'a str, records: &[&'a Event]) -> Vec<Self> {
-        let mut met: BTreeMap<(String, u32), Vec<&Event>> = BTreeMap::new();
-        for event in records.iter().filter(|e| TURN_RECORDS.contains(&&*e.type_)) {
+        let mut met: BTreeMap<(String, u32), (u32, Vec<&Event>)> = BTreeMap::new();
+        // Where each piece is, as the records before the one at hand leave it.
+        let mut by_then = ledger::RunState::new();
+        for event in records {
+            if !TURN_RECORDS.contains(&&*event.type_) {
+                // One that cannot be read moves no piece.
+                let _ = by_then.apply(event);
+                continue;
+            }
             let id = record_id_of(&event.data).unwrap_or_default();
             if let Some((piece, attempt)) = attempt_met_on(&id) {
-                let turns = met.entry((piece.to_string(), attempt)).or_default();
+                let (_, turns) = met.entry((piece.to_string(), attempt)).or_insert_with(|| {
+                    let unit = by_then.units.entry(piece.to_string()).or_default();
+                    (unit.reads_as(), Vec::new())
+                });
                 turns.push(event);
             }
         }
         let mut ends = ends_on_record(records.iter().copied());
-        let each = met.into_iter().map(|(on, turns)| {
+        let each = met.into_iter().map(|(on, (reads_as, turns))| {
             let end = ends.remove(&on).map(|(end, at)| (end, at.into()));
             let (piece, attempt) = on;
             PieceRecord {
                 run,
                 piece,
                 attempt,
+                reads_as,
                 turns,
                 end,
             }
@@ -2438,6 +2454,7 @@ impl<'a> PieceRecord<'a> {
                 piece: self.piece,
                 attempt: self.attempt,
             },
+            reads_as: Some(self.reads_as),
             stands: self.end.map_or(MeetingStands::Open, |(end, _)| end.into()),
             entries,
             began,
