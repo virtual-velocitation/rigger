@@ -8,8 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-
 use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
@@ -195,29 +193,28 @@ pub fn piece_of<'s>(records: &[Event], spawn: &'s str) -> Option<&'s str> {
     unit_of(spawn).filter(|unit| is_piece(&state, unit))
 }
 
-/// A piece of a live run, beside the orchestrator its run's start names.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Piece {
+/// A live run, beside the orchestrator its start names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiveRun {
     pub run: String,
-    pub unit: String,
     pub orchestrator: String,
 }
 
-/// Two started pieces of two live runs whose criteria name the same files, listed ones aside.
+/// Two live runs with started pieces whose criteria name the same files, listed ones aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
-    /// In the order of their runs' ids, so the two runs name one pair alike.
-    pub pieces: [Piece; 2],
-    /// Those both name and no glob lists, in path order.
+    /// In the order of their ids, so the two name one pair alike.
+    pub runs: [LiveRun; 2],
+    /// Those a piece of each names and no glob lists, in path order.
     pub files: BTreeSet<String>,
 }
 
-/// WHERE A RUN MEETS THE OTHERS (spec 222), by `events`, which hold every live run's records: each pair of
-/// a started piece of the own run ([`own_run`]) of whoever `whose` names and one of another live run
-/// ([`live_runs`], a clone `gone` asked by its path and host) whose criteria name the same file
-/// ([`named_by_criteria`]), whether or not either has landed. A file a glob of `list_files`
-/// matches is none of them (spec 314). A run whose start names no clone is every clone's own, so
-/// it meets none.
+/// WHERE A RUN MEETS THE OTHERS (specs 222 and 245), by `events`, which hold every live run's records: each
+/// other live run ([`live_runs`], a clone `gone` asked by its path and host) than the own run ([`own_run`]) of
+/// whoever `whose` names, one of whose started pieces names in its criteria a file that one of the own run's
+/// names ([`named_by_criteria`]), whether or not either has landed: one meeting for each, of all those files. A
+/// file a glob of `list_files` matches is none of them (spec 314). A run whose start names no clone is every
+/// clone's own, so it meets none.
 pub fn meetings(
     events: &[Event],
     whose: &Stamp,
@@ -230,35 +227,30 @@ pub fn meetings(
     let Some(own) = live.iter().position(|start| Some(*start) == own) else {
         return Vec::new();
     };
-    let ours = pieces_of(live.remove(own), events);
-    let theirs = live.into_iter().flat_map(|start| pieces_of(start, events));
-    let meets = |(theirs, named): (Piece, Vec<String>)| {
-        let of_each = ours.iter().filter_map(move |(ours, files)| {
-            let shared = files
-                .iter()
-                .filter(|file| named.contains(file) && !any_glob_matches(list_files, file));
-            let files: BTreeSet<String> = shared.cloned().collect();
-            let mut pieces = [ours.clone(), theirs.clone()];
-            pieces.sort();
-            (!files.is_empty()).then_some(Meeting { pieces, files })
-        });
-        of_each.collect::<Vec<_>>()
-    };
-    theirs.flat_map(meets).collect()
-}
-
-/// Each piece the run `start` starts has started for a criterion, with the files it names.
-fn pieces_of(start: &Event, events: &[Event]) -> Vec<(Piece, Vec<String>)> {
-    let Some(run) = started_run(start) else {
+    let Some((ours, mut files)) = with_its_files(live.remove(own), events) else {
         return Vec::new();
     };
-    let piece = |unit| Piece {
-        run: run.clone(),
-        unit,
+    files.retain(|file| !any_glob_matches(list_files, file));
+    let meets = |start: &Event| {
+        let (theirs, named) = with_its_files(start, events)?;
+        let files: BTreeSet<String> = files.intersection(&named).cloned().collect();
+        let mut runs = [ours.clone(), theirs];
+        runs.sort();
+        (!files.is_empty()).then_some(Meeting { runs, files })
+    };
+    live.into_iter().filter_map(meets).collect()
+}
+
+/// The run `start` starts, with each file a piece it has started for a criterion names; `None` for a start that
+/// does not decode.
+fn with_its_files(start: &Event, events: &[Event]) -> Option<(LiveRun, BTreeSet<String>)> {
+    let run = started_run(start)?;
+    let named = named_by_criteria(&records_of(events, &run));
+    let live = LiveRun {
+        run,
         orchestrator: orchestrator_of(start),
     };
-    let named = named_by_criteria(&records_of(events, &run)).into_iter();
-    named.map(|(unit, files)| (piece(unit), files)).collect()
+    Some((live, named.into_values().flatten().collect()))
 }
 
 /// WHAT A LIVE RUN MAKES ITS CLONE LISTEN TO (spec 223), by `records`, its own ([`records_of`]): the run

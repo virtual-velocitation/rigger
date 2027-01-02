@@ -1199,7 +1199,7 @@ the id the host put in its environment. The server of `rigger mcp` outlives a se
 the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
 summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
 recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
-lands, as it asks for a pair of pieces that meet. With `--answers` the same record also carries `answer`, his
+lands, as it asks which files two runs that meet were told of. With `--answers` the same record also carries `answer`, his
 line whole, so `questions::asked` reads it as it reads any answer, his (`questions::Answer`'s `his`) by when
 he typed it; that line is then sent once for each question, and never for an id that is no question's or for
 a question raised after he typed it. The console takes that record once: the Conference room tells it as an
@@ -1212,19 +1212,24 @@ says none of them is his word, so a peer that spells the mark in a message of it
 him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any; it puts a
 sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
 
-rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
-and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
-finds each such pair, over the files the pieces name (`metrics::named_files`) and never the wider set
-`BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
-with both runs and each shared file and given to the clone whose driver sent it too. A file that a
-glob under `list_files` in the sending driver's workflow matches is no shared file: the message names
-the others, and a pair that shares no other is neither sent nor recorded as told. A driver looks
-when it takes the run up and after each start and each radius of a piece it records. The message names
-the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
-lands, so two drivers that find a pair at once send one. The look decides nothing, and no piece is
+rigger itself sends one kind of message, a record marked its own: that started pieces of one live run
+and of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
+finds each run so met, with every file a piece of each names, over the files the pieces name
+(`metrics::named_files`) and never the wider set
+`BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends one message for each such
+run, labelled with both runs and each file it tells of and given to the clone whose driver sent it too. A
+file that a glob under `list_files` in the sending driver's workflow matches is no shared file: the message
+names the others, and where the two share no other none is sent. A driver looks
+when it takes the run up and after each start and each radius of a piece it records. Each file is told of
+once for two runs, whichever pieces name it: the message names the two runs in its key, and
+`messages::Saying::left_of` takes from it each file that a message of those two is labelled with already, one
+from a rigger that sent a message for each pair of pieces included, and says how many those are. What is told is
+read from the record alone, and `message_store::say` asks it as the message lands and sends none that is left
+with no file, so two drivers that look at once tell of no file twice and miss none. A file told of and no longer
+shared is not told of again. The look decides nothing, and no piece is
 stopped, held or reordered by it. One that fails is logged and made again as a piece or an attempt of
 the run next starts, or as the run is next taken up; where none does, only the other run's driver can
-still find the pair.
+still find what the two share.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given

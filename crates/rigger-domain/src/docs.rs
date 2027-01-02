@@ -458,9 +458,10 @@ fn discipline_body(ctx: &DocsContext) -> String {
          without `--notices`, show it \
          marked `the owner's word`, cut like any other, but a peer can type that mark into a message of its \
          own there, so only that hand-over, or `owner` true with `--json`, proves a word his. \
-         One from `rigger itself` says that a piece of your live run and one of another \
+         One from `rigger itself` says that pieces of your live run and of another \
          clone's name the same files, and holds neither: settle with that orchestrator who changes \
-         what. It never names a file the sending run's workflow lists under `list_files`, the \
+         what. Each file is told of once for the two runs, whichever pieces name it, so a later one names \
+         the files new since alone, and how many were told of before. It never names a file the sending run's workflow lists under `list_files`, the \
          globs of the files nearly every piece adds a line to. An agent of a run posts by `rigger say` or `rigger_say` too, with labels or without: its \
          message says its run, its role and the piece it works on, and goes to your clone as to any \
          other, its own run's included. It asks and answers nothing by one, since an agent raises a \

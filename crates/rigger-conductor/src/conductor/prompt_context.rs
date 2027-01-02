@@ -273,7 +273,7 @@ impl RunCtx<'_> {
     /// The files the planner named for the unit ([`named_files`](Self::named_files)) are recorded
     /// apart, as `named`: they may stand in no tree yet, and no prompt was seeded on them, but they are
     /// files the unit names ([`metrics::named_files`]), by which two clones are told that their
-    /// pieces meet. The `safe` view still comes from the two-view `radius`, and
+    /// runs meet. The `safe` view still comes from the two-view `radius`, and
     /// `metrics::project` reads only those - so recording the seed as `precise` does not perturb the
     /// retention metric.
     pub(super) fn record_blast_radius(

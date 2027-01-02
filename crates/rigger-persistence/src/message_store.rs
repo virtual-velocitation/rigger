@@ -1,7 +1,7 @@
 //! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
 //! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
-//! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
+//! live runs meet, of each file once (spec 245), a line of the owner's is passed on once
 //! (spec 227), and once for each question on the record it answers (spec 241), an agent's says the run it
 //! is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet
 //! and marks them given. What a clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
@@ -19,7 +19,7 @@ use rigger_domain::messages::{
     GROUP,
 };
 use rigger_domain::questions::is_question;
-use rigger_domain::run::live::{meetings, piece_of, Piece};
+use rigger_domain::run::live::{meetings, piece_of};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
 };
@@ -62,9 +62,9 @@ pub enum Said {
 /// answer goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`])
 /// is not sent. An ask stays one whatever closed it, so that is read once. A line of the owner's that answers a
 /// question is sent where that question is on the record and was first raised by when he typed the line
-/// ([`raised_at`]), which no later record changes. Nor is a message of two pieces that
-/// meet, or of a line of the owner's, sent where the record holds one already, for the same question where it
-/// answers one: that is asked as it lands, since
+/// ([`raised_at`]), which no later record changes. Of what is said once, that two runs meet in a file or a line
+/// of the owner's, only what no message on the record says yet is sent ([`Saying::left_of`]), and nothing where
+/// that is all of it: that is asked as it lands, since
 /// two may send it at once. An agent's run is read once, for the piece it works on ([`piece_of`]), and none is
 /// sent for an agent whose run is not on the record. A store that names nobody is refused.
 ///
@@ -111,12 +111,14 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
     let mut runs: Option<Vec<Event>> = None;
     loop {
         last = note_from(store, &mut named, from)?.unwrap_or(last);
-        if saying.act.is_said_once() {
-            let said = messages(store)?;
-            if let Some(first) = said.into_iter().find(|said| saying.act.repeats(&said.act)) {
-                return Ok(Said::Already(first.id));
-            }
-        }
+        let said = match saying.act.is_said_once() {
+            true => messages(store)?,
+            false => Vec::new(),
+        };
+        let saying = match saying.left_of(&said) {
+            Ok(left) => left,
+            Err(first) => return Ok(Said::Already(first)),
+        };
         let listening = match saying.about.is_empty() {
             true => BTreeMap::new(),
             false => {
@@ -137,7 +139,7 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
             }
         };
         let (id, event) = sent(
-            saying,
+            &saying,
             by,
             agent.as_ref(),
             asker.as_ref(),
@@ -156,23 +158,27 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
     }
 }
 
-/// TELL THE CLONES OF EACH MEETING (spec 222) of the run `store` is for with another live run on the record
-/// ([`meetings`]) that they were not told of: a message of rigger's own for each pair of pieces
-/// ([`Saying::of`]), naming no file a glob of `list_files` matches. Where that run meets none, only the
-/// live runs are read. A store that names nobody is for no run.
+/// TELL THE CLONES OF EACH MEETING (specs 222 and 245) of the run `store` is for with another live run on the
+/// record ([`meetings`]): one message of rigger's own for each other run ([`Saying::of`]), of every file the two
+/// share that no message told of them yet, none where there is no such file, and naming no file a glob of
+/// `list_files` matches. Where that run meets none, only the live runs are read. A store that names nobody is for
+/// no run.
 pub fn tell_of_meetings(store: &dyn EventStore, list_files: &[String]) -> Result<(), Error> {
     let Some(by) = store.whose() else {
         return Ok(());
     };
     let runs = read_standing_runs(store, STREAM, clone_is_gone, |_| true)?;
-    let mut meetings = meetings(&runs, by, list_files, clone_is_gone);
+    let meetings = meetings(&runs, by, list_files, clone_is_gone);
     if meetings.is_empty() {
         return Ok(());
     }
-    let told = told_to_meet(store)?;
-    meetings.retain(|meeting| !told.contains(&meeting.pieces));
+    let said = messages(store)?;
     for meeting in meetings {
-        say(store, &Saying::of(meeting), None)?;
+        let saying = Saying::of(meeting, 0);
+        // `say` asks it again as the notice lands; asked here, a look with nothing new costs this one read.
+        if saying.left_of(&said).is_ok() {
+            say(store, &saying, None)?;
+        }
     }
     Ok(())
 }
@@ -223,14 +229,6 @@ impl HeldMessages {
     pub fn last(&self) -> Option<&Place> {
         self.decisions.last()
     }
-}
-
-/// Each pair of pieces a message on the record says meet.
-fn told_to_meet(store: &dyn EventStore) -> Result<Vec<[Piece; 2]>, Error> {
-    let messages = messages(store)?.into_iter();
-    Ok(messages
-        .filter_map(|message| message.act.meets().cloned())
-        .collect())
 }
 
 /// The clone that sent the ask `id`; `None` where no ask on the record has that id.
