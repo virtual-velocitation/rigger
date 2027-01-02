@@ -336,6 +336,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                each decision with what replaced it, each of these
                                                parts but the closing account with how many of its
                                                own records could not be read
+   GET /api/state                       --->  the dashboard's snapshot of the run, which holds the
+                                               lines `rigger status` prints of its hand-over,
+                                               asked for beside the clone's current run's brief and
+                                               as the run's matters change
    GET /api/console/run/feed?id=&after=&text=
                                         --->  at most 100 lines of that run's feed past the
                                                position `after`, those that hold `text`, whether
@@ -513,8 +517,8 @@ to hand the page the raw materials (events, progress, usage, transcripts on dema
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
 it is opened and follows the live ones through the stream. The existing `/api/state` and
-`/api/graph` routes stay for the transition and for external readers; the console does not
-read `/api/state`.
+`/api/graph` routes stay for the transition and for external readers; of `/api/state` the console
+reads the hand-over's lines alone, for the Briefing.
 
 Three sources feed the fold: the run stream, the progress store (progress lines, transcript
 turns, usage) and the liveness markers. The snapshot carries the first two at once so the page
@@ -750,7 +754,8 @@ run opened it is the brief of the clone's current run, above the two lists, and 
 no run is recorded or why the run could not be read. In order it holds:
 
 - a headline: the name of the spec the run started from and the moment of its newest record, in the
-  reader's own zone;
+  reader's own zone, and, where the Release block below holds a hand-over, that the run is ready to hand
+  over;
 - a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
   and how many of its pieces landed of those it planned;
 - a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
@@ -764,6 +769,9 @@ no run is recorded or why the run could not be read. In order it holds:
 - What happens next: what the console's rail lists under Next, drawn by the same function, with the run's
   state ahead of it where one holds: done, held and by whom, stopped on a defect of its spec, or, of a run
   not known to be done, that it is no clone's current one, so nothing moves it;
+- Release, of the clone's current run alone: the commands and the caution of the "ready to merge"
+  matter the stream holds, else the lines `rigger status` prints of its hand-over, as they are; with
+  neither, no block, and where the run's state cannot be read and no matter stands, why;
 - a footer that says the page is made from the run's records.
 
 A block with nothing to show is left out, but What happens next always stands. The brief is asked for by
@@ -772,8 +780,8 @@ of whose records could not be read says how many, while the rest of the page goe
 run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
 could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
 many pieces landed of those planned nor how long it took; the records the rest is told from are never
-moved there. A saved copy of the project's understanding holds no brief. The hand-over of a run that is
-ready to release is not on the page yet.
+moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
+Release block.
 
 The tab lists the project's runs, latest first: what each set out to do (the spec it started
 from, else its criteria with the spec said to be not recorded), when it started in the reader's
