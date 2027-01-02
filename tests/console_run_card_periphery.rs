@@ -50,6 +50,7 @@ fn finding(id: &str) -> Event {
 /// as without a result.
 #[test]
 fn the_figures_are_those_of_the_run_that_last_started() {
+    const DONE: &str = "done with a request left open";
     let (again, beside, open) = ("a/implementer#0", "a/lens:sdet#0", "a/adversary#0");
     let launches = launched_again(again).map(|(second, event)| dated(event, second));
     let launches = &launches[..3];
@@ -95,7 +96,7 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             of_second(2, &[again, beside], 1),
         ),
         (
-            "done with a request left open",
+            DONE,
             vec![
                 (100, of_unit(TYPE_UNIT_INTEGRATED, "a")),
                 (110, requested_spawn(open)),
@@ -154,14 +155,15 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             .collect();
         working.sort_unstable();
         assert_eq!(json!(working), want["at_work"], "the Agents view, {moment}");
-        if states.contains_key(open) {
+        let left_open = (moment == DONE).then_some("no-result");
+        assert_eq!(
+            states.get(open).copied(),
+            left_open,
+            "in the list, {moment}"
+        );
+        if left_open.is_some() {
             let page = AgentPageView::of(open, &run.events, launches, &none, now).unwrap();
-            let page = json!(page)["state"].clone();
-            assert_eq!(
-                (states[open], page),
-                ("no-result", json!("no-result")),
-                "the request left open, {moment}"
-            );
+            assert_eq!(json!(page)["state"], json!(left_open), "its own page");
         }
     }
 }
