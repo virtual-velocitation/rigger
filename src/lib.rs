@@ -46,7 +46,6 @@ pub use rigger_conductor::hold_controller;
 /// The driver's per-run verdict key: a gate verdict counts only when it verifies under it.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_conductor::verdict_mac;
-pub use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_config::config_store;
 /// The console's view models and ONE FOLD (spec 93, criterion 4): the pure
@@ -62,6 +61,7 @@ pub use rigger_domain::code_view;
 pub use rigger_domain::community;
 pub use rigger_domain::composed;
 pub use rigger_domain::concepts;
+pub use rigger_domain::config;
 /// The machine-wide build concurrency budget (spec 65): a flock-based slot directory that
 /// caps how many actual compiler invocations run at once, across every rigger process on
 /// the machine. Wired at the gate-build call site ([`crate::gate::ExecRunner::run`]) only -

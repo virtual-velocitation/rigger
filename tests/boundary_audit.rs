@@ -278,21 +278,6 @@ fn every_workspace_crate_has_its_dependents_held() {
 /// adapter move that lets it join `rigger-domain`.
 const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
     (
-        "crates/rigger-config/src/config.rs",
-        "Config",
-        "lesson-split-domain-config-validate",
-    ),
-    (
-        "crates/rigger-config/src/config.rs",
-        "lint_gating_verdict_lines",
-        "lesson-split-domain-config-validate",
-    ),
-    (
-        "crates/rigger-config/src/config.rs",
-        "unbounded_wall_clock_advisory",
-        "lesson-split-domain-config-validate",
-    ),
-    (
         "crates/rigger-conductor/src/blast_radius_eval.rs",
         "corpus_gates",
         "lesson-split-domain-blast-radius-eval",

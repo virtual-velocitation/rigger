@@ -359,6 +359,7 @@ fn configured_max_concurrent_serializes_two_real_concurrent_stage_gate_builds() 
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        definition: &rigger_config::config_store::ProjectDefinition,
         spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,

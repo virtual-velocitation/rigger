@@ -1,7 +1,6 @@
 //! The disk-touching half of [`crate::config`] (spec 93, criterion 1): loading agent
-//! definitions and the workflow from `.rigger/`, and [`Config::validate`] (which also
-//! checks the declared build environment and resolves every declared gate's `requires` on
-//! `PATH` via [`crate::gate`]). See
+//! definitions and the workflow from `.rigger/`, and [`Validate::validate`] (which also
+//! resolves every declared gate's `requires` on `PATH` via [`crate::gate`]). See
 //! `config.rs`'s own doc for the split rationale (mirrors [`crate::spawn`]/
 //! [`crate::spawn_store`]) - the plain value types and the pure parsing/lint functions
 //! stay there, always compiled, because [`Config`] and friends are part of the declared
@@ -16,15 +15,13 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::config::{
-    check_agent_id, err, find_cycle, index_agents, parse_agent, parse_yaml_naming_unknown_keys,
-    resolve_wall_clocks, AgentDef, Config, Defaults, Error, StoreConfig, Workflow,
-    INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE,
+    err, index_agents, parse_agent, parse_yaml_naming_unknown_keys, resolve_wall_clocks, AgentDef,
+    Config, Defaults, Error, StoreConfig, Workflow, INSTRUCTIONS_DIR, RIGGER_DIR, WORKFLOW_FILE,
 };
 use crate::gate::GateRequirements;
 use crate::instructions::Instruction;
-use rigger_domain::agent::HelperCopy;
+use rigger_domain::agent::{HelperCopy, RunDefinition};
 use rigger_domain::playbooks::fnv1a_64;
-use rigger_domain::wave::meets_without_a_builder;
 // The rest of `config`'s pure surface this file's own PRODUCTION code never touches, but its
 // moved test module (spec 93, criterion 1 - see this file's own doc) does: Duration for a
 // backoff fixture, `failure` for classify() round-trips, and the lint/validate helpers'
@@ -39,24 +36,6 @@ use crate::config::{
 use crate::failure;
 #[cfg(test)]
 use std::time::Duration;
-
-/// Why the `build.wrapper` and `build.cache_dir` keys are retired, and what replaces them.
-const BUILD_KEY_RETIRED_WHY: &str = "rigger exports only what `build.env` declares; declare \
-     there each variable your builds need (your build cache over `{build_cache}`, your job count \
-     over `{jobs}`)";
-
-/// Refuse a RETIRED workflow key that still carries a value: a key nothing reads any more
-/// fails loudly, naming the key, why it was retired and the line to delete, rather than
-/// silently no-op'ing a setting the operator believes is still wired. An absent key passes.
-fn reject_retired_key(value: &str, key: &str, line: &str, why: &str) -> Result<(), Error> {
-    if value.trim().is_empty() {
-        return Ok(());
-    }
-    Err(err(format!(
-        "the workflow key `{key}` is retired ({why}): delete {line} from your workflow.yml \
-         (config key: {key})"
-    )))
-}
 
 /// Load reads agent definitions from <dir>/.rigger/agents/*.md and the workflow
 /// from <dir>/.rigger/workflow.yml, then validates referential and structural
@@ -74,7 +53,7 @@ pub struct LoadedConfig {
     pub gate_requirements: Vec<GateRequirements>,
 }
 
-/// The validating load (see [`load`]) that also returns what [`Config::validate`] resolved for
+/// The validating load (see [`load`]) that also returns what [`Validate::validate`] resolved for
 /// every declared gate's `requires` - `rigger validate` reports from it.
 pub fn load_with_gate_requirements(dir: &str) -> Result<LoadedConfig, Error> {
     let base = Path::new(dir).join(RIGGER_DIR);
@@ -219,6 +198,19 @@ pub fn definition_hash(dir: &str, helpers: &[HelperCopy]) -> Result<String, Erro
         push_definition_section(&mut buf, &format!("instruction:{}.md", ins.name), &ins.body);
     }
     Ok(format!("{:016x}", fnv1a_64(buf.as_bytes())))
+}
+
+/// The definition a project directory holds, read from its `.rigger/`.
+pub struct ProjectDefinition;
+
+impl RunDefinition for ProjectDefinition {
+    fn hash(&self, dir: &str, helpers: &[HelperCopy]) -> Option<String> {
+        definition_hash(dir, helpers).ok()
+    }
+
+    fn workflow(&self, dir: &str) -> Option<Workflow> {
+        load_project_workflow(Path::new(dir)).ok().flatten()
+    }
 }
 
 /// Fold one tagged, canonicalized definition file into the [`definition_hash`] buffer: the one
@@ -366,7 +358,7 @@ where
 /// resolver's own default rung, `<repo>/.rigger/tmp`). This is the LIGHTWEIGHT probe `rigger
 /// reset --build-cache` resolves the scratch root through: it is a pure filesystem reclaim
 /// with no store-mutation implication, and must not additionally require a fully loadable
-/// agent fleet ([`load`]'s `load_agents`) or a passing [`Config::validate`] just to learn one
+/// agent fleet ([`load`]'s `load_agents`) or a passing [`Validate::validate`] just to learn one
 /// string field - a workflow.yml whose `stages:`/`agents:` reference something absent from
 /// disk (or simply has no `agents/` dir at all) must not stop an operator from reclaiming
 /// disk space.
@@ -385,7 +377,7 @@ pub fn read_scratch_workdir(rigger_dir: &Path) -> Result<String, Error> {
 /// absent file resolves to `Defaults::default()` ("no opinion"), never a silent swallow of a
 /// genuinely unreadable one.
 ///
-/// Requires neither a loadable `.rigger/agents/` fleet nor a passing [`Config::validate`] -
+/// Requires neither a loadable `.rigger/agents/` fleet nor a passing [`Validate::validate`] -
 /// unlike [`load`], which fails outright whenever either is unsatisfied (e.g. a declared
 /// gate whose `requires` names an executable off PATH, or simply no `agents/` dir at all),
 /// so this read never checks a gate requirement. A caller reading only a `defaults.*` field
@@ -406,133 +398,21 @@ pub fn read_scratch_defaults(rigger_dir: &Path) -> Result<Defaults, Error> {
     Ok(probe.defaults)
 }
 
-impl Config {
-    /// Validate checks that every agent id, review step sequence and declared extractor is well
-    /// formed, every reference resolves and the stage graph is acyclic, then, last, resolves every declared
-    /// gate's `requires` on `PATH` and answers that resolution.
-    pub fn validate(&self) -> Result<Vec<GateRequirements>, Error> {
-        let wf = &self.workflow;
-        // The declared build environment: a `build.env` entry the one check refuses (a bad
-        // name, a name rigger sets itself, an unknown placeholder, a stray brace) is a
-        // run-start config error naming the variable. This is the ONE check
-        // `crate::conductor`'s build-environment authority runs too - never a second,
-        // independently re-derived one.
-        crate::gate::BuildEnv::declared(&wf.build).map_err(err)?;
-        // The top-level workflow `name` key is retired: nothing ever read it, so a workflow that
-        // still sets it fails loudly at the exact line to delete rather than carrying a setting
-        // the operator believes does something.
-        reject_retired_key(&wf.name, "name", "the `name:` line", "nothing reads it")?;
-        // The `build.wrapper` and `build.cache_dir` keys are retired too: rigger resolves no
-        // compilation-cache wrapper and exports no cache directory of its own.
-        reject_retired_key(
-            &wf.build.wrapper,
-            "build.wrapper",
-            "the `wrapper:` line under `build:`",
-            BUILD_KEY_RETIRED_WHY,
-        )?;
-        reject_retired_key(
-            &wf.build.cache_dir,
-            "build.cache_dir",
-            "the `cache_dir:` line under `build:`",
-            BUILD_KEY_RETIRED_WHY,
-        )?;
-        // `defaults.budget` is retired: agent work is bounded where it is spent, so any value,
-        // `0` included, is refused at the line to delete.
-        reject_retired_key(
-            &wf.defaults
-                .budget
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-            "defaults.budget",
-            "the `budget:` line under `defaults:`",
-            "agent work is bounded by `max_retries` and the failure taxonomy's per-class retry \
-             limits",
-        )?;
-        // `defaults.max_unit_added_lines` is retired: unit size follows from one criterion per
-        // unit, so no line count caps it and any value is refused at the line to delete.
-        reject_retired_key(
-            &wf.defaults
-                .max_unit_added_lines
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-            "defaults.max_unit_added_lines",
-            "the `max_unit_added_lines:` line under `defaults:`",
-            "unit size follows from one criterion per unit",
-        )?;
-        for id in self.agents.keys() {
-            check_agent_id(id).map_err(|m| err(format!("agents {m}")))?;
-        }
-        // The default review panel (applied to every unit) must declare a well-formed step
-        // sequence, reference real agents, including its light-tier roster, and carry a
-        // structurally sound depth policy (a configured light tier names an adjudicator step).
-        // The declared test author (`defaults.test_author`, spec 121) must name a real agent too
-        // when set: the build seam spawns exactly the agent it names, so an id no agent defines
-        // is refused here, before any run reaches the seam.
-        wf.defaults
-            .review
-            .validate_steps()
-            .map_err(|m| err(format!("defaults.{m}")))?;
-        for (key, aid) in wf.defaults.agent_references() {
-            if !self.agents.contains_key(&aid) {
-                return Err(err(format!(
-                    "defaults.{key} references unknown agent {aid:?}"
-                )));
-            }
-        }
-        wf.defaults
-            .review
-            .validate_depth()
-            .map_err(|m| err(format!("defaults.{m}")))?;
-        for (name, st) in &wf.stages {
-            for need in &st.needs {
-                if !wf.stages.contains_key(need) {
-                    return Err(err(format!("stage {name:?} needs unknown stage {need:?}")));
-                }
-            }
-            st.validate_agent_ids()
-                .map_err(|m| err(format!("stage {name:?} {m}")))?;
-            st.review
-                .validate_steps()
-                .map_err(|m| err(format!("stage {name:?} {m}")))?;
-            if meets_without_a_builder(wf, name, st) {
-                return Err(err(format!(
-                    "stage {name:?} is reviewed in a meeting and has no builder: the agent that \
-                     built a piece answers its reviewers there"
-                )));
-            }
-            for aid in st.agent_ids() {
-                if !self.agents.contains_key(&aid) {
-                    return Err(err(format!(
-                        "stage {name:?} references unknown agent {aid:?}"
-                    )));
-                }
-            }
-            for g in &st.gates {
-                if !wf.gates.contains_key(g) {
-                    return Err(err(format!("stage {name:?} references unknown gate {g:?}")));
-                }
-            }
-            // A per-stage `review` override that declares a depth policy must satisfy the
-            // same light-tier-names-an-adjudicator-step invariant as the default panel.
-            st.review
-                .validate_depth()
-                .map_err(|m| err(format!("stage {name:?} {m}")))?;
-        }
-        if let Some(cyc) = find_cycle(&wf.stages) {
-            return Err(err(format!(
-                "workflow has a dependency cycle involving stage {cyc:?}"
-            )));
-        }
-        // Fail fast on a misauthored failure rule (an unknown class, an uncompilable
-        // output_regex) at load rather than at the first classification, through the
-        // SAME conversion the conductor uses.
-        wf.failure_taxonomy()?;
-        // The declared extractors (spec 125), through the one check the code store reads them by.
-        crate::config::check_extractors(&wf.extractors).map_err(err)?;
+/// The whole check of a loaded configuration, the machine it runs on included.
+pub trait Validate {
+    /// Every check of [`Config::check`], then, last, each declared gate's `requires` resolved on
+    /// `PATH`, and that resolution.
+    fn validate(&self) -> Result<Vec<GateRequirements>, Error>;
+}
+
+impl Validate for Config {
+    fn validate(&self) -> Result<Vec<GateRequirements>, Error> {
+        self.check()?;
         // Last, after every other refusal (spec 113): every declared gate's `requires`,
         // whether or not a stage lists the gate - a declared gate is a gate the operator
         // wired, so its missing tool refuses here rather than failing the gate mid-run.
-        crate::gate::resolve_requirements_on_path(&wf.gates).map_err(|e| err(e.to_string()))
+        crate::gate::resolve_requirements_on_path(&self.workflow.gates)
+            .map_err(|e| err(e.to_string()))
     }
 }
 
