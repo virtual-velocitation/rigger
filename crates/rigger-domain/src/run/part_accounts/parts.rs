@@ -25,8 +25,8 @@ use serde_json::Value;
 
 use super::count::FileLine;
 use super::{
-    after, ask_after, corrections, renamed_to, which_stands, Accounts, After, Ending, FileAccount,
-    MainLine, OnLine, OnRecord, Place, Renames, Run, Said,
+    after, ask_after, corrections, pairs, renamed_by, renamed_to, which_stands, Accounts, After,
+    Ending, FileAccount, MainLine, OnLine, OnRecord, Place, Renames, Run, Said,
 };
 use super::{is_a_main_line, Standing, StandingCorrection, Touched, Writer};
 use crate::code_facts::Half;
@@ -328,10 +328,6 @@ fn file_in(id: &str) -> Option<&str> {
 /// What one step renamed: each file's path before it, and after.
 type Step<'s> = Vec<(&'s str, &'s str)>;
 
-fn pairs(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
-    files.iter().map(|(was, now)| (&**was, &**now))
-}
-
 /// The names the node `id` has had as `steps`, one after another, renamed its file, the first being `id`.
 fn names_by<'n>(id: &'n str, steps: &[Step]) -> Vec<Cow<'n, str>> {
     let mut names = vec![Cow::Borrowed(id)];
@@ -431,12 +427,6 @@ impl Share {
 fn in_tree(steps: &[Renames]) -> Vec<Step<'_>> {
     let steps = steps.iter().rev();
     steps.map(|step| pairs(&step.files).collect()).collect()
-}
-
-/// What one commit renamed: each file's path before it, and after.
-fn renamed_by(step: &Touched) -> impl Iterator<Item = (&str, &str)> {
-    let files = step.files.iter();
-    files.filter_map(|(was, now)| Some((was.as_deref()?, &**now)))
 }
 
 /// What a reader asks for.
@@ -994,8 +984,9 @@ impl<'l> PartAccounts<'l> {
 
     /// What the correction `one`, which says `told`, is to `part` of `graph`, its members by the names the main
     /// line gave their files since it was recorded, or, where git cannot tell, by those recorded; and, where
-    /// `writer` reads, by those they had as its run began, where that was before ([`Writer::undone`]), and by those
-    /// the steps to its tree gave each of these.
+    /// `writer` reads, by the one each had where its run left that line ([`Writer::then`]), and by those the steps to
+    /// its tree gave each of these. A file that was not there yet is no member to it, but of a concept, whose
+    /// documents cite a path whichever file has it, or none.
     fn fit_of_correction(
         &self,
         graph: Option<&Parts>,
@@ -1011,24 +1002,37 @@ impl<'l> PartAccounts<'l> {
             return Fit::Own(None);
         };
         let made_at = one.correction.made_at.as_ref();
-        let since = made_at.and_then(|(base, commit)| after(&self.since, base, commit));
-        let since = since.unwrap_or_default();
-        let steps = since.iter().map(|step| renamed_by(step).collect());
-        let steps: Vec<Step> = steps.collect();
-        let undone = writer.zip(made_at).map(|(writer, (base, commit))| {
-            writer.undone(self.accounts.line, (base, commit), since)
-        });
-        let undone = undone.unwrap_or_default();
-        let undone: Vec<Step> = undone.iter().map(|files| pairs(files).collect()).collect();
+        let since =
+            made_at.and_then(|(base, commit)| Some((base, after(&self.since, base, commit)?)));
+        let steps = since.iter().flat_map(|(_, since)| since.iter());
+        let steps: Vec<Step> = steps.map(|step| renamed_by(step).collect()).collect();
+        let on_main = |id| -> Vec<Cow<str>> {
+            let mut names = names_by(id, &steps);
+            let Some((writer, (base, _))) = writer.zip(since) else {
+                return names;
+            };
+            let now = names.last().map_or(id, |name| &**name);
+            let Some(file) = file_in(now) else {
+                return names;
+            };
+            match writer.then(self.accounts.line, base, file) {
+                Some(then) => {
+                    let then = names_by(now, &[vec![(file, &*then)]]).pop();
+                    let then = then.map(|then| Cow::Owned(then.into_owned()));
+                    names.extend(then);
+                    names
+                }
+                None if told.of == PartKind::Concept => names,
+                None => Vec::new(),
+            }
+        };
         let in_tree = in_tree(writer.map_or(&[][..], Writer::steps));
         Self::fitted(graph, cluster, told, |id| {
-            let before = names_by(id, &undone).into_iter().skip(1);
-            let on_main: Vec<_> = names_by(id, &steps).into_iter().chain(before).collect();
             let in_tree = |name: &Cow<str>| -> Vec<Cow<str>> {
                 let names = names_by(name, &in_tree).into_iter();
                 names.map(|name| Cow::Owned(name.into_owned())).collect()
             };
-            on_main.iter().flat_map(in_tree).collect()
+            on_main(id).iter().flat_map(in_tree).collect()
         })
     }
 
@@ -3120,9 +3124,9 @@ mod tests {
             here,
             ..line()
         };
-        // Git shows what differs between the two commits alone, as where the run began with work of its own.
+        // The run began with work the main line has not got.
         let apart = || LineSeen {
-            moved: vec![(["m2", "ahead"], vec![("src/n.rs", "src/a.rs")])],
+            met: vec![("ahead", "m1")],
             ..line()
         };
         let renamed = || vec![corrects("one", "group", moved, "m2")];

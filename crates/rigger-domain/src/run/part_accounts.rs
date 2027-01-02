@@ -86,6 +86,9 @@ pub trait MainLine {
     /// The last commit of the main line `base` that held a file at `path`, where that line holds none there now;
     /// none where it does, or never did.
     fn last_held(&self, base: &str, path: &str) -> Option<String>;
+    /// The commit at which `commit` left the main line `base`, the last that the histories of both hold: itself,
+    /// where that line holds it. It cannot tell where this clone lacks either, or they share none.
+    fn met(&self, base: &str, commit: &str) -> Option<String>;
     /// Whether the checkout the reader is in holds a file at `path`.
     fn is_here(&self, path: &str) -> bool;
     /// What was renamed between what `from` and `to` hold, each a commit or a branch: each file's path in the
@@ -148,6 +151,27 @@ fn ask_after(since: &mut Vec<After>, line: &dyn MainLine, base: &str, commit: &s
     if is_a_main_line(base) && after(since, base, commit).is_none() {
         since.extend(After::of(line, base, commit));
     }
+}
+
+/// What one commit renamed: each file's path before it, and after.
+fn renamed_by(step: &Touched) -> impl Iterator<Item = (&str, &str)> + Clone {
+    let files = step.files.iter();
+    files.filter_map(|(was, now)| Some((was.as_deref()?, &**now)))
+}
+
+fn pairs(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> + Clone {
+    files.iter().map(|(was, now)| (&**was, &**now))
+}
+
+/// The path the file at `path` had before a step that renamed `files`, each from a path to another; none where
+/// that renamed another file away from there, before which this one was not there.
+fn before<'n>(
+    mut files: impl Iterator<Item = (&'n str, &'n str)> + Clone,
+    path: &'n str,
+) -> Option<&'n str> {
+    let renamed = files.clone().find(|(_, now)| *now == path);
+    let was = renamed.map(|(was, _)| was);
+    was.or_else(|| (!files.any(|(was, _)| was == path)).then_some(path))
 }
 
 /// What one step to a writer's tree renamed ([`MainLine::renamed`]).
@@ -226,8 +250,11 @@ struct OnRecord {
     named: Option<(usize, Ending)>,
     /// The main line git follows the file it is of along; none of a part, and where git cannot tell.
     along: Option<String>,
-    /// The names of that file ([`names_since`]), the one it has now the last, with each path asked by that is
-    /// the file's still ([`is_anothers`]); none of a part.
+    /// The name that file has now, the last of these; none of a part.
+    now: Option<String>,
+    /// The names the reader may mean it by: those it has had ([`names_since`]), with each path asked by that is
+    /// the file's still ([`is_anothers`]), each for a writer as its run left that line ([`Writer::then`]); none of
+    /// a part.
     names: Vec<String>,
 }
 
@@ -236,7 +263,7 @@ impl OnRecord {
     /// that, or it is gone from there.
     fn now_on(&self, base: &str) -> Option<&str> {
         let is_along = self.along.as_deref() == Some(base);
-        self.names.last().filter(|_| is_along).map(String::as_str)
+        self.now.as_deref().filter(|_| is_along)
     }
 }
 
@@ -262,6 +289,7 @@ fn corrections(decisions: &[Event]) -> Vec<OnRecord> {
             place,
             named: None,
             along: None,
+            now: None,
             names: Vec::new(),
         }));
     }
@@ -380,6 +408,7 @@ fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
         });
         one.along = steps.map(|(base, _)| base.clone());
         one.names = names_since(path, steps.map_or(&[], |(_, steps)| steps));
+        one.now = one.names.last().cloned();
         true
     });
     corrections
@@ -473,7 +502,7 @@ pub struct Writer {
     run: String,
     /// The base its run recorded and the commit that began at.
     began: Option<(String, String)>,
-    /// What came onto that base since, once asked.
+    /// What came onto that base since the run left it, once asked.
     since: OnceCell<Option<After>>,
     renamed: Option<Vec<Renames>>,
 }
@@ -489,41 +518,29 @@ impl Writer {
         }
     }
 
-    /// WHAT TAKES A NAME A FILE HAD on the main line `base` at its commit `commit` BACK TO THE ONE IT HAD AS THIS
-    /// WRITER'S RUN BEGAN, where that was earlier, one step after another, each file's path before it and after: the
-    /// commits of that line from the one to the other undone, the last first; or, where `line` does not show
-    /// `commit` among those that came since, what differs between the two. None where the run began at `commit` or
-    /// at one of `came`, those after it, and where git cannot tell.
-    fn undone(
-        &self,
-        line: &dyn MainLine,
-        (base, commit): (&str, &str),
-        came: &[Touched],
-    ) -> Vec<Vec<(String, String)>> {
-        let Some((on, began)) = &self.began else {
-            return Vec::new();
-        };
-        if began == commit || came.iter().any(|step| step.by == *began) {
-            return Vec::new();
-        }
+    /// WHAT THE FILE THE MAIN LINE `base` HAS AT `now` WAS CALLED WHERE THIS WRITER'S RUN LEFT THAT LINE, by what each
+    /// commit of it since renamed; none where it was not there yet and another file had that name. By `now` too
+    /// where git cannot tell, and where the writer's tree holds both that file and the other by what that line calls
+    /// them now, as one that took those commits on does.
+    fn then(&self, line: &dyn MainLine, base: &str, now: &str) -> Option<String> {
         let since = self.since.get_or_init(|| {
-            let is_asked = is_a_main_line(on);
-            is_asked.then(|| After::of(line, on, began)).flatten()
+            let (base, began) = self.began.as_ref()?;
+            let left = is_a_main_line(base).then(|| line.met(base, began))??;
+            After::of(line, base, &left)
         });
         let since = since.as_ref().filter(|since| since.base == base);
-        let upto = since.and_then(|since| {
-            let at = since.touched.iter().position(|step| step.by == commit)?;
-            Some(&since.touched[..=at])
-        });
-        let Some(upto) = upto else {
-            return line.moved(commit, began).into_iter().collect();
+        let steps = since.map_or(&[][..], |since| &since.touched);
+        let mut undone = steps.iter().rev();
+        let was = undone.try_fold(now, |name, step| before(renamed_by(step), name));
+        let other = match was {
+            Some(was) => Some(was.to_string()),
+            // The one that had the name.
+            None => names_since(now, steps).pop(),
         };
-        let undo = |Touched { files, .. }: &Touched| {
-            let files = files.iter();
-            let files = files.filter_map(|(was, now)| Some((now.clone(), was.clone()?)));
-            files.collect()
-        };
-        upto.iter().rev().map(undo).collect()
+        let other = other.filter(|other| other != now);
+        let has_both = other.is_some_and(|other| line.is_here(now) && line.is_here(&other));
+        let was = if has_both { Some(now) } else { was };
+        was.map(str::to_string)
     }
 
     /// The writer of the piece `unit` of that run as its tree was once the piece had landed in it, where it
@@ -551,14 +568,11 @@ impl Writer {
     /// by a path its own work renamed a file away from, that file is asked about.
     fn names<'p>(&'p self, path: &'p str) -> Vec<&'p str> {
         let mut steps = self.steps().iter().enumerate();
-        let before = |name: &&'p str| {
+        let was = |name: &&'p str| {
             let (at, Renames { files, .. }) = steps.next()?;
-            let renamed = files.iter().find(|(_, now)| now == name);
-            let is_anothers = || at > 0 && files.iter().any(|(was, _)| was == name);
-            let was = renamed.map(|(was, _)| &**was);
-            was.or_else(|| (!is_anothers()).then_some(*name))
+            before(pairs(files), name).or_else(|| (at == 0).then_some(*name))
         };
-        iter::successors(Some(path), before).collect()
+        iter::successors(Some(path), was).collect()
     }
 
     /// The one of its `names` the file had once the piece `unit` of its run had landed; for one that did not
@@ -609,7 +623,7 @@ pub fn existing(
     paths: &[&str],
 ) -> Result<Vec<Standing>, Error> {
     let names: Vec<Vec<&str>> = paths.iter().map(|path| writer.names(path)).collect();
-    let told = Accounts::read(store, stream, line, &names.concat())?;
+    let told = Accounts::read_for(Some(writer), store, stream, line, &names.concat())?;
     let exists = |names: &Vec<&str>| {
         let told = told.as_ref().map(|told| told.for_writer(writer, names));
         told.unwrap_or_else(|| writer.none_found())
@@ -635,7 +649,7 @@ pub fn answered(
     let names: Vec<&str> = names.collect();
     let told = match names.is_empty() {
         true => None,
-        false => Accounts::read(store, stream, line, &names)?,
+        false => Accounts::read_for(Some(writer), store, stream, line, &names)?,
     };
     let of = |answer: &Answer| {
         let told = told.as_ref().filter(|_| is_of_one(&answer))?;
@@ -1066,6 +1080,18 @@ impl<'l> Accounts<'l> {
         line: &'l dyn MainLine,
         paths: &[&str],
     ) -> Result<Option<Self>, Error> {
+        Self::read_for(None, store, stream, line, paths)
+    }
+
+    /// The same for `writer`, where one reads, `paths` being the names the files have had in its tree
+    /// ([`Writer::names`]).
+    fn read_for(
+        writer: Option<&Writer>,
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+        paths: &[&str],
+    ) -> Result<Option<Self>, Error> {
         let decisions = read_decisions(store, stream)?;
         // Each path some run answers about, and the correction that is over, if any.
         let answered: BTreeSet<(&str, String, Option<String>)> = (decisions.iter())
@@ -1076,12 +1102,11 @@ impl<'l> Accounts<'l> {
                 })
             })
             .collect();
-        let corrections = Self::corrections_of(line, &decisions, paths);
+        let corrections = Self::corrections_of(line, &decisions, writer, paths);
         if answered.is_empty() {
             return Ok(Self::with_corrections(None, line, corrections));
         }
-        let corrected = corrections.iter().filter_map(|one| one.names.last());
-        let corrected = corrected.map(String::as_str);
+        let corrected = corrections.iter().filter_map(|one| one.now.as_deref());
         let paths: BTreeSet<&str> = paths.iter().copied().chain(corrected).collect();
         let mut names: Vec<(String, String, Vec<Named>)> = Vec::new();
         let answers = |start: &Event, id: &str| {
@@ -1110,8 +1135,14 @@ impl<'l> Accounts<'l> {
 
     /// The owner's corrections among `decisions` of the files `paths` mean to the reader ([`followed`]): a path
     /// the main line renamed a file away from is of that file's alone, by the name it has now, or, where it is
-    /// another's since ([`is_anothers`]), of that other's. One git cannot follow is of its path whatever is there.
-    fn corrections_of(line: &dyn MainLine, decisions: &[Event], paths: &[&str]) -> Vec<OnRecord> {
+    /// another's since ([`is_anothers`]), of that other's. To `writer`, where one reads, a path means what its run
+    /// left that line with ([`Writer::then`]). One git cannot follow is of its path whatever is there.
+    fn corrections_of(
+        line: &dyn MainLine,
+        decisions: &[Event],
+        writer: Option<&Writer>,
+        paths: &[&str],
+    ) -> Vec<OnRecord> {
         let mut corrections = followed(line, decisions);
         let made_at = corrections
             .iter()
@@ -1130,6 +1161,13 @@ impl<'l> Accounts<'l> {
                 if !is_anothers && one.names.contains(&now) {
                     one.names.insert(0, path.to_string());
                 }
+            }
+        }
+        for one in &mut corrections {
+            if let Some((writer, base)) = writer.zip(one.along.as_deref()) {
+                let names = one.names.iter();
+                let names = names.filter_map(|name| writer.then(line, base, name));
+                one.names = names.collect();
             }
         }
         corrections.retain(|one| one.names.iter().any(|name| paths.contains(&&**name)));
@@ -1247,7 +1285,7 @@ impl<'l> Accounts<'l> {
 
     /// What the last hand-back of each piece of every run answers about the file `one` is a correction of.
     fn said_of(&self, one: &OnRecord) -> Vec<Said<'_>> {
-        let now = one.names.last();
+        let now = one.now.as_deref();
         now.map_or_else(Vec::new, |name| self.said(name))
     }
 
@@ -1301,12 +1339,25 @@ impl<'l> Accounts<'l> {
     /// What exists for `writer` ([`existing`]) of the file that has had `names` in its tree
     /// ([`Writer::names`]), each one of those read.
     fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
-        let (stands, _) = self.which_of_a_file(&writer.known_by(names));
+        let (stands, ended) = self.which_of_a_file(&writer.known_by(names));
         let correction = stands.map(|one| &one.correction);
-        let on_main = || writer.on_main(names).map(|name| self.of(name).standing);
+        let on_main = || {
+            let told = self.told_of(&self.said(self.on_main(writer, names)?));
+            Some(told.corrected_by(None, ended).standing)
+        };
         self.exists(writer, &self.said_to(writer, names), correction, || {
             on_main().unwrap_or_default()
         })
+    }
+
+    /// The name on the main line of the file that has had `names` in the tree of `writer`: the one it has there now,
+    /// where the owner corrected it, as an account over that may be of it by that name; else the one it had where
+    /// the run left that line.
+    fn on_main<'s>(&'s self, writer: &Writer, names: &[&'s str]) -> Option<&'s str> {
+        let then = writer.on_main(names)?;
+        let is_its = |one: &&OnRecord| one.names.iter().any(|name| name == then);
+        let its = self.corrections.iter().rfind(is_its);
+        its.and_then(|one| one.now.as_deref()).or(Some(then))
     }
 
     /// What exists for `writer` of the file or the part of which the runs say `said` to it: the account of
@@ -1357,10 +1408,10 @@ impl<'l> Accounts<'l> {
 
     /// What the last hand-back of each piece of every run answers about the file that has had `names` in the
     /// tree of `writer`: of its own run by the one it had once that piece had landed, of another by the one
-    /// it had on the main line.
+    /// it has on the main line ([`Self::on_main`]).
     fn said_to(&self, writer: &Writer, names: &[&str]) -> Vec<Said<'_>> {
         let is_own = |run: &Run| run.id == writer.run;
-        let on_main = writer.on_main(names).map(|name| self.said(name));
+        let on_main = self.on_main(writer, names).map(|name| self.said(name));
         let mut said = on_main.unwrap_or_default();
         said.retain(|one| !is_own(one.run));
         for name in names.iter().copied().collect::<BTreeSet<_>>() {
@@ -1380,7 +1431,7 @@ impl<'l> Accounts<'l> {
 
     /// The same of `run` alone.
     fn said_by<'a>(&self, run: &'a Run, path: &str) -> Vec<Said<'a>> {
-        let of_it = |one: &&OnRecord| one.names.iter().any(|name| name == path);
+        let of_it = |one: &&OnRecord| one.now.iter().chain(&one.names).any(|name| name == path);
         let corrected = self.corrections.iter().filter(of_it);
         let corrected: Vec<&str> = corrected.map(|one| &*one.correction.id).collect();
         run.said(self.line, self.names_on(&run.base, path), &corrected)
@@ -4205,6 +4256,10 @@ mod tests {
             here: vec![FILE, "new"],
             ..line()
         };
+        let ahead = || LineSeen {
+            met: vec![("ahead", "m1")],
+            ..line()
+        };
         let both = || vec![corrects("1", "new", "m3"), corrects("2", FILE, "m3")];
         let before = || vec![corrects("1", FILE, "m0"), corrects("2", FILE, "m3")];
         // (the case, where the run began, what was corrected, git, the path its writer asks by, which it is given)
@@ -4259,6 +4314,14 @@ mod tests {
                 took_both(),
                 FILE,
                 Some("2"),
+            ),
+            (
+                "begun with other work",
+                "ahead",
+                both(),
+                ahead(),
+                FILE,
+                Some("1"),
             ),
             ("git cannot tell", "gone", both(), line(), FILE, Some("2")),
         ];

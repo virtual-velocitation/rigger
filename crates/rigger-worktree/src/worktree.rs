@@ -5403,6 +5403,12 @@ impl MainLine for InRepo<'_> {
         ref_commit(repo, &format!("{left}^")).ok()?
     }
 
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        let InRepo(repo) = self;
+        let met = (!repo.is_empty()).then(|| merge_bases(repo, base, commit).ok())?;
+        met?.into_iter().next()
+    }
+
     fn is_here(&self, path: &str) -> bool {
         let InRepo(repo) = self;
         !repo.is_empty() && std::path::Path::new(repo).join(path).is_file()
@@ -5758,6 +5764,10 @@ impl MainLine for InTree<'_> {
 
     fn last_held(&self, base: &str, path: &str) -> Option<String> {
         InRepo(self.repo).last_held(base, path)
+    }
+
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        InRepo(self.repo).met(base, commit)
     }
 
     fn is_here(&self, path: &str) -> bool {
@@ -15155,6 +15165,51 @@ mod tests {
             assert_eq!(InRepo(repo).moved(from, to), moved, "{from} to {to}");
             let in_tree = InTree { repo, tree: "" };
             assert_eq!(in_tree.moved(from, to), moved, "{from} to {to}, a writer's");
+        }
+    }
+
+    /// Where a commit left a line is the last commit both hold: itself where the line holds it, and the line's own
+    /// last where it holds that. Of a commit or a line the repository lacks, of two that share none, and with no
+    /// repository, it cannot be told.
+    #[test]
+    fn where_a_commit_left_a_line_is_the_last_both_hold() {
+        let repo = init_repo();
+        let at = repo.path().to_str().unwrap();
+        let commit = |name: &str| {
+            write_at(repo.path(), name, &told_again(name));
+            git_commit_all(at, name);
+            head_sha_of(at)
+        };
+        let first = commit("first");
+        let left = commit("left");
+        git(at, &["branch", "line"]).unwrap();
+        let beside = commit("beside");
+        let beyond = commit("beyond");
+        git(at, &["checkout", "-q", "line"]).unwrap();
+        let last = commit("last");
+        git(at, &["checkout", "-q", "--orphan", "apart"]).unwrap();
+        let apart = commit("apart");
+        // (the repository, the line, the commit, where that left it)
+        let rows = [
+            (at, "line", &*first, Some(&first)),
+            (at, "line", &last, Some(&last)),
+            (at, "line", &beside, Some(&left)),
+            (at, "line", &beyond, Some(&left)),
+            (at, &beside, &beyond, Some(&beside)),
+            (at, "line", &apart, None),
+            (at, "nowhere", &first, None),
+            (at, "line", "nowhere", None),
+            ("", "line", &first, None),
+        ];
+        for (repo, line, commit, met) in rows {
+            let case = format!("{commit} of {line} in {repo:?}");
+            assert_eq!(InRepo(repo).met(line, commit).as_ref(), met, "{case}");
+            let in_tree = InTree { repo, tree: "" };
+            assert_eq!(
+                in_tree.met(line, commit).as_ref(),
+                met,
+                "{case}, a writer's"
+            );
         }
     }
 
