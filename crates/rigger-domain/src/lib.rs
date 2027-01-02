@@ -54,9 +54,16 @@ pub mod labels;
 pub mod ledger;
 /// What a clone chose to listen to (spec 223): see that module's own doc.
 pub mod listening;
+/// When a spawn's silence is a fault: the rules over its records and its marker's times.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod liveness;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
+/// A run's matters at a moment (spec 322): what has stopped or finished, who has it and when it
+/// becomes the owner's.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod matters;
 /// What the orchestrators of a project's clones say to each other (spec 216).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod messages;
@@ -82,6 +89,9 @@ pub mod review;
 pub mod run;
 pub mod run_at;
 pub mod safety;
+/// What a run's agents decided, learned and found: read from the log, labelled and ranked.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod sidecar;
 /// The keep-awake interface (spec 105): the hold a run's driver takes so the machine does not sleep.
 pub mod sleep_hold;
 pub mod spawn;

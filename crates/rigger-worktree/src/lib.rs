@@ -1,7 +1,7 @@
 //! Rigger's git worktree adapter, ring 3 of the workspace: the throwaway per-unit worktree,
 //! its landing onto the run branch, the scratch root it lives under and every reclaim of the
-//! scratch it leaves. It knows git, the filesystem, the process adapters, the agent host's
-//! cache-home and liveness-marker encodings and the domain; the root `rigger` crate re-exports it
+//! scratch it leaves. It knows git, the filesystem, the process adapters, a
+//! spawn's file names and the domain; the root `rigger` crate re-exports it
 //! under its historical `rigger::worktree` path.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -21,12 +21,10 @@ mod spawn {
     pub(crate) use crate::test_support::test_request;
     pub use rigger_domain::spawn::*;
 }
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::{driver, liveness};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{ledger, run, test_cases};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{reap, subprocess};
+use rigger_os::{reap, spawn_files, subprocess};
 // The open-files reader the shared host fixtures name as `rigger::holders`.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_os::holders;

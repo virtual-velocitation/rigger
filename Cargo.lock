@@ -2646,7 +2646,6 @@ name = "rigger-servers"
 version = "0.3.0"
 dependencies = [
  "miniz_oxide",
- "rigger-agent-host",
  "rigger-code-store",
  "rigger-conductor",
  "rigger-console",
@@ -2667,7 +2666,6 @@ name = "rigger-worktree"
 version = "0.1.0"
 dependencies = [
  "rigger",
- "rigger-agent-host",
  "rigger-code-store",
  "rigger-domain",
  "rigger-os",

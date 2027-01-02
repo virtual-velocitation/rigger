@@ -15,6 +15,9 @@ use crate::spawn::SpawnRequest;
 /// runtime (the living-DAG / spawnUnit mechanic).
 pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
 
+/// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
+pub const MCP_SERVER_NAME: &str = "rigger";
+
 /// The name a headless session sees its live-progress tool under: the spawn-bound `rigger`
 /// server's `rigger_progress`.
 pub const SPAWN_PROGRESS_TOOL: &str = "mcp__rigger__rigger_progress";

@@ -81,13 +81,12 @@ use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_agent_host::liveness;
-use rigger_agent_host::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::{Stage, Workflow};
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
+use rigger_domain::liveness;
 use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
@@ -99,6 +98,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-os` under its
@@ -966,7 +966,7 @@ pub fn dash_status(
 ///   (an absent marker degrades to `agent_live: false`, the same safe-to-check-again-next-poll
 ///   default the registry's own absent-directory read already uses).
 /// - `agent_live`: whether the SAME liveness authority `rigger status` presents - a per-spawn
-///   `agent-live` marker ([`rigger_agent_host::liveness::any_marker_fresh`]) - shows a fresh signal right now,
+///   `agent-live` marker ([`rigger_os::spawn_files::any_marker_fresh`]) - shows a fresh signal right now,
 ///   for the launching project OR (spec 62 criterion 5 round 2) ANY other currently- or
 ///   formerly-registered project the watcher has ever seen (`watch_and_self_reap_on_idle`'s own
 ///   doc comment covers the per-project derivation and its `known_roots` durability). `true`

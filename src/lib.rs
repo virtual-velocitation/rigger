@@ -76,8 +76,19 @@ pub use rigger_os::child_tree;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod code_store;
 pub mod contextgraph;
+/// The drivers, and under [`driver::replay`] where a spawn's scratch is and how it is reclaimed.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::driver;
+pub mod driver {
+    pub use rigger_agent_host::driver::*;
+    pub mod replay {
+        pub use rigger_agent_host::driver::replay::*;
+        pub use rigger_os::home::{cache_home_from, CACHE_HOME_ENV};
+        pub use rigger_os::spawn_files::{
+            reclaim_finished_spawn_scratch, reclaim_spawn_registered_scratch, spawn_scratch_path,
+            SPAWN_SCRATCH_SUBDIR,
+        };
+    }
+}
 /// The self-documenting discipline pipeline (spec 20, unit 1): a typed, code-derived
 /// context rendered into the `using-rigger` skill and the handbook discipline chapter,
 /// so the operating discipline stays in lock-step with the code the binary runs on.
@@ -116,13 +127,23 @@ pub use rigger_domain::questions;
 /// groups (spec 121, criterion 16): see that module's own doc.
 pub mod prompt_surface;
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::hooks;
+pub mod hooks {
+    pub use rigger_agent_host::hooks::*;
+    pub use rigger_domain::agent::MCP_SERVER_NAME;
+    pub use rigger_os::file_absence::is_absent;
+}
+/// A spawn's liveness: the domain's rules over records, and the markers read from disk.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::liveness;
+pub mod liveness {
+    pub use rigger_domain::liveness::*;
+    pub use rigger_os::spawn_files::{
+        any_marker_fresh, decode_marker_filename, live_spawns, marker_ages, marker_filename,
+        marker_path, marker_touches, scratch_subpath, spawn_is_halted, touch_marker, MarkerRoots,
+        MARKER_SUBDIR,
+    };
+}
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::matters;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_agent_host::sidecar;
+pub use rigger_domain::matters;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::retention;
@@ -132,6 +153,8 @@ pub use rigger_domain::retention;
 pub use rigger_domain::review;
 pub use rigger_domain::run;
 pub use rigger_domain::safety;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::sidecar;
 pub use rigger_domain::sleep_hold;
 pub use rigger_domain::spec_path;
 #[cfg(any(feature = "store", not(feature = "core")))]

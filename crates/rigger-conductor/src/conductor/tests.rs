@@ -1690,7 +1690,7 @@ fn a_dirty_tree_gets_no_wip_recovery_commit_while_a_sibling_spawn_of_the_unit_is
     let mut live = crate::spawn::test_request(unit, unit, ROLE_IMPLEMENTER, 1, "task");
     live.max_wall_clock = Some(3600);
     spawn_store::park_in_run(&store, &live, "", "").unwrap();
-    let marker = liveness::marker_path(&scratch, &run_id, &live.id)
+    let marker = spawn_files::marker_path(&scratch, &run_id, &live.id)
         .expect("a non-degenerate spawn id always encodes");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"heartbeat").unwrap();

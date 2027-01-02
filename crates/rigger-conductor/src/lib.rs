@@ -41,8 +41,6 @@ use rigger_agent_host::driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_agent_host::hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::liveness;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config_store;
@@ -57,7 +55,7 @@ use rigger_gates::gate;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::{grounder, ingest};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{budget, parallel};
+use rigger_os::{budget, parallel, spawn_files};
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]

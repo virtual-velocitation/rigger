@@ -284,6 +284,8 @@ mod sealed_blocks_periphery;
 mod settled_code_half_periphery;
 mod several_narrowed_candidates_never_prefer_their_file_periphery;
 mod shared_node_takes_one_kind_periphery;
+mod sidecar_periphery;
+mod spawn_liveness_periphery;
 mod spawn_recorded_lenient_periphery;
 mod spawn_scratch_reap_authorized_root_periphery;
 mod spawn_timing_periphery;

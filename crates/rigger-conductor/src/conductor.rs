@@ -28,7 +28,6 @@ use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
     STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
 };
-use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     ACCOUNT_FILES, ACCOUNT_SHAPE, AUTHOR_ACCOUNT, AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE,
@@ -74,6 +73,7 @@ use crate::spawn::{
     speculation_group_id, ReviewKind, CONFLICT_RESOLVE_BOUND, REVIEWER_RESPAWN_BOUND,
     ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_SDET_AUTHOR,
 };
+use crate::spawn_files;
 #[cfg(test)]
 use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
@@ -5444,7 +5444,7 @@ impl RunCtx<'_> {
 
     /// THE HALTED-SPAWN CHECKPOINT's guard (spec 103): whether `named_spawn_id` (the
     /// implementer spawn `run_single_stage`'s recovery commit below would name) is
-    /// genuinely halted right now, per [`liveness::spawn_is_halted`] - requested, carrying
+    /// genuinely halted right now, per [`spawn_files::spawn_is_halted`] - requested, carrying
     /// no real result, and no spawn of `unit` still touching a marker inside its own
     /// wall-clock bound. `events` is the log the caller read fresh at stage entry, scoped to
     /// THIS run alone (mirrors `run()`'s own `prior_events` fold and every
@@ -5452,7 +5452,7 @@ impl RunCtx<'_> {
     /// PRIOR run's leftover `SpawnRequested` for a same-named unit (a re-run that reuses a
     /// slug) satisfy this guard for a unit this run has never touched - the same Gap 11
     /// zombie class `crate::run::current_run`'s own doc comment names. Each marker is read
-    /// under the root its request recorded ([`liveness::MarkerRoots`], spec 101), and the
+    /// under the root its request recorded ([`spawn_files::MarkerRoots`], spec 101), and the
     /// scratch root every other `Worktree::create`/reclaim call site in this file computes is
     /// only the fallback for a request that recorded none.
     fn halted_spawn_checkpoint_permitted(
@@ -5462,7 +5462,7 @@ impl RunCtx<'_> {
         named_spawn_id: &str,
     ) -> Result<bool, Error> {
         let scratch = self.scratch_root();
-        Ok(liveness::spawn_is_halted(
+        Ok(spawn_files::spawn_is_halted(
             events,
             &scratch,
             &self.run_id,
@@ -5574,7 +5574,7 @@ impl RunCtx<'_> {
             // THE HALTED-SPAWN CHECKPOINT (spec 103), decided: capturing a dirty tree as
             // this recovery commit is reserved for a GENUINE halt - the named spawn was
             // requested, carries no real result, and no spawn of this unit is still live
-            // (`halted_spawn_checkpoint_permitted`, backed by `liveness::spawn_is_halted`).
+            // (`halted_spawn_checkpoint_permitted`, backed by `spawn_files::spawn_is_halted`).
             // Otherwise the tree and the branch are left exactly as found: a live reviewer
             // or sibling attempt's in-progress edit, or a spawn that already answered, is
             // never mistaken for abandoned work.
