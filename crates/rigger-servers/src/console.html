@@ -73,8 +73,10 @@
 
 *{box-sizing:border-box}
 html,body{height:100%}
-html{scrollbar-color:var(--line2) transparent} /* every scrollbar, in the colours of its theme */
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+/* Every scrollbar, in the colours of its theme. Nothing of the page is behind the window's own, so its
+   track has a colour; a box's shows the box. */
+html{scrollbar-color:var(--line2) var(--bg)}
+body{scrollbar-color:var(--line2) transparent;margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}

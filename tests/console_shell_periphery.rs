@@ -204,6 +204,10 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
         "dark tokens must ALSO apply verbatim under an explicit [data-theme=dark] over the \
          real socket: {body}"
     );
+    assert!(
+        body.contains("html{scrollbar-color:var(--line2) var(--bg)}"),
+        "the window's own scrollbar must be drawn on its theme's ground: nothing of the page is behind it"
+    );
 }
 
 /// Spec 94 criterion 1 OWNS "the theme toggle's persistence in the browser's storage",
