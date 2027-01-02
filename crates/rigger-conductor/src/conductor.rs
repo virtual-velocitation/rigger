@@ -92,10 +92,10 @@ use rigger_domain::review::{
 #[cfg(test)]
 use rigger_domain::review::{path_is_high_risk, TIER_FULL, TIER_LIGHT};
 use rigger_domain::wave::{
-    baseline_units, coverage_gap, criterion_remainder, criterion_stable_id, critique_gate_name,
-    fan_out_lenses, first_stage_named, inherited_shape, is_built, is_check_in, is_fan_out,
-    is_fan_out_template, is_producer, planning_stages, recorded_workflow, served_criterion,
-    units_needed, wave_ready,
+    assert_no_ungated_fanout_unit, baseline_units, coverage_gap, criterion_remainder,
+    criterion_stable_id, critique_gate_name, fan_out_lenses, first_stage_named, inherited_shape,
+    is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer, planning_stages,
+    recorded_workflow, served_criterion, units_needed, validate_acyclic, wave_ready,
 };
 pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_out_templates};
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters
@@ -12513,127 +12513,6 @@ fn implement_slice(st: &Stage) -> GroundingSlice {
     } else {
         GroundingSlice::Implement
     }
-}
-
-/// NO UNGATED FAN-OUT UNIT (spec 103, criterion 2): a conductor invariant, checked
-/// against exactly the units about to spawn in THIS wave (`ready`) before `run_wave`
-/// runs them. A unit whose `criterion_id` names a criterion `fanout_criteria` records
-/// as belonging to some fan-out template, and whose OWN `gates` list is empty, while
-/// that SAME template's captured `gates` (`fanout_template_gates`) is non-empty, is a
-/// defect a future edit introduced - never a normal outcome - so the step fails loudly,
-/// naming both the unit and the template, rather than letting the unit spawn ungated.
-/// The SAME check also catches a genuinely-new unmatched-proposal sub-unit
-/// (`st.unmatched_fanout_proposal`, spec 18 §3.3c): its `criterion_id` is always empty
-/// (it names no baseline criterion, by definition), so it can never match a
-/// `fanout_criteria` entry the loop above resolves against - it is checked separately,
-/// against whichever template `fanout_template_gates` tracks (a run tracks at most
-/// one, per [`first_stage_named`]'s single `.find`), so it is unambiguous which
-/// template's gates it was meant to inherit.
-///
-/// Criterion 1 owns gate INHERITANCE (`harvest_proposed`'s union of a proposal's gates
-/// with its template's), which is supposed to make this violation unreachable in
-/// practice; this guard is the backstop that keeps a future regression in that path
-/// loud instead of silent. A stage whose `criterion_id` names no tracked template AND
-/// is not an unmatched-proposal sub-unit (the plan/plan-critique infrastructure, or
-/// any other workflow-authored stage outside the fan-out mechanism entirely) is out of
-/// scope regardless of gates - it was never a fan-out unit to begin with, so it is
-/// never this guard's business. An unmatched-proposal sub-unit under a template that
-/// itself declares no gates is ALSO out of scope - an authored ungated workflow keeps
-/// running ungated (the Design's own carve-out) - which is exactly why the check below
-/// only ever fires against a template `fanout_template_gates` records NON-empty gates
-/// for.
-fn assert_no_ungated_fanout_unit(
-    stages: &BTreeMap<String, Stage>,
-    ready: &[String],
-    fanout_criteria: &HashMap<String, HashSet<String>>,
-    fanout_template_gates: &HashMap<String, Vec<String>>,
-) -> Result<(), Error> {
-    for name in ready {
-        let Some(st) = stages.get(name) else {
-            continue;
-        };
-        if !st.gates.is_empty() {
-            continue;
-        }
-        for (template_name, criteria) in fanout_criteria {
-            if !criteria.contains(&st.criterion_id) {
-                continue;
-            }
-            let Some(template_gates) = fanout_template_gates.get(template_name) else {
-                continue;
-            };
-            if template_gates.is_empty() {
-                continue;
-            }
-            return Err(Error(format!(
-                "conductor invariant violated: fan-out unit '{name}' has an empty gate \
-                 list but its template '{template_name}' declares gates ({}) - refusing \
-                 to spawn it ungated",
-                template_gates.join(", ")
-            )));
-        }
-        if st.unmatched_fanout_proposal {
-            if let Some((template_name, template_gates)) =
-                fanout_template_gates.iter().find(|(_, g)| !g.is_empty())
-            {
-                return Err(Error(format!(
-                    "conductor invariant violated: fan-out unit '{name}' (an unmatched-\
-                     proposal sub-unit) has an empty gate list but its template \
-                     '{template_name}' declares gates ({}) - refusing to spawn it \
-                     ungated",
-                    template_gates.join(", ")
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// validate_acyclic checks that the stage DAG has no dependency cycle; a residual
-/// cycle is a hard error (the config is already validated acyclic, so this is
-/// defense in depth). It is a CYCLE CHECK, not a scheduler: the conductor schedules
-/// waves with [`ready_stages`] (which selects every stage whose `needs` are all
-/// integrated), so the Kahn-style topological order computed here is used ONLY to
-/// detect a cycle - if every node can be peeled off in dependency order the graph is
-/// acyclic, otherwise it is not. It therefore returns no order (item 10: the name
-/// now matches the behavior - it does not compute an order anyone consumes).
-fn validate_acyclic(stages: &BTreeMap<String, Stage>) -> Result<(), Error> {
-    let mut indeg: HashMap<String, usize> = HashMap::new();
-    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
-    for (name, st) in stages {
-        indeg.insert(name.clone(), st.needs.len());
-        for need in &st.needs {
-            dependents
-                .entry(need.clone())
-                .or_default()
-                .push(name.clone());
-        }
-    }
-    let mut queue: Vec<String> = indeg
-        .iter()
-        .filter(|(_, d)| **d == 0)
-        .map(|(n, _)| n.clone())
-        .collect();
-    // The count of nodes successfully peeled off in dependency order: if it reaches
-    // the stage count the graph is acyclic, otherwise a cycle blocked some nodes.
-    let mut peeled = 0usize;
-    while let Some(n) = queue.pop() {
-        peeled += 1;
-        if let Some(deps) = dependents.get(&n) {
-            for dep in deps {
-                if let Some(d) = indeg.get_mut(dep) {
-                    *d -= 1;
-                    if *d == 0 {
-                        queue.push(dep.clone());
-                    }
-                }
-            }
-        }
-    }
-    if peeled != stages.len() {
-        return Err(Error("workflow has a dependency cycle".into()));
-    }
-    Ok(())
 }
 
 mod adoption;
