@@ -1,6 +1,14 @@
 use rigger_domain::spec::{code_spans, named_file};
 
-use super::*;
+use super::{
+    confidence_tier_radius, criterion_remainder, emit_protocol, fill, gate_evidence_block,
+    is_producer, json, render_plan_protocol, review_protocol, served_criterion, task_block,
+    worktree, write_capped_decisions, write_capped_findings, write_capped_lessons,
+    write_code_neighborhood, write_design_intent, write_lookup_pointer, write_peers_pointer,
+    AgentDef, BTreeSet, BlastRadius, Error, Graph, GroundingSlice, OpenGraph, Path, PriorFailure,
+    ReviewRound, RunCtx, RunSpec, SpawnOpts, Stage, StampedRadius, Value, BLAST_RADIUS_GRAPH_DEPTH,
+    QUESTION_ASK, SPEC_LINE, TYPE_BLAST_RADIUS_COMPUTED,
+};
 
 impl RunCtx<'_> {
     /// Build the SYSTEM prompt the conductor threads into every spawn: the agent's

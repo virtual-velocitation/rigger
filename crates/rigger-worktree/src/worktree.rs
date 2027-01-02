@@ -6660,8 +6660,9 @@ fn finish_git_with_status(
     let answer = match (output, out.status.success()) {
         (GitOutput::Stdout | GitOutput::StdoutOrBoth, true) => out.stdout,
         (GitOutput::Stdout, false) => out.stderr,
-        (GitOutput::StdoutOrBoth, false) => [out.stdout, out.stderr].concat(),
-        (GitOutput::StdoutAndStderr, _) => [out.stdout, out.stderr].concat(),
+        (GitOutput::StdoutOrBoth, false) | (GitOutput::StdoutAndStderr, _) => {
+            [out.stdout, out.stderr].concat()
+        }
     };
     if out.status.success() {
         Ok(answer)

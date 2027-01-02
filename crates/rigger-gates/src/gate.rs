@@ -70,7 +70,6 @@ pub use rigger_domain::gate::*;
 /// the [`ProbeFault`] `Err`, never a [`GateResult`], and the gate command never runs, so nothing
 /// is built anywhere. A `budget` no slot of which can ever be locked is its `Err` likewise.
 pub trait Runner: Send + Sync {
-    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         g: &Gate,

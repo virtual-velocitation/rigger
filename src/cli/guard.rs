@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    conductor, handed_stamp, instruction_layer_root, over_the_run_store_at, progress,
+    refresh_registry_entry, relaunch, require_store_dir, runscope, session_run_id, session_spawn,
+    untold_messages_in_time, IfMoved, Namespaced, Path, PathBuf, Res, Site, Store,
+    GREP_GUARD_MESSAGE, RIGGER_DIR,
+};
 use rigger::conductor::TreeDuty;
 use rigger::gate::is_variable_name;
 use rigger::prompt_surface::{
@@ -474,10 +479,9 @@ impl Commands {
         }
         self.command.reading = match (self.command.reading, word) {
             (Reading::Name, Some(word)) => self.name(word),
-            (Reading::Cat, Some("--")) => Reading::CatOperands,
+            (Reading::Cat, Some("--")) | (Reading::CatOperands, Some("-")) => Reading::CatOperands,
             (Reading::Cat, Some("--help" | "--version")) => Reading::Other,
             (Reading::Cat, Some(option)) if option.starts_with('-') => Reading::Cat,
-            (Reading::CatOperands, Some("-")) => Reading::CatOperands,
             _ => Reading::Other,
         };
     }
@@ -842,9 +846,8 @@ fn resolve_lexical_realpath(path: &Path, budget: &mut u32) -> PathBuf {
     let mut result = PathBuf::new();
     for comp in path.components() {
         match comp {
-            std::path::Component::Prefix(_) => {}
             std::path::Component::RootDir => result.push(std::path::MAIN_SEPARATOR.to_string()),
-            std::path::Component::CurDir => {}
+            std::path::Component::Prefix(_) | std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
                 result.pop();
             }
@@ -1478,6 +1481,7 @@ fn stop_hook_reason(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Event, EventStore, ExpectedRevision, Stamp};
     use super::*;
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
 

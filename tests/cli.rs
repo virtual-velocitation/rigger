@@ -36526,8 +36526,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
         match second.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
     drop(first);
@@ -37246,8 +37245,7 @@ fn dash_on_a_port_held_by_a_non_dash_process_fails_loud_and_never_drifts() {
         match dash.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
 
@@ -37624,8 +37622,7 @@ fn the_dash_singleton_probe_stays_bounded_against_a_dribbling_holder() {
         match dash.child().try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => break None,
-            Err(_) => break None,
+            Ok(None) | Err(_) => break None,
         }
     };
 

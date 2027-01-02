@@ -7,7 +7,10 @@
 //! rendered from `rigger::prompt_surface`'s other `PRIME_*` texts (spec 121, criterion 16).
 //! Inside a run it prints no count line and neither reads nor prints the seat.
 
-use super::*;
+use super::{
+    conductor, config_store, instructions, over_the_run_store_at, project_instruction_layer,
+    spec_lint_next_step, store_if_any, PeerDecision, Res, RIGGER_DIR,
+};
 use rigger::config::SEAT_DIR;
 use rigger::prompt_surface::{
     NOTHING_OWED, PRIME_DECISIONS_HEADER, PRIME_IN_FORCE, PRIME_NONE_YET, PRIME_NO_STORE,

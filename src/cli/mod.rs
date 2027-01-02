@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{gitsemver, SUBCOMMANDS};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

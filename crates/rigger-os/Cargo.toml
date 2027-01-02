@@ -27,8 +27,10 @@ rigger-domain = { path = "../rigger-domain", default-features = false }
 # The reaper's ONLY sanctioned way to signal a process it does not own a `Child` handle to
 # (spec 78), and this crate's other system calls: the process ids and owners it reads,
 # `inherit_on_exec`'s descriptor-flag call, and the Linux keeper's child subreaper and its wait on
-# its children; and the machine's name (`system`). See the root manifest for why the 1.x line with
-# only `std` + `process`.
+# its children; and the machine's name (`system`). Without its default features it takes the
+# linux_raw backend on Linux, so it adds no `libc` edge there. The 1.x line: its `Pid::from_raw`
+# accepts negative raw values and rejects only zero, so the reaper's own `pid > 1` guard is
+# load-bearing.
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system"] }
 # The gate channel's name rule, on every OS: the SHA-256 of the canonical repo root names the
 # Unix domain socket and the Windows named pipe alike, from the `ring` the lock already resolves

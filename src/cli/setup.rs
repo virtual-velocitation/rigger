@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    conductor, config, config_store, contextgraph, dash, delete_derived_events, fnv1a_64, hooks,
+    install_skills, instructions, login_start, migrate_identity_at, open_graph_for_write,
+    open_sqlite_store, passed_over_by_cause, project_agents_dir, reap_then_remove_dir,
+    refuse_if_live, resolve_store, run_stream_of, skill_source_rel, store_to_write_in, subprocess,
+    version_line, without_precommit_block, BuildEnv, DriversOf, EventStore, HeldLock,
+    InstallOutcome, Namespaced, Path, PathBuf, Projector, Repository, Res, ResetEnv, Site,
+    SiteOpens, StoreLocation, StoreSelection, DEFAULT_BASE_REF, INSTRUCTIONS_DIR,
+    PASSED_OVER_RETRIED, PROJECT_ID_FILE, RIGGER_DIR, WORKFLOW_FILE,
+};
 use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
@@ -2680,6 +2689,7 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 
 #[cfg(test)]
 mod tests {
+    use super::super::{acquire_step_lock, relaunch, STEP_BUSY_TOKEN};
     use super::*;
     use crate::test_support::git_init_quiet;
     use crate::test_support::language_marker_hits;

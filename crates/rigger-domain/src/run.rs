@@ -600,8 +600,8 @@ impl RunStart {
     /// [`RunStart::BuiltElsewhere`].
     pub fn run(&self) -> &str {
         match self {
-            RunStart::Ready(run) => run,
-            RunStart::Drifted { run, .. }
+            RunStart::Ready(run)
+            | RunStart::Drifted { run, .. }
             | RunStart::Rebased { run, .. }
             | RunStart::OnAnotherItem { run, .. }
             | RunStart::BuiltElsewhere(BuiltElsewhere { run, .. }) => run,

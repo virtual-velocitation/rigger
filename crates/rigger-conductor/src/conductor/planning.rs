@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    adjudicator_roster, build_dag_critique_prompt, contextgraph, criterion_remainder,
+    criterion_stable_id, critique_gate_name, debug_escaped, escaped_list, failed_key, fill,
+    first_stage_named, infra_fault, is_built, is_fan_out_template, is_parked, is_producer, json,
+    ledger, logged_under, planning_stages, re_plan_lead, rerun_once_on_refusal, review_evidence,
+    review_protocol, review_retry_window, reviewed_key, safety, seat_requested, served_criterion,
+    spawn, spawn_retry_id, spec_defect_escalated_key, spec_defect_halt, spec_defect_stop,
+    spec_defect_stop_completed, strip_failure_marker, union_gates, unit_branch, units_needed,
+    verdict_approves, with_gate_hold, worktree, BTreeMap, DagOverlap, Error, GateEnd, HashMap,
+    HashSet, PriorFailure, ReviewerOutput, RunAt, RunCtx, SpawnOpts, Stage, UnitProposed, Value,
+    Worktree, CAUSE_REJECT, DAG_LEAVINGS_CHARS, DAG_LEAVINGS_CUT, META_MODEL_ALIAS,
+    META_MODEL_RESOLVED, META_SPAWN, REPLAN_FILES_DO_NOT_LAND, REPLAN_LEAVINGS,
+    REVIEW_ONLY_NO_ARTIFACT, ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_REPLAN, TYPE_SCOPE_CREEP,
+    TYPE_SPEC_DEFECT, TYPE_UNIT_PROPOSED,
+};
 
 /// The replay key of the lesson a plan-critique `gate`'s spec-defect stop records for its reject
 /// at `attempt` (spec 112, criterion 5): the first of the stop's three records.
@@ -366,7 +380,6 @@ impl RunCtx<'_> {
     /// then the critique. Each recreate keys the tree on `seeded`, as the wrapper did, so `dir`
     /// stays its path. On entry the attempt is `seeded`, so a step re-entering after a crash
     /// mid-stop completes the stop without spawning.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
         gate_st: &Stage,
