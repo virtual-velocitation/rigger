@@ -63,7 +63,7 @@ pub struct Brief {
     pub planning: Vec<Piece>,
     /// Its pieces, in that order.
     pub pieces: Vec<Piece>,
-    /// How many requests are at work ([`progress::requests_at_work`]), none of a run that is done.
+    /// How many requests are at work ([`progress::requests_at_work`]).
     pub at_work: usize,
     pub next: Next,
     /// How many of its records that tell of a unit, a hold or an agent do not decode, and are left out.
@@ -193,10 +193,7 @@ pub fn brief(
     let workflow_recorded = declared.is_some();
     let units = next::units_of(&read, declared.unwrap_or_default());
     let next = next::of(&read, &units, progress_events)?;
-    let at_work = match next.states.contains(&State::Done) {
-        true => 0,
-        false => progress::requests_at_work(&read.events, progress_events, &read.run)?.len(),
-    };
+    let at_work = progress::requests_at_work(&read.events, progress_events, &read.run)?.len();
     let tally = next::tally(&read.run, &units);
     let units_at = |of: Place| {
         let at_it = units.iter().filter(move |(place, _)| *place == of);

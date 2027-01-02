@@ -94,6 +94,7 @@ mod console_position_model_periphery;
 mod console_record_periphery;
 mod console_room_periphery;
 mod console_run_account_periphery;
+mod console_run_card_periphery;
 mod console_run_feed_periphery;
 mod console_run_opens_periphery;
 mod console_run_story_periphery;

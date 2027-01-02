@@ -805,14 +805,14 @@ fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> boo
 /// records are among `progress_events`, by spawn id: each open request ([`open_requests`]), but one a
 /// later request replaced, one from before its unit last failed, landed or escalated, and one of a unit
 /// the latest plan does not name. A request whose driver died before its answer may never have a result,
-/// so without these it would be at work for good. None in a run stopped on a spec defect
-/// ([`is_stopped_on_a_spec_defect`]).
+/// so without these it would be at work for good. None in a run that is done ([`RunState::done`]) or
+/// stopped on a spec defect ([`is_stopped_on_a_spec_defect`]).
 pub fn requests_at_work(
     run_events: &[Event],
     progress_events: &[Event],
     run: &RunState,
 ) -> Result<Vec<WaveItem>, serde_json::Error> {
-    if is_stopped_on_a_spec_defect(run_events, run) {
+    if run.done() || is_stopped_on_a_spec_defect(run_events, run) {
         return Ok(Vec::new());
     }
     let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);
@@ -1182,10 +1182,10 @@ mod tests {
 
     /// WHICH REQUESTS ARE AT WORK (spec 324): the open ones, an agent launched again among them, but one
     /// a later request replaced, one from before its unit last failed and one of a unit the latest plan
-    /// does not name; and none while the run is stopped on a spec defect, until an agent is asked for
-    /// again.
+    /// does not name; and none once the run is done, nor while it is stopped on a spec defect, until an
+    /// agent is asked for again.
     #[test]
-    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_stopped() {
+    fn the_requests_at_work_are_the_open_ones_no_later_record_ended_in_a_run_not_done_or_stopped() {
         use crate::test_support::{
             dated, ev_value, launched_again, of_unit, requested_spawn, stopped_for_silence,
         };
@@ -1254,7 +1254,28 @@ mod tests {
                 &[AGENT, OTHER],
             ),
             (
-                "the same two, the run stopped on a spec defect",
+                "asked for since its unit landed, and the run done",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[],
+            ),
+            (
+                "asked for since its unit landed, with another still to land",
+                silent(vec![
+                    of_unit(TYPE_UNIT_INTEGRATED, "u"),
+                    of_unit(ledger::TYPE_UNIT_STARTED, "v"),
+                    requested_spawn(RETRY),
+                ]),
+                open,
+                &[AGENT, RETRY],
+                &[RETRY],
+            ),
+            (
+                "one with no result beside the agent launched again, the run stopped on a spec defect",
                 silent(vec![requested_spawn(OTHER), defect()]),
                 open,
                 &[AGENT, OTHER],

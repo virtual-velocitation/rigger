@@ -28,6 +28,8 @@ pub mod agents;
 /// the domain's `telling` is, whose rule says which decisions are listed.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod brief;
+/// The figures of a run (spec 325): which run it is and how big it is.
+pub mod figures;
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
 pub mod map;
