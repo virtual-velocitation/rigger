@@ -1,9 +1,10 @@
 //! Periphery tests for the Agents view (spec 324): every agent of the current run, by piece, and one. The
 //! built binary's dash is asked for the agents beside `rigger status --json` over one store, as a run
 //! starts, is held twice and ends, for the state of each agent of a run that used ids of an earlier one,
-//! and for one agent of such a run; and the served page's own script is run under node, over the stand-in browser of `console_page`,
-//! for what a person reads of each agent, which one is selected, what stands in the list's place with none
-//! started or a read that failed, and when the page asks again.
+//! for one agent of such a run, and for each agent of a run the built `rigger` drove; and the served page's
+//! own script is run under node, over the stand-in browser of `console_page`, for what a person reads of
+//! each agent, which one is selected, what stands in the list's place with none started or a read that
+//! failed, and when the page asks again.
 
 use crate::common;
 use crate::console_page::{copy_in, dash_over, drive_page, file_in, json_at};
@@ -11,20 +12,24 @@ use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_FAULT, ENDED_STOPPE
 
 use common::cli::{
     another_project_records, append_run_events, append_whole_events, backdate_store_file_by,
-    beside_the_agents, configure_workdir, current_run_id_of, init_event_log, liveness_fault_body,
-    one_unanswered_spawn, plant_marker, record_launch, rigger_file, run_rigger_ok, seed_owned,
-    seed_released_hold, seed_run_events, start_run, status_agents, temp_rigger_project,
-    with_run_store, with_store_file, SPAWN,
+    beside_the_agents, configure_workdir, current_run_id_of, init_event_log, judge_reports,
+    judged_project, liveness_fault_body, one_unanswered_spawn, plant_marker, read_run_events,
+    record_launch, rigger_file, run_on_arms, run_rigger_ok, seed_owned, seed_released_hold,
+    seed_run_events, start_run, status_agents, temp_rigger_project, with_run_store,
+    with_store_file, SPAWN,
 };
 use common::fixtures::{
     dated_ago, ev_value, run_held_event, subdirectory_of, temp_git_project_with_commit,
 };
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, http_probe};
+use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::progress::AgentProgress;
 use rigger::run::{RunHeld, RunReleased};
-use rigger::spawn::{SpawnResult, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::spawn::{
+    SpawnRequest, SpawnResult, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -382,6 +387,90 @@ fn the_built_dash_answers_one_agents_page_of_the_current_run() {
     let gone = http_probe(&served, &format!("{AGENT}{}", encoded(only_before)));
     let gone = gone.expect("the dash answers");
     assert_eq!(gone.lines().next(), Some("HTTP/1.1 404 Not Found"));
+}
+
+/// THE PAGES OF A RUN RIGGER DROVE (spec 324): GIVEN a run of the built `rigger` whose builder decides one
+/// thing, tells another to the orchestrators and gives its piece's account, and whose judge records a finding and ends with each of its
+/// counts as Claude Code names them, WHEN the built dash is asked for each agent, THEN its page holds the
+/// request and the result as the log has them, its one decision or finding, and its tokens and
+/// turns.
+#[test]
+fn the_built_dash_answers_the_pages_of_a_run_rigger_drove() {
+    let project = judged_project();
+    let root = project.path();
+    let judged = judge_reports();
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    echo work > work.txt
+    "$RIGGER_TEST_BIN" emit DecisionMade '{{"id":"d-1","summary":"Work <b>alone</b>"}}' >&2 || exit 1
+    "$RIGGER_TEST_BIN" say "the work moves" >&2 || exit 1 ;;
+  *"Rule on it."*)
+    "$RIGGER_TEST_BIN" emit ReviewFinding '{{"id":"f-1","file":"work.txt:1","summary":"One word"}}' >&2 || exit 1
+{judged}"#
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the run ends well; stderr:\n{err}\nstdout:\n{out}");
+
+    let log = read_run_events(root);
+    let stamped = (log.iter())
+        .filter(|event| event.type_ == TYPE_DECISION_MADE)
+        .filter(|event| event.meta.get(META_SPAWN).map(String::as_str) == Some("a/implementer#0"));
+    assert_eq!(
+        stamped.count(),
+        3,
+        "premise: a decision, a message and an account"
+    );
+    let seconds = |event: &Event| {
+        let since = event.recorded_at.duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_secs()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    // (the agent, its role, the kind, id, file and words of the record it made, its tokens, zero
+    // where its session told no count, and its turns)
+    let rows = [
+        (
+            "a/implementer#0",
+            "implementer",
+            json!({"kind": "decision", "id": "d-1", "words": "Work <b>alone</b>"}),
+            [0, 1],
+        ),
+        (
+            "a/adjudicator#0",
+            "adjudicator",
+            json!({"kind": "finding", "id": "f-1", "file": "work.txt:1", "words": "One word"}),
+            [4321, 3],
+        ),
+    ];
+    for (id, role, mut recorded, [tokens, turns]) in rows {
+        let (asked, request) = (log.iter())
+            .filter(|event| event.type_ == TYPE_SPAWN_REQUESTED)
+            .map(|event| (event, event.decode::<SpawnRequest>().unwrap()))
+            .find(|(_, request)| request.id == id)
+            .unwrap();
+        let (ended, result) = (log.iter())
+            .filter(|event| event.type_ == TYPE_SPAWN_RESULT)
+            .map(|event| (event, event.decode::<SpawnResult>().unwrap()))
+            .find(|(_, result)| result.id == id)
+            .unwrap();
+        let made = (log.iter())
+            .find(|event| event.decode::<Value>().unwrap()["id"] == recorded["id"])
+            .unwrap();
+        recorded["at"] = json!(seconds(made));
+        let ran = ended.recorded_at.duration_since(asked.recorded_at);
+        assert_ne!(request.prompt, "", "premise: {id} was asked something");
+        let want = json!({
+            "id": id, "unit": "a", "role": role, "criterion": request.title,
+            "task": request.prompt, "instructions": request.system_prompt,
+            "requested_at": seconds(asked), "state": "done", "resumed": false,
+            "session_of_another": false, "records": [recorded], "activity": null,
+            "result": {"ran_s": ran.unwrap().as_secs(), "output": result.output, "error": "",
+                "tokens": tokens, "turns": turns},
+        });
+        let encoded = id.replace('/', "%2F").replace('#', "%23");
+        assert_eq!(json_at(&served, &format!("{AGENT}{encoded}")), want, "{id}");
+    }
 }
 
 /// GIVEN a log that is no database, WHEN the built dash is asked for the agents, THEN it answers a
